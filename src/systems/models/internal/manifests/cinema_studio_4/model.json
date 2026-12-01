@@ -1,0 +1,309 @@
+{
+  "id": "cinema_studio_4",
+  "domain": "video",
+  "tasks": [
+    "cinema_studio"
+  ],
+  "displayName": "Cinema Studio 4.0",
+  "description": "AI filmmaking engine with director-level camera, lens, aperture, lighting, era, genre, pacing, color palette, and multimodal media reference controls.",
+  "status": "active",
+  "badge": "PRO",
+  "aliases": [
+    "cinema-studio-4",
+    "cinema-studio-4.0",
+    "cinema_studio_4_0",
+    "cinema-studio"
+  ],
+  "capabilities": {
+    "prompt": true,
+    "input_image": true,
+    "images": true,
+    "reference_videos": true,
+    "audio_urls": true,
+    "duration": true,
+    "aspect_ratio": true,
+    "resolution": true,
+    "generate_audio": true,
+    "camera_model": true,
+    "camera_lens": true,
+    "camera_aperture": true,
+    "camera_movement": true,
+    "era": true,
+    "genre": true,
+    "light": true,
+    "pacing": true,
+    "color_palette": true
+  },
+  "canonicalInputs": {
+    "prompt": {
+      "type": "string",
+      "required": true,
+      "description": "Text instructions for the cinematic shot (supports <<<image_1>>>, <<<video_1>>>, <<<audio_1>>> tokens)"
+    },
+    "input_image": {
+      "type": "string",
+      "required": false,
+      "max": 1,
+      "description": "Primary reference image URL"
+    },
+    "images": {
+      "type": "array",
+      "required": false,
+      "max": 30,
+      "description": "Ordered image reference URLs (up to 30)"
+    },
+    "reference_videos": {
+      "type": "array",
+      "required": false,
+      "max": 10,
+      "description": "Ordered video reference URLs (up to 10)"
+    },
+    "audio_urls": {
+      "type": "array",
+      "required": false,
+      "max": 10,
+      "description": "Ordered audio reference URLs (up to 10)"
+    },
+    "duration": {
+      "type": "number",
+      "values": [
+        "4",
+        "5",
+        "6",
+        "8",
+        "10",
+        "12",
+        "15",
+        "20",
+        "25",
+        "30"
+      ],
+      "default": "5",
+      "description": "Output duration in seconds (4–30s)"
+    },
+    "resolution": {
+      "type": "string",
+      "values": [
+        "480p",
+        "720p"
+      ],
+      "default": "720p",
+      "description": "Output resolution tier"
+    },
+    "aspect_ratio": {
+      "type": "string",
+      "values": [
+        "16:9",
+        "4:3",
+        "1:1",
+        "3:4",
+        "9:16",
+        "21:9"
+      ],
+      "default": "16:9",
+      "description": "Output width-to-height ratio"
+    },
+    "generate_audio": {
+      "type": "boolean",
+      "default": true,
+      "description": "Generate synchronized native audio"
+    },
+    "era": {
+      "type": "string",
+      "required": false,
+      "values": [
+        "1960s",
+        "1980s",
+        "1990s",
+        "2000s",
+        "2020s"
+      ],
+      "description": "Visual filmmaking era"
+    },
+    "genre": {
+      "type": "string",
+      "required": false,
+      "values": [
+        "epic",
+        "drama",
+        "noir",
+        "comedy",
+        "horror",
+        "action"
+      ],
+      "description": "Cinematic genre direction"
+    },
+    "light": {
+      "type": "string",
+      "required": false,
+      "values": [
+        "silhouette",
+        "practicals",
+        "window",
+        "overhead-fall",
+        "contre-jour",
+        "soft-cross"
+      ],
+      "description": "Lighting setup"
+    },
+    "pacing": {
+      "type": "string",
+      "required": false,
+      "values": [
+        "chaotic",
+        "dynamic",
+        "calm",
+        "single-shot"
+      ],
+      "description": "Shot pacing and editing rhythm"
+    },
+    "camera_model": {
+      "type": "string",
+      "required": false,
+      "values": [
+        "modern",
+        "35mm-film",
+        "8mm-film",
+        "dv-camcorder"
+      ],
+      "description": "Camera body / stock emulation"
+    },
+    "camera_lens": {
+      "type": "string",
+      "required": false,
+      "values": [
+        "clean-sharp",
+        "anamorphic",
+        "vintage-anamorphic",
+        "warm-vintage",
+        "halation-vintage"
+      ],
+      "description": "Lens optics profile"
+    },
+    "camera_aperture": {
+      "type": "string",
+      "required": false,
+      "values": [
+        "f14-wide-open",
+        "f4-moderate",
+        "f11-deep-focus"
+      ],
+      "description": "Depth of field / aperture"
+    },
+    "camera_movement": {
+      "type": "string",
+      "required": false,
+      "values": [
+        "snorricam",
+        "robot-arm",
+        "tilt-up",
+        "rack-focus",
+        "tilt-down",
+        "pov",
+        "pan-left",
+        "crane-up",
+        "pan-right",
+        "crane-down",
+        "side-tracking",
+        "pedestal-up",
+        "pedestal-down",
+        "handheld",
+        "tracking",
+        "drone-orbit",
+        "dolly-zoom",
+        "aerial-pullback",
+        "static-shot",
+        "bullet-time",
+        "whip-pan",
+        "slow-zoom-in",
+        "arc-left",
+        "slow-zoom-out",
+        "arc-right",
+        "truck-right",
+        "dolly-in",
+        "truck-left",
+        "dolly-out",
+        "slider-right",
+        "crush-zoom",
+        "slider-left",
+        "helicopter-shot"
+      ],
+      "description": "Director camera movement preset"
+    },
+    "color_palette": {
+      "type": "string",
+      "required": false,
+      "values": [
+        "static-noon",
+        "twilight-fable",
+        "back-row-kissing-seats",
+        "on-the-other-side-of-the-porthole",
+        "the-emerald-ambush",
+        "highway-standoff",
+        "the-faded-fresco",
+        "oil-ochre",
+        "the-mountain-convent",
+        "ghost-in-the-code",
+        "pink-velvet",
+        "two-days-to-the-horizon",
+        "industrial-fog",
+        "stairs-go-up",
+        "field-post",
+        "home-is-the-next-gas-station",
+        "glossy-flesh",
+        "the-crimson-ballet",
+        "neon-rain-at-midnight",
+        "the-morning-after-rain",
+        "the-iron-borough",
+        "the-ground",
+        "the-investigation",
+        "turquoise-mirage",
+        "a-dream-in-color",
+        "breakfast-on-schedule",
+        "favela-gold",
+        "a-hotel-for-one",
+        "after-dark",
+        "crimson-vigi",
+        "the-neighbors-saw-everything",
+        "the-grey-channel",
+        "mirage-at-noon",
+        "bubblegum-boulevard",
+        "yellow-room",
+        "the-earth-keeps-things-reluctantly",
+        "tropic-fever-dream",
+        "bioluminescent-night",
+        "dont-turn-it-off-im-watching",
+        "the-silk-curtain-falls",
+        "the-butterfly",
+        "playtime",
+        "wallpaper-romance",
+        "overtime",
+        "the-way-home-is-longer",
+        "everyone-speaks-in-whispers",
+        "runaway-summer",
+        "amber-wasteland",
+        "the-circus",
+        "gasoline-sunset"
+      ],
+      "description": "Film color grade palette"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "4": 35,
+      "5": 45,
+      "6": 55,
+      "8": 70,
+      "10": 85,
+      "12": 100,
+      "15": 125,
+      "20": 165,
+      "25": 205,
+      "30": 245,
+      "default": 45
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/higgsfield.svg"
+}

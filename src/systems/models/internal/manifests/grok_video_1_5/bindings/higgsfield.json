@@ -1,0 +1,44 @@
+{
+  "modelId": "grok_video_1_5",
+  "operation": "reference_to_video",
+  "providerId": "higgsfield",
+  "providerModelId": "xai/grok-imagine-video/v1.5/reference-to-video",
+  "priority": 1,
+  "status": "active",
+  "parameterMap": {
+    "prompt": {
+      "providerField": "prompt"
+    },
+    "input_image": {
+      "providerField": "image_url"
+    },
+    "images": {
+      "providerField": "image_urls"
+    },
+    "audio_url": {
+      "providerField": "audio_url"
+    },
+    "duration": {
+      "providerField": "duration"
+    },
+    "resolution": {
+      "providerField": "resolution"
+    },
+    "aspect_ratio": {
+      "providerField": "aspect_ratio"
+    }
+  },
+  "pricing": {
+    "base_cost_usd": 0.7
+  },
+  "outputMap": {
+    "videos.0.url": "video.url",
+    "url": "video.url",
+    "images.0.url": "video.url"
+  },
+  "pollingConfig": {
+    "pollInterval": 4,
+    "timeout": 600
+  },
+  "version": "1.0.0"
+}

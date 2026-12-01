@@ -1,6 +1,9 @@
 {
   "id": "gemini_3_1_flash_lite",
   "domain": "llm",
+  "tasks": [
+    "llm"
+  ],
   "displayName": "Google Gemini 3.1 Flash Lite",
   "description": "High-efficiency, lightweight multimodal reasoning and language model from Google DeepMind optimized for speed and structured output.",
   "status": "active",

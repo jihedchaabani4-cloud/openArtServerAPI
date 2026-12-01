@@ -1,6 +1,9 @@
 {
   "id": "seedream_5_flash",
   "domain": "image",
+  "tasks": [
+    "image_generation"
+  ],
   "displayName": "Seedream 5 Flash",
   "description": "ByteDance Seedream 5 Flash ultra-fast 1K/2K image generation and multi-image editing.",
   "status": "active",

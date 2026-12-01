@@ -5,8 +5,8 @@
   "providerModelId": "nano_banana_2.1",
   "sdkMethod": "textToImage",
   "endpoint": "/v1/text_to_image",
-  "priority": 1,
-  "status": "active",
+  "priority": 2,
+  "status": "standby",
   "parameterMap": {
     "prompt": {
       "providerField": "promptText"

@@ -1,0 +1,81 @@
+{
+  "modelId": "seedance_2_5",
+  "operation": "text_to_video",
+  "providerId": "higgsfield",
+  "providerModelId": "bytedance/seedance-2.5/text-to-video",
+  "priority": 2,
+  "status": "standby",
+  "parameterMap": {
+    "prompt": {
+      "providerField": "prompt"
+    },
+    "input_image": {
+      "providerField": "image_url"
+    },
+    "last_frame": {
+      "providerField": "end_image_url"
+    },
+    "duration": {
+      "providerField": "duration"
+    },
+    "aspect_ratio": {
+      "providerField": "aspect_ratio"
+    },
+    "resolution": {
+      "providerField": "resolution",
+      "valueMap": {
+        "480p": "480p",
+        "720p": "720p",
+        "1080p": "1080p"
+      }
+    },
+    "generate_audio": {
+      "providerField": "generate_audio"
+    }
+  },
+  "operations": [
+    {
+      "id": "image_to_video",
+      "operation": "image_to_video",
+      "providerModelId": "bytedance/seedance-2.5/image-to-video",
+      "when": {
+        "input_image": "present"
+      },
+      "priority": 1,
+      "allowedFields": [
+        "prompt",
+        "duration",
+        "image_url",
+        "resolution",
+        "end_image_url",
+        "generate_audio"
+      ]
+    },
+    {
+      "id": "text_to_video",
+      "operation": "text_to_video",
+      "providerModelId": "bytedance/seedance-2.5/text-to-video",
+      "priority": 10,
+      "allowedFields": [
+        "prompt",
+        "duration",
+        "resolution",
+        "aspect_ratio",
+        "generate_audio"
+      ]
+    }
+  ],
+  "pricing": {
+    "base_cost_usd": 1.1
+  },
+  "outputMap": {
+    "videos.0.url": "video.url",
+    "url": "video.url",
+    "images.0.url": "video.url"
+  },
+  "pollingConfig": {
+    "pollInterval": 4,
+    "timeout": 600
+  },
+  "version": "1.0.0"
+}

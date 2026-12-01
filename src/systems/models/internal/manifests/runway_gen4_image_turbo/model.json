@@ -1,6 +1,9 @@
 {
   "id": "runway_gen4_image_turbo",
   "domain": "image",
+  "tasks": [
+    "image_generation"
+  ],
   "displayName": "Runway Gen-4 Image Turbo",
   "description": "Runway fast, cost-efficient reference-guided image generation model (requires 1–3 reference images).",
   "status": "active",

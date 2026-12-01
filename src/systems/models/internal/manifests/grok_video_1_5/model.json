@@ -1,0 +1,101 @@
+{
+  "id": "grok_video_1_5",
+  "domain": "video",
+  "tasks": [
+    "video_generation"
+  ],
+  "displayName": "Grok Imagine Video 1.5",
+  "description": "xAI video generation supporting text, starting image, up to 7 reference images, and audio guidance up to 15 seconds.",
+  "status": "active",
+  "aliases": [
+    "grok-video-1.5",
+    "grok-imagine-video-1.5",
+    "grok_imagine_video_1_5"
+  ],
+  "capabilities": {
+    "prompt": true,
+    "input_image": true,
+    "images": true,
+    "audio_url": true,
+    "duration": true,
+    "resolution": true,
+    "aspect_ratio": true
+  },
+  "canonicalInputs": {
+    "prompt": {
+      "type": "string",
+      "required": true,
+      "description": "Text prompt describing the video scene"
+    },
+    "input_image": {
+      "type": "string",
+      "required": false,
+      "max": 1,
+      "description": "Optional starting image URL"
+    },
+    "images": {
+      "type": "array",
+      "required": false,
+      "max": 7,
+      "description": "Optional reference image URLs (up to 7)"
+    },
+    "audio_url": {
+      "type": "string",
+      "required": false,
+      "description": "Optional audio reference URL"
+    },
+    "duration": {
+      "type": "number",
+      "values": [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "8",
+        "10",
+        "12",
+        "15"
+      ],
+      "default": "5",
+      "description": "Output duration in seconds (1–15s)"
+    },
+    "resolution": {
+      "type": "string",
+      "values": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "default": "480p",
+      "description": "Output resolution tier"
+    },
+    "aspect_ratio": {
+      "type": "string",
+      "values": [
+        "auto",
+        "1:1",
+        "16:9",
+        "9:16",
+        "4:3",
+        "3:4",
+        "3:2",
+        "2:3"
+      ],
+      "default": "auto",
+      "description": "Output aspect ratio"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "5": 35,
+      "10": 65,
+      "15": 95,
+      "default": 35
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/xai.svg"
+}

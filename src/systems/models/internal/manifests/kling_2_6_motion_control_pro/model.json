@@ -1,0 +1,63 @@
+{
+  "id": "kling_2_6_motion_control_pro",
+  "domain": "video",
+  "tasks": [
+    "motion_control"
+  ],
+  "displayName": "Kling 2.6 Motion Control Pro",
+  "description": "Apply motion from a driving video to a character image with Kling 2.6 Pro fidelity.",
+  "status": "active",
+  "badge": "PRO",
+  "aliases": [
+    "kling-2.6-motion-control-pro",
+    "kling-2.6-motion-control"
+  ],
+  "capabilities": {
+    "prompt": true,
+    "input_image": true,
+    "input_video": true,
+    "keep_original_sound": true,
+    "character_orientation": true
+  },
+  "canonicalInputs": {
+    "input_image": {
+      "type": "string",
+      "required": true,
+      "max": 1,
+      "description": "Target character or subject image URL"
+    },
+    "input_video": {
+      "type": "string",
+      "required": true,
+      "max": 1,
+      "description": "Driving motion source video URL"
+    },
+    "prompt": {
+      "type": "string",
+      "required": false,
+      "description": "Optional motion control prompt"
+    },
+    "keep_original_sound": {
+      "type": "boolean",
+      "default": true,
+      "description": "Preserve original audio from the driving video"
+    },
+    "character_orientation": {
+      "type": "string",
+      "values": [
+        "image",
+        "video"
+      ],
+      "default": "video",
+      "description": "Orientation alignment source"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "default": 55
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/kling.svg"
+}

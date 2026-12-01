@@ -1,0 +1,32 @@
+{
+  "modelId": "bria_remove_background_2_0",
+  "operation": "remove_background",
+  "providerId": "fal",
+  "providerModelId": "fal-ai/bria/background/remove",
+  "priority": 1,
+  "status": "active",
+  "parameterMap": {
+    "input_image": {
+      "providerField": "image_url"
+    },
+    "prompt": {
+      "providerField": "prompt"
+    }
+  },
+  "pricing": {
+    "base_cost_usd": 0.018
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "fixedPrice": 3
+  },
+  "outputMap": {
+    "images.0": "image",
+    "url": "image.url"
+  },
+  "pollingConfig": {
+    "pollInterval": 2,
+    "timeout": 120
+  },
+  "version": "1.0.0"
+}

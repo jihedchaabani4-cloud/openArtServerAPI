@@ -1,0 +1,32 @@
+{
+  "modelId": "ben_v2_remove_background",
+  "operation": "remove_background",
+  "providerId": "fal",
+  "providerModelId": "fal-ai/ben/v2/image",
+  "priority": 1,
+  "status": "active",
+  "parameterMap": {
+    "input_image": {
+      "providerField": "image_url"
+    },
+    "seed": {
+      "providerField": "seed"
+    }
+  },
+  "pricing": {
+    "base_cost_usd": 0.025
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "fixedPrice": 3
+  },
+  "outputMap": {
+    "images.0": "image",
+    "url": "image.url"
+  },
+  "pollingConfig": {
+    "pollInterval": 2,
+    "timeout": 120
+  },
+  "version": "1.0.0"
+}

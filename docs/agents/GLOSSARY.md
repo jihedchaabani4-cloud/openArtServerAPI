@@ -58,6 +58,12 @@ AI generation executions run single-attempt fail-fast (`maxAttempts: 1` on `Imag
 ### Service-Role Repository Access
 All server-side database repositories across the DB-backed Business Systems default to `supabaseAdmin || supabase` so background workers (`useCaseWorker`, `walletWorker`, reapers) and HTTP services never fail under RLS in production while ownership checks are enforced explicitly at the service/controller boundary. (`models` and `workflow-engine` are stateless and DB-free.)
 
+### Model Catalog Taxonomy (3-Axis)
+The 100% frontend-agnostic classification model inside System 2 (`src/systems/models/`, documented in `docs/adr/0007-backend-first-model-catalog-taxonomy.md`) served through a single cached catalog projection (`src/systems/models/internal/services/catalogQueries.js`, delegated by `src/systems/models/internal/services/catalogPresentation.js` and `src/systems/models/internal/controllers/modelsController.js`) over the sealed 13-export `#models/tools` interface (`src/systems/models/public/tools.js`):
+- **Axis 1 — `domain`**: Output media type (`image`, `video`, `upscale`, `remove_background`, `llm`) preserved for runtime output validation (`src/systems/models/internal/mapping/outputValidator.js`).
+- **Axis 2 — `tasks`**: Closed 11-task backend domain vocabulary validated fail-fast in `src/systems/models/internal/registry/modelRegistry.js` (`image_generation`, `image_upscale`, `remove_background`, `image_layers`, `ads_studio`, `video_generation`, `video_upscale`, `video_edit`, `motion_control`, `cinema_studio`, `llm`). Direct server-bound workflows (`characters`, `elements`, `relight`, `angles`, `image-edit`) live in `workflow-engine` outside this taxonomy.
+- **Axis 3 — Auto-Derived `modalities` & `requiredInputs`**: Input/output modalities (`text`, `image`, `video`, `audio`) and required parameter keys derived automatically from `domain` and canonical `parameters`, paired with uppercase-normalized `badge` (`PRO`, `FAST`, `ULTRA`, `RECOMMENDED`), `status`, and cached `defaultCost`.
+
 ### Media & Save Types
 Assets stored and tracked by `src/systems/media/` (`media` and `workflow_media` tables) with declarative retention, quota, and storage bucket policies defined in `src/systems/media/internal/services/saveTypes.js`.
 

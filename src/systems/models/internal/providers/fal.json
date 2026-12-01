@@ -1,0 +1,12 @@
+{
+  "schemaVersion": "2.0",
+  "id": "fal",
+  "displayName": "fal.ai",
+  "baseUrl": "https://queue.fal.run",
+  "authType": "header",
+  "authHeader": "Authorization",
+  "runtime": "sdk",
+  "clientType": "sdk",
+  "defaultTimeoutMs": 300000,
+  "envKeys": ["FAL_KEY", "FAL_API_KEY"]
+}

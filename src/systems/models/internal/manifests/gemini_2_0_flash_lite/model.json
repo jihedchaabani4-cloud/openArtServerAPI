@@ -1,6 +1,9 @@
 {
   "id": "gemini_2_0_flash_lite",
   "domain": "llm",
+  "tasks": [
+    "llm"
+  ],
   "displayName": "Google Gemini 2.0 Flash Lite",
   "description": "Ultra-lightweight high-speed model optimized for cost and latency sensitive tasks",
   "status": "active",

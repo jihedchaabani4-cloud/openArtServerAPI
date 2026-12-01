@@ -1,0 +1,125 @@
+{
+  "id": "topaz_upscale_video_precision",
+  "domain": "video",
+  "tasks": [
+    "video_upscale"
+  ],
+  "displayName": "Topaz Video Upscale — Precision",
+  "description": "Non-generative Topaz video upscaling (1x–4x) and Apollo frame interpolation (16–60 FPS) with Proteus, Artemis, Iris, Dione, Gaia, Rhea, and Theia.",
+  "status": "active",
+  "badge": "PRO",
+  "aliases": [
+    "topaz_upscale_video",
+    "topaz-upscale-video",
+    "topaz_video_upscale",
+    "topaz-upscale-video-precision",
+    "topaz/upscale/video/precision"
+  ],
+  "capabilities": {
+    "input_video": true,
+    "scale_factor": true,
+    "enhancement_model": true,
+    "target_fps": true,
+    "denoise": true
+  },
+  "canonicalInputs": {
+    "input_video": {
+      "type": "string",
+      "required": true,
+      "max": 1,
+      "description": "Source video URL to upscale"
+    },
+    "scale_factor": {
+      "type": "number",
+      "values": ["1", "2", "4"],
+      "default": 2,
+      "description": "Video upscaling multiplier (1x–4x)"
+    },
+    "enhancement_model": {
+      "type": "string",
+      "values": [
+        "Proteus",
+        "Proteus Natural",
+        "Iris",
+        "Iris Low Quality",
+        "Dione DV",
+        "Dione TV",
+        "Dione Robust",
+        "Dione Dehalo",
+        "Dione Robust Dehalo",
+        "Artemis High Quality",
+        "Artemis Medium Quality",
+        "Artemis Low Quality",
+        "Artemis Strong Halo",
+        "Artemis Medium Halo",
+        "Artemis Aliasing & Moire",
+        "Gaia HQ",
+        "Gaia CG",
+        "Gaia 2",
+        "Rhea",
+        "Theia Fine Tune Detail",
+        "Theia Fine Tune Fidelity"
+      ],
+      "default": "Proteus",
+      "description": "Topaz precision video enhancement model"
+    },
+    "target_fps": {
+      "type": "number",
+      "required": false,
+      "min": 16,
+      "max": 60,
+      "description": "Optional target frame rate (16–60 FPS; enables Apollo interpolation if different from source)"
+    },
+    "h264_output": {
+      "type": "boolean",
+      "default": false,
+      "description": "Use H.264 output codec instead of default H.265"
+    },
+    "noise": {
+      "type": "number",
+      "required": false,
+      "min": 0,
+      "max": 1,
+      "description": "Noise reduction level (0.0–1.0)"
+    },
+    "compression": {
+      "type": "number",
+      "required": false,
+      "min": 0,
+      "max": 1,
+      "description": "Compression artifact removal level (0.0–1.0)"
+    },
+    "halo": {
+      "type": "number",
+      "required": false,
+      "min": 0,
+      "max": 1,
+      "description": "Halo reduction level (0.0–1.0)"
+    },
+    "recover_detail": {
+      "type": "number",
+      "required": false,
+      "min": 0,
+      "max": 1,
+      "description": "Original detail recovery level (0.0–1.0)"
+    },
+    "grain": {
+      "type": "number",
+      "required": false,
+      "min": 0,
+      "max": 0.1,
+      "description": "Film grain amount (0.0–0.1)"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "1": 15,
+      "2": 25,
+      "4": 45,
+      "default": 25
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/topaz.svg"
+}

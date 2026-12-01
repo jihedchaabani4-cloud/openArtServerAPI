@@ -1,6 +1,9 @@
 {
   "id": "gemini_flash_lite_latest",
   "domain": "llm",
+  "tasks": [
+    "llm"
+  ],
   "displayName": "Google Gemini Flash Lite Latest",
   "description": "Ultra-fast, ultra-low latency multimodal reasoning and language model from Google with instantaneous response times.",
   "status": "active",

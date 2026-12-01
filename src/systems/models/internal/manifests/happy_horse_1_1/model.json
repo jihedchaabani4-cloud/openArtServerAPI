@@ -1,0 +1,91 @@
+{
+  "id": "happy_horse_1_1",
+  "domain": "video",
+  "tasks": [
+    "video_generation"
+  ],
+  "displayName": "HappyHorse 1.1",
+  "description": "Alibaba HappyHorse 1.1 upgraded 1080p video generation from text, starting image, or reference images.",
+  "status": "active",
+  "aliases": [
+    "happy-horse-1.1",
+    "happyhorse-1.1"
+  ],
+  "capabilities": {
+    "prompt": true,
+    "input_image": true,
+    "images": true,
+    "duration": true,
+    "resolution": true,
+    "aspect_ratio": true,
+    "seed": true
+  },
+  "canonicalInputs": {
+    "prompt": {
+      "type": "string",
+      "required": false,
+      "description": "Text prompt describing the video scene"
+    },
+    "input_image": {
+      "type": "string",
+      "required": false,
+      "max": 1,
+      "description": "Starting frame image URL"
+    },
+    "images": {
+      "type": "array",
+      "required": false,
+      "max": 8,
+      "description": "Reference image URLs for reference-to-video"
+    },
+    "duration": {
+      "type": "number",
+      "values": [
+        "3",
+        "5",
+        "8",
+        "10",
+        "15"
+      ],
+      "default": "5",
+      "description": "Output duration in seconds"
+    },
+    "resolution": {
+      "type": "string",
+      "values": [
+        "720p",
+        "1080p"
+      ],
+      "default": "1080p",
+      "description": "Output resolution tier"
+    },
+    "aspect_ratio": {
+      "type": "string",
+      "values": [
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "3:4"
+      ],
+      "default": "16:9",
+      "description": "Output aspect ratio (text-to-video)"
+    },
+    "seed": {
+      "type": "number",
+      "required": false,
+      "description": "Random seed"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "5": 38,
+      "10": 72,
+      "15": 105,
+      "default": 38
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/alibaba.svg"
+}

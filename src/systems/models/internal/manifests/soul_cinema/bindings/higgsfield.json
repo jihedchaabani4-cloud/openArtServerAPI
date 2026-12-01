@@ -1,0 +1,46 @@
+{
+  "modelId": "soul_cinema",
+  "operation": "text_to_image",
+  "providerId": "higgsfield",
+  "providerModelId": "higgsfield-ai/soul/cinema",
+  "priority": 1,
+  "status": "active",
+  "parameterMap": {
+    "prompt": {
+      "providerField": "prompt"
+    },
+    "aspect_ratio": {
+      "providerField": "aspect_ratio"
+    },
+    "resolution": {
+      "providerField": "resolution"
+    },
+    "enhance_prompt": {
+      "providerField": "enhance_prompt"
+    },
+    "custom_reference_id": {
+      "providerField": "custom_reference_id"
+    },
+    "custom_reference_strength": {
+      "providerField": "custom_reference_strength"
+    },
+    "seed": {
+      "providerField": "seed"
+    },
+    "batch_size": {
+      "providerField": "batch_size"
+    }
+  },
+  "pricing": {
+    "base_cost_usd": 0.1
+  },
+  "outputMap": {
+    "images": "images",
+    "url": "images.0.url"
+  },
+  "pollingConfig": {
+    "pollInterval": 2,
+    "timeout": 240
+  },
+  "version": "1.0.0"
+}

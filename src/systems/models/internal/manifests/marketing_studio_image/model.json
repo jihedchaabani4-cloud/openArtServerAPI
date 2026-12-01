@@ -1,0 +1,110 @@
+{
+  "id": "marketing_studio_image",
+  "domain": "image",
+  "tasks": [
+    "ads_studio"
+  ],
+  "displayName": "Marketing Studio Image",
+  "description": "Generate and edit campaign and product images with optional preset-based prompt enhancement and up to 16 reference images.",
+  "status": "active",
+  "aliases": [
+    "marketing-studio-image",
+    "marketing-studio-2.0"
+  ],
+  "capabilities": {
+    "prompt": true,
+    "input_image": true,
+    "images": true,
+    "aspect_ratio": true,
+    "resolution": true,
+    "quality": true,
+    "preset_id": true,
+    "moderation": true,
+    "enhance_prompt": true
+  },
+  "canonicalInputs": {
+    "prompt": {
+      "type": "string",
+      "required": true,
+      "description": "Campaign or product image prompt"
+    },
+    "input_image": {
+      "type": "string",
+      "required": false,
+      "max": 1,
+      "description": "Primary reference image URL"
+    },
+    "images": {
+      "type": "array",
+      "required": false,
+      "max": 16,
+      "description": "Reference image URLs (up to 16)"
+    },
+    "aspect_ratio": {
+      "type": "string",
+      "values": [
+        "auto",
+        "1:1",
+        "3:2",
+        "2:3",
+        "4:3",
+        "3:4",
+        "16:9",
+        "9:16",
+        "21:9"
+      ],
+      "default": "auto",
+      "description": "Output aspect ratio"
+    },
+    "resolution": {
+      "type": "string",
+      "values": [
+        "1k",
+        "2k",
+        "4k"
+      ],
+      "default": "2k",
+      "description": "Output resolution tier"
+    },
+    "quality": {
+      "type": "string",
+      "values": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "default": "high",
+      "description": "Render quality tier"
+    },
+    "preset_id": {
+      "type": "string",
+      "required": false,
+      "description": "Optional Marketing Studio style preset ID"
+    },
+    "moderation": {
+      "type": "string",
+      "values": [
+        "auto",
+        "low"
+      ],
+      "default": "auto",
+      "description": "Content moderation strictness"
+    },
+    "enhance_prompt": {
+      "type": "boolean",
+      "default": false,
+      "description": "Enable preset-based prompt enhancement"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "1k": 10,
+      "2k": 16,
+      "4k": 24,
+      "default": 16
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/higgsfield.svg"
+}

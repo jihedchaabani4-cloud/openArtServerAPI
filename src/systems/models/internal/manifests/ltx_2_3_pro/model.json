@@ -1,6 +1,9 @@
 {
   "id": "ltx_2_3_pro",
   "domain": "video",
+  "tasks": [
+    "video_generation"
+  ],
   "displayName": "LTX 2.3 Pro",
   "description": "Lightricks LTX-2.3 Pro — cinematic quality with start+end keyframe interpolation, extend, and retake capabilities.",
   "status": "active",

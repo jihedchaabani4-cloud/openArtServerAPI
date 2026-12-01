@@ -1,6 +1,9 @@
 {
   "id": "seedream_5_5_layers",
   "domain": "image",
+  "tasks": [
+    "image_layers"
+  ],
   "displayName": "Seedream 5.5 Layers",
   "description": "ByteDance Seedream 5.5 Layers next-gen image-to-layers decomposition with transparent PNG elements.",
   "status": "active",

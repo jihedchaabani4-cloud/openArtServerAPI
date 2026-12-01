@@ -1,6 +1,9 @@
 {
   "id": "runway_aleph_2",
   "domain": "video",
+  "tasks": [
+    "video_edit"
+  ],
   "displayName": "Runway Aleph 2.0",
   "description": "Runway flagship in-context video-to-video editing, relighting, restyling, and outpainting model.",
   "status": "active",

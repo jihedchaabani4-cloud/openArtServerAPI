@@ -38,7 +38,7 @@ function pickOperation(binding, payload) {
   if (!ops || ops.length === 0) return null;
   if (ops.length === 1) return ops[0];
 
-  for (const op of ops.sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99))) {
+  for (const op of [...ops].sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99))) {
     if (!op.when) return op;
     const matches = Object.entries(op.when).every(([field, condition]) => {
       const providerField = binding.parameterMap?.[field]?.providerField;
@@ -129,11 +129,15 @@ async function pollJob({ baseUrl, statusEndpoint, providerJobId, credential, pol
     pollAttempt += 1;
     await sleep(delayMs);
 
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) break;
+    const pollReqTimeoutMs = Math.min(15_000, Math.max(1_000, remainingMs));
+
     let res;
     try {
-      res = await doFetch(url, { headers });
+      res = await doFetch(url, { headers, signal: AbortSignal.timeout(pollReqTimeoutMs) });
     } catch (err) {
-      logger.warn({ providerJobId, err: err.message }, "[LTX] Poll network error — retrying");
+      logger.warn({ providerJobId, err: err.message }, "[LTX] Poll network/timeout error — retrying");
       continue;
     }
 

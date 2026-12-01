@@ -12,10 +12,13 @@ import {
 } from "../internal/registry/modelRegistry.js";
 import {
   validateCanonicalInput,
-  getModelSchema as getModelSchemaInternal,
 } from "../internal/schema/schemaValidator.js";
-import { getModelConfig as getInternalModelConfig } from "../internal/services/catalogPresentation.js";
 import {
+  getModelConfig as getInternalModelConfig,
+  invalidateModelConfigCache,
+} from "../internal/services/catalogPresentation.js";
+import {
+  buildModelSchemaDto,
   calculateCost as calculateCostInternal,
   getCatalog,
 } from "../internal/services/catalogQueries.js";
@@ -134,20 +137,7 @@ export function getModelConfig(modelIdOrOptions = {}) {
  */
 export function getModelSchema(modelOrFamily) {
   const model = typeof modelOrFamily === "string" ? getModel(modelOrFamily) : modelOrFamily;
-  const schema = getModelSchemaInternal(model);
-
-  return {
-    id: model.id,
-    modelId: model.id,
-    modelFamily: model.id,
-    displayName: model.displayName,
-    description: model.description || "",
-    domain: model.domain,
-    parameters: schema,
-    retailPricing: model.retailPricing || null,
-    status: model.status || "active",
-    version: model.version || "1.0.0",
-  };
+  return buildModelSchemaDto(model);
 }
 
 /**
@@ -264,6 +254,7 @@ export async function executeLLM({
  */
 export function reloadRegistry() {
   const { models } = reloadRegistryInternal();
+  invalidateModelConfigCache();
   return {
     reloaded: true,
     models: models.size,

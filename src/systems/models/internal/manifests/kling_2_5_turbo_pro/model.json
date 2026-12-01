@@ -1,6 +1,9 @@
 {
   "id": "kling_2_5_turbo_pro",
   "domain": "video",
+  "tasks": [
+    "video_generation"
+  ],
   "displayName": "Kling 2.5 Turbo Pro",
   "description": "Kling 2.5 Turbo Pro fast 720p/1080p T2V and I2V with first/last frame support.",
   "status": "active",

@@ -1,6 +1,9 @@
 {
   "id": "gemini_2_0_flash",
   "domain": "llm",
+  "tasks": [
+    "llm"
+  ],
   "displayName": "Google Gemini 2.0 Flash",
   "description": "Next-generation multimodal reasoning and language model from Google DeepMind with ultra-fast speed, 1M context window, and generous free tier in Google AI Studio",
   "status": "active",

@@ -1,6 +1,9 @@
 {
   "id": "kling_3_0_4k",
   "domain": "video",
+  "tasks": [
+    "video_generation"
+  ],
   "displayName": "Kling 3.0 4K",
   "description": "Kling 3.0 Ultra-HD 4K video generation with native audio, first/last keyframes, and CFG control.",
   "status": "active",

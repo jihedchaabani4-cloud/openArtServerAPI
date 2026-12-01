@@ -1,0 +1,70 @@
+{
+  "id": "genjutsu_object_swap",
+  "domain": "video",
+  "tasks": [
+    "video_edit"
+  ],
+  "displayName": "Genjutsu Object Swap",
+  "description": "Replace characters, outfits, props, or objects in an existing video using reference images and optional instructions.",
+  "status": "active",
+  "badge": "PRO",
+  "aliases": [
+    "genjutsu-object-swap",
+    "genjutsu_swap",
+    "gunjitsu_object_swap",
+    "gunjitsu-object-swap"
+  ],
+  "capabilities": {
+    "prompt": true,
+    "input_video": true,
+    "input_image": true,
+    "images": true,
+    "resolution": true
+  },
+  "canonicalInputs": {
+    "input_video": {
+      "type": "string",
+      "required": true,
+      "max": 1,
+      "description": "Public URL of the source video (4–30s)"
+    },
+    "images": {
+      "type": "array",
+      "required": true,
+      "max": 8,
+      "description": "Ordered replacement object/subject reference image URLs (1–8)"
+    },
+    "input_image": {
+      "type": "string",
+      "required": false,
+      "max": 1,
+      "description": "Optional single primary replacement image URL"
+    },
+    "prompt": {
+      "type": "string",
+      "required": false,
+      "description": "Optional swap instructions"
+    },
+    "resolution": {
+      "type": "string",
+      "values": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "default": "720p",
+      "description": "Output resolution tier"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "480p": 35,
+      "720p": 55,
+      "1080p": 85,
+      "default": 55
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/higgsfield.svg"
+}

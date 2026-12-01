@@ -1,0 +1,129 @@
+{
+  "id": "topaz_upscale_image_precision",
+  "domain": "upscale",
+  "tasks": [
+    "image_upscale"
+  ],
+  "displayName": "Topaz Image Upscale — Precision",
+  "description": "Faithful, non-generative Topaz photo upscaling (1x–4x) with Standard V2, High Fidelity V3/V2, Low Resolution V2, CGI, Text Refine, and Faces.",
+  "status": "active",
+  "badge": "PRO",
+  "aliases": [
+    "topaz_upscale_image",
+    "topaz-upscale-image",
+    "topaz_image_upscale",
+    "topaz-upscale-image-precision",
+    "topaz/upscale/image/precision"
+  ],
+  "capabilities": {
+    "input_image": true,
+    "scale_factor": true,
+    "enhancement_model": true,
+    "face_enhancement": true,
+    "denoise": true,
+    "sharpen": true
+  },
+  "canonicalInputs": {
+    "input_image": {
+      "type": "string",
+      "required": true,
+      "max": 1,
+      "description": "Source image URL to upscale"
+    },
+    "scale_factor": {
+      "type": "number",
+      "values": ["1", "2", "4"],
+      "default": 2,
+      "description": "Upscaling multiplier (1x–4x)"
+    },
+    "enhancement_model": {
+      "type": "string",
+      "values": [
+        "Standard V2",
+        "High Fidelity V3",
+        "High Fidelity V2",
+        "Low Resolution V2",
+        "CGI",
+        "Text Refine",
+        "Faces"
+      ],
+      "default": "Standard V2",
+      "description": "Topaz precision upscaling model"
+    },
+    "output_format": {
+      "type": "string",
+      "values": ["jpeg", "png"],
+      "default": "jpeg",
+      "description": "Output image format"
+    },
+    "crop_to_fill": {
+      "type": "boolean",
+      "default": false,
+      "description": "Crop image to fill target dimensions"
+    },
+    "subject_detection": {
+      "type": "string",
+      "values": ["All", "Foreground", "Background"],
+      "default": "All",
+      "description": "Subject detection region for enhancement"
+    },
+    "face_enhancement": {
+      "type": "boolean",
+      "default": true,
+      "description": "Enable face detail enhancement"
+    },
+    "face_enhancement_strength": {
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "default": 0.8,
+      "description": "Face enhancement strength (0.0–1.0)"
+    },
+    "face_enhancement_creativity": {
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "description": "Face enhancement creativity (0.0–1.0)"
+    },
+    "sharpen": {
+      "type": "number",
+      "required": false,
+      "min": 0,
+      "max": 1,
+      "description": "Sharpening level (0.0–1.0)"
+    },
+    "denoise": {
+      "type": "number",
+      "required": false,
+      "min": 0,
+      "max": 1,
+      "description": "Denoising level (0.0–1.0)"
+    },
+    "fix_compression": {
+      "type": "number",
+      "required": false,
+      "min": 0,
+      "max": 1,
+      "description": "Compression artifact removal (0.0–1.0; not supported on CGI)"
+    },
+    "strength": {
+      "type": "number",
+      "required": false,
+      "min": 0.01,
+      "max": 1,
+      "description": "Enhancement strength (0.01–1.0; Text Refine only)"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "1": 4,
+      "2": 6,
+      "4": 12,
+      "default": 6
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/topaz.svg"
+}

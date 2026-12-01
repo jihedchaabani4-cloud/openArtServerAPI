@@ -1,12 +1,28 @@
+/**
+ * ImageEditV3 Workflow Blueprint (`image-edit-v3`)
+ *
+ * Declarative 4-node in-place image editing pipeline with server-locked
+ * Runway `nano_banana_2_1` model and fixed execution parameters owned
+ * directly by the use-case workflow definition (not delegated to client
+ * input or model-management defaults).
+ */
+export const IMAGE_EDIT_MODEL = "nano_banana_2_1";
+
+export const IMAGE_EDIT_FIXED_PARAMETERS = Object.freeze({
+  resolution: "1k",
+  thinking_level: "medium",
+  output_count: 1,
+});
+
 export const imageEditV3 = Object.freeze({
   id: "image-edit-v3",
   aliases: Object.freeze(["image-edit", "imageEdit"]),
   name: "Image Edit V3",
-  version: "3.0.0",
+  version: "3.1.0",
   category: "image",
   requiredInputs: Object.freeze(["prompt", "source_image_url"]),
   description:
-    "Declarative 4-node in-place image editing pipeline: source image & reference resolution, single-call LLM safety check + translation + targeted edit prompt synthesis, edit-capable image model execution, and explicit media persistence.",
+    "Declarative 4-node in-place image editing pipeline locked to Runway nano_banana_2_1 with use-case-owned fixed parameters, single-call LLM safety/translation/edit synthesis, and explicit media persistence.",
 
   nodes: [
     {
@@ -19,7 +35,7 @@ export const imageEditV3 = Object.freeze({
         characters: { fromInput: "characters", default: [] },
         elements: { fromInput: "elements", default: [] },
         allowedMediaTypes: ["image"],
-        maxReferences: { fromInput: "max_references" },
+        maxReferences: { fromInput: "max_references", default: 14 },
         verify_ownership: { fromInput: "verify_ownership", default: true },
       },
     },
@@ -36,11 +52,14 @@ export const imageEditV3 = Object.freeze({
       id: "generate_image",
       type: "base.image_generate",
       inputs: {
-        model: { fromInput: "model", default: "nanobana_2" },
+        model: IMAGE_EDIT_MODEL,
         operation: "edit",
         prompt: { fromNode: "llm_process", output: "text" },
         images: { fromNode: "resolve_refs", output: "reference_urls" },
-        parameters: { fromInput: "parameters", default: {} },
+        parameters: {
+          ...IMAGE_EDIT_FIXED_PARAMETERS,
+          aspect_ratio: { fromInput: "aspect_ratio", default: "1:1" },
+        },
       },
     },
     {

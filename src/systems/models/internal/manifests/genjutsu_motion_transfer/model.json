@@ -1,0 +1,70 @@
+{
+  "id": "genjutsu_motion_transfer",
+  "domain": "video",
+  "tasks": [
+    "motion_control"
+  ],
+  "displayName": "Genjutsu Motion Transfer",
+  "description": "Transfer camera movement, timing, and performance motion from a source video onto target characters or reference images.",
+  "status": "active",
+  "badge": "PRO",
+  "aliases": [
+    "genjutsu-motion-transfer",
+    "genjutsu_motion",
+    "gunjitsu_motion_transfer",
+    "gunjitsu-motion-transfer"
+  ],
+  "capabilities": {
+    "prompt": true,
+    "input_video": true,
+    "input_image": true,
+    "images": true,
+    "resolution": true
+  },
+  "canonicalInputs": {
+    "input_video": {
+      "type": "string",
+      "required": true,
+      "max": 1,
+      "description": "Public URL of the driving source video (4–30s)"
+    },
+    "images": {
+      "type": "array",
+      "required": true,
+      "max": 8,
+      "description": "Ordered target reference image URLs (1–8 images)"
+    },
+    "input_image": {
+      "type": "string",
+      "required": false,
+      "max": 1,
+      "description": "Optional single primary target image URL (merged with images)"
+    },
+    "prompt": {
+      "type": "string",
+      "required": false,
+      "description": "Optional guidance instructions for the motion transfer"
+    },
+    "resolution": {
+      "type": "string",
+      "values": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "default": "720p",
+      "description": "Output resolution tier"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "480p": 35,
+      "720p": 55,
+      "1080p": 85,
+      "default": 55
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/higgsfield.svg"
+}

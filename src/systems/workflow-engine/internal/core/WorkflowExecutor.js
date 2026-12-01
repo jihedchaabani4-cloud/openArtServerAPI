@@ -152,6 +152,36 @@ export class WorkflowExecutor {
     }
   }
 
+  _resolveBindingValue(binding, stepId, initialInput, nodeOutputs) {
+    if (binding && typeof binding === "object" && !Array.isArray(binding)) {
+      if (binding.fromNode) {
+        const upstreamOut = nodeOutputs[binding.fromNode];
+        if (!upstreamOut || !(binding.output in upstreamOut)) {
+          throw new WorkflowValidationError(
+            `Node "${stepId}" could not resolve output "${binding.output}" from upstream node "${binding.fromNode}"`
+          );
+        }
+        return upstreamOut[binding.output];
+      }
+      if (binding.fromInput) {
+        const val = getValueByPath(initialInput, binding.fromInput);
+        return val !== undefined ? val : binding.default;
+      }
+      const proto = Object.getPrototypeOf(binding);
+      if (proto === Object.prototype || proto === null) {
+        const resolvedObj = {};
+        for (const [k, v] of Object.entries(binding)) {
+          const rv = this._resolveBindingValue(v, stepId, initialInput, nodeOutputs);
+          if (rv !== undefined) {
+            resolvedObj[k] = rv;
+          }
+        }
+        return resolvedObj;
+      }
+    }
+    return binding;
+  }
+
   resolveNodeInputs(step, def, initialInput, nodeOutputs) {
     const resolved = {};
 
@@ -167,23 +197,9 @@ export class WorkflowExecutor {
     }
 
     for (const [inputName, binding] of Object.entries(step.inputs || {})) {
-      if (binding && typeof binding === "object" && binding.fromNode) {
-        const upstreamOut = nodeOutputs[binding.fromNode];
-        if (!upstreamOut || !(binding.output in upstreamOut)) {
-          throw new WorkflowValidationError(
-            `Node "${step.id}" could not resolve output "${binding.output}" from upstream node "${binding.fromNode}"`
-          );
-        }
-        resolved[inputName] = upstreamOut[binding.output];
-      } else if (binding && typeof binding === "object" && binding.fromInput) {
-        const val = getValueByPath(initialInput, binding.fromInput);
-        if (val !== undefined) {
-          resolved[inputName] = val;
-        } else if (binding.default !== undefined) {
-          resolved[inputName] = binding.default;
-        }
-      } else {
-        resolved[inputName] = binding;
+      const val = this._resolveBindingValue(binding, step.id, initialInput, nodeOutputs);
+      if (val !== undefined) {
+        resolved[inputName] = val;
       }
     }
 

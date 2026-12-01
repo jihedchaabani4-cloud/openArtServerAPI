@@ -687,7 +687,7 @@ describe("Project Ownership Security & Boundary Tests (Task T2a)", () => {
       },
       body: JSON.stringify({
         prompt: "A majestic lion on a cliff",
-        model: "nanobana_2",
+        model: "nano_banana_2_1",
         project_id: "proj-user-A", // BELONGS TO USER A!
       }),
     });
@@ -710,7 +710,7 @@ describe("Project Ownership Security & Boundary Tests (Task T2a)", () => {
       },
       body: JSON.stringify({
         prompt: "A running stream in a forest",
-        model: "wan_3_0",
+        model: "seedance_2_5",
         project_id: "proj-user-A", // BELONGS TO USER A!
       }),
     });

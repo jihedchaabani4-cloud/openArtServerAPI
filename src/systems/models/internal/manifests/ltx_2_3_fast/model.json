@@ -1,6 +1,9 @@
 {
   "id": "ltx_2_3_fast",
   "domain": "video",
+  "tasks": [
+    "video_generation"
+  ],
   "displayName": "LTX 2.3 Fast",
   "description": "Lightricks LTX-2.3 Fast — rapid video generation up to 4K with start-frame and end-frame keyframe interpolation.",
   "status": "active",

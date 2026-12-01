@@ -801,7 +801,7 @@ describe("V3 Declarative Workflows & Internal Engine", () => {
     assert.equal(res.terminalOutputs.save_media.saved_media.url, "https://cdn.example.com/nanobana_2-out.png");
   });
 
-  it("compiles image-relight-v3 and image-angles-v3 as zero-LLM base.text_template workflows with server-locked nanobana_2 edit pricing (12/18/26 credits, never 9)", () => {
+  it("compiles image-relight-v3 and image-angles-v3 as zero-LLM workflows with server-locked nano_banana_2_1 edit pricing", () => {
     const reg = createDefaultV3NodeRegistry();
     const compiler = new GraphCompiler(reg);
 
@@ -823,10 +823,10 @@ describe("V3 Declarative Workflows & Internal Engine", () => {
         assert.strictEqual(getV3Workflow(alias), wf, `alias "${alias}" must resolve to ${canonicalId}`);
       }
 
-      // Inspect static node contract (zero-LLM base.text_template + locked nanobana_2)
+      // Inspect static node contract (zero-LLM + locked nano_banana_2_1)
       const genNode = wf.nodes.find((n) => n.id === "generate_image");
       assert.equal(genNode.type, "base.image_generate");
-      assert.equal(genNode.inputs.model, "nanobana_2");
+      assert.equal(genNode.inputs.model, "nano_banana_2_1");
       assert.equal(genNode.inputs.operation, "edit");
       assert.equal(wf.nodes.some((n) => n.type === "base.text_template"), false, `${canonicalId} delegates template rendering to Generation intake`);
       assert.equal(wf.nodes.some((n) => n.type === "base.llm"), false, `${canonicalId} must not invoke base.llm`);
@@ -837,7 +837,7 @@ describe("V3 Declarative Workflows & Internal Engine", () => {
     }
   });
 
-  it("executes image-relight-v3 and image-angles-v3 end-to-end across all 4 zero-LLM nodes (@image1 resolution, conditional text_template, locked nanobana_2, save_media)", async () => {
+  it("executes image-relight-v3 and image-angles-v3 end-to-end across all zero-LLM nodes (@image1 resolution, locked nano_banana_2_1, save_media)", async () => {
     const reg = createDefaultV3NodeRegistry();
     const executor = new WorkflowExecutor(reg);
     const sourceImageUrl = "https://cdn.example.com/workflows/wf-edit/source-primary.png";
@@ -905,9 +905,9 @@ describe("V3 Declarative Workflows & Internal Engine", () => {
       assert.match(res.nodeOutputs.resolve_refs.prepared_prompt, expectMatch);
       assert.doesNotMatch(res.nodeOutputs.resolve_refs.prepared_prompt, expectNotMatch);
 
-      // 3. base.image_generate receives locked nanobana_2, prepared_prompt, and [source_image_url]
+      // 3. base.image_generate receives locked nano_banana_2_1, prepared_prompt, and [source_image_url]
       assert.equal(providerCalls.length, 1);
-      assert.equal(providerCalls[0].model, "nanobana_2", `${workflowId} must lock model to nanobana_2`);
+      assert.equal(providerCalls[0].model, "nano_banana_2_1", `${workflowId} must lock model to nano_banana_2_1`);
       assert.equal(providerCalls[0].params.prompt, res.nodeOutputs.resolve_refs.prepared_prompt);
       assert.deepEqual(providerCalls[0].params.images, [sourceImageUrl]);
       assert.equal(providerCalls[0].params.aspect_ratio, "16:9");
@@ -916,9 +916,9 @@ describe("V3 Declarative Workflows & Internal Engine", () => {
       assert.equal(savedUpdates.length, 1);
       assert.equal(savedUpdates[0].id, mediaId);
       assert.equal(savedUpdates[0].fields.status, "success");
-      assert.equal(savedUpdates[0].fields.url, "https://cdn.example.com/nanobana_2-out.png");
+      assert.equal(savedUpdates[0].fields.url, "https://cdn.example.com/nano_banana_2_1-out.png");
       assert.equal(res.terminalOutputs.save_media.saved_media.id, mediaId);
-      assert.equal(res.terminalOutputs.save_media.saved_media.url, "https://cdn.example.com/nanobana_2-out.png");
+      assert.equal(res.terminalOutputs.save_media.saved_media.url, "https://cdn.example.com/nano_banana_2_1-out.png");
     }
   });
 
@@ -1012,10 +1012,11 @@ describe("V3 Declarative Workflows & Internal Engine", () => {
     assert.equal(providerCalls[1].params.preserve_alpha, false);
   });
 
-  it("image-edit-v3 compiles with edit-capable models, exact operations.edit pricing, image-edit skill, and full 4-node E2E", async () => {
+  it("image-edit-v3 locks Runway nano_banana_2_1 and fixed workflow parameters, computes fixed 1k cost, and runs full 4-node E2E", async () => {
     const registry = createDefaultV3NodeRegistry();
     const compiler = new GraphCompiler(registry);
     const executor = new WorkflowExecutor(registry);
+    const engine = new ExecutionEngine({ registry, compiler, executor });
 
     const wf = getV3Workflow("image-edit-v3");
     assert.ok(wf, "image-edit-v3 must be registered");
@@ -1027,6 +1028,17 @@ describe("V3 Declarative Workflows & Internal Engine", () => {
     assert.equal(planEdit.activeNodeIds.length, 4, "image-edit-v3 must compile 4 active nodes");
     assert.equal(planEdit.waves.length, 4);
 
+    // Cost estimation ignores caller model/parameters overrides and uses workflow-fixed nano_banana_2_1 @ 1k (10) + llm_process (1) = 11 credits
+    const costQuote = engine.calculateCost("image-edit-v3", {
+      model: "gpt_image_2",
+      prompt: "Change jacket",
+      source_image_url: sourceImageUrl,
+      aspect_ratio: "3:4",
+      parameters: { resolution: "4k" },
+    });
+    assert.equal(costQuote.totalCredits, 11);
+    assert.equal(costQuote.breakdown.find((b) => b.nodeId === "generate_image")?.credits, 10);
+
     const baseCtx = createMockNodeExecutionContext();
     const llmCalls = [];
     const providerCalls = [];
@@ -1035,12 +1047,13 @@ describe("V3 Declarative Workflows & Internal Engine", () => {
     const runRes = await executor.execute({
       workflow: wf,
       input: {
-        model: "nanobana_pro",
+        model: "gpt_image_2", // ignored — workflow locks nano_banana_2_1
         prompt: "Change the jacket to red leather and add sunglasses",
         source_image_url: sourceImageUrl,
+        aspect_ratio: "3:4",
         references: ["ref-media-42"],
         media_id: "media-edit-e2e",
-        parameters: { resolution: "1k", aspect_ratio: "3:4" },
+        parameters: { resolution: "4k" }, // ignored — workflow fixes resolution/thinking_level/output_count
       },
       context: {
         ...baseCtx,
@@ -1065,7 +1078,11 @@ describe("V3 Declarative Workflows & Internal Engine", () => {
     assert.equal(llmCalls.length, 1);
     assert.ok(llmCalls[0].systemInstruction.includes('<skill name="image-edit">'));
     assert.equal(providerCalls.length, 1);
-    assert.equal(providerCalls[0].model, "nanobana_pro");
+    assert.equal(providerCalls[0].model, "nano_banana_2_1");
+    assert.equal(providerCalls[0].params.resolution, "1k");
+    assert.equal(providerCalls[0].params.thinking_level, "medium");
+    assert.equal(providerCalls[0].params.output_count, 1);
+    assert.equal(providerCalls[0].params.aspect_ratio, "3:4");
     assert.deepEqual(providerCalls[0].params.images, [sourceImageUrl, "https://cdn.example.com/ref-media-42.png"]);
     assert.equal(savedUpdates[0].id, "media-edit-e2e");
     assert.equal(savedUpdates[0].fields.status, "success");

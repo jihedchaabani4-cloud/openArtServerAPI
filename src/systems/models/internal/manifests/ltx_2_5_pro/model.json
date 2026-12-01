@@ -1,6 +1,9 @@
 {
   "id": "ltx_2_5_pro",
   "domain": "video",
+  "tasks": [
+    "video_generation"
+  ],
   "displayName": "LTX 2.5 Pro",
   "description": "Lightricks LTX-2.5 Pro — high-fidelity video up to 4K with native multi-shot scenes, AI audio, and automatic duration.",
   "status": "active",

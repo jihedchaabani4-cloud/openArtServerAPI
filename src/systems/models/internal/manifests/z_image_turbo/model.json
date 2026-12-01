@@ -1,0 +1,75 @@
+{
+  "id": "z_image_turbo",
+  "domain": "image",
+  "tasks": [
+    "image_generation"
+  ],
+  "displayName": "Z-Image Turbo",
+  "description": "Fast 1K/2K image generation model with optional prompt extension and deterministic seed support.",
+  "status": "active",
+  "badge": "FAST",
+  "aliases": [
+    "z-image-turbo",
+    "zimage-turbo"
+  ],
+  "capabilities": {
+    "prompt": true,
+    "resolution": true,
+    "aspect_ratio": true,
+    "seed": true,
+    "prompt_extend": true
+  },
+  "canonicalInputs": {
+    "prompt": {
+      "type": "string",
+      "required": true,
+      "description": "Text prompt for fast image synthesis"
+    },
+    "resolution": {
+      "type": "string",
+      "values": [
+        "1k",
+        "2k"
+      ],
+      "default": "1k",
+      "description": "Output resolution tier"
+    },
+    "aspect_ratio": {
+      "type": "string",
+      "values": [
+        "1:1",
+        "2:3",
+        "3:2",
+        "3:4",
+        "4:3",
+        "7:9",
+        "9:7",
+        "9:16",
+        "16:9",
+        "21:9"
+      ],
+      "default": "1:1",
+      "description": "Output aspect ratio"
+    },
+    "seed": {
+      "type": "number",
+      "required": false,
+      "description": "Random seed"
+    },
+    "prompt_extend": {
+      "type": "boolean",
+      "default": false,
+      "description": "Automatically expand prompt"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "1k": 4,
+      "2k": 8,
+      "default": 4
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/zimage.svg"
+}

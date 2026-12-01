@@ -943,7 +943,7 @@ describe("WorkflowDispatchService & Pure ExecutionEngine — Separated Queue vs 
     // 1. Billable built-in workflow (`image-generation-v3`)
     const imgCost = calculateCost("image-generation-v3", {
       prompt: "Neon skyline",
-      model: "nanobana_2",
+      model: "nano_banana_2_1",
     });
     assert.equal(typeof imgCost.totalCredits, "number");
     assert.ok(imgCost.totalCredits > 0, "billable image-generation-v3 must report positive totalCredits");

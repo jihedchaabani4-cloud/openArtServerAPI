@@ -1,6 +1,9 @@
 {
   "id": "runway_gen4_turbo",
   "domain": "video",
+  "tasks": [
+    "video_generation"
+  ],
   "displayName": "Runway Gen-4 Turbo",
   "description": "Runway high-speed, cost-efficient image-to-video model for rapid iteration.",
   "status": "active",

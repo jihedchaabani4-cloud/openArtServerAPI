@@ -461,7 +461,7 @@ describe("GenerationRequestService unit tests", () => {
             mediaType: "video",
             body: {
                 prompt: "Soaring eagle with <character:char-1> and <element:elem-1>",
-                model: "wan_3_0",
+                model: "seedance_2_5",
                 project_id: "proj-1",
                 references: ["wf-ref-1", "wf-ref-1"],
                 parameters: { input_image: "media-in-1" },
@@ -669,7 +669,7 @@ describe("Generation & Upload Endpoints with folderId & Worker Fallback (Task F-
         },
         body: JSON.stringify({
           prompt: "A beautiful forest",
-          model: "seedream_v5",
+          model: "seedream_5_pro",
           project_id: "proj-A",
           folder_id: "00000000-0000-4000-8000-000000000001",
         }),
@@ -934,7 +934,7 @@ describe("F2.2-b — Entry Point Wiring & Target Media Propagation Tests", () =>
       body: {
         prompt: "A beautiful mountain landscape",
         projectId: "proj-123",
-        model: "nanobana_2",
+        model: "nano_banana_2_1",
       },
     };
 
@@ -999,7 +999,7 @@ describe("F2.2-b — Entry Point Wiring & Target Media Propagation Tests", () =>
       body: {
         prompt: "A drone flying over the ocean at sunset",
         projectId: "proj-vid-1",
-        model: "wan_3_0",
+        model: "seedance_2_5",
       },
     };
 

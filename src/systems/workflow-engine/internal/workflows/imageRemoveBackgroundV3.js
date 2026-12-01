@@ -6,14 +6,14 @@ export const imageRemoveBackgroundV3 = Object.freeze({
   category: "image",
   requiredInputs: Object.freeze(["source_image_url"]),
   description:
-    "Direct 2-node background removal pipeline (zero LLM): executes the selected Bria remove-background model directly on the resolved source image and persists the output media.",
+    "Direct 2-node background removal pipeline (zero LLM): executes the selected remove-background model directly on the resolved source image and persists the output media.",
 
   nodes: [
     {
       id: "generate_image",
       type: "base.image_generate",
       inputs: {
-        model: { fromInput: "model", default: "bria_remove_background_3_0" },
+        model: { fromInput: "model", default: "bria_remove_background_2_0" },
         operation: "remove_background",
         prompt: { fromInput: "prompt", default: "" },
         images: { fromInput: "source_image_url" },

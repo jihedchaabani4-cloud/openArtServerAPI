@@ -1,6 +1,9 @@
 {
   "id": "seedance_2_5_flash",
   "domain": "video",
+  "tasks": [
+    "video_generation"
+  ],
   "displayName": "Seedance 2.5 Flash",
   "description": "ByteDance Seedance 2.5 Flash rapid 480p/720p T2V/I2V/V2V with native audio and reference/extend/edit modes.",
   "status": "active",

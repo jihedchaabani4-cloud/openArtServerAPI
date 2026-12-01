@@ -1,0 +1,78 @@
+{
+  "id": "topaz_upscale_video_generative",
+  "domain": "video",
+  "tasks": [
+    "video_upscale"
+  ],
+  "displayName": "Topaz Video Upscale — Generative (Starlight)",
+  "description": "Diffusion-based Topaz Starlight video restoration & upscaling (1x–4x) with Starlight Precise 2.6, HQ, Mini, Sharp, and Fast 2.",
+  "status": "active",
+  "badge": "PRO",
+  "aliases": [
+    "topaz-upscale-video-generative",
+    "topaz/upscale/video/generative",
+    "topaz_starlight"
+  ],
+  "capabilities": {
+    "input_video": true,
+    "scale_factor": true,
+    "enhancement_model": true,
+    "target_fps": true
+  },
+  "canonicalInputs": {
+    "input_video": {
+      "type": "string",
+      "required": true,
+      "max": 1,
+      "description": "Source video URL to upscale"
+    },
+    "scale_factor": {
+      "type": "number",
+      "values": ["1", "2", "4"],
+      "default": 2,
+      "description": "Video upscaling multiplier (1x–4x)"
+    },
+    "enhancement_model": {
+      "type": "string",
+      "values": [
+        "Starlight Precise 2.6",
+        "Starlight HQ",
+        "Starlight Mini",
+        "Starlight Sharp",
+        "Starlight Fast 2"
+      ],
+      "default": "Starlight Precise 2.6",
+      "description": "Topaz Starlight generative diffusion video model"
+    },
+    "target_fps": {
+      "type": "number",
+      "required": false,
+      "min": 16,
+      "max": 60,
+      "description": "Optional target frame rate (16–60 FPS; enables Apollo interpolation if different from source)"
+    },
+    "h264_output": {
+      "type": "boolean",
+      "default": false,
+      "description": "Use H.264 output codec instead of default H.265"
+    },
+    "softness": {
+      "type": "number",
+      "required": false,
+      "min": 1,
+      "max": 5,
+      "description": "Output softening from 1 (sharpest) to 5 (softest); Starlight Precise 2.6 only"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "1": 25,
+      "2": 40,
+      "4": 70,
+      "default": 40
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/topaz.svg"
+}

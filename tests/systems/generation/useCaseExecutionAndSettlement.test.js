@@ -580,7 +580,7 @@ describe("F2.3 — ServerContext Fail-Closed, Hold Release, and Multi-Asset Outp
           user: { id: "user-ep-img" },
           body: {
             prompt: "A neon futuristic metropolis",
-            model: "nanobana_2",
+            model: "nano_banana_2_1",
             projectId: "proj-ep-img",
           },
         };
@@ -681,7 +681,7 @@ describe("F2.3 — ServerContext Fail-Closed, Hold Release, and Multi-Asset Outp
           user: { id: "user-ep-vid" },
           body: {
             prompt: "A river flowing through autumnal forest",
-            model: "wan_3_0",
+            model: "seedance_2_5",
             projectId: "proj-ep-vid",
           },
         };
@@ -1156,7 +1156,7 @@ describe("F2.4-a — Wallet Misconfiguration & Zero Price Invariants (V3)", () =
       let responseData = null;
       const req = {
         user: { id: "user-pricing-fail" },
-        body: { prompt: "Test prompt", model: "nanobana_2", project_id: "proj-pricing-fail" },
+        body: { prompt: "Test prompt", model: "nano_banana_2_1", project_id: "proj-pricing-fail" },
       };
       const res = {
         status: (code) => {

@@ -1,0 +1,116 @@
+{
+  "id": "minimax_h3",
+  "domain": "video",
+  "tasks": [
+    "video_generation"
+  ],
+  "displayName": "MiniMax H3",
+  "description": "MiniMax H3 2K video generation supporting text, first/last frames, and multimodal image, video, and audio references.",
+  "status": "active",
+  "badge": "PRO",
+  "aliases": [
+    "minimax-h3",
+    "hailuo-3"
+  ],
+  "capabilities": {
+    "prompt": true,
+    "input_image": true,
+    "last_frame": true,
+    "images": true,
+    "reference_videos": true,
+    "audio_urls": true,
+    "duration": true,
+    "resolution": true,
+    "aspect_ratio": true,
+    "aigc_watermark": true
+  },
+  "canonicalInputs": {
+    "prompt": {
+      "type": "string",
+      "required": true,
+      "description": "Text prompt describing the video scene"
+    },
+    "input_image": {
+      "type": "string",
+      "required": false,
+      "max": 1,
+      "description": "Starting frame image URL"
+    },
+    "last_frame": {
+      "type": "string",
+      "required": false,
+      "max": 1,
+      "description": "Ending frame image URL for image-to-video"
+    },
+    "images": {
+      "type": "array",
+      "required": false,
+      "max": 9,
+      "description": "Reference image URLs (up to 9)"
+    },
+    "reference_videos": {
+      "type": "array",
+      "required": false,
+      "max": 3,
+      "description": "Reference video URLs (up to 3)"
+    },
+    "audio_urls": {
+      "type": "array",
+      "required": false,
+      "max": 3,
+      "description": "Reference audio URLs (up to 3)"
+    },
+    "duration": {
+      "type": "number",
+      "values": [
+        "5",
+        "6",
+        "8",
+        "10",
+        "12",
+        "15"
+      ],
+      "default": "5",
+      "description": "Output duration in seconds (5–15s)"
+    },
+    "resolution": {
+      "type": "string",
+      "values": [
+        "2K"
+      ],
+      "default": "2K",
+      "description": "Output resolution tier"
+    },
+    "aspect_ratio": {
+      "type": "string",
+      "values": [
+        "auto",
+        "adaptive",
+        "21:9",
+        "16:9",
+        "4:3",
+        "1:1",
+        "3:4",
+        "9:16"
+      ],
+      "default": "auto",
+      "description": "Output aspect ratio"
+    },
+    "aigc_watermark": {
+      "type": "boolean",
+      "default": false,
+      "description": "Include AIGC watermark"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "5": 45,
+      "10": 85,
+      "15": 125,
+      "default": 45
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/minimax.svg"
+}

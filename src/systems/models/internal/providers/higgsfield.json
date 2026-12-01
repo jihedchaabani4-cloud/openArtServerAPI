@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "2.0",
+  "id": "higgsfield",
+  "displayName": "Higgsfield AI",
+  "baseUrl": "https://api.higgsfield.ai",
+  "authType": "header",
+  "authHeader": "Authorization",
+  "runtime": "sdk",
+  "clientType": "sdk",
+  "defaultTimeoutMs": 600000,
+  "envKeys": [
+    "HF_CREDENTIALS",
+    "HF_KEY",
+    "HIGGSFIELD_API_KEY"
+  ]
+}

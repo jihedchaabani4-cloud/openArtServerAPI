@@ -1,6 +1,9 @@
 {
   "id": "ltx_2_5_fast",
   "domain": "video",
+  "tasks": [
+    "video_generation"
+  ],
   "displayName": "LTX 2.5 Fast",
   "description": "Lightricks LTX-2.5 Fast — rapid video generation up to 4K with automatic duration support and AI audio.",
   "status": "active",

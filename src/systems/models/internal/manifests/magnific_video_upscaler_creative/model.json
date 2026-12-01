@@ -1,6 +1,9 @@
 {
   "id": "magnific_video_upscaler_creative",
   "domain": "video",
+  "tasks": [
+    "video_upscale"
+  ],
   "displayName": "Magnific Video Upscaler Creative",
   "description": "Magnific creative AI video upscaling enhance videos up to 4K with optional FPS boost and vivid/natural presets.",
   "status": "active",

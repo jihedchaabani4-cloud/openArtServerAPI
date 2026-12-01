@@ -1,6 +1,9 @@
 {
   "id": "ltx_retake",
   "domain": "video",
+  "tasks": [
+    "video_edit"
+  ],
   "displayName": "LTX Retake",
   "description": "Lightricks LTX Retake — re-generate any section of an existing video (audio, video, or both) without starting over.",
   "status": "active",

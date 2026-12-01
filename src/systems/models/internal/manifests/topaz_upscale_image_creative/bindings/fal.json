@@ -1,0 +1,42 @@
+{
+  "modelId": "topaz_upscale_image_creative",
+  "operation": "upscale",
+  "providerId": "fal",
+  "providerModelId": "topaz/upscale/image/creative",
+  "priority": 1,
+  "status": "active",
+  "parameterMap": {
+    "input_image": { "providerField": "image_url" },
+    "scale_factor": { "providerField": "upscale_factor" },
+    "enhancement_model": { "providerField": "model" },
+    "output_format": { "providerField": "output_format" },
+    "crop_to_fill": { "providerField": "crop_to_fill" },
+    "creativity": { "providerField": "creativity" },
+    "autoprompt": { "providerField": "autoprompt" },
+    "color_preservation": { "providerField": "color_preservation" }
+  },
+  "pricing": {
+    "base_cost_usd": 0.12,
+    "modifiers": {
+      "scale_factor": { "1": 0.6, "2": 1, "4": 2 }
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "1": 6,
+      "2": 10,
+      "4": 18,
+      "default": 10
+    }
+  },
+  "outputMap": {
+    "images.0": "image",
+    "url": "image.url"
+  },
+  "pollingConfig": {
+    "pollInterval": 3,
+    "timeout": 300
+  },
+  "version": "1.0.0"
+}

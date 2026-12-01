@@ -10,7 +10,7 @@ const CACHE_TTL_MS = 5 * 60 * 1000;
  * - Acceleration Layer: In-memory TTL Cache (isolated per userId when BYOK is enabled)
  * - Resolution Tier 1: User BYOK credentials (if allowed/required by policy)
  * - Resolution Tier 2: Database `provider_credentials` table lookup (if Supabase client configured)
- * - Resolution Tier 3: Environment variable fallback (e.g. WAVESPEED_API_KEY, GOOGLE_API_KEY)
+ * - Resolution Tier 3: Environment variable fallback (e.g. RUNWAYML_API_SECRET, GOOGLE_API_KEY)
  *
  * The cache acts as an acceleration layer on top of resolution results, NEVER as a cross-user shortcut.
  */

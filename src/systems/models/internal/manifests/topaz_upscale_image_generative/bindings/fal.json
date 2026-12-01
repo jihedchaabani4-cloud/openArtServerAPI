@@ -1,0 +1,51 @@
+{
+  "modelId": "topaz_upscale_image_generative",
+  "operation": "upscale",
+  "providerId": "fal",
+  "providerModelId": "topaz/upscale/image/generative",
+  "priority": 1,
+  "status": "active",
+  "parameterMap": {
+    "input_image": { "providerField": "image_url" },
+    "scale_factor": { "providerField": "upscale_factor" },
+    "enhancement_model": { "providerField": "model" },
+    "output_format": { "providerField": "output_format" },
+    "crop_to_fill": { "providerField": "crop_to_fill" },
+    "prompt": { "providerField": "prompt" },
+    "autoprompt": { "providerField": "autoprompt" },
+    "creativity": { "providerField": "creativity" },
+    "texture": { "providerField": "texture" },
+    "enhancement_strength": { "providerField": "enhancement_strength" },
+    "detail": { "providerField": "detail" },
+    "sharpen": { "providerField": "sharpen" },
+    "denoise": { "providerField": "denoise" },
+    "subject_detection": { "providerField": "subject_detection" },
+    "face_enhancement": { "providerField": "face_enhancement" },
+    "face_enhancement_strength": { "providerField": "face_enhancement_strength" },
+    "face_enhancement_creativity": { "providerField": "face_enhancement_creativity" }
+  },
+  "pricing": {
+    "base_cost_usd": 0.12,
+    "modifiers": {
+      "scale_factor": { "1": 0.6, "2": 1, "4": 2 }
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "1": 6,
+      "2": 10,
+      "4": 18,
+      "default": 10
+    }
+  },
+  "outputMap": {
+    "images.0": "image",
+    "url": "image.url"
+  },
+  "pollingConfig": {
+    "pollInterval": 3,
+    "timeout": 300
+  },
+  "version": "1.0.0"
+}

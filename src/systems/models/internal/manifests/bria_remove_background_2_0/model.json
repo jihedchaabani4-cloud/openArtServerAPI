@@ -1,0 +1,42 @@
+{
+  "id": "bria_remove_background_2_0",
+  "domain": "remove_background",
+  "tasks": [
+    "remove_background"
+  ],
+  "displayName": "Bria RMBG 2.0",
+  "description": "High-precision commercial background removal trained on licensed data with optional prompt-guided cutout refinement.",
+  "status": "active",
+  "badge": "RECOMMENDED",
+  "aliases": [
+    "bria-rmbg-2.0",
+    "bria_rmbg_2",
+    "bria/background/remove",
+    "rmbg_2_0",
+    "fal-ai/bria/background/remove"
+  ],
+  "capabilities": {
+    "input_image": true,
+    "background_removal": true,
+    "guided_cutout": true
+  },
+  "canonicalInputs": {
+    "input_image": {
+      "type": "string",
+      "required": true,
+      "max": 1,
+      "description": "Source image URL for background removal"
+    },
+    "prompt": {
+      "type": "string",
+      "required": false,
+      "description": "Optional plain-language cutout instruction (e.g. 'the person with the mat', 'without the lamp', 'only the chair')"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "fixedPrice": 3
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/bria.svg"
+}

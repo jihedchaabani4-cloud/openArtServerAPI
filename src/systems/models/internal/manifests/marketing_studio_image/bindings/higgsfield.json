@@ -1,0 +1,49 @@
+{
+  "modelId": "marketing_studio_image",
+  "operation": "generate",
+  "providerId": "higgsfield",
+  "providerModelId": "marketing-studio/image",
+  "priority": 1,
+  "status": "active",
+  "parameterMap": {
+    "prompt": {
+      "providerField": "prompt"
+    },
+    "input_image": {
+      "providerField": "_input_image"
+    },
+    "images": {
+      "providerField": "_images"
+    },
+    "aspect_ratio": {
+      "providerField": "aspect_ratio"
+    },
+    "resolution": {
+      "providerField": "resolution"
+    },
+    "quality": {
+      "providerField": "quality"
+    },
+    "preset_id": {
+      "providerField": "preset_id"
+    },
+    "moderation": {
+      "providerField": "moderation"
+    },
+    "enhance_prompt": {
+      "providerField": "enhance_prompt"
+    }
+  },
+  "pricing": {
+    "base_cost_usd": 0.12
+  },
+  "outputMap": {
+    "images": "images",
+    "url": "images.0.url"
+  },
+  "pollingConfig": {
+    "pollInterval": 2,
+    "timeout": 240
+  },
+  "version": "1.0.0"
+}

@@ -3,7 +3,7 @@
  *
  * Zero-LLM 3-Node Linear DAG:
  *   1) [resolve_refs]   (`base.resolve_references` — preserves `[Reference Guide]` in `prepared_prompt`)
- *   2) [generate_image] (`base.image_generate` locked to `nanobana_2` edit operation)
+ *   2) [generate_image] (`base.image_generate` locked to `nano_banana_2_1` edit operation)
  *   3) [save_media]     (`base.save_media`)
  *
  * Prompt templates are owned exclusively by Generation's `imageEditContract.js`, which
@@ -17,7 +17,7 @@ export const imageAnglesV3 = Object.freeze({
   category: "image",
   requiredInputs: Object.freeze(["prompt", "source_image_url"]),
   description:
-    "Zero-LLM 3-node virtual camera angle pipeline: source image reference resolution, server-locked nanobana_2 edit execution using the pre-rendered prompt, and explicit media persistence.",
+    "Zero-LLM 3-node virtual camera angle pipeline: source image reference resolution, server-locked nano_banana_2_1 edit execution using the pre-rendered prompt, and explicit media persistence.",
 
   nodes: [
     {
@@ -35,7 +35,7 @@ export const imageAnglesV3 = Object.freeze({
       id: "generate_image",
       type: "base.image_generate",
       inputs: {
-        model: "nanobana_2",
+        model: "nano_banana_2_1",
         operation: "edit",
         prompt: { fromNode: "resolve_refs", output: "prepared_prompt" },
         images: { fromNode: "resolve_refs", output: "reference_urls" },

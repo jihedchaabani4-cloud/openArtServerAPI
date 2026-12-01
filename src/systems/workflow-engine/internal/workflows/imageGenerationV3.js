@@ -35,7 +35,7 @@ export const imageGenerationV3 = Object.freeze({
       id: "generate_image",
       type: "base.image_generate",
       inputs: {
-        model: { fromInput: "model", default: "nanobana_2" },
+        model: { fromInput: "model", default: "nano_banana_2_1" },
         prompt: { fromNode: "llm_process", output: "text" },
         images: { fromNode: "resolve_refs", output: "reference_urls" },
         parameters: { fromInput: "parameters", default: {} },

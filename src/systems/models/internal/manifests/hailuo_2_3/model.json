@@ -1,0 +1,58 @@
+{
+  "id": "hailuo_2_3",
+  "domain": "video",
+  "tasks": [
+    "video_generation"
+  ],
+  "displayName": "MiniMax Hailuo 2.3",
+  "description": "MiniMax Hailuo 2.3 Standard text-to-video and image-to-video generation with built-in prompt optimization.",
+  "status": "active",
+  "aliases": [
+    "hailuo-2.3",
+    "minimax-hailuo-2.3",
+    "hailuo_2_3_standard"
+  ],
+  "capabilities": {
+    "prompt": true,
+    "input_image": true,
+    "duration": true,
+    "prompt_optimizer": true
+  },
+  "canonicalInputs": {
+    "prompt": {
+      "type": "string",
+      "required": true,
+      "description": "Text prompt describing the video scene"
+    },
+    "input_image": {
+      "type": "string",
+      "required": false,
+      "max": 1,
+      "description": "Optional starting frame image URL"
+    },
+    "duration": {
+      "type": "number",
+      "values": [
+        "6",
+        "10"
+      ],
+      "default": "6",
+      "description": "Output duration in seconds (6 or 10)"
+    },
+    "prompt_optimizer": {
+      "type": "boolean",
+      "default": true,
+      "description": "Automatically optimize the prompt"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "6": 28,
+      "10": 48,
+      "default": 28
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/minimax.svg"
+}

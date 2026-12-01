@@ -1,0 +1,102 @@
+{
+  "id": "ads_studio",
+  "domain": "image",
+  "tasks": [
+    "ads_studio"
+  ],
+  "displayName": "Ads Studio",
+  "description": "Turn a marketing brief and optional product references into 1–8 rendered ad concepts in a single call.",
+  "status": "active",
+  "badge": "PRO",
+  "aliases": [
+    "ads-studio"
+  ],
+  "capabilities": {
+    "prompt": true,
+    "input_image": true,
+    "images": true,
+    "aspect_ratio": true,
+    "batch_size": true,
+    "niche": true,
+    "language": true,
+    "target_audience": true
+  },
+  "canonicalInputs": {
+    "prompt": {
+      "type": "string",
+      "required": true,
+      "description": "Marketing brief describing the product, message, and visual direction"
+    },
+    "input_image": {
+      "type": "string",
+      "required": false,
+      "max": 1,
+      "description": "Primary product reference image URL"
+    },
+    "images": {
+      "type": "array",
+      "required": false,
+      "max": 10,
+      "description": "Product or visual reference image URLs (up to 10)"
+    },
+    "aspect_ratio": {
+      "type": "string",
+      "values": [
+        "1:1",
+        "4:5",
+        "5:4",
+        "16:9",
+        "9:16",
+        "4:3",
+        "3:4",
+        "21:9",
+        "3:2",
+        "2:3",
+        "2:1",
+        "1:2",
+        "3:1",
+        "1:3"
+      ],
+      "default": "1:1",
+      "description": "Output width-to-height ratio shared across the batch"
+    },
+    "batch_size": {
+      "type": "number",
+      "values": [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8"
+      ],
+      "default": "1",
+      "description": "Number of ad concepts to render (1–8)"
+    },
+    "niche": {
+      "type": "string",
+      "required": false,
+      "description": "Optional product category or business niche"
+    },
+    "language": {
+      "type": "string",
+      "required": false,
+      "description": "Optional language guidance for ad copy (e.g. en, fr, ar)"
+    },
+    "target_audience": {
+      "type": "string",
+      "required": false,
+      "description": "Optional target audience description"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "default": 18
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/higgsfield.svg"
+}

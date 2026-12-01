@@ -1,0 +1,114 @@
+{
+  "id": "wan_2_6",
+  "domain": "video",
+  "tasks": [
+    "video_generation"
+  ],
+  "displayName": "Alibaba Wan 2.6",
+  "description": "Alibaba Wan 2.6 video generation supporting text, image, audio-driven clips, multi-shot storytelling, and video references.",
+  "status": "active",
+  "aliases": [
+    "wan-2.6",
+    "wan2.6"
+  ],
+  "capabilities": {
+    "prompt": true,
+    "negative_prompt": true,
+    "input_image": true,
+    "reference_videos": true,
+    "audio_url": true,
+    "duration": true,
+    "resolution": true,
+    "aspect_ratio": true,
+    "multi_shots": true,
+    "prompt_extend": true,
+    "seed": true
+  },
+  "canonicalInputs": {
+    "prompt": {
+      "type": "string",
+      "required": true,
+      "description": "Text prompt describing the video scene"
+    },
+    "negative_prompt": {
+      "type": "string",
+      "required": false,
+      "description": "Elements to avoid (image-to-video)"
+    },
+    "input_image": {
+      "type": "string",
+      "required": false,
+      "max": 1,
+      "description": "Optional starting image URL"
+    },
+    "reference_videos": {
+      "type": "array",
+      "required": false,
+      "max": 3,
+      "description": "Reference video URLs (up to 3)"
+    },
+    "audio_url": {
+      "type": "string",
+      "required": false,
+      "description": "Optional audio URL"
+    },
+    "duration": {
+      "type": "number",
+      "values": [
+        "5",
+        "10",
+        "15"
+      ],
+      "default": "5",
+      "description": "Output duration in seconds"
+    },
+    "resolution": {
+      "type": "string",
+      "values": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "default": "720p",
+      "description": "Output resolution tier"
+    },
+    "aspect_ratio": {
+      "type": "string",
+      "values": [
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "3:4"
+      ],
+      "default": "16:9",
+      "description": "Output aspect ratio (reference-to-video)"
+    },
+    "multi_shots": {
+      "type": "boolean",
+      "default": false,
+      "description": "Enable multi-shot narrative cuts"
+    },
+    "prompt_extend": {
+      "type": "boolean",
+      "default": false,
+      "description": "Automatically expand prompt"
+    },
+    "seed": {
+      "type": "number",
+      "required": false,
+      "description": "Random seed"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "5": 30,
+      "10": 58,
+      "15": 85,
+      "default": 30
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/alibaba.svg"
+}

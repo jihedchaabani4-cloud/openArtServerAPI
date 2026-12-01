@@ -1,6 +1,9 @@
 {
   "id": "seedream_5_pro_layers",
   "domain": "image",
+  "tasks": [
+    "image_layers"
+  ],
   "displayName": "Seedream 5 Pro Layers",
   "description": "ByteDance Seedream 5 Pro Layers decomposes any image into separate transparent editable PNG layers.",
   "status": "active",

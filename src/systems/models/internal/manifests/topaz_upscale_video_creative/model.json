@@ -1,0 +1,86 @@
+{
+  "id": "topaz_upscale_video_creative",
+  "domain": "video",
+  "tasks": [
+    "video_upscale"
+  ],
+  "displayName": "Topaz Video Upscale — Creative (Astra 2)",
+  "description": "Cinematic Topaz Astra 2 creative video upscaling up to 4K with creativity, photorealism, sharpness, and optional prompt guidance.",
+  "status": "active",
+  "badge": "PRO",
+  "aliases": [
+    "topaz-upscale-video-creative",
+    "topaz/upscale/video/creative",
+    "topaz_astra_2"
+  ],
+  "capabilities": {
+    "input_video": true,
+    "scale_factor": true,
+    "target_fps": true,
+    "creativity": true,
+    "prompt_guided": true
+  },
+  "canonicalInputs": {
+    "input_video": {
+      "type": "string",
+      "required": true,
+      "max": 1,
+      "description": "Source video URL to upscale"
+    },
+    "scale_factor": {
+      "type": "number",
+      "values": ["1", "2", "4"],
+      "default": 2,
+      "description": "Requested upscale factor (1x–4x; Astra 2 snaps to supported resolutions)"
+    },
+    "target_fps": {
+      "type": "number",
+      "required": false,
+      "min": 16,
+      "max": 60,
+      "description": "Optional target frame rate (16–60 FPS; enables Apollo interpolation if different from source)"
+    },
+    "h264_output": {
+      "type": "boolean",
+      "default": false,
+      "description": "Use H.264 output codec instead of default H.265"
+    },
+    "creativity": {
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "description": "New detail & texture creativity (0.0 faithful to 1.0 maximally creative)"
+    },
+    "prompt": {
+      "type": "string",
+      "required": false,
+      "description": "Optional text prompt guiding Astra 2 detail generation (max 1024 chars; limits input to 450 frames)"
+    },
+    "sharp": {
+      "type": "number",
+      "required": false,
+      "min": 0,
+      "max": 1,
+      "description": "Output sharpness (0.0 softens, 0.5 neutral, 1.0 strong sharpening)"
+    },
+    "realism": {
+      "type": "number",
+      "required": false,
+      "min": 0,
+      "max": 1,
+      "description": "Bias generated detail toward photorealism (0.0–1.0)"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "1": 25,
+      "2": 40,
+      "4": 70,
+      "default": 40
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/topaz.svg"
+}

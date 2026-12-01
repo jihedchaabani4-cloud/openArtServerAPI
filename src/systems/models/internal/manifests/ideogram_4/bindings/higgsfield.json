@@ -1,0 +1,37 @@
+{
+  "modelId": "ideogram_4",
+  "operation": "generate",
+  "providerId": "higgsfield",
+  "providerModelId": "ideogram/v4.0",
+  "priority": 1,
+  "status": "active",
+  "parameterMap": {
+    "prompt": {
+      "providerField": "prompt"
+    },
+    "input_image": {
+      "providerField": "image_url"
+    },
+    "aspect_ratio": {
+      "providerField": "aspect_ratio"
+    },
+    "image_weight": {
+      "providerField": "image_weight"
+    },
+    "rendering_speed": {
+      "providerField": "rendering_speed"
+    }
+  },
+  "pricing": {
+    "base_cost_usd": 0.1
+  },
+  "outputMap": {
+    "images": "images",
+    "url": "images.0.url"
+  },
+  "pollingConfig": {
+    "pollInterval": 2,
+    "timeout": 240
+  },
+  "version": "1.0.0"
+}

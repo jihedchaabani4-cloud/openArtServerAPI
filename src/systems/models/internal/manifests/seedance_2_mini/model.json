@@ -1,6 +1,9 @@
 {
   "id": "seedance_2_mini",
   "domain": "video",
+  "tasks": [
+    "video_generation"
+  ],
   "displayName": "Seedance 2.0 Mini",
   "description": "ByteDance Seedance 2.0 Mini budget-friendly 480p/720p multimodal video with audio.",
   "status": "active",

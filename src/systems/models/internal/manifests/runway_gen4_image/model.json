@@ -1,6 +1,9 @@
 {
   "id": "runway_gen4_image",
   "domain": "image",
+  "tasks": [
+    "image_generation"
+  ],
   "displayName": "Runway Gen-4 Image",
   "description": "Runway high-fidelity text-to-image and multi-reference image generation model (up to 3 references).",
   "status": "active",

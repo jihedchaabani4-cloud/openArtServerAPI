@@ -1,6 +1,9 @@
 {
   "id": "runway_act_two",
   "domain": "video",
+  "tasks": [
+    "motion_control"
+  ],
   "displayName": "Runway Act-Two",
   "description": "Runway character performance capture — drive facial expressions and body gestures from a reference performance video.",
   "status": "active",

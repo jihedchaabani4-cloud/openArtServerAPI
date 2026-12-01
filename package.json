@@ -45,6 +45,7 @@
     "dependencies": {
         "@fal-ai/client": "^1.9.4",
         "@google/genai": "^2.19.0",
+        "@higgsfield/client": "^0.2.6",
         "@huggingface/inference": "^4.13.13",
         "@runwayml/sdk": "^4.29.0",
         "@supabase/supabase-js": "^2.97.0",
@@ -68,7 +69,6 @@
         "sharp": "^0.34.5",
         "socket.io": "^4.8.3",
         "uuid": "^9.0.1",
-        "wavespeed": "^0.3.2",
         "yaml": "^2.8.0",
         "zod": "^4.3.6"
     },

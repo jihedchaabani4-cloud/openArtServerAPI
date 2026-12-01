@@ -1,6 +1,9 @@
 {
   "id": "gemini_omni_flash_1_2",
   "domain": "video",
+  "tasks": [
+    "video_generation"
+  ],
   "displayName": "Gemini Omni Flash 1.2",
   "description": "Google Gemini Omni Flash 1.2 latest multimodal video generation & editing up to 15s and 4K.",
   "status": "active",

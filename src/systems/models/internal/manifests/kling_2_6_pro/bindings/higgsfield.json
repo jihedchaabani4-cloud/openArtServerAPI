@@ -1,0 +1,77 @@
+{
+  "modelId": "kling_2_6_pro",
+  "operation": "text_to_video",
+  "providerId": "higgsfield",
+  "providerModelId": "kling-video/v2.6/pro/text-to-video",
+  "priority": 1,
+  "status": "active",
+  "parameterMap": {
+    "prompt": {
+      "providerField": "prompt"
+    },
+    "input_image": {
+      "providerField": "image_url"
+    },
+    "duration": {
+      "providerField": "duration"
+    },
+    "aspect_ratio": {
+      "providerField": "aspect_ratio"
+    },
+    "generate_audio": {
+      "providerField": "sound",
+      "valueMap": {
+        "true": "on",
+        "false": "off"
+      }
+    },
+    "cfg_scale": {
+      "providerField": "cfg_scale"
+    }
+  },
+  "operations": [
+    {
+      "id": "image_to_video",
+      "operation": "image_to_video",
+      "providerModelId": "kling-video/v2.6/pro/image-to-video",
+      "when": {
+        "input_image": "present"
+      },
+      "priority": 1,
+      "allowedFields": [
+        "sound",
+        "prompt",
+        "duration",
+        "cfg_scale",
+        "image_url",
+        "aspect_ratio"
+      ]
+    },
+    {
+      "id": "text_to_video",
+      "operation": "text_to_video",
+      "providerModelId": "kling-video/v2.6/pro/text-to-video",
+      "priority": 10,
+      "allowedFields": [
+        "sound",
+        "prompt",
+        "duration",
+        "cfg_scale",
+        "aspect_ratio"
+      ]
+    }
+  ],
+  "pricing": {
+    "base_cost_usd": 0.7
+  },
+  "outputMap": {
+    "videos.0.url": "video.url",
+    "url": "video.url",
+    "images.0.url": "video.url"
+  },
+  "pollingConfig": {
+    "pollInterval": 4,
+    "timeout": 600
+  },
+  "version": "1.0.0"
+}

@@ -1,6 +1,9 @@
 {
   "id": "gemini_image_3_pro",
   "domain": "image",
+  "tasks": [
+    "image_generation"
+  ],
   "displayName": "Gemini 3 Pro Image",
   "description": "Google Gemini 3 Pro high-fidelity image generation 1K to 4K with up to 14 references.",
   "status": "active",

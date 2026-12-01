@@ -1,0 +1,41 @@
+{
+  "modelId": "birefnet_v2_remove_background",
+  "operation": "remove_background",
+  "providerId": "fal",
+  "providerModelId": "fal-ai/birefnet/v2",
+  "priority": 1,
+  "status": "active",
+  "parameterMap": {
+    "input_image": {
+      "providerField": "image_url"
+    },
+    "variant": {
+      "providerField": "model"
+    },
+    "operating_resolution": {
+      "providerField": "operating_resolution"
+    },
+    "output_format": {
+      "providerField": "output_format"
+    },
+    "refine_foreground": {
+      "providerField": "refine_foreground"
+    }
+  },
+  "pricing": {
+    "base_cost_usd": 0.005
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "fixedPrice": 2
+  },
+  "outputMap": {
+    "images.0": "image",
+    "url": "image.url"
+  },
+  "pollingConfig": {
+    "pollInterval": 2,
+    "timeout": 120
+  },
+  "version": "1.0.0"
+}

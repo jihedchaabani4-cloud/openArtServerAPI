@@ -1,0 +1,45 @@
+{
+  "modelId": "topaz_upscale_video_precision",
+  "operation": "video_upscale",
+  "providerId": "fal",
+  "providerModelId": "topaz/upscale/video/precision",
+  "priority": 1,
+  "status": "active",
+  "parameterMap": {
+    "input_video": { "providerField": "video_url" },
+    "scale_factor": { "providerField": "upscale_factor" },
+    "enhancement_model": { "providerField": "model" },
+    "target_fps": { "providerField": "target_fps" },
+    "h264_output": { "providerField": "H264_output" },
+    "noise": { "providerField": "noise" },
+    "compression": { "providerField": "compression" },
+    "halo": { "providerField": "halo" },
+    "recover_detail": { "providerField": "recover_detail" },
+    "grain": { "providerField": "grain" }
+  },
+  "pricing": {
+    "base_cost_usd": 0.25,
+    "modifiers": {
+      "scale_factor": { "1": 0.6, "2": 1, "4": 2.4 }
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "1": 15,
+      "2": 25,
+      "4": 45,
+      "default": 25
+    }
+  },
+  "outputMap": {
+    "videos.0.url": "video.url",
+    "url": "video.url",
+    "images.0.url": "video.url"
+  },
+  "pollingConfig": {
+    "pollInterval": 5,
+    "timeout": 600
+  },
+  "version": "1.0.0"
+}

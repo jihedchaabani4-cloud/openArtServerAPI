@@ -4,8 +4,9 @@ import { getProvider } from "../registry/modelRegistry.js";
 import { ConfigIntegrityError, ModelsConfigurationError } from "../errors.js";
 import { createLogger, envConfig } from "#shared";
 
-import { resolveWaveSpeedRoute } from "./wavespeed/resolver.js";
 import { resolveRunwayRoute } from "./runway/resolver.js";
+import { resolveFalRoute } from "./fal/resolver.js";
+import { resolveHiggsfieldRoute } from "./higgsfield/resolver.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -17,13 +18,14 @@ const logger = createLogger("models");
  * Maps providerId to provider-owned execution topology resolvers.
  */
 const providerResolvers = new Map([
-  ["wavespeed", resolveWaveSpeedRoute],
   ["runway", resolveRunwayRoute],
+  ["fal", resolveFalRoute],
+  ["higgsfield", resolveHiggsfieldRoute],
 ]);
 
 /**
  * Resolves the concrete execution route through the provider-owned resolver.
- * Providers with custom topologies (like WaveSpeed) resolve their own routes.
+ * Providers with custom topologies (like Runway) resolve their own routes.
  * Providers without custom resolvers (like Google) return the binding directly.
  *
  * @param {string} providerId

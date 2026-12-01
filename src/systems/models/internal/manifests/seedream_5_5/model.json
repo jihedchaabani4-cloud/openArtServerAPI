@@ -1,6 +1,9 @@
 {
   "id": "seedream_5_5",
   "domain": "image",
+  "tasks": [
+    "image_generation"
+  ],
   "displayName": "Seedream 5.5",
   "description": "ByteDance Seedream 5.5 1K/1.5K/2K flagship image generation with transparent background support.",
   "status": "active",

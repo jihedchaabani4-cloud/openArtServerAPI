@@ -1,6 +1,9 @@
 {
   "id": "magnific_precision_upscaler_v2",
   "domain": "upscale",
+  "tasks": [
+    "image_upscale"
+  ],
   "displayName": "Magnific Precision Upscaler v2",
   "description": "Magnific precision AI image upscaling 2x to 16x up to 25.3MP with photo, denoiser, and sublime presets.",
   "status": "active",

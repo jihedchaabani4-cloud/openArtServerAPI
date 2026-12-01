@@ -1,0 +1,40 @@
+{
+  "modelId": "recraft_v4_1_pro",
+  "operation": "text_to_image",
+  "providerId": "higgsfield",
+  "providerModelId": "recraft/v4.1/pro/text-to-image",
+  "priority": 1,
+  "status": "active",
+  "parameterMap": {
+    "prompt": {
+      "providerField": "prompt"
+    },
+    "resolution": {
+      "providerField": "resolution"
+    },
+    "aspect_ratio": {
+      "providerField": "aspect_ratio"
+    },
+    "output_format": {
+      "providerField": "output_format"
+    },
+    "colors": {
+      "providerField": "colors"
+    },
+    "background_color": {
+      "providerField": "background_color"
+    }
+  },
+  "pricing": {
+    "base_cost_usd": 0.14
+  },
+  "outputMap": {
+    "images": "images",
+    "url": "images.0.url"
+  },
+  "pollingConfig": {
+    "pollInterval": 2,
+    "timeout": 240
+  },
+  "version": "1.0.0"
+}

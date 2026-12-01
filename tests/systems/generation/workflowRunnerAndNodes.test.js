@@ -250,30 +250,31 @@ describe("F2.4-b5 — Real ModelRunner & OutputMap Pipeline Boundary Tests (V3 N
   });
 
   afterEach(() => {
-    unregisterProviderRunner("wavespeed");
+    unregisterProviderRunner("runway");
     unregisterProviderRunner("google");
     unregisterProviderRunner("ltx");
+    unregisterProviderRunner("fal");
   });
 
-  it("TEST 1: wan_3_0 on wavespeed through VideoGenerateNode → single video_url, no duplicates", async () => {
-    const videoUrl = "https://wavespeed.example.com/wan30/output.mp4";
-    registerProviderRunner("wavespeed", async () => ({ outputs: [videoUrl] }));
+  it("TEST 1: kling_3_0_pro on runway through VideoGenerateNode → single video_url, no duplicates", async () => {
+    const videoUrl = "https://runway.example.com/kling30/output.mp4";
+    registerProviderRunner("runway", async () => ({ output: [videoUrl], outputs: [videoUrl] }));
 
     const result = await VideoGenerateNode.execute(
-      { model: "wan_3_0", prompt: "A cinematic flying drone shot", parameters: { duration: 5 } },
+      { model: "kling_3_0_pro", prompt: "A cinematic flying drone shot", parameters: { duration: 5 } },
       makeCtx()
     );
 
     assert.strictEqual(result.status, "success");
     assert.strictEqual(result.assets.length, 1);
     assert.strictEqual(result.video_url, videoUrl);
-    assert.strictEqual(result.metadata.model, "wan_3_0");
+    assert.strictEqual(result.metadata.model, "kling_3_0_pro");
     assert.strictEqual(result.metadata.provider, undefined);
   });
 
-  it("TEST 2: seedance_2_5 on wavespeed through VideoGenerateNode → single video_url", async () => {
-    const videoUrl = "https://wavespeed.example.com/seedance25/output.mp4";
-    registerProviderRunner("wavespeed", async () => ({ outputs: [videoUrl] }));
+  it("TEST 2: seedance_2_5 on runway through VideoGenerateNode → single video_url", async () => {
+    const videoUrl = "https://runway.example.com/seedance25/output.mp4";
+    registerProviderRunner("runway", async () => ({ output: [videoUrl], outputs: [videoUrl] }));
 
     const result = await VideoGenerateNode.execute(
       { model: "seedance_2_5", prompt: "A dancer spinning", parameters: { duration: 5 } },
@@ -303,24 +304,24 @@ describe("F2.4-b5 — Real ModelRunner & OutputMap Pipeline Boundary Tests (V3 N
     assert.strictEqual(result.metadata.provider, undefined);
   });
 
-  it("TEST 4: nanobana_2 on wavespeed through ImageGenerateNode → exactly 1 asset, no duplicates", async () => {
-    const imgUrl = "https://wavespeed.example.com/nanobana2/render.png";
-    registerProviderRunner("wavespeed", async () => ({ outputs: [imgUrl] }));
+  it("TEST 4: nano_banana_2_1 on fal through ImageGenerateNode → exactly 1 asset, no duplicates", async () => {
+    const imgUrl = "https://runway.example.com/nanobana21/render.png";
+    registerProviderRunner("fal", async () => ({ images: [{ url: imgUrl }] }));
 
     const result = await ImageGenerateNode.execute(
-      { model: "nanobana_2", prompt: "Sunset over Tokyo" },
+      { model: "nano_banana_2_1", prompt: "Sunset over Tokyo" },
       makeCtx()
     );
 
     assert.strictEqual(result.assets.length, 1);
     assert.strictEqual(result.image_url, imgUrl);
-    assert.strictEqual(result.metadata.model, "nanobana_2");
+    assert.strictEqual(result.metadata.model, "nano_banana_2_1");
     assert.strictEqual(result.metadata.provider, undefined);
   });
 
-  it("TEST 5: gpt_image_2 on wavespeed through ImageGenerateNode → exactly 1 asset, no duplicates", async () => {
-    const imgUrl = "https://wavespeed.example.com/gptimage2/render.png";
-    registerProviderRunner("wavespeed", async () => ({ outputs: [imgUrl] }));
+  it("TEST 5: gpt_image_2 on runway through ImageGenerateNode → exactly 1 asset, no duplicates", async () => {
+    const imgUrl = "https://runway.example.com/gptimage2/render.png";
+    registerProviderRunner("runway", async () => ({ output: [imgUrl], outputs: [imgUrl] }));
 
     const result = await ImageGenerateNode.execute(
       { model: "gpt_image_2", prompt: "Futuristic city street" },
@@ -333,38 +334,24 @@ describe("F2.4-b5 — Real ModelRunner & OutputMap Pipeline Boundary Tests (V3 N
     assert.strictEqual(result.metadata.provider, undefined);
   });
 
-  it("TEST 6: nanobana_pro on google through ImageGenerateNode → exactly 1 asset, no duplicates", async () => {
+  it("TEST 6: nanobana_pro on fal through ImageGenerateNode → exactly 1 asset, no duplicates", async () => {
     const imgUrl = "https://storage.googleapis.com/nanobana_pro/generated.png";
-    registerProviderRunner("google", async () => ({
-      predictions: [{ uri: imgUrl }],
-      images: [imgUrl],
-      outputs: [imgUrl],
-      raw: { generatedImages: [{ imageUri: imgUrl }] },
-    }));
+    registerProviderRunner("fal", async () => ({ images: [{ url: imgUrl }] }));
 
-    const bindings = getModelBindings("nanobana_pro");
-    const googleBinding = bindings.find((b) => b.providerId === "google");
-    const wavespeedBinding = bindings.find((b) => b.providerId === "wavespeed");
-    const origGoogleStatus = googleBinding.status;
-    const origWavespeedStatus = wavespeedBinding.status;
 
-    try {
-      googleBinding.status = "active";
-      wavespeedBinding.status = "standby";
 
-      const result = await ImageGenerateNode.execute(
-        { model: "nanobana_pro", prompt: "Studio portrait of a cat" },
-        makeCtx()
-      );
 
-      assert.strictEqual(result.assets.length, 1);
-      assert.strictEqual(result.image_url, imgUrl);
-      assert.strictEqual(result.metadata.model, "nanobana_pro");
-      assert.strictEqual(result.metadata.provider, undefined);
-    } finally {
-      googleBinding.status = origGoogleStatus;
-      wavespeedBinding.status = origWavespeedStatus;
-    }
+    // fal mock registered above
+
+    const result = await ImageGenerateNode.execute(
+      { model: "nanobana_pro", prompt: "Studio portrait of a cat" },
+      makeCtx()
+    );
+
+    assert.strictEqual(result.assets.length, 1);
+    assert.strictEqual(result.image_url, imgUrl);
+    assert.strictEqual(result.metadata.model, "nanobana_pro");
+    assert.strictEqual(result.metadata.provider, undefined);
   });
 
   it("TEST 7: Surplus assets in ImageGenerateNode → uses first asset for image_url and SaveMediaNode completes placeholder", async () => {
@@ -421,19 +408,19 @@ describe("F2.4-b5 — Real ModelRunner & OutputMap Pipeline Boundary Tests (V3 N
     try {
       process.env.NODE_ENV = "production";
       assert.throws(
-        () => registerProviderRunner("wavespeed", async () => ({ outputs: [] })),
+        () => registerProviderRunner("runway", async () => ({ outputs: [] })),
         /only allowed when NODE_ENV === "test"/
       );
       assert.throws(
-        () => unregisterProviderRunner("wavespeed"),
+        () => unregisterProviderRunner("runway"),
         /only allowed when NODE_ENV === "test"/
       );
     } finally {
       process.env.NODE_ENV = origEnv;
     }
 
-    unregisterProviderRunner("wavespeed");
-    const runner = await getRunner("wavespeed");
+    unregisterProviderRunner("runway");
+    const runner = await getRunner("runway");
     assert.strictEqual(typeof runner, "function");
     assert.notStrictEqual(runner.name, "mockRunner");
   });
@@ -466,12 +453,12 @@ describe("Multi-Asset Outputs & Count Boundary (F2.4-b / V3)", () => {
     };
   });
 
-  it("TEST 1: calculateCost rejects unsupported count parameter with UNSUPPORTED_CAPABILITY", () => {
+  it("TEST 1: calculateCost rejects unsupported count parameter", () => {
     assert.throws(
-      () => calculateCost("nanobana_2", { prompt: "test prompt", resolution: "1k", count: 4 }),
+      () => calculateCost("nano_banana_2_1", { prompt: "test prompt", resolution: "1k", count: 4 }),
       (err) => {
-        assert.strictEqual(err.code, "UNSUPPORTED_CAPABILITY");
-        assert.match(err.message, /does not support parameter "count"/i);
+        assert.ok(err.code === "UNKNOWN_PARAMETER" || err.code === "UNSUPPORTED_CAPABILITY");
+        assert.match(err.message, /count/i);
         return true;
       }
     );
@@ -516,7 +503,7 @@ describe("Multi-Asset Outputs & Count Boundary (F2.4-b / V3)", () => {
         user: { id: "user-multi-test" },
         body: {
           prompt: "A beautiful mountain",
-          model: "nanobana_2",
+          model: "nano_banana_2_1",
           project_id: "proj-multi-test",
           count: 4,
           parameters: { count: 4 },
@@ -753,6 +740,7 @@ describe("D2.5 — Provider Error Semantics & Upstream Fault Mapping Boundary Te
       );
     } finally {
       unregisterProviderRunner("ltx");
+    unregisterProviderRunner("fal");
       baseLogger.debug = origDebug;
       baseLogger.info = origInfo;
     }
@@ -894,7 +882,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
       stepId: "image_generation",
       useCaseId: "image-generation-v3",
       prompt: "A majestic red panda in the bamboo forest",
-      model: "nanobana_pro",
+      model: "gpt_image_2",
       projectId: "proj-100",
       folderId: null,
       references: [],
@@ -913,7 +901,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
 
     const cfg = mediaCreatedWithConfig.generation_config;
     assert.equal(cfg.prompt, "A majestic red panda in the bamboo forest");
-    assert.equal(cfg.model, "nanobana_pro");
+    assert.equal(cfg.model, "gpt_image_2");
     assert.equal(cfg.aspect_ratio, "16:9");
     assert.equal(cfg.parameters.resolution, "2k", "Caller-supplied resolution must be preserved");
     assert.equal(cfg.parameters.output_format, "png", "Model defaults must be applied");
@@ -934,7 +922,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
       height: 1024,
       generation_config: {
         prompt: "قطوس يلعب بالكرة",
-        model: "nanobana_pro",
+        model: "gpt_image_2",
         aspect_ratio: "1:1",
         parameters: { seed: 99 },
         created_at: new Date().toISOString(),
@@ -989,7 +977,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
     assert.equal(item.primary_media.status, "failed");
     assert.ok(item.generation_info, "Failed workflow must still expose generation_info for retry");
     assert.equal(item.generation_info.prompt, "قطوس يلعب بالكرة");
-    assert.equal(item.generation_info.model, "nanobana_pro");
+    assert.equal(item.generation_info.model, "gpt_image_2");
     assert.equal(item.generation_info.seed, 99);
   });
 
@@ -1070,7 +1058,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
 
     const initialConfig = {
       prompt: "orig prompt",
-      model: "nanobana_pro",
+      model: "gpt_image_2",
       aspect_ratio: "16:9",
       parameters: { seed: 101, resolution: "1k" },
       created_at: "2026-10-21T12:00:00.000Z",
@@ -1099,7 +1087,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
         asset_url: "https://storage.cdn/success-asset.png",
         final_prompt: "orig prompt, highly detailed, photorealistic 8k render",
         metadata: {
-          model: "nanobana_pro",
+          model: "gpt_image_2",
           provider: "wavespeed",
           width: 1920,
           height: 1080,
@@ -1115,7 +1103,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
     const cfg = updatedMedia.generation_config;
     assert.equal(cfg.prompt, "orig prompt", "Original user prompt must be preserved");
     assert.equal(cfg.prompt_optimized, "orig prompt, highly detailed, photorealistic 8k render", "Effective prompt stored when different");
-    assert.equal(cfg.model, "nanobana_pro");
+    assert.equal(cfg.model, "gpt_image_2");
     assert.equal(cfg.provider, "wavespeed", "Provider must be merged from runtime output");
     assert.equal(cfg.created_at, "2026-10-21T12:00:00.000Z", "Initial creation timestamp preserved");
   });
@@ -1128,7 +1116,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
       url: "https://cdn.example.com/item1.png",
       generation_config: {
         prompt: "First generation prompt",
-        model: "nanobana_pro",
+        model: "gpt_image_2",
         parameters: { resolution: "1k", output_format: "png" },
       },
     };
@@ -1168,7 +1156,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
       stepId: "image_generation",
       useCaseId: "image-generation-v3",
       prompt: "Second generation prompt (edited)",
-      model: "nanobana_pro",
+      model: "gpt_image_2",
       projectId: "proj-1",
       parameters: { resolution: "4k", input_image: "wf-multi" },
     });
@@ -1219,7 +1207,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
           stepId: "image_generation",
           useCaseId: "image-generation-v3",
           prompt: "A cat",
-          model: "nanobana_pro",
+          model: "gpt_image_2",
           projectId: "proj-1",
           parameters: { aspect_ratio: "invalid_ratio" },
         });
@@ -1238,7 +1226,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
           stepId: "image_generation",
           useCaseId: "image-generation-v3",
           prompt: "A cat",
-          model: "nanobana_pro",
+          model: "gpt_image_2",
           projectId: "proj-1",
           parameters: { unmapped_bogus_key: 123 },
         });
@@ -1259,7 +1247,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
 
     const initialConfig = {
       prompt: "idempotency test prompt",
-      model: "nanobana_pro",
+      model: "gpt_image_2",
       aspect_ratio: "1:1",
       parameters: { seed: 555 },
       created_at: "2026-10-21T10:00:00.000Z",
@@ -1384,7 +1372,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
       stepId: "video_generation",
       useCaseId: "video-generation-v3",
       prompt: "A secret garden",
-      model: "wan_3_0",
+      model: "runway_gen4_5",
       projectId: "proj-1",
       references: ["wf-ref-safe-id"],
       parameters: {

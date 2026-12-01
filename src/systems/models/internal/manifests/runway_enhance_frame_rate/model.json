@@ -1,6 +1,9 @@
 {
   "id": "runway_enhance_frame_rate",
   "domain": "video",
+  "tasks": [
+    "video_upscale"
+  ],
   "displayName": "Runway Enhance Frame Rate",
   "description": "Runway AI video frame-rate interpolation up to 120 FPS (including broadcast 23.98/29.97/59.94).",
   "status": "active",

@@ -406,7 +406,7 @@ describe("V3 Base Nodes Suite", () => {
 
     const res = await ImageGenerateNode.execute(
       {
-        model: "nanobana_2", // images.max === 14
+        model: "nano_banana_2_1", // images.max === 14
         operation: "edit",
         prompt: "Composite character and elements into scene",
         images: withDups,
@@ -416,14 +416,14 @@ describe("V3 Base Nodes Suite", () => {
           capturedInput = { model, params };
           return {
             assets: [{ url: "https://cdn.example.com/final-capped.png" }],
-            metadata: { model: "nanobana_2", provider: "wavespeed" },
+            metadata: { model: "nano_banana_2_1", provider: "runway" },
           };
         },
       }
     );
 
     assert.equal(res.status, "success");
-    assert.equal(capturedInput.params.images.length, 14, "nanobana_2 must cap images at 14");
+    assert.equal(capturedInput.params.images.length, 14, "nano_banana_2_1 must cap images at 14");
     assert.equal(capturedInput.params.images[0], "https://cdn.example.com/ref-1.png", "@image1 source preserved");
     assert.equal(new Set(capturedInput.params.images).size, 14, "all capped URLs must be unique");
   });
@@ -1726,18 +1726,18 @@ describe("V3 Base Nodes Suite", () => {
       );
     }
 
-    // Estimate cost routes to edit pricing (12 at 1k, 18 at 2k, 26 at 4k) even when images are dynamic at compile time
+    // Estimate cost routes through real #models/tools pricing (10 at 1k, 18 at 2k, 28 at 4k) even when images are dynamic at compile time
     assert.equal(
-      ImageGenerateNode.estimateCost({ model: "nanobana_2", operation: "edit", parameters: { resolution: "1k" } }),
-      12
+      ImageGenerateNode.estimateCost({ model: "nano_banana_2_1", operation: "edit", parameters: { resolution: "1k" } }),
+      10
     );
     assert.equal(
-      ImageGenerateNode.estimateCost({ model: "nanobana_2", operation: "edit", parameters: { resolution: "2k" } }),
+      ImageGenerateNode.estimateCost({ model: "nano_banana_2_1", operation: "edit", parameters: { resolution: "2k" } }),
       18
     );
     assert.equal(
-      ImageGenerateNode.estimateCost({ model: "nanobana_2", operation: "edit", parameters: { resolution: "4k" } }),
-      26
+      ImageGenerateNode.estimateCost({ model: "nano_banana_2_1", operation: "edit", parameters: { resolution: "4k" } }),
+      28
     );
   });
 
@@ -1860,43 +1860,43 @@ describe("V3 Base Nodes Suite", () => {
     );
   });
 
-  it("enforces fail-closed pricing via real #models/tools calculateCost and differentiates edit vs text-to-image pricing", () => {
+  it("enforces fail-closed pricing via real #models/tools calculateCost across image and video resolution/duration tiers", () => {
     const t2iCost = ImageGenerateNode.estimateCost({
-      model: "nanobana_2",
+      model: "nano_banana_2_1",
       parameters: { aspect_ratio: "1:1" },
     });
-    assert.equal(t2iCost, 8);
+    assert.equal(t2iCost, 10);
 
     const t2iEmptyImagesCost = ImageGenerateNode.estimateCost({
-      model: "nanobana_2",
+      model: "nano_banana_2_1",
       images: [],
     });
-    assert.equal(t2iEmptyImagesCost, 8);
+    assert.equal(t2iEmptyImagesCost, 10);
 
     const t2i2kCost = ImageGenerateNode.estimateCost({
-      model: "nanobana_2",
+      model: "nano_banana_2_1",
       parameters: { resolution: "2k" },
     });
-    assert.equal(t2i2kCost, 14);
+    assert.equal(t2i2kCost, 18);
 
     const editArrayCost = ImageGenerateNode.estimateCost({
-      model: "nanobana_2",
+      model: "nano_banana_2_1",
       images: ["https://cdn.example.com/ref.png"],
     });
-    assert.equal(editArrayCost, 12);
+    assert.equal(editArrayCost, 10);
 
     const editSingleStringCost = ImageGenerateNode.estimateCost({
-      model: "nanobana_2",
+      model: "nano_banana_2_1",
       images: "https://cdn.example.com/ref.png",
     });
-    assert.equal(editSingleStringCost, 12);
+    assert.equal(editSingleStringCost, 10);
 
-    const edit2kCost = ImageGenerateNode.estimateCost({
-      model: "nanobana_2",
+    const edit4kCost = ImageGenerateNode.estimateCost({
+      model: "nano_banana_2_1",
       images: ["https://cdn.example.com/ref.png"],
-      parameters: { resolution: "2k" },
+      parameters: { resolution: "4k" },
     });
-    assert.equal(edit2kCost, 18);
+    assert.equal(edit4kCost, 28);
 
     // Video pricing: manifest defaults, parameters.duration, text-to-video vs image-to-video, video-to-video
     const ltxDefaultCost = VideoGenerateNode.estimateCost({ model: "ltx_2_3_fast" });
@@ -1928,7 +1928,7 @@ describe("V3 Base Nodes Suite", () => {
     });
     assert.equal(ltxI2vCost, 12);
 
-    // Text-to-video vs image-to-video route pricing differentiation
+    // Video duration pricing across Runway & LTX models
     const seedanceT2vCost = VideoGenerateNode.estimateCost({ model: "seedance_2_5" });
     assert.equal(seedanceT2vCost, 40);
 
@@ -1936,7 +1936,7 @@ describe("V3 Base Nodes Suite", () => {
       model: "seedance_2_5",
       start_image_url: "https://cdn.example.com/start.png",
     });
-    assert.equal(seedanceI2vCost, 45);
+    assert.equal(seedanceI2vCost, 40);
 
     const seedanceStartEnd10sCost = VideoGenerateNode.estimateCost({
       model: "seedance_2_5",
@@ -1944,16 +1944,13 @@ describe("V3 Base Nodes Suite", () => {
       end_image_url: "https://cdn.example.com/end.png",
       parameters: { duration: 10 },
     });
-    assert.equal(seedanceStartEnd10sCost, 80);
+    assert.equal(seedanceStartEnd10sCost, 75);
 
-    const wanT2vCost = VideoGenerateNode.estimateCost({ model: "wan_3_0" });
-    assert.equal(wanT2vCost, 35);
+    const gen45Cost5s = VideoGenerateNode.estimateCost({ model: "runway_gen4_5", parameters: { duration: 5 } });
+    assert.equal(gen45Cost5s, 60);
 
-    const wanI2vCost = VideoGenerateNode.estimateCost({
-      model: "wan_3_0",
-      start_image_url: "https://cdn.example.com/start.png",
-    });
-    assert.equal(wanI2vCost, 38);
+    const gen45Cost10s = VideoGenerateNode.estimateCost({ model: "runway_gen4_5", parameters: { duration: 10 } });
+    assert.equal(gen45Cost10s, 120);
 
     const retakeV2vCost = VideoGenerateNode.estimateCost({
       model: "ltx_retake",

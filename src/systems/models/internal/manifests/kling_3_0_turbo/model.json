@@ -1,0 +1,79 @@
+{
+  "id": "kling_3_0_turbo",
+  "domain": "video",
+  "tasks": [
+    "video_generation"
+  ],
+  "displayName": "Kling 3.0 Turbo",
+  "description": "High-speed Kling 3.0 Turbo video generation from text or image up to 15 seconds in 720p or 1080p.",
+  "status": "active",
+  "badge": "FAST",
+  "aliases": [
+    "kling-3.0-turbo",
+    "kling-3-turbo"
+  ],
+  "capabilities": {
+    "prompt": true,
+    "input_image": true,
+    "duration": true,
+    "resolution": true,
+    "aspect_ratio": true
+  },
+  "canonicalInputs": {
+    "prompt": {
+      "type": "string",
+      "required": true,
+      "description": "Text prompt describing the video scene"
+    },
+    "input_image": {
+      "type": "string",
+      "required": false,
+      "max": 1,
+      "description": "Optional starting image URL"
+    },
+    "duration": {
+      "type": "number",
+      "values": [
+        "3",
+        "5",
+        "8",
+        "10",
+        "15"
+      ],
+      "default": "5",
+      "description": "Output duration in seconds (3–15s)"
+    },
+    "resolution": {
+      "type": "string",
+      "values": [
+        "720p",
+        "1080p"
+      ],
+      "default": "720p",
+      "description": "Output resolution tier"
+    },
+    "aspect_ratio": {
+      "type": "string",
+      "values": [
+        "16:9",
+        "9:16",
+        "1:1"
+      ],
+      "default": "16:9",
+      "description": "Output aspect ratio (text-to-video)"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "3": 22,
+      "5": 35,
+      "8": 55,
+      "10": 68,
+      "15": 100,
+      "default": 35
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/kling.svg"
+}

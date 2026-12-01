@@ -1,0 +1,64 @@
+{
+  "id": "kling_2_5_turbo_standard",
+  "domain": "video",
+  "tasks": [
+    "video_generation"
+  ],
+  "displayName": "Kling 2.5 Turbo Standard",
+  "description": "Fast, cost-efficient Kling 2.5 Turbo Standard image-to-video generation with negative prompt and CFG control.",
+  "status": "active",
+  "aliases": [
+    "kling-2.5-turbo-standard",
+    "kling_2_5_turbo_std"
+  ],
+  "capabilities": {
+    "prompt": true,
+    "negative_prompt": true,
+    "input_image": true,
+    "duration": true,
+    "cfg_scale": true
+  },
+  "canonicalInputs": {
+    "prompt": {
+      "type": "string",
+      "required": true,
+      "description": "Motion prompt describing the video scene"
+    },
+    "input_image": {
+      "type": "string",
+      "required": true,
+      "max": 1,
+      "description": "Starting image URL"
+    },
+    "negative_prompt": {
+      "type": "string",
+      "required": false,
+      "description": "Elements to avoid"
+    },
+    "duration": {
+      "type": "number",
+      "values": [
+        "5",
+        "10"
+      ],
+      "default": "5",
+      "description": "Output duration in seconds"
+    },
+    "cfg_scale": {
+      "type": "number",
+      "required": false,
+      "default": 0.5,
+      "description": "Prompt adherence scale (0–1)"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "5": 24,
+      "10": 45,
+      "default": 24
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/kling.svg"
+}

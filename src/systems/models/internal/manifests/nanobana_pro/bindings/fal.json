@@ -1,0 +1,50 @@
+{
+  "modelId": "nanobana_pro",
+  "operation": "text_to_image",
+  "providerId": "fal",
+  "providerModelId": "fal-ai/nano-banana-pro",
+  "priority": 1,
+  "status": "active",
+  "parameterMap": {
+    "prompt": { "providerField": "prompt" },
+    "input_image": { "providerField": "_input_image" },
+    "resolution": {
+      "providerField": "resolution",
+      "valueMap": {
+        "1k": "1K",
+        "2k": "2K"
+      }
+    },
+    "aspect_ratio": { "providerField": "aspect_ratio" }
+  },
+  "operations": [
+    {
+      "id": "edit",
+      "operation": "edit",
+      "providerModelId": "fal-ai/nano-banana-pro/edit",
+      "when": { "input_image": "present" },
+      "priority": 1
+    },
+    {
+      "id": "text_to_image",
+      "operation": "text_to_image",
+      "providerModelId": "fal-ai/nano-banana-pro",
+      "priority": 10
+    }
+  ],
+  "pricing": {
+    "base_cost_usd": 0.15,
+    "modifiers": {
+      "resolution": { "1k": 1, "2k": 1.5 }
+    }
+  },
+  "outputMap": {
+    "images": "images",
+    "url": "images.0.url"
+  },
+  "pollingConfig": {
+    "pollInterval": 2,
+    "timeout": 240
+  },
+  "version": "1.0.0"
+}

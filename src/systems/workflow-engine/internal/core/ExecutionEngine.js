@@ -15,6 +15,33 @@ import {
 
 const engineLogger = createLogger("workflow-engine");
 
+function isPlainObject(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function resolvePlannedBinding(binding, safeInput) {
+  if (isPlainObject(binding)) {
+    if (binding.fromNode) {
+      return undefined;
+    }
+    if (binding.fromInput) {
+      const val = getValueByPath(safeInput, binding.fromInput);
+      return val !== undefined ? val : binding.default;
+    }
+    const resolvedObj = {};
+    for (const [k, v] of Object.entries(binding)) {
+      const rv = resolvePlannedBinding(v, safeInput);
+      if (rv !== undefined) {
+        resolvedObj[k] = rv;
+      }
+    }
+    return resolvedObj;
+  }
+  return binding;
+}
+
 function resolvePlannedInputs(step, def, safeInput) {
   const plannedInputs = {};
 
@@ -33,15 +60,9 @@ function resolvePlannedInputs(step, def, safeInput) {
     if (binding && typeof binding === "object" && binding.fromNode) {
       continue;
     }
-    if (binding && typeof binding === "object" && binding.fromInput) {
-      const val = getValueByPath(safeInput, binding.fromInput);
-      if (val !== undefined) {
-        plannedInputs[inputName] = val;
-      } else if (binding.default !== undefined) {
-        plannedInputs[inputName] = binding.default;
-      }
-    } else {
-      plannedInputs[inputName] = binding;
+    const resolvedVal = resolvePlannedBinding(binding, safeInput);
+    if (resolvedVal !== undefined) {
+      plannedInputs[inputName] = resolvedVal;
     }
   }
 

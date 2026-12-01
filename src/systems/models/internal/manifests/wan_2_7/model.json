@@ -1,0 +1,125 @@
+{
+  "id": "wan_2_7",
+  "domain": "video",
+  "tasks": [
+    "video_generation"
+  ],
+  "displayName": "Alibaba Wan 2.7",
+  "description": "Alibaba Wan 2.7 video generation from text, first/last frames, or multimodal image and video references.",
+  "status": "active",
+  "aliases": [
+    "wan-2.7",
+    "wan2.7"
+  ],
+  "capabilities": {
+    "prompt": true,
+    "negative_prompt": true,
+    "input_image": true,
+    "last_frame": true,
+    "images": true,
+    "reference_videos": true,
+    "audio_url": true,
+    "duration": true,
+    "resolution": true,
+    "aspect_ratio": true,
+    "prompt_extend": true,
+    "seed": true
+  },
+  "canonicalInputs": {
+    "prompt": {
+      "type": "string",
+      "required": false,
+      "description": "Text prompt describing the video scene"
+    },
+    "negative_prompt": {
+      "type": "string",
+      "required": false,
+      "description": "Elements to avoid"
+    },
+    "input_image": {
+      "type": "string",
+      "required": false,
+      "max": 1,
+      "description": "Starting frame image URL"
+    },
+    "last_frame": {
+      "type": "string",
+      "required": false,
+      "max": 1,
+      "description": "Ending frame image URL (image-to-video)"
+    },
+    "images": {
+      "type": "array",
+      "required": false,
+      "max": 8,
+      "description": "Reference image URLs (reference-to-video)"
+    },
+    "reference_videos": {
+      "type": "array",
+      "required": false,
+      "max": 3,
+      "description": "Reference video URLs (reference-to-video)"
+    },
+    "audio_url": {
+      "type": "string",
+      "required": false,
+      "description": "Optional audio URL"
+    },
+    "duration": {
+      "type": "number",
+      "values": [
+        "3",
+        "5",
+        "8",
+        "10",
+        "15"
+      ],
+      "default": "5",
+      "description": "Output duration in seconds"
+    },
+    "resolution": {
+      "type": "string",
+      "values": [
+        "720p",
+        "1080p"
+      ],
+      "default": "720p",
+      "description": "Output resolution tier"
+    },
+    "aspect_ratio": {
+      "type": "string",
+      "values": [
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "3:4"
+      ],
+      "default": "16:9",
+      "description": "Output aspect ratio"
+    },
+    "prompt_extend": {
+      "type": "boolean",
+      "default": false,
+      "description": "Automatically expand prompt"
+    },
+    "seed": {
+      "type": "number",
+      "required": false,
+      "description": "Random seed"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "3": 22,
+      "5": 34,
+      "8": 52,
+      "10": 64,
+      "15": 94,
+      "default": 34
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/alibaba.svg"
+}

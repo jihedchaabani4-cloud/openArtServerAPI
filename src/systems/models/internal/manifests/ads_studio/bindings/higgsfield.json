@@ -1,0 +1,46 @@
+{
+  "modelId": "ads_studio",
+  "operation": "generate",
+  "providerId": "higgsfield",
+  "providerModelId": "higgsfield/ads-studio/v1.0",
+  "priority": 1,
+  "status": "active",
+  "parameterMap": {
+    "prompt": {
+      "providerField": "prompt"
+    },
+    "input_image": {
+      "providerField": "_input_image"
+    },
+    "images": {
+      "providerField": "_images"
+    },
+    "aspect_ratio": {
+      "providerField": "aspect_ratio"
+    },
+    "batch_size": {
+      "providerField": "batch_size"
+    },
+    "niche": {
+      "providerField": "niche"
+    },
+    "language": {
+      "providerField": "language"
+    },
+    "target_audience": {
+      "providerField": "target_audience"
+    }
+  },
+  "pricing": {
+    "base_cost_usd": 0.2
+  },
+  "outputMap": {
+    "images": "images",
+    "url": "images.0.url"
+  },
+  "pollingConfig": {
+    "pollInterval": 3,
+    "timeout": 300
+  },
+  "version": "1.0.0"
+}

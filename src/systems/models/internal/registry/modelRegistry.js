@@ -16,6 +16,35 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_MODELS_ROOT = path.resolve(__dirname, "..");
 
+export const ALLOWED_MODEL_TASKS = new Set([
+  "image_generation",
+  "image_upscale",
+  "remove_background",
+  "image_layers",
+  "ads_studio",
+  "video_generation",
+  "video_upscale",
+  "video_edit",
+  "motion_control",
+  "cinema_studio",
+  "llm",
+]);
+
+export const ALLOWED_MODEL_BADGES = new Set([
+  "PRO",
+  "FAST",
+  "ULTRA",
+  "RECOMMENDED",
+]);
+
+const DOMAIN_FALLBACK_TASKS = {
+  image: ["image_generation"],
+  video: ["video_generation"],
+  upscale: ["image_upscale"],
+  remove_background: ["remove_background"],
+  llm: ["llm"],
+};
+
 let registryState = {
   isInitialized: false,
   models: new Map(),
@@ -119,6 +148,55 @@ export function initRegistry(options = {}) {
           `Model "${modelDef.id}" uses forbidden field "canonicalParameters". ` +
           `Established repository convention requires "canonicalInputs".`
         );
+      }
+
+      // Validation: 3-Axis Taxonomy tasks validation & fallback
+      if (modelDef.tasks !== undefined) {
+        if (!Array.isArray(modelDef.tasks) || modelDef.tasks.length === 0) {
+          throw new ConfigIntegrityError(
+            `Model "${modelDef.id}" must declare "tasks" as a non-empty array of allowed task strings.`
+          );
+        }
+        const dedupedTasks = [];
+        const seenTasks = new Set();
+        for (const task of modelDef.tasks) {
+          if (typeof task !== "string" || !ALLOWED_MODEL_TASKS.has(task)) {
+            throw new ConfigIntegrityError(
+              `Model "${modelDef.id}" declares invalid or unknown task "${String(task)}". ` +
+              `Allowed tasks: ${[...ALLOWED_MODEL_TASKS].join(", ")}.`
+            );
+          }
+          if (!seenTasks.has(task)) {
+            seenTasks.add(task);
+            dedupedTasks.push(task);
+          }
+        }
+        modelDef.tasks = dedupedTasks;
+      } else {
+        modelDef.tasks = DOMAIN_FALLBACK_TASKS[modelDef.domain]
+          ? [...DOMAIN_FALLBACK_TASKS[modelDef.domain]]
+          : [];
+      }
+
+      // Validation & normalization: badge
+      if (modelDef.badge !== undefined && modelDef.badge !== null) {
+        if (typeof modelDef.badge !== "string") {
+          throw new ConfigIntegrityError(
+            `Model "${modelDef.id}" declares invalid non-string badge.`
+          );
+        }
+        const normalizedBadge = modelDef.badge.trim().toUpperCase();
+        if (normalizedBadge.length > 0) {
+          if (!ALLOWED_MODEL_BADGES.has(normalizedBadge)) {
+            throw new ConfigIntegrityError(
+              `Model "${modelDef.id}" declares unknown badge "${modelDef.badge}". ` +
+              `Allowed badges: ${[...ALLOWED_MODEL_BADGES].join(", ")}.`
+            );
+          }
+          modelDef.badge = normalizedBadge;
+        } else {
+          modelDef.badge = null;
+        }
       }
 
       models.set(modelDef.id, modelDef);

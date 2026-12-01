@@ -1,0 +1,81 @@
+{
+  "id": "topaz_upscale_image_creative",
+  "domain": "upscale",
+  "tasks": [
+    "image_upscale"
+  ],
+  "displayName": "Topaz Image Upscale — Creative (Bloom 2)",
+  "description": "Creative Topaz Bloom image upscaling (1x–4x) with Bloom 2, Bloom, and Bloom Realism plus creativity and color preservation controls.",
+  "status": "active",
+  "badge": "PRO",
+  "aliases": [
+    "topaz-upscale-image-creative",
+    "topaz/upscale/image/creative",
+    "topaz_bloom_2"
+  ],
+  "capabilities": {
+    "input_image": true,
+    "scale_factor": true,
+    "enhancement_model": true,
+    "creativity": true
+  },
+  "canonicalInputs": {
+    "input_image": {
+      "type": "string",
+      "required": true,
+      "max": 1,
+      "description": "Source image URL to upscale"
+    },
+    "scale_factor": {
+      "type": "number",
+      "values": ["1", "2", "4"],
+      "default": 2,
+      "description": "Upscaling multiplier (1x–4x)"
+    },
+    "enhancement_model": {
+      "type": "string",
+      "values": ["Bloom 2", "Bloom", "Bloom Realism"],
+      "default": "Bloom 2",
+      "description": "Topaz creative Bloom model"
+    },
+    "output_format": {
+      "type": "string",
+      "values": ["jpeg", "png"],
+      "default": "jpeg",
+      "description": "Output image format"
+    },
+    "crop_to_fill": {
+      "type": "boolean",
+      "default": false,
+      "description": "Crop image to fill target dimensions"
+    },
+    "creativity": {
+      "type": "number",
+      "required": false,
+      "min": 1,
+      "max": 9,
+      "description": "Creativity level (1–9 integer; Bloom 2 only)"
+    },
+    "autoprompt": {
+      "type": "boolean",
+      "required": false,
+      "description": "Enable automatic prompt generation (Bloom 2 only; defaults true on provider)"
+    },
+    "color_preservation": {
+      "type": "boolean",
+      "required": false,
+      "description": "Preserve source image colors in output (Bloom 2 only)"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "1": 6,
+      "2": 10,
+      "4": 18,
+      "default": 10
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/topaz.svg"
+}

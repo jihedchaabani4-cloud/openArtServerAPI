@@ -524,7 +524,7 @@ describe("Reference and Media Ownership Security & Boundary Tests (Task T2c)", (
       },
       body: JSON.stringify({
         prompt: "A photo of Alice",
-        model: "nanobana_pro",
+        model: "nano_banana_2_1",
         project_id: "proj-user-B",
         references: ["char-user-A"],
       }),
@@ -547,7 +547,7 @@ describe("Reference and Media Ownership Security & Boundary Tests (Task T2c)", (
       },
       body: JSON.stringify({
         prompt: "Edit this photo",
-        model: "nanobana_pro",
+        model: "nano_banana_2_1",
         project_id: "proj-user-B",
         parameters: {
           input_image: "media-user-A",
@@ -617,7 +617,7 @@ describe("Reference and Media Ownership Security & Boundary Tests (Task T2c)", (
       },
       body: JSON.stringify({
         prompt: "A photo of Alice",
-        model: "nanobana_pro",
+        model: "nano_banana_2_1",
         project_id: "proj-user-A",
         references: ["char-user-A"],
         parameters: {
@@ -642,7 +642,7 @@ describe("Reference and Media Ownership Security & Boundary Tests (Task T2c)", (
       },
       body: JSON.stringify({
         prompt: "Use another user's image via string",
-        model: "nanobana_pro",
+        model: "nano_banana_2_1",
         project_id: "proj-user-B",
         parameters: {
           images: "media-user-A",
@@ -677,7 +677,7 @@ describe("Reference and Media Ownership Security & Boundary Tests (Task T2c)", (
         },
         body: JSON.stringify({
           prompt: "Use another user's image",
-          model: "nanobana_pro",
+          model: "nano_banana_2_1",
           project_id: "proj-user-B",
           parameters: {
             images: imagesShape,
@@ -717,7 +717,7 @@ describe("Reference and Media Ownership Security & Boundary Tests (Task T2c)", (
         },
         body: JSON.stringify({
           prompt: "Cross-tenant media key check",
-          model: "nanobana_pro",
+          model: "nano_banana_2_1",
           project_id: "proj-user-B",
           ...extra,
         }),
@@ -792,7 +792,7 @@ describe("Reference and Media Ownership Security & Boundary Tests (Task T2c)", (
       },
       body: JSON.stringify({
         prompt: "Legitimate owner with string images",
-        model: "nanobana_pro",
+        model: "nano_banana_2_1",
         project_id: "proj-user-A",
         parameters: {
           images: "media-user-A",
@@ -816,7 +816,7 @@ describe("Reference and Media Ownership Security & Boundary Tests (Task T2c)", (
       },
       body: JSON.stringify({
         prompt: "Legitimate owner with array images",
-        model: "nanobana_pro",
+        model: "nano_banana_2_1",
         project_id: "proj-user-A",
         parameters: {
           images: ["media-user-A"],

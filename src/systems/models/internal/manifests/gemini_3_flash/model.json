@@ -1,6 +1,9 @@
 {
   "id": "gemini_3_flash",
   "domain": "llm",
+  "tasks": [
+    "llm"
+  ],
   "displayName": "Google Gemini 3.6 Flash",
   "description": "Next-generation multimodal reasoning and language model from Google DeepMind with high speed and advanced instruction following.",
   "status": "active",

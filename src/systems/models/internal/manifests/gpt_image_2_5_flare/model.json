@@ -1,6 +1,9 @@
 {
   "id": "gpt_image_2_5_flare",
   "domain": "image",
+  "tasks": [
+    "image_generation"
+  ],
   "displayName": "GPT Image 2.5 Flare",
   "description": "OpenAI GPT Image 2.5 Flare 1K–4K generation with up to 16 references and xhigh/max quality tiers.",
   "status": "active",

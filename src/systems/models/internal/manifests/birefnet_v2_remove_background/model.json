@@ -1,0 +1,74 @@
+{
+  "id": "birefnet_v2_remove_background",
+  "domain": "remove_background",
+  "tasks": [
+    "remove_background"
+  ],
+  "displayName": "BiRefNet v2 Remove Background",
+  "description": "Fast, versatile background removal with General, Heavy, Matting, and Portrait presets up to 2304x2304.",
+  "status": "active",
+  "aliases": [
+    "birefnet_v2",
+    "birefnet-v2",
+    "birefnet/v2",
+    "fal-ai/birefnet/v2"
+  ],
+  "capabilities": {
+    "input_image": true,
+    "background_removal": true,
+    "foreground_refinement": true,
+    "operating_resolution": true
+  },
+  "canonicalInputs": {
+    "input_image": {
+      "type": "string",
+      "required": true,
+      "max": 1,
+      "description": "Source image URL for background removal"
+    },
+    "variant": {
+      "type": "string",
+      "values": [
+        "General Use (Light)",
+        "General Use (Light 2K)",
+        "General Use (Heavy)",
+        "Matting",
+        "Portrait",
+        "General Use (Dynamic)"
+      ],
+      "default": "General Use (Light)",
+      "description": "BiRefNet v2 segmentation model variant"
+    },
+    "operating_resolution": {
+      "type": "string",
+      "values": [
+        "1024x1024",
+        "2048x2048",
+        "2304x2304"
+      ],
+      "default": "1024x1024",
+      "description": "Internal inference resolution"
+    },
+    "output_format": {
+      "type": "string",
+      "values": [
+        "png",
+        "webp",
+        "gif"
+      ],
+      "default": "png",
+      "description": "Output image format"
+    },
+    "refine_foreground": {
+      "type": "boolean",
+      "default": true,
+      "description": "Apply foreground edge refinement for hair and fine details"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "fixedPrice": 2
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/birefnet.svg"
+}

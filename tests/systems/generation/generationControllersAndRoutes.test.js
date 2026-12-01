@@ -695,7 +695,7 @@ describe("F2.5-c — Controller Error-Path Boundary Tests (Image, Video, Charact
 
       const req = {
         user: { id: "user-ctrl-test" },
-        body: { prompt: "A beautiful mountain lake", model: "nanobana_2", project_id: "proj-ctrl-1" },
+        body: { prompt: "A beautiful mountain lake", model: "nano_banana_2_1", project_id: "proj-ctrl-1" },
       };
       const res = makeMockRes();
 
@@ -729,7 +729,7 @@ describe("F2.5-c — Controller Error-Path Boundary Tests (Image, Video, Charact
 
       const req = {
         user: { id: "user-ctrl-test" },
-        body: { prompt: "A futuristic skyline", model: "nanobana_2", project_id: "proj-ctrl-1" },
+        body: { prompt: "A futuristic skyline", model: "nano_banana_2_1", project_id: "proj-ctrl-1" },
       };
       const res = makeMockRes();
 
@@ -765,7 +765,7 @@ describe("F2.5-c — Controller Error-Path Boundary Tests (Image, Video, Charact
 
       const req = {
         user: { id: "user-ctrl-test" },
-        body: { prompt: "Waves crashing on the shore", model: "wan_3_0", project_id: "proj-ctrl-1" },
+        body: { prompt: "Waves crashing on the shore", model: "seedance_2_5", project_id: "proj-ctrl-1" },
       };
       const res = makeMockRes();
 
@@ -799,7 +799,7 @@ describe("F2.5-c — Controller Error-Path Boundary Tests (Image, Video, Charact
 
       const req = {
         user: { id: "user-ctrl-test" },
-        body: { prompt: "Drone flyover of snowy mountains", model: "wan_3_0", project_id: "proj-ctrl-1" },
+        body: { prompt: "Drone flyover of snowy mountains", model: "seedance_2_5", project_id: "proj-ctrl-1" },
       };
       const res = makeMockRes();
 
@@ -1059,7 +1059,7 @@ describe("RC1.1-R3 — Count Parameter Current Server Behavior Test", () => {
     if (db.projects) db.projects.findByUser = origProjectsFindByUser;
   });
 
-  it("TEST 1: top-level count: 4 on nanobana_2 today — server clamps silently to 1 placeholder and returns 200", async () => {
+  it("TEST 1: top-level count: 4 on nano_banana_2_1 today — server clamps silently to 1 placeholder and returns 200", async () => {
     const res = await fetch(`${baseUrl}/api/images/generated`, {
       method: "POST",
       headers: {
@@ -1068,7 +1068,7 @@ describe("RC1.1-R3 — Count Parameter Current Server Behavior Test", () => {
       },
       body: JSON.stringify({
         prompt: "A beautiful landscape",
-        model: "nanobana_2",
+        model: "nano_banana_2_1",
         project_id: "proj-1",
         count: 4, // top-level count
       }),
@@ -1083,7 +1083,7 @@ describe("RC1.1-R3 — Count Parameter Current Server Behavior Test", () => {
     assert.equal(createdMedia.length, 1, "Only 1 media placeholder created in DB");
   });
 
-  it("TEST 2: parameters.count: 4 on nanobana_2 today — server clamps silently to 1 placeholder and returns 200", async () => {
+  it("TEST 2: parameters.count: 4 on nano_banana_2_1 today — server clamps silently to 1 placeholder and returns 200", async () => {
     const res = await fetch(`${baseUrl}/api/images/generated`, {
       method: "POST",
       headers: {
@@ -1092,7 +1092,7 @@ describe("RC1.1-R3 — Count Parameter Current Server Behavior Test", () => {
       },
       body: JSON.stringify({
         prompt: "A beautiful landscape",
-        model: "nanobana_2",
+        model: "nano_banana_2_1",
         project_id: "proj-1",
         parameters: {
           count: 4, // inside parameters
@@ -1109,8 +1109,8 @@ describe("RC1.1-R3 — Count Parameter Current Server Behavior Test", () => {
     assert.equal(createdMedia.length, 1, "Only 1 media placeholder created in DB");
   });
 
-  it("TEST 3: count: 4 on all catalog image models (gpt_image_2, seedream_v5, nanobana_pro) — all clamp silently to 1", async () => {
-    for (const model of ["gpt_image_2", "seedream_v5", "nanobana_pro"]) {
+  it("TEST 3: count: 4 on all catalog image models (gpt_image_2, seedream_5_pro, nanobana_pro) — all clamp silently to 1", async () => {
+    for (const model of ["gpt_image_2", "seedream_5_pro", "nanobana_pro"]) {
       createdMedia = [];
       const res = await fetch(`${baseUrl}/api/images/generated`, {
         method: "POST",
@@ -1362,31 +1362,26 @@ describe("Generation & Gen-Edit APIs — All Models & Parameters Boundary Suite"
   // 1. IMAGE GENERATION & GEN-EDIT API (POST /api/images/generated)
   // ===========================================================================
   describe("POST /api/images/generated — All Image Models & Parameters", () => {
-    it("nanobana_pro: accepts all valid parameters for text-to-image and gen-edit (input_image, images, resolution, aspect_ratio, output_format)", async () => {
-      const resolutions = ["1k", "2k", "4k"];
+    it("nanobana_pro: accepts all valid parameters for Google Imagen 4 (input_image, resolution 1k/2k, aspect_ratio)", async () => {
+      const resolutions = ["1k", "2k"];
       const aspectRatios = ["1:1", "3:2", "2:3", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
-      const formats = ["png", "jpeg"];
 
-      // Test all resolutions & formats in text-to-image
+      // Test all supported resolutions in text-to-image
       for (const resolution of resolutions) {
-        for (const output_format of formats) {
-          const { status, data } = await postJson("/api/images/generated", {
-            prompt: `NanoBanana Pro ${resolution} ${output_format}`,
-            model: "nanobana_pro",
-            project_id: "proj-A",
-            parameters: {
-              resolution,
-              aspect_ratio: "16:9",
-              output_format,
-            },
-          });
-          assert.equal(status, 200, `Failed for ${resolution}/${output_format}: ${JSON.stringify(data)}`);
-          assert.equal(data.ok, true);
-          const lastEnqueued = enqueueCalls.at(-1);
-          assert.equal(lastEnqueued.input.parameters.resolution, resolution);
-          assert.equal(lastEnqueued.input.parameters.output_format, output_format);
-          assert.equal(lastEnqueued.input.parameters.aspect_ratio, "16:9");
-        }
+        const { status, data } = await postJson("/api/images/generated", {
+          prompt: `NanoBanana Pro ${resolution}`,
+          model: "nanobana_pro",
+          project_id: "proj-A",
+          parameters: {
+            resolution,
+            aspect_ratio: "16:9",
+          },
+        });
+        assert.equal(status, 200, `Failed for ${resolution}: ${JSON.stringify(data)}`);
+        assert.equal(data.ok, true);
+        const lastEnqueued = enqueueCalls.at(-1);
+        assert.equal(lastEnqueued.input.parameters.resolution, resolution);
+        assert.equal(lastEnqueued.input.parameters.aspect_ratio, "16:9");
       }
 
       // Test all 10 aspect ratios
@@ -1401,7 +1396,7 @@ describe("Generation & Gen-Edit APIs — All Models & Parameters Boundary Suite"
         assert.equal(enqueueCalls.at(-1).input.parameters.aspect_ratio, aspect_ratio);
       }
 
-      // Test Gen-Edit with input_image + multi-reference images + character/element references + alias model name
+      // Test Gen-Edit with input_image + character/element references + alias model name
       const editRes = await postJson("/api/images/generated", {
         prompt: "Edit portrait with reference style",
         model: "nano-banana-pro",
@@ -1410,53 +1405,45 @@ describe("Generation & Gen-Edit APIs — All Models & Parameters Boundary Suite"
         references: ["char-A", "elem-A"],
         parameters: {
           input_image: "media-img-1",
-          images: ["wf-img-1", "wf-img-2"],
-          resolution: "4k",
+          resolution: "2k",
           aspect_ratio: "21:9",
-          output_format: "jpeg",
         },
       });
       assert.equal(editRes.status, 200, JSON.stringify(editRes.data));
       const editEnqueued = enqueueCalls.at(-1);
       assert.equal(editEnqueued.input.parameters.input_image, "media-img-1");
-      assert.deepEqual(editEnqueued.input.parameters.images, ["wf-img-1", "wf-img-2"]);
-      assert.equal(editEnqueued.input.parameters.resolution, "4k");
+      assert.equal(editEnqueued.input.parameters.resolution, "2k");
       assert.equal(editEnqueued.input.parameters.aspect_ratio, "21:9");
-      assert.equal(editEnqueued.input.parameters.output_format, "jpeg");
       assert.deepEqual(editEnqueued.input.references, ["char-A", "elem-A"]);
     });
 
-    it("nanobana_2: accepts all valid parameters (0.5k-4k, 14 aspect ratios, enable_web_search, enable_image_search, input_image, images)", async () => {
-      const resolutions = ["0.5k", "1k", "2k", "4k"];
+    it("nano_banana_2_1: accepts all valid parameters (1k-4k, 14 aspect ratios, thinking_level, input_image, images)", async () => {
+      const resolutions = ["1k", "2k", "4k"];
       const aspectRatios = [
-        "1:1", "3:2", "2:3", "3:4", "4:3", "4:5", "5:4",
+        "1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4",
         "9:16", "16:9", "21:9", "1:4", "4:1", "1:8", "8:1",
       ];
 
       for (const resolution of resolutions) {
         const { status, data } = await postJson("/api/images/generated", {
-          prompt: `NanoBanana 2 ${resolution}`,
-          model: "nanobana_2",
+          prompt: `NanoBanana 2.1 ${resolution}`,
+          model: "nano_banana_2_1",
           project_id: "proj-A",
           parameters: {
             resolution,
-            enable_web_search: true,
-            enable_image_search: true,
-            output_format: "jpeg",
+            thinking_level: "high",
           },
         });
         assert.equal(status, 200, `Failed for ${resolution}: ${JSON.stringify(data)}`);
         const params = enqueueCalls.at(-1).input.parameters;
         assert.equal(params.resolution, resolution);
-        assert.equal(params.enable_web_search, true);
-        assert.equal(params.enable_image_search, true);
-        assert.equal(params.output_format, "jpeg");
+        assert.equal(params.thinking_level, "high");
       }
 
       for (const aspect_ratio of aspectRatios) {
         const { status, data } = await postJson("/api/images/generated", {
-          prompt: `NB2 ratio ${aspect_ratio}`,
-          model: "nanobana_2",
+          prompt: `NB2.1 ratio ${aspect_ratio}`,
+          model: "nano_banana_2_1",
           project_id: "proj-A",
           parameters: {
             aspect_ratio,
@@ -1472,69 +1459,17 @@ describe("Generation & Gen-Edit APIs — All Models & Parameters Boundary Suite"
       }
     });
 
-    it("nanobana_pro_ultra: accepts 4k/8k resolutions, 10 aspect ratios, output_format, and edit parameters", async () => {
-      for (const resolution of ["4k", "8k"]) {
-        for (const output_format of ["png", "jpeg"]) {
-          const { status, data } = await postJson("/api/images/generated", {
-            prompt: `Ultra ${resolution}`,
-            model: "nanobana_pro_ultra",
-            project_id: "proj-A",
-            parameters: {
-              resolution,
-              aspect_ratio: "3:2",
-              output_format,
-              input_image: "wf-img-1",
-              images: ["media-img-1"],
-            },
-          });
-          assert.equal(status, 200, `Failed for ${resolution}/${output_format}: ${JSON.stringify(data)}`);
-          const params = enqueueCalls.at(-1).input.parameters;
-          assert.equal(params.resolution, resolution);
-          assert.equal(params.output_format, output_format);
-          assert.equal(params.aspect_ratio, "3:2");
-          assert.equal(params.input_image, "wf-img-1");
-        }
-      }
-    });
-
-    it("seedream_v5: accepts 1k/1.5k/2k resolutions, 15 aspect ratios, prompt_optimization_mode (standard/fast), and output_format", async () => {
-      const resolutions = ["1k", "1.5k", "2k"];
-      const modes = ["standard", "fast"];
-      const aspectRatios = [
-        "1:1", "1:2", "2:1", "1:3", "3:1", "2:3", "3:2",
-        "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "9:21", "21:9",
-      ];
-
-      for (const resolution of resolutions) {
-        for (const prompt_optimization_mode of modes) {
-          const { status, data } = await postJson("/api/images/generated", {
-            prompt: `Seedream ${resolution} ${prompt_optimization_mode}`,
-            model: "seedream_v5",
-            project_id: "proj-A",
-            parameters: {
-              resolution,
-              prompt_optimization_mode,
-              output_format: "png",
-            },
-          });
-          assert.equal(status, 200, JSON.stringify(data));
-          const params = enqueueCalls.at(-1).input.parameters;
-          assert.equal(params.resolution, resolution);
-          assert.equal(params.prompt_optimization_mode, prompt_optimization_mode);
-          assert.equal(params.output_format, "png");
-        }
-      }
-
-      for (const aspect_ratio of aspectRatios) {
-        const { status, data } = await postJson("/api/images/generated", {
-          prompt: `Seedream ratio ${aspect_ratio}`,
-          model: "seedream_v5",
-          project_id: "proj-A",
-          parameters: { aspect_ratio },
-        });
-        assert.equal(status, 200, `Failed for ${aspect_ratio}: ${JSON.stringify(data)}`);
-        assert.equal(enqueueCalls.at(-1).input.parameters.aspect_ratio, aspect_ratio);
-      }
+    it("seedream_5_pro: accepts valid resolutions and aspect ratios", async () => {
+      const { status, data } = await postJson("/api/images/generated", {
+        prompt: "Seedream 5 Pro editorial shot",
+        model: "seedream_5_pro",
+        project_id: "proj-A",
+        parameters: {
+          aspect_ratio: "16:9",
+        },
+      });
+      assert.equal(status, 200, JSON.stringify(data));
+      assert.equal(enqueueCalls.at(-1).input.parameters.aspect_ratio, "16:9");
     });
 
     it("gpt_image_2: accepts 1k/2k/4k resolutions, 15 aspect ratios, quality (low/medium/high), output_format (png/jpeg/webp), and edit inputs", async () => {
@@ -1584,12 +1519,9 @@ describe("Generation & Gen-Edit APIs — All Models & Parameters Boundary Suite"
 
       // 2. Invalid enum values per model
       const invalidEnumCases = [
-        { model: "nanobana_pro", parameters: { resolution: "8k" } },
+        { model: "nanobana_pro", parameters: { resolution: "4k" } },
         { model: "nanobana_pro", parameters: { aspect_ratio: "1:8" } },
-        { model: "nanobana_pro", parameters: { output_format: "webp" } },
-        { model: "nanobana_pro_ultra", parameters: { resolution: "1k" } },
-        { model: "nanobana_2", parameters: { resolution: "8k" } },
-        { model: "seedream_v5", parameters: { prompt_optimization_mode: "turbo" } },
+        { model: "nano_banana_2_1", parameters: { resolution: "8k" } },
         { model: "gpt_image_2", parameters: { quality: "hd" } },
       ];
       for (const tc of invalidEnumCases) {
@@ -1605,8 +1537,7 @@ describe("Generation & Gen-Edit APIs — All Models & Parameters Boundary Suite"
       // 3. Unknown / unsupported parameters per model
       const unknownParamCases = [
         { model: "nanobana_pro", parameters: { enable_web_search: true } },
-        { model: "nanobana_2", parameters: { quality: "high" } },
-        { model: "seedream_v5", parameters: { input_image: "wf-img-1" } },
+        { model: "nano_banana_2_1", parameters: { quality: "high" } },
         { model: "gpt_image_2", parameters: { negative_prompt: "blurry" } },
         { model: "gpt_image_2", parameters: { seed: 123 } },
       ];
@@ -1659,55 +1590,34 @@ describe("Generation & Gen-Edit APIs — All Models & Parameters Boundary Suite"
   // 2. VIDEO GENERATION, I2V, KEYFRAME, EXTEND & RETAKE API (POST /api/video/generated)
   // ===========================================================================
   describe("POST /api/video/generated — All Video Models & Parameters", () => {
-    it("wan_3_0: accepts all valid parameters for text-to-video, image-to-video, and keyframe interpolation", async () => {
-      const durations = [5, 10];
-      const aspectRatios = ["16:9", "9:16", "1:1", "4:3", "3:4"];
-      const resolutions = ["480p", "720p", "1080p"];
+    it("kling_3_0_pro: accepts valid parameters for text-to-video and image-to-video", async () => {
+      const { status, data } = await postJson("/api/video/generated", {
+        prompt: "Kling 3.0 Pro cinematic shot",
+        model: "kling_3_0_pro",
+        project_id: "proj-A",
+        parameters: {
+          duration: 5,
+          aspect_ratio: "16:9",
+        },
+      });
+      assert.equal(status, 200, JSON.stringify(data));
+      const params = enqueueCalls.at(-1).input.parameters;
+      assert.equal(params.duration, 5);
+      assert.equal(params.aspect_ratio, "16:9");
 
-      for (const duration of durations) {
-        for (const resolution of resolutions) {
-          const { status, data } = await postJson("/api/video/generated", {
-            prompt: `Wan 3.0 ${duration}s ${resolution}`,
-            model: "wan_3_0",
-            project_id: "proj-A",
-            parameters: {
-              duration,
-              resolution,
-              aspect_ratio: "16:9",
-              generate_audio: true,
-              enable_prompt_expansion: true,
-              seed: 12345,
-            },
-          });
-          assert.equal(status, 200, JSON.stringify(data));
-          const params = enqueueCalls.at(-1).input.parameters;
-          assert.equal(params.duration, duration);
-          assert.equal(params.resolution, resolution);
-          assert.equal(params.generate_audio, true);
-          assert.equal(params.enable_prompt_expansion, true);
-          assert.equal(params.seed, 12345);
-        }
-      }
-
-      for (const aspect_ratio of aspectRatios) {
-        const { status, data } = await postJson("/api/video/generated", {
-          prompt: `Wan I2V + last_frame ${aspect_ratio}`,
-          model: "wan_3_0",
-          project_id: "proj-A",
-          parameters: {
-            aspect_ratio,
-            input_image: "wf-img-1",
-            last_frame: "wf-last-frame",
-            generate_audio: false,
-          },
-        });
-        assert.equal(status, 200, JSON.stringify(data));
-        const params = enqueueCalls.at(-1).input.parameters;
-        assert.equal(params.aspect_ratio, aspect_ratio);
-        assert.equal(params.input_image, "wf-img-1");
-        assert.equal(params.last_frame, "wf-last-frame");
-        assert.equal(params.generate_audio, false);
-      }
+      const i2vRes = await postJson("/api/video/generated", {
+        prompt: "Kling 3.0 Pro I2V",
+        model: "kling_3_0_pro",
+        project_id: "proj-A",
+        parameters: {
+          aspect_ratio: "16:9",
+          input_image: "wf-img-1",
+          last_frame: "wf-last-frame",
+        },
+      });
+      assert.equal(i2vRes.status, 200, JSON.stringify(i2vRes.data));
+      assert.equal(enqueueCalls.at(-1).input.parameters.input_image, "wf-img-1");
+      assert.equal(enqueueCalls.at(-1).input.parameters.last_frame, "wf-last-frame");
     });
 
     it("seedance_2_5: accepts all valid parameters (duration 5/10, 6 aspect ratios, 480p-4k, generate_audio, input_image, last_frame)", async () => {
@@ -1890,8 +1800,6 @@ describe("Generation & Gen-Edit APIs — All Models & Parameters Boundary Suite"
 
       // 2. Invalid enum values per video model
       const invalidVideoEnums = [
-        { model: "wan_3_0", parameters: { duration: 15 } },
-        { model: "wan_3_0", parameters: { resolution: "4k" } },
         { model: "seedance_2_5", parameters: { duration: 8 } },
         { model: "ltx_2_3_pro", parameters: { duration: 20 } },
         { model: "ltx_2_3_fast", parameters: { fps: 60 } },

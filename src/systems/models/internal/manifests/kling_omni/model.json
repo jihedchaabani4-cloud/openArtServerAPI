@@ -1,0 +1,111 @@
+{
+  "id": "kling_omni",
+  "domain": "video",
+  "tasks": [
+    "video_generation"
+  ],
+  "displayName": "Kling Omni",
+  "description": "Unified Kling Omni video creation and editing with first/last frame interpolation, image references, and video references.",
+  "status": "active",
+  "badge": "PRO",
+  "aliases": [
+    "kling-omni"
+  ],
+  "capabilities": {
+    "prompt": true,
+    "input_image": true,
+    "last_frame": true,
+    "images": true,
+    "input_video": true,
+    "reference_videos": true,
+    "elements": true,
+    "duration": true,
+    "aspect_ratio": true,
+    "mode": true
+  },
+  "canonicalInputs": {
+    "prompt": {
+      "type": "string",
+      "required": true,
+      "description": "Text instructions for generation or editing"
+    },
+    "input_image": {
+      "type": "string",
+      "required": false,
+      "max": 1,
+      "description": "First frame image URL"
+    },
+    "last_frame": {
+      "type": "string",
+      "required": false,
+      "max": 1,
+      "description": "Last frame image URL"
+    },
+    "images": {
+      "type": "array",
+      "required": false,
+      "max": 4,
+      "description": "Reference image URLs (up to 4)"
+    },
+    "input_video": {
+      "type": "string",
+      "required": false,
+      "max": 1,
+      "description": "Source video URL for editing"
+    },
+    "reference_videos": {
+      "type": "array",
+      "required": false,
+      "max": 1,
+      "description": "Reference video URL for video-reference generation"
+    },
+    "elements": {
+      "type": "array",
+      "required": false,
+      "max": 4,
+      "description": "Optional Kling Omni element definitions"
+    },
+    "duration": {
+      "type": "number",
+      "values": [
+        "3",
+        "5",
+        "8",
+        "10"
+      ],
+      "default": "5",
+      "description": "Output duration in seconds"
+    },
+    "aspect_ratio": {
+      "type": "string",
+      "values": [
+        "16:9",
+        "9:16",
+        "1:1"
+      ],
+      "default": "16:9",
+      "description": "Output aspect ratio"
+    },
+    "mode": {
+      "type": "string",
+      "values": [
+        "std",
+        "pro"
+      ],
+      "default": "pro",
+      "description": "Quality tier (std or pro)"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "3": 32,
+      "5": 50,
+      "8": 78,
+      "10": 95,
+      "default": 50
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/kling.svg"
+}

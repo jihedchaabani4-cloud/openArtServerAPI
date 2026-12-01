@@ -1,0 +1,75 @@
+{
+  "id": "genjutsu_restyle",
+  "domain": "video",
+  "tasks": [
+    "video_edit"
+  ],
+  "displayName": "Genjutsu Restyle",
+  "description": "Transform the visual style of a source video using a Genjutsu style preset and optional reference images.",
+  "status": "active",
+  "badge": "PRO",
+  "aliases": [
+    "genjutsu-restyle",
+    "gunjitsu_restyle",
+    "gunjitsu-restyle"
+  ],
+  "capabilities": {
+    "prompt": true,
+    "input_video": true,
+    "input_image": true,
+    "images": true,
+    "preset_id": true,
+    "resolution": true
+  },
+  "canonicalInputs": {
+    "input_video": {
+      "type": "string",
+      "required": true,
+      "max": 1,
+      "description": "Public URL of the source video (4–30s)"
+    },
+    "preset_id": {
+      "type": "string",
+      "required": true,
+      "description": "Genjutsu restyle preset identifier"
+    },
+    "images": {
+      "type": "array",
+      "required": false,
+      "max": 5,
+      "description": "Optional style reference image URLs (up to 5)"
+    },
+    "input_image": {
+      "type": "string",
+      "required": false,
+      "max": 1,
+      "description": "Optional single style reference image URL"
+    },
+    "prompt": {
+      "type": "string",
+      "required": false,
+      "description": "Optional restyle guidance prompt"
+    },
+    "resolution": {
+      "type": "string",
+      "values": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "default": "720p",
+      "description": "Output resolution tier"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "480p": 35,
+      "720p": 55,
+      "1080p": 85,
+      "default": 55
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/higgsfield.svg"
+}

@@ -1,0 +1,47 @@
+{
+  "modelId": "topaz_upscale_image_precision",
+  "operation": "upscale",
+  "providerId": "fal",
+  "providerModelId": "topaz/upscale/image/precision",
+  "priority": 1,
+  "status": "active",
+  "parameterMap": {
+    "input_image": { "providerField": "image_url" },
+    "scale_factor": { "providerField": "upscale_factor" },
+    "enhancement_model": { "providerField": "model" },
+    "output_format": { "providerField": "output_format" },
+    "crop_to_fill": { "providerField": "crop_to_fill" },
+    "subject_detection": { "providerField": "subject_detection" },
+    "face_enhancement": { "providerField": "face_enhancement" },
+    "face_enhancement_strength": { "providerField": "face_enhancement_strength" },
+    "face_enhancement_creativity": { "providerField": "face_enhancement_creativity" },
+    "sharpen": { "providerField": "sharpen" },
+    "denoise": { "providerField": "denoise" },
+    "fix_compression": { "providerField": "fix_compression" },
+    "strength": { "providerField": "strength" }
+  },
+  "pricing": {
+    "base_cost_usd": 0.08,
+    "modifiers": {
+      "scale_factor": { "1": 0.5, "2": 1, "4": 2 }
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "1": 4,
+      "2": 6,
+      "4": 12,
+      "default": 6
+    }
+  },
+  "outputMap": {
+    "images.0": "image",
+    "url": "image.url"
+  },
+  "pollingConfig": {
+    "pollInterval": 3,
+    "timeout": 240
+  },
+  "version": "1.0.0"
+}

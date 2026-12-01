@@ -1,0 +1,41 @@
+{
+  "id": "ben_v2_remove_background",
+  "domain": "remove_background",
+  "tasks": [
+    "remove_background"
+  ],
+  "displayName": "BEN v2 Remove Background",
+  "description": "Confidence-Guided Matting (BEN2) background removal built for fine hair, fur, portraits, and semi-transparent edges.",
+  "status": "active",
+  "aliases": [
+    "ben_v2",
+    "ben-v2",
+    "ben2",
+    "ben/v2/image",
+    "fal-ai/ben/v2/image"
+  ],
+  "capabilities": {
+    "input_image": true,
+    "background_removal": true,
+    "hair_matting": true
+  },
+  "canonicalInputs": {
+    "input_image": {
+      "type": "string",
+      "required": true,
+      "max": 1,
+      "description": "Source image URL for background removal"
+    },
+    "seed": {
+      "type": "number",
+      "required": false,
+      "description": "Optional random seed for reproducible output"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "fixedPrice": 3
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/ben.svg"
+}

@@ -1,0 +1,152 @@
+{
+  "id": "topaz_upscale_image_generative",
+  "domain": "upscale",
+  "tasks": [
+    "image_upscale"
+  ],
+  "displayName": "Topaz Image Upscale — Generative",
+  "description": "Generative Topaz image reconstruction & upscaling (1x–4x) powered by Wonder 4, Wonder 3.5, Wonder 3, Recover 3, Standard MAX, Redefine, and Recovery V2.",
+  "status": "active",
+  "badge": "PRO",
+  "aliases": [
+    "topaz-upscale-image-generative",
+    "topaz/upscale/image/generative",
+    "topaz_wonder"
+  ],
+  "capabilities": {
+    "input_image": true,
+    "scale_factor": true,
+    "enhancement_model": true,
+    "prompt_guided": true,
+    "face_enhancement": true
+  },
+  "canonicalInputs": {
+    "input_image": {
+      "type": "string",
+      "required": true,
+      "max": 1,
+      "description": "Source image URL to upscale"
+    },
+    "scale_factor": {
+      "type": "number",
+      "values": ["1", "2", "4"],
+      "default": 2,
+      "description": "Upscaling multiplier (1x–4x)"
+    },
+    "enhancement_model": {
+      "type": "string",
+      "values": [
+        "Wonder 4",
+        "Wonder 3.5",
+        "Wonder 3",
+        "Wonder 2",
+        "Wonder",
+        "Recover 3",
+        "Standard MAX",
+        "Redefine",
+        "Recovery V2",
+        "Recovery"
+      ],
+      "default": "Wonder 3",
+      "description": "Topaz generative upscaling model"
+    },
+    "output_format": {
+      "type": "string",
+      "values": ["jpeg", "png"],
+      "default": "jpeg",
+      "description": "Output image format"
+    },
+    "crop_to_fill": {
+      "type": "boolean",
+      "default": false,
+      "description": "Crop image to fill target dimensions"
+    },
+    "prompt": {
+      "type": "string",
+      "required": false,
+      "description": "Optional text prompt guiding detail generation (max 1024 chars; Redefine only)"
+    },
+    "autoprompt": {
+      "type": "boolean",
+      "required": false,
+      "description": "Enable automatic prompt generation (Redefine only)"
+    },
+    "creativity": {
+      "type": "number",
+      "required": false,
+      "min": 1,
+      "max": 6,
+      "description": "Generative creativity level (1–6 integer; Redefine only)"
+    },
+    "texture": {
+      "type": "number",
+      "required": false,
+      "min": 1,
+      "max": 5,
+      "description": "Texture detail level (1–5 integer; Redefine only)"
+    },
+    "enhancement_strength": {
+      "type": "string",
+      "required": false,
+      "values": ["low", "medium", "high"],
+      "description": "Enhancement strength (Wonder 3 / Wonder 3.5 only)"
+    },
+    "detail": {
+      "type": "number",
+      "required": false,
+      "min": 0,
+      "max": 1,
+      "description": "Detail recovery level (0.0–1.0; Recovery V2 only)"
+    },
+    "sharpen": {
+      "type": "number",
+      "required": false,
+      "min": 0,
+      "max": 1,
+      "description": "Sharpening level (0.0–1.0; Redefine only)"
+    },
+    "denoise": {
+      "type": "number",
+      "required": false,
+      "min": 0,
+      "max": 1,
+      "description": "Denoising level (0.0–1.0; Redefine only)"
+    },
+    "subject_detection": {
+      "type": "string",
+      "values": ["All", "Foreground", "Background"],
+      "default": "All",
+      "description": "Subject detection mode (Wonder 3, Recovery, Recovery V2)"
+    },
+    "face_enhancement": {
+      "type": "boolean",
+      "default": true,
+      "description": "Enable face enhancement (ignored by Wonder 4 which handles faces automatically)"
+    },
+    "face_enhancement_strength": {
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "default": 0.8,
+      "description": "Face enhancement strength (0.0–1.0)"
+    },
+    "face_enhancement_creativity": {
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "description": "Face enhancement creativity (0.0–1.0)"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "1": 6,
+      "2": 10,
+      "4": 18,
+      "default": 10
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/topaz.svg"
+}

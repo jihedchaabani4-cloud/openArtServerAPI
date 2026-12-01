@@ -1,0 +1,110 @@
+{
+  "id": "qwen_image_3",
+  "domain": "image",
+  "tasks": [
+    "image_generation"
+  ],
+  "displayName": "Qwen Image 3",
+  "description": "Alibaba Qwen Image 3 generation and multi-image editing model with thinking mode and prompt extension.",
+  "status": "active",
+  "aliases": [
+    "qwen-image-3",
+    "qwen_image_3_0"
+  ],
+  "capabilities": {
+    "prompt": true,
+    "negative_prompt": true,
+    "input_image": true,
+    "images": true,
+    "resolution": true,
+    "aspect_ratio": true,
+    "seed": true,
+    "prompt_extend": true,
+    "enable_thinking": true,
+    "prompt_extend_mode": true
+  },
+  "canonicalInputs": {
+    "prompt": {
+      "type": "string",
+      "required": true,
+      "description": "Text prompt for generation or editing"
+    },
+    "negative_prompt": {
+      "type": "string",
+      "required": false,
+      "description": "Elements to avoid in the generated image"
+    },
+    "input_image": {
+      "type": "string",
+      "required": false,
+      "max": 1,
+      "description": "Source image URL for editing"
+    },
+    "images": {
+      "type": "array",
+      "required": false,
+      "max": 3,
+      "description": "Reference images for editing (1–3)"
+    },
+    "resolution": {
+      "type": "string",
+      "values": [
+        "1k",
+        "2k"
+      ],
+      "default": "1k",
+      "description": "Output resolution tier"
+    },
+    "aspect_ratio": {
+      "type": "string",
+      "values": [
+        "1:1",
+        "2:3",
+        "3:2",
+        "3:4",
+        "4:3",
+        "7:9",
+        "9:7",
+        "9:16",
+        "16:9",
+        "21:9"
+      ],
+      "default": "1:1",
+      "description": "Output aspect ratio"
+    },
+    "seed": {
+      "type": "number",
+      "required": false,
+      "description": "Random seed"
+    },
+    "prompt_extend": {
+      "type": "boolean",
+      "default": true,
+      "description": "Automatically expand prompt details"
+    },
+    "enable_thinking": {
+      "type": "boolean",
+      "default": true,
+      "description": "Enable reasoning pass before image synthesis"
+    },
+    "prompt_extend_mode": {
+      "type": "string",
+      "values": [
+        "direct",
+        "agent"
+      ],
+      "default": "direct",
+      "description": "Prompt extension mode"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "1k": 8,
+      "2k": 14,
+      "default": 8
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/alibaba.svg"
+}

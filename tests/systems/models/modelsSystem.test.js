@@ -12,10 +12,17 @@ import { circuitBreakerRegistry } from "../../../src/systems/models/internal/exe
 import { run as runModel } from "../../../src/systems/models/internal/execution/modelRunner.js";
 import { run as runLtx } from "../../../src/systems/models/internal/runtime/ltx/runner.js";
 import { run as runRunway, resolveRunwayRatio } from "../../../src/systems/models/internal/runtime/runway/runner.js";
+import { run as runFal, buildFalRequestInput } from "../../../src/systems/models/internal/runtime/fal/runner.js";
+import { run as runHiggsfield, buildHiggsfieldRequestInput } from "../../../src/systems/models/internal/runtime/higgsfield/runner.js";
+import { NotEnoughCreditsError, AuthenticationError, ValidationError as HfValidationError } from "@higgsfield/client/v2";
 import { TaskFailedError, TaskTimedOutError } from "@runwayml/sdk";
 import { runWithContext, baseLogger } from "#shared";
 import modelsRouter from "#models/api";
-import { formatModelDto } from "../../../src/systems/models/internal/controllers/modelsController.js";
+import {
+  formatModelDto,
+  handleGetCatalog,
+  handleGetModelDetail,
+} from "../../../src/systems/models/internal/controllers/modelsController.js";
 import { VideoGenerateNode } from "../../../src/systems/workflow-engine/internal/nodes/index.js";
 import { resolveMediaMetadata } from "#media/tools";
 
@@ -192,14 +199,105 @@ describe("System 2: Models Management (#models/tools & #models/api)", () => {
       assert.equal(estRes.payload.success, false);
     });
 
+    it("handleGetCatalog (GET /api/models) returns byTask, tasks, modalities, requiredInputs, real badge/tier, and excludes systemOnly LLMs", () => {
+      const invokeController = (handler, req) => {
+        let statusCode = 200;
+        let payload = null;
+        const res = {
+          status(code) { statusCode = code; return this; },
+          json(data) { payload = data; return this; },
+        };
+        handler(req, res);
+        return { statusCode, payload };
+      };
+
+      const fullRes = invokeController(handleGetCatalog, { query: {} });
+      assert.equal(fullRes.statusCode, 200);
+      assert.equal(fullRes.payload.success, true);
+      const { total, models: dtoModels, grouped, byTask } = fullRes.payload.data;
+      assert.equal(total, dtoModels.length);
+      assert.ok(total > 0);
+      assert.ok(grouped && typeof grouped === "object");
+      assert.ok(byTask && typeof byTask === "object");
+      assert.equal(byTask.llm, undefined, "systemOnly LLM task must be excluded from public GET /api/models");
+      assert.equal(grouped.llm, undefined, "systemOnly LLM domain must be excluded from public GET /api/models");
+      assert.equal(
+        dtoModels.some((m) => m.key === "gemini_2_0_flash" || m.category === "llm"),
+        false,
+        "systemOnly LLMs must not appear in public catalog models"
+      );
+
+      const cinema = dtoModels.find((m) => m.key === "cinema_studio_4");
+      assert.ok(cinema, "Expected cinema_studio_4 in GET /api/models");
+      assert.equal(cinema.badge, "PRO");
+      assert.equal(cinema.tier, "PRO");
+      assert.deepEqual(cinema.tags, ["pro"]);
+      assert.deepEqual(cinema.tasks, ["cinema_studio"]);
+      assert.ok(cinema.modalities && Array.isArray(cinema.modalities.input) && Array.isArray(cinema.modalities.output));
+      assert.ok(Array.isArray(cinema.requiredInputs));
+      assert.ok(typeof cinema.pricing?.defaultCost === "number" && cinema.pricing.defaultCost > 0);
+      assert.equal(cinema.providerId, undefined);
+      assert.equal(cinema.activeProviders, undefined);
+      assert.equal(cinema.providers, undefined);
+
+      // GET /api/models?task=video_upscale returns ONLY video upscalers
+      const upscaleRes = invokeController(handleGetCatalog, { query: { task: "video_upscale" } });
+      assert.equal(upscaleRes.statusCode, 200);
+      assert.equal(upscaleRes.payload.success, true);
+      const upscaleModels = upscaleRes.payload.data.models;
+      assert.ok(upscaleModels.length >= 5);
+      for (const m of upscaleModels) {
+        assert.ok(m.tasks.includes("video_upscale"), `Unexpected non-video_upscale model "${m.key}"`);
+      }
+      assert.equal(upscaleModels.some((m) => m.key === "kling_3_0_pro"), false);
+      assert.equal(upscaleModels.some((m) => m.key === "cinema_studio_4"), false);
+      assert.deepEqual(Object.keys(upscaleRes.payload.data.byTask), ["video_upscale"]);
+
+      // Smart ?category= routing supports task values without breaking domain filtering
+      const categoryTaskRes = invokeController(handleGetCatalog, { query: { category: "video_upscale" } });
+      assert.equal(categoryTaskRes.payload.data.total, upscaleModels.length);
+    });
+
+    it("handleGetModelDetail (GET /api/models/:key) resolves aliases (gpt-image-2 -> 200) and rejects systemOnly LLMs (gemini_2_0_flash -> 404)", () => {
+      const invokeController = (handler, req) => {
+        let statusCode = 200;
+        let payload = null;
+        const res = {
+          status(code) { statusCode = code; return this; },
+          json(data) { payload = data; return this; },
+        };
+        handler(req, res);
+        return { statusCode, payload };
+      };
+
+      const aliasRes = invokeController(handleGetModelDetail, { params: { key: "gpt-image-2" } });
+      assert.equal(aliasRes.statusCode, 200);
+      assert.equal(aliasRes.payload.success, true);
+      assert.equal(aliasRes.payload.data.key, "gpt_image_2");
+      assert.ok(aliasRes.payload.data.tasks.includes("image_generation"));
+      assert.ok(aliasRes.payload.data.modalities?.output?.includes("image"));
+      assert.ok(Array.isArray(aliasRes.payload.data.requiredInputs));
+      assert.equal(aliasRes.payload.data.providerId, undefined);
+      assert.equal(aliasRes.payload.data.providers, undefined);
+
+      const sysRes = invokeController(handleGetModelDetail, { params: { key: "gemini_2_0_flash" } });
+      assert.equal(sysRes.statusCode, 404);
+      assert.equal(sysRes.payload.success, false);
+      assert.equal(
+        Array.isArray(sysRes.payload.available) && sysRes.payload.available.includes("gemini_2_0_flash"),
+        false,
+        "404 available list must not expose systemOnly models"
+      );
+    });
+
     it("executeGeneration strips _internal, data.raw, and provider-bearing metadata fields", async () => {
-      registerProviderRunner("wavespeed", async () => ({
-        outputs: ["https://cdn.example.com/sealed.png"],
-        secretDebug: "wavespeed-raw",
+      registerProviderRunner("fal", async () => ({
+        images: [{ url: "https://v3.fal.media/files/sealed.png" }],
+        secretDebug: "fal-raw",
       }));
       try {
         const res = await executeGeneration({
-          modelId: "nanobana_pro",
+          modelId: "nano_banana_2_1",
           prompt: "Sealed black-box check",
           userId: "user-seal-check",
         });
@@ -210,7 +308,7 @@ describe("System 2: Models Management (#models/tools & #models/api)", () => {
         assert.equal(res.metadata?.planIdentity, undefined, "provider-bearing planIdentity must not leave #models/tools");
         assert.equal(res.metadata?.routeId, undefined, "internal routeId must not leave #models/tools");
       } finally {
-        unregisterProviderRunner("wavespeed");
+        unregisterProviderRunner("fal");
       }
     });
   });
@@ -792,76 +890,36 @@ describe("Models Error Classification, Circuit Breaker, Retry-After Fast-Fail, a
     });
   });
 
-  describe("5. Bria Remove Background WaveSpeed Models (Guided & 3.0)", () => {
-    it("registers bria_remove_background_guided & bria_remove_background_3_0 under remove_background domain with defaultCost in getModelConfig()", () => {
-      const catalog = getCatalog({ domain: "remove_background" });
-      const guided = catalog.find((m) => m.id === "bria_remove_background_guided");
-      const v3 = catalog.find((m) => m.id === "bria_remove_background_3_0");
-
-      assert.ok(guided, "bria_remove_background_guided must be in active remove_background catalog");
-      assert.ok(v3, "bria_remove_background_3_0 must be in active remove_background catalog");
-
-      const fullConfig = getModelConfig({ fresh: true });
-      const cfgGuided = fullConfig.models.find((m) => m.key === "bria_remove_background_guided");
-      const cfgV3 = fullConfig.models.find((m) => m.key === "bria_remove_background_3_0");
-      assert.ok(cfgGuided, "bria_remove_background_guided must appear in getModelConfig().models (getProjectData)");
-      assert.ok(cfgV3, "bria_remove_background_3_0 must appear in getModelConfig().models (getProjectData)");
-      assert.strictEqual(cfgGuided.category, "remove_background");
-      assert.strictEqual(cfgV3.category, "remove_background");
-      assert.deepStrictEqual(cfgGuided.supportedModes, ["remove_background"]);
-      assert.deepStrictEqual(cfgV3.supportedModes, ["remove_background"]);
-      assert.strictEqual(cfgGuided.pricing.defaultCost, 4);
-      assert.strictEqual(cfgV3.pricing.defaultCost, 3);
-
-      assert.strictEqual(getModelConfig("bria/remove-background-guided").key, "bria_remove_background_guided");
-      assert.strictEqual(getModelConfig("bria/remove-background-3.0").key, "bria_remove_background_3_0");
-      assert.strictEqual(getModelConfig("rmbg_3_0").key, "bria_remove_background_3_0");
+  describe("5. WaveSpeed Removal & Active Provider Registry Integrity", () => {
+    it("excludes removed WaveSpeed provider and WaveSpeed-only models from active catalog", () => {
+      const catalog = getCatalog();
+      assert.strictEqual(catalog.some((m) => m.id === "bria_remove_background_3_0"), false);
+      assert.strictEqual(catalog.some((m) => m.id === "bria_remove_background_guided"), false);
+      assert.strictEqual(catalog.some((m) => m.id === "nanobana_2"), false);
+      assert.strictEqual(catalog.some((m) => m.id === "wavespeed_upscale"), false);
+      assert.strictEqual(resolveExecutionPlan("wan_3_0", { prompt: "test" }).provider.id, "higgsfield");
+      const rmbgIds = getCatalog({ domain: "remove_background" }).map((m) => m.id).sort();
+      assert.deepStrictEqual(rmbgIds, [
+        "ben_v2_remove_background",
+        "birefnet_v2_remove_background",
+        "bria_remove_background_2_0",
+      ]);
     });
 
-    it("validates inputs, computes retail credits, and maps WaveSpeed payloads accurately", () => {
-      const imgUrl = "https://cdn.example.com/subject.png";
-
-      const cleanGuided = validateModelInputs("bria_remove_background_guided", {
-        input_image: imgUrl,
-        prompt: "only the person on the left",
-      });
-      assert.strictEqual(cleanGuided.input_image, imgUrl);
-      assert.strictEqual(cleanGuided.prompt, "only the person on the left");
-      assert.strictEqual(cleanGuided.preserve_alpha, true);
-
-      const guidedPlan = resolveExecutionPlan("bria_remove_background_guided", cleanGuided);
-      assert.strictEqual(guidedPlan.route.providerId, "wavespeed");
-      assert.strictEqual(guidedPlan.route.endpoint, "/api/v3/bria/remove-background-guided");
-      assert.strictEqual(calculateCost("bria_remove_background_guided", cleanGuided), 4);
-      assert.deepStrictEqual(mapToProviderPayload(cleanGuided, guidedPlan.route), {
-        image: imgUrl,
-        prompt: "only the person on the left",
-        preserve_alpha: true,
-      });
-
-      const cleanV3 = validateModelInputs("bria_remove_background_3_0", {
-        input_image: imgUrl,
-        preserve_alpha: false,
-      });
-      assert.strictEqual(cleanV3.input_image, imgUrl);
-      assert.strictEqual(cleanV3.preserve_alpha, false);
-
-      const v3Plan = resolveExecutionPlan("bria_remove_background_3_0", cleanV3);
-      assert.strictEqual(v3Plan.route.providerId, "wavespeed");
-      assert.strictEqual(v3Plan.route.endpoint, "/api/v3/bria/remove-background-3.0");
-      assert.strictEqual(calculateCost("bria_remove_background_3_0", cleanV3), 3);
-      assert.deepStrictEqual(mapToProviderPayload(cleanV3, v3Plan.route), {
-        image: imgUrl,
-        preserve_alpha: false,
-      });
-
-      assert.throws(
-        () => validateModelInputs("bria_remove_background_3_0", {}),
-        (err) => err.statusCode === 400 && err.field === "input_image"
+    it("routes gpt_image_2 and seedance_2_5 to Runway, and nano_banana_2_1 + nanobana_pro to fal.ai", () => {
+      assert.strictEqual(resolveExecutionPlan("gpt_image_2", { prompt: "test" }).provider.id, "runway");
+      assert.strictEqual(resolveExecutionPlan("seedance_2_5", { prompt: "test" }).provider.id, "runway");
+      assert.strictEqual(resolveExecutionPlan("nanobana_pro", { prompt: "test" }).provider.id, "fal");
+      assert.strictEqual(resolveExecutionPlan("nanobana_pro", { prompt: "test" }).route.providerModelId, "fal-ai/nano-banana-pro");
+      assert.strictEqual(
+        resolveExecutionPlan("nanobana_pro", { prompt: "test", input_image: "https://cdn.example.com/a.png" }).route.providerModelId,
+        "fal-ai/nano-banana-pro/edit"
       );
-      assert.throws(
-        () => validateModelInputs("bria_remove_background_3_0", { input_image: imgUrl, prompt: "not supported" }),
-        (err) => err.statusCode === 400
+      assert.strictEqual(resolveExecutionPlan("nano_banana_2_1", { prompt: "test" }).provider.id, "fal");
+      assert.strictEqual(resolveExecutionPlan("nano_banana_2_1", { prompt: "test" }).route.providerModelId, "fal-ai/nano-banana-2");
+      assert.strictEqual(
+        resolveExecutionPlan("nano_banana_2_1", { prompt: "test", images: ["https://cdn.example.com/a.png"] }).route.providerModelId,
+        "fal-ai/nano-banana-2/edit"
       );
     });
   });
@@ -1152,6 +1210,668 @@ describe("Models Error Classification, Circuit Breaker, Retry-After Fast-Fail, a
             options: { sdkClient: noCreditsClient },
           }),
         (err) => err.code === "PROVIDER_QUOTA_EXCEEDED" && err.statusCode === 402
+      );
+    });
+  });
+
+  describe("7. fal.ai Provider (@fal-ai/client) — Remove Background & Topaz Upscaling", () => {
+    it("registers all 3 remove-background models and all 6 official Topaz upscale endpoints with non-null defaultCost and zero provider leaks", () => {
+      const expected = [
+        { key: "bria_remove_background_2_0", domain: "remove_background", defaultCost: 3, alias: "bria-rmbg-2.0" },
+        { key: "birefnet_v2_remove_background", domain: "remove_background", defaultCost: 2, alias: "birefnet_v2" },
+        { key: "ben_v2_remove_background", domain: "remove_background", defaultCost: 3, alias: "ben2" },
+        { key: "topaz_upscale_image_precision", domain: "upscale", defaultCost: 6, alias: "topaz_upscale_image" },
+        { key: "topaz_upscale_image_generative", domain: "upscale", defaultCost: 10, alias: "topaz_wonder" },
+        { key: "topaz_upscale_image_creative", domain: "upscale", defaultCost: 10, alias: "topaz_bloom_2" },
+        { key: "topaz_upscale_video_precision", domain: "video", defaultCost: 25, alias: "topaz_upscale_video" },
+        { key: "topaz_upscale_video_generative", domain: "video", defaultCost: 40, alias: "topaz_starlight" },
+        { key: "topaz_upscale_video_creative", domain: "video", defaultCost: 40, alias: "topaz_astra_2" },
+      ];
+
+      const fullConfig = getModelConfig({ fresh: true });
+      for (const spec of expected) {
+        const entry = fullConfig.models.find((m) => m.key === spec.key);
+        assert.ok(entry, `Expected fal.ai model "${spec.key}" in getModelConfig().models`);
+        assert.strictEqual(entry.category, spec.domain);
+        assert.strictEqual(entry.pricing?.defaultCost, spec.defaultCost);
+        assert.strictEqual(getModelConfig(spec.alias).key, spec.key);
+
+        const dto = formatModelDto(getCatalog().find((m) => m.id === spec.key));
+        assert.strictEqual(/\bfal\b|fal\.ai/i.test(JSON.stringify(dto)), false, `Public DTO for "${spec.key}" must not leak provider name`);
+      }
+    });
+
+    it("resolves bindings, validates inputs, maps payloads, and calculates tiered credits for remove-background and all 6 official Topaz endpoints", () => {
+      // 1. Bria RMBG 2.0 (with optional guided prompt)
+      const briaClean = validateModelInputs("bria_remove_background_2_0", {
+        input_image: "https://cdn.example.com/photo.png",
+        prompt: "the person without the lamp",
+      });
+      const briaPlan = resolveExecutionPlan("bria_remove_background_2_0", briaClean);
+      assert.strictEqual(briaPlan.provider.id, "fal");
+      assert.strictEqual(briaPlan.route.providerModelId, "fal-ai/bria/background/remove");
+      assert.deepStrictEqual(mapToProviderPayload(briaClean, briaPlan.route), {
+        image_url: "https://cdn.example.com/photo.png",
+        prompt: "the person without the lamp",
+      });
+      assert.strictEqual(calculateCost("bria_remove_background_2_0", briaClean), 3);
+
+      // 2. BiRefNet v2
+      const birefClean = validateModelInputs("birefnet_v2_remove_background", {
+        input_image: "https://cdn.example.com/portrait.png",
+        variant: "Portrait",
+        operating_resolution: "2048x2048",
+        output_format: "webp",
+        refine_foreground: false,
+      });
+      const birefPlan = resolveExecutionPlan("birefnet_v2_remove_background", birefClean);
+      assert.strictEqual(birefPlan.route.providerModelId, "fal-ai/birefnet/v2");
+      assert.deepStrictEqual(mapToProviderPayload(birefClean, birefPlan.route), {
+        image_url: "https://cdn.example.com/portrait.png",
+        model: "Portrait",
+        operating_resolution: "2048x2048",
+        output_format: "webp",
+        refine_foreground: false,
+      });
+      assert.strictEqual(calculateCost("birefnet_v2_remove_background", birefClean), 2);
+
+      // 3. BEN v2 (with optional seed)
+      const benClean = validateModelInputs("ben_v2_remove_background", {
+        input_image: "https://cdn.example.com/hair.png",
+        seed: 42,
+      });
+      const benPlan = resolveExecutionPlan("ben_v2_remove_background", benClean);
+      assert.strictEqual(benPlan.provider.id, "fal");
+      assert.strictEqual(benPlan.route.providerModelId, "fal-ai/ben/v2/image");
+      assert.deepStrictEqual(mapToProviderPayload(benClean, benPlan.route), {
+        image_url: "https://cdn.example.com/hair.png",
+        seed: 42,
+      });
+      assert.strictEqual(calculateCost("ben_v2_remove_background", benClean), 3);
+
+      // 4. Topaz Image Precision
+      const imgPrecClean = validateModelInputs("topaz_upscale_image_precision", {
+        input_image: "https://cdn.example.com/lowres.jpg",
+        scale_factor: 4,
+        enhancement_model: "High Fidelity V3",
+        output_format: "png",
+        sharpen: 0.4,
+        denoise: 0.2,
+      });
+      const imgPrecPlan = resolveExecutionPlan("topaz_upscale_image_precision", imgPrecClean);
+      assert.strictEqual(imgPrecPlan.route.providerModelId, "topaz/upscale/image/precision");
+      assert.strictEqual(mapToProviderPayload(imgPrecClean, imgPrecPlan.route).model, "High Fidelity V3");
+      assert.strictEqual(mapToProviderPayload(imgPrecClean, imgPrecPlan.route).upscale_factor, 4);
+      assert.strictEqual(calculateCost("topaz_upscale_image_precision", { input_image: "https://cdn.example.com/a.jpg", scale_factor: 1 }), 4);
+      assert.strictEqual(calculateCost("topaz_upscale_image_precision", { input_image: "https://cdn.example.com/a.jpg", scale_factor: 2 }), 6);
+      assert.strictEqual(calculateCost("topaz_upscale_image_precision", { input_image: "https://cdn.example.com/a.jpg", scale_factor: 4 }), 12);
+      assert.throws(
+        () => validateModelInputs("topaz_upscale_image_precision", { input_image: "https://cdn.example.com/a.jpg", scale_factor: 8 }),
+        (err) => err.code === "INVALID_ENUM_VALUE"
+      );
+
+      // 5. Topaz Image Generative (Wonder 4 / 3.5 / Redefine)
+      const imgGenClean = validateModelInputs("topaz_upscale_image_generative", {
+        input_image: "https://cdn.example.com/lowres.jpg",
+        scale_factor: 2,
+        enhancement_model: "Wonder 3.5",
+        enhancement_strength: "high",
+      });
+      const imgGenPlan = resolveExecutionPlan("topaz_upscale_image_generative", imgGenClean);
+      assert.strictEqual(imgGenPlan.route.providerModelId, "topaz/upscale/image/generative");
+      assert.strictEqual(mapToProviderPayload(imgGenClean, imgGenPlan.route).model, "Wonder 3.5");
+      assert.strictEqual(mapToProviderPayload(imgGenClean, imgGenPlan.route).enhancement_strength, "high");
+      assert.strictEqual(calculateCost("topaz_upscale_image_generative", imgGenClean), 10);
+
+      // 6. Topaz Image Creative (Bloom 2)
+      const imgCreatClean = validateModelInputs("topaz_upscale_image_creative", {
+        input_image: "https://cdn.example.com/art.png",
+        scale_factor: 4,
+        enhancement_model: "Bloom 2",
+        creativity: 5,
+        color_preservation: true,
+      });
+      const imgCreatPlan = resolveExecutionPlan("topaz_upscale_image_creative", imgCreatClean);
+      assert.strictEqual(imgCreatPlan.route.providerModelId, "topaz/upscale/image/creative");
+      assert.strictEqual(mapToProviderPayload(imgCreatClean, imgCreatPlan.route).model, "Bloom 2");
+      assert.strictEqual(calculateCost("topaz_upscale_image_creative", imgCreatClean), 18);
+
+      // 7. Topaz Video Precision (Proteus / Rhea / Artemis / H264_output)
+      const vidPrecClean = validateModelInputs("topaz_upscale_video_precision", {
+        input_video: "https://cdn.example.com/clip.mp4",
+        scale_factor: 4,
+        enhancement_model: "Proteus",
+        target_fps: 60,
+        h264_output: true,
+        grain: 0.05,
+      });
+      const vidPrecPlan = resolveExecutionPlan("topaz_upscale_video_precision", vidPrecClean);
+      assert.strictEqual(vidPrecPlan.route.providerModelId, "topaz/upscale/video/precision");
+      assert.deepStrictEqual(mapToProviderPayload(vidPrecClean, vidPrecPlan.route), {
+        video_url: "https://cdn.example.com/clip.mp4",
+        upscale_factor: 4,
+        model: "Proteus",
+        target_fps: 60,
+        H264_output: true,
+        grain: 0.05,
+      });
+      assert.strictEqual(calculateCost("topaz_upscale_video_precision", { input_video: "https://cdn.example.com/clip.mp4", scale_factor: 1 }), 15);
+      assert.strictEqual(calculateCost("topaz_upscale_video_precision", { input_video: "https://cdn.example.com/clip.mp4", scale_factor: 2 }), 25);
+      assert.strictEqual(calculateCost("topaz_upscale_video_precision", { input_video: "https://cdn.example.com/clip.mp4", scale_factor: 4 }), 45);
+
+      // 8. Topaz Video Generative (Starlight Precise 2.6)
+      const vidGenClean = validateModelInputs("topaz_upscale_video_generative", {
+        input_video: "https://cdn.example.com/archive.mp4",
+        scale_factor: 2,
+        enhancement_model: "Starlight Precise 2.6",
+        softness: 2,
+      });
+      const vidGenPlan = resolveExecutionPlan("topaz_upscale_video_generative", vidGenClean);
+      assert.strictEqual(vidGenPlan.route.providerModelId, "topaz/upscale/video/generative");
+      assert.strictEqual(mapToProviderPayload(vidGenClean, vidGenPlan.route).model, "Starlight Precise 2.6");
+      assert.strictEqual(mapToProviderPayload(vidGenClean, vidGenPlan.route).softness, 2);
+      assert.strictEqual(calculateCost("topaz_upscale_video_generative", vidGenClean), 40);
+
+      // 9. Topaz Video Creative (Astra 2)
+      const vidCreatClean = validateModelInputs("topaz_upscale_video_creative", {
+        input_video: "https://cdn.example.com/cinema.mp4",
+        scale_factor: 4,
+        creativity: 0.65,
+        realism: 0.8,
+        sharp: 0.5,
+      });
+      const vidCreatPlan = resolveExecutionPlan("topaz_upscale_video_creative", vidCreatClean);
+      assert.strictEqual(vidCreatPlan.route.providerModelId, "topaz/upscale/video/creative");
+      assert.strictEqual(mapToProviderPayload(vidCreatClean, vidCreatPlan.route).creativity, 0.65);
+      assert.strictEqual(calculateCost("topaz_upscale_video_creative", vidCreatClean), 70);
+    });
+
+    it("executes end-to-end through fal SDK runner with payload coercion, output normalization, and error classification", async () => {
+      // Coercion helper (preserves float creativity 0.65 & integer target_fps 60)
+      assert.deepStrictEqual(
+        buildFalRequestInput({
+          video_url: "https://cdn.example.com/in.mp4",
+          upscale_factor: "4",
+          target_fps: "60",
+          creativity: "0.65",
+          _internal: "skip",
+          empty: "",
+        }),
+        { video_url: "https://cdn.example.com/in.mp4", upscale_factor: 4, target_fps: 60, creativity: 0.65 }
+      );
+
+      // End-to-end runModel for remove_background (image output)
+      const capturedCalls = [];
+      const mockImageClient = {
+        subscribe: async (endpointId, opts) => {
+          capturedCalls.push({ endpointId, opts });
+          return {
+            data: {
+              image: {
+                url: "https://v3.fal.media/files/cutout.png",
+                width: 1024,
+                height: 1024,
+                content_type: "image/png",
+              },
+            },
+            requestId: "fal-req-rmbg-1",
+          };
+        },
+      };
+
+      const rmbgResult = await runModel(
+        "bria_remove_background_2_0",
+        { input_image: "https://cdn.example.com/subject.png" },
+        { userId: "user-fal-1", sdkClient: mockImageClient }
+      );
+      assert.strictEqual(capturedCalls[0].endpointId, "fal-ai/bria/background/remove");
+      assert.deepStrictEqual(capturedCalls[0].opts.input, { image_url: "https://cdn.example.com/subject.png" });
+      assert.strictEqual(rmbgResult.data.url, "https://v3.fal.media/files/cutout.png");
+      assert.strictEqual(rmbgResult.images[0].url, "https://v3.fal.media/files/cutout.png");
+      assert.strictEqual(rmbgResult.images[0].width, 1024);
+
+      // End-to-end runModel for Topaz video precision upscale (video output)
+      const mockVideoClient = {
+        subscribe: async (endpointId, opts) => {
+          capturedCalls.push({ endpointId, opts });
+          return {
+            data: {
+              video: {
+                url: "https://v3.fal.media/files/upscaled.mp4",
+                content_type: "video/mp4",
+              },
+            },
+            requestId: "fal-req-topaz-vid-1",
+          };
+        },
+      };
+
+      const vidResult = await runModel(
+        "topaz_upscale_video_precision",
+        { input_video: "https://cdn.example.com/clip.mp4", scale_factor: 2, target_fps: 60 },
+        { userId: "user-fal-1", sdkClient: mockVideoClient }
+      );
+      assert.strictEqual(capturedCalls[1].endpointId, "topaz/upscale/video/precision");
+      assert.deepStrictEqual(capturedCalls[1].opts.input, {
+        video_url: "https://cdn.example.com/clip.mp4",
+        upscale_factor: 2,
+        model: "Proteus",
+        target_fps: 60,
+        H264_output: false,
+      });
+      assert.strictEqual(vidResult.data.url, "https://v3.fal.media/files/upscaled.mp4");
+      assert.strictEqual(vidResult.videos[0].url, "https://v3.fal.media/files/upscaled.mp4");
+
+      // End-to-end runModel for nano_banana_2_1 Edit on fal.ai (verifies image_urls merge, 1k->1K, medium->minimal)
+      const mockNanoClient = {
+        subscribe: async (endpointId, opts) => {
+          capturedCalls.push({ endpointId, opts });
+          return {
+            data: {
+              images: [{ url: "https://v3.fal.media/files/nano2-edit.png", width: 1024, height: 1024 }],
+            },
+            requestId: "fal-req-nano2-1",
+          };
+        },
+      };
+
+      const nanoEditRes = await runModel(
+        "nano_banana_2_1",
+        {
+          prompt: "Change jacket to red leather",
+          images: ["https://cdn.example.com/src.png", "https://cdn.example.com/ref.png"],
+          resolution: "1k",
+          thinking_level: "medium",
+          aspect_ratio: "3:4",
+          output_count: 1,
+        },
+        { userId: "user-fal-1", sdkClient: mockNanoClient }
+      );
+      assert.strictEqual(capturedCalls[2].endpointId, "fal-ai/nano-banana-2/edit");
+      assert.deepStrictEqual(capturedCalls[2].opts.input, {
+        prompt: "Change jacket to red leather",
+        image_urls: ["https://cdn.example.com/src.png", "https://cdn.example.com/ref.png"],
+        aspect_ratio: "3:4",
+        resolution: "1K",
+        num_images: 1,
+        thinking_level: "minimal",
+      });
+      assert.strictEqual(nanoEditRes.images[0].url, "https://v3.fal.media/files/nano2-edit.png");
+
+      // Missing credential check when no FAL_KEY/FAL_API_KEY and no sdkClient
+      const prevFalKey = process.env.FAL_KEY;
+      const prevFalApiKey = process.env.FAL_API_KEY;
+      delete process.env.FAL_KEY;
+      delete process.env.FAL_API_KEY;
+      try {
+        await assert.rejects(
+          () =>
+            runFal({
+              provider: { id: "fal" },
+              binding: { modelId: "bria_remove_background_2_0", providerModelId: "fal-ai/bria/background/remove" },
+              payload: { image_url: "https://cdn.example.com/a.png" },
+            }),
+          (err) => err.code === "MISSING_CREDENTIAL" && err.statusCode === 401
+        );
+      } finally {
+        if (prevFalKey !== undefined) process.env.FAL_KEY = prevFalKey;
+        if (prevFalApiKey !== undefined) process.env.FAL_API_KEY = prevFalApiKey;
+      }
+
+      // Error classification: 402 exhausted balance, 429 rate limited, 503 unavailable, 422 validation, timeout
+      const errorCases = [
+        {
+          thrown: Object.assign(new Error("Exhausted balance"), { status: 402 }),
+          code: "PROVIDER_QUOTA_EXCEEDED",
+          statusCode: 402,
+        },
+        {
+          thrown: Object.assign(new Error("Too many requests"), { status: 429 }),
+          code: "RATE_LIMITED",
+          statusCode: 429,
+        },
+        {
+          thrown: Object.assign(new Error("Service unavailable"), { status: 503 }),
+          code: "PROVIDER_UNAVAILABLE",
+          statusCode: 503,
+        },
+        {
+          thrown: Object.assign(new Error("Unprocessable Entity"), {
+            status: 422,
+            body: { detail: [{ loc: ["body", "image_url"], msg: "invalid URL" }] },
+          }),
+          code: "INVALID_INPUT_REJECTED_BY_PROVIDER",
+          statusCode: 422,
+        },
+      ];
+
+      for (const tc of errorCases) {
+        await assert.rejects(
+          () =>
+            runFal({
+              provider: { id: "fal" },
+              binding: { modelId: "topaz_upscale_image", providerModelId: "fal-ai/topaz/upscale/image" },
+              payload: { image_url: "https://cdn.example.com/a.png" },
+              options: {
+                sdkClient: {
+                  subscribe: async () => {
+                    throw tc.thrown;
+                  },
+                },
+              },
+            }),
+          (err) => err.code === tc.code && err.statusCode === tc.statusCode
+        );
+      }
+
+      // Timeout guard
+      await assert.rejects(
+        () =>
+          runFal({
+            provider: { id: "fal" },
+            binding: { modelId: "topaz_upscale_image", providerModelId: "fal-ai/topaz/upscale/image" },
+            payload: { image_url: "https://cdn.example.com/a.png" },
+            timeoutMs: 20,
+            options: {
+              sdkClient: {
+                subscribe: () => new Promise(() => {}),
+              },
+            },
+          }),
+        (err) => err.code === "PROVIDER_TIMEOUT" && err.statusCode === 504
+      );
+    });
+  });
+
+  describe("8. Higgsfield AI Provider (@higgsfield/client/v2) — Cinema Studio, Genjutsu & Full Catalog", () => {
+    it("registers all 37 active Higgsfield catalog models with non-null positive defaultCost and valid aliases", () => {
+      const expectedHiggsfieldModels = [
+        // Native Higgsfield Video & Image (11)
+        "cinema_studio_4",
+        "genjutsu_motion_transfer",
+        "genjutsu_object_swap",
+        "genjutsu_restyle",
+        "soul_standard",
+        "soul_2",
+        "soul_cinema",
+        "marketing_studio_image",
+        "marketing_studio_image_flare",
+        "marketing_studio_image_sunburst",
+        "ads_studio",
+        // Image catalog (8)
+        "grok_image_2",
+        "ideogram_4",
+        "qwen_image_3",
+        "recraft_v4_1",
+        "recraft_v4_1_pro",
+        "recraft_v4_1_utility",
+        "recraft_v4_1_utility_pro",
+        "z_image_turbo",
+        // Video catalog (18)
+        "grok_video_1_5",
+        "hailuo_2_3",
+        "minimax_h3",
+        "happy_horse_1",
+        "happy_horse_1_1",
+        "kling_2_5_turbo_standard",
+        "kling_2_6_pro",
+        "kling_2_6_motion_control_standard",
+        "kling_2_6_motion_control_pro",
+        "kling_3_0_turbo",
+        "kling_3_0_motion_control_standard",
+        "kling_3_0_motion_control_pro",
+        "kling_omni",
+        "pixverse_v6",
+        "wan_2_6",
+        "wan_2_7",
+        "wan_3_0",
+        "wan_3_0_prime",
+      ];
+
+      const fullConfig = getModelConfig({ fresh: true });
+      for (const modelKey of expectedHiggsfieldModels) {
+        const entry = fullConfig.models.find((m) => m.key === modelKey);
+        assert.ok(entry, `Expected Higgsfield model "${modelKey}" in getModelConfig().models`);
+        assert.strictEqual(typeof entry.pricing?.defaultCost, "number", `Expected numeric defaultCost for "${modelKey}"`);
+        assert.ok(entry.pricing.defaultCost > 0, `Expected positive defaultCost for "${modelKey}"`);
+      }
+
+      // Aliases resolve cleanly (including common spellings like gunjitsu / cinema-studio-4)
+      assert.strictEqual(getModelConfig("cinema-studio-4").key, "cinema_studio_4");
+      assert.strictEqual(getModelConfig("gunjitsu_motion_transfer").key, "genjutsu_motion_transfer");
+      assert.strictEqual(getModelConfig("genjutsu-object-swap").key, "genjutsu_object_swap");
+      assert.strictEqual(getModelConfig("genjutsu-restyle").key, "genjutsu_restyle");
+      assert.strictEqual(getModelConfig("soul-v2").key, "soul_2");
+      assert.strictEqual(getModelConfig("wan-3.0-prime").key, "wan_3_0_prime");
+
+      // Third-party models hosted on Higgsfield must not leak provider name in public DTO
+      for (const thirdPartyKey of ["grok_image_2", "ideogram_4", "wan_3_0", "pixverse_v6", "recraft_v4_1_pro"]) {
+        const dto = formatModelDto(getCatalog().find((m) => m.id === thirdPartyKey));
+        assert.strictEqual(/higgsfield/i.test(JSON.stringify(dto)), false, `Public DTO for "${thirdPartyKey}" must not leak provider name`);
+      }
+    });
+
+    it("resolves Cinema Studio 4.0, Genjutsu workflows, multi-route video/image models, and strict allowedFields payload building", () => {
+      // 1. Cinema Studio 4.0 with full camera/style controls + multimodal refs
+      const csClean = validateModelInputs("cinema_studio_4", {
+        prompt: "Wide shot of <<<image_1>>> at sunset",
+        images: ["https://cdn.example.com/hero.jpg"],
+        reference_videos: ["https://cdn.example.com/ref.mp4"],
+        duration: 10,
+        resolution: "720p",
+        aspect_ratio: "21:9",
+        era: "1980s",
+        genre: "noir",
+        light: "contre-jour",
+        pacing: "single-shot",
+        camera_model: "35mm-film",
+        camera_lens: "anamorphic",
+        camera_aperture: "f14-wide-open",
+        camera_movement: "dolly-zoom",
+        color_palette: "neon-rain-at-midnight",
+      });
+      const csPlan = resolveExecutionPlan("cinema_studio_4", csClean);
+      assert.strictEqual(csPlan.provider.id, "higgsfield");
+      assert.strictEqual(csPlan.route.providerModelId, "higgsfield/cinema-studio/4.0");
+      const csInput = buildHiggsfieldRequestInput(mapToProviderPayload(csClean, csPlan.route), csPlan.route);
+      assert.deepStrictEqual(csInput.image_urls, ["https://cdn.example.com/hero.jpg"]);
+      assert.deepStrictEqual(csInput.video_urls, ["https://cdn.example.com/ref.mp4"]);
+      assert.strictEqual(csInput.duration, 10);
+      assert.strictEqual(csInput.camera_lens, "anamorphic");
+      assert.strictEqual(csInput.color_palette, "neon-rain-at-midnight");
+
+      // 2. Genjutsu Motion Transfer, Object Swap, Restyle
+      const mtClean = validateModelInputs("genjutsu_motion_transfer", {
+        input_video: "https://cdn.example.com/drive.mp4",
+        images: ["https://cdn.example.com/char.png"],
+        resolution: "1080p",
+      });
+      const mtPlan = resolveExecutionPlan("genjutsu_motion_transfer", mtClean);
+      assert.strictEqual(mtPlan.route.providerModelId, "higgsfield/genjutsu/motion-transfer/v1.0");
+      assert.deepStrictEqual(
+        buildHiggsfieldRequestInput(mapToProviderPayload(mtClean, mtPlan.route), mtPlan.route),
+        {
+          video_url: "https://cdn.example.com/drive.mp4",
+          image_urls: ["https://cdn.example.com/char.png"],
+          resolution: "1080p",
+        }
+      );
+
+      const osPlan = resolveExecutionPlan("genjutsu_object_swap", {
+        input_video: "https://cdn.example.com/scene.mp4",
+        images: ["https://cdn.example.com/jacket.png"],
+      });
+      assert.strictEqual(osPlan.route.providerModelId, "higgsfield/genjutsu/object-swap/v1.0");
+
+      const rsPlan = resolveExecutionPlan("genjutsu_restyle", {
+        input_video: "https://cdn.example.com/scene.mp4",
+        preset_id: "preset-anime-1",
+      });
+      assert.strictEqual(rsPlan.route.providerModelId, "higgsfield/genjutsu/restyle/v1.0");
+
+      // 3. Multi-route endpoint resolution + allowedFields stripping (additionalProperties: false safety)
+      const qwenT2i = resolveExecutionPlan("qwen_image_3", { prompt: "a desert oasis" });
+      assert.strictEqual(qwenT2i.route.providerModelId, "alibaba/qwen-image-3/text-to-image");
+      const qwenEdit = resolveExecutionPlan("qwen_image_3", { prompt: "make it night", images: ["https://cdn.example.com/a.jpg"] });
+      assert.strictEqual(qwenEdit.route.providerModelId, "alibaba/qwen-image-3/edit");
+
+      // Kling 3.0 Turbo I2V does NOT accept aspect_ratio; allowedFields strips default aspect_ratio cleanly
+      const k3tClean = validateModelInputs("kling_3_0_turbo", {
+        prompt: "slow pan",
+        input_image: "https://cdn.example.com/start.jpg",
+      });
+      const k3tPlan = resolveExecutionPlan("kling_3_0_turbo", k3tClean);
+      assert.strictEqual(k3tPlan.route.providerModelId, "kling-video/v3.0-turbo/image-to-video");
+      const k3tInput = buildHiggsfieldRequestInput(mapToProviderPayload(k3tClean, k3tPlan.route), k3tPlan.route);
+      assert.strictEqual(k3tInput.aspect_ratio, undefined, "I2V route must strip unsupported aspect_ratio");
+      assert.strictEqual(k3tInput.image_url, "https://cdn.example.com/start.jpg");
+
+      // Kling 2.6 Pro maps boolean generate_audio -> sound: "on"/"off"
+      const k26Clean = validateModelInputs("kling_2_6_pro", { prompt: "ocean storm", generate_audio: false });
+      const k26Plan = resolveExecutionPlan("kling_2_6_pro", k26Clean);
+      assert.strictEqual(mapToProviderPayload(k26Clean, k26Plan.route).sound, "off");
+
+      // Wan 3.0 routes across T2V, I2V, and R2V
+      assert.strictEqual(resolveExecutionPlan("wan_3_0", { prompt: "t2v" }).route.providerModelId, "alibaba/wan-3.0/text-to-video");
+      assert.strictEqual(resolveExecutionPlan("wan_3_0", { prompt: "i2v", input_image: "https://cdn.example.com/a.jpg" }).route.providerModelId, "alibaba/wan-3.0/image-to-video");
+      assert.strictEqual(resolveExecutionPlan("wan_3_0", { prompt: "r2v", images: ["https://cdn.example.com/a.jpg"] }).route.providerModelId, "alibaba/wan-3.0/reference-to-video");
+    });
+
+    it("executes end-to-end through @higgsfield/client/v2 runner and classifies NSFW, failed, auth, quota (403), rate-limit, and timeout errors", async () => {
+      const calls = [];
+      const fakeSdkClient = {
+        subscribe: async (endpoint, opts) => {
+          calls.push({ endpoint, opts });
+          return {
+            status: "completed",
+            request_id: "hf-req-123",
+            video: { url: "https://cdn.higgsfield.ai/out.mp4" },
+          };
+        },
+      };
+
+      const res = await runModel(
+        "cinema_studio_4",
+        {
+          prompt: "Tracking shot through rain-soaked alley",
+          duration: 6,
+          camera_movement: "tracking",
+        },
+        {
+          userId: "u-hf-1",
+          sdkClient: fakeSdkClient,
+        }
+      );
+
+      assert.strictEqual(res.status, "success");
+      assert.strictEqual(res.videos[0].url, "https://cdn.higgsfield.ai/out.mp4");
+      assert.strictEqual(calls.length, 1);
+      assert.strictEqual(calls[0].endpoint, "higgsfield/cinema-studio/4.0");
+      assert.strictEqual(calls[0].opts.withPolling, true);
+      assert.strictEqual(calls[0].opts.input.duration, 6);
+      assert.strictEqual(calls[0].opts.input.camera_movement, "tracking");
+
+      // Missing credential check
+      const prevEnv = {
+        HF_CREDENTIALS: process.env.HF_CREDENTIALS,
+        HF_KEY: process.env.HF_KEY,
+        HIGGSFIELD_API_KEY: process.env.HIGGSFIELD_API_KEY,
+        HF_API_KEY_ID: process.env.HF_API_KEY_ID,
+        HF_API_KEY: process.env.HF_API_KEY,
+        HF_API_KEY_SECRET: process.env.HF_API_KEY_SECRET,
+        HF_API_SECRET: process.env.HF_API_SECRET,
+      };
+      for (const k of Object.keys(prevEnv)) delete process.env[k];
+      try {
+        await assert.rejects(
+          () =>
+            runHiggsfield({
+              provider: { id: "higgsfield" },
+              binding: { modelId: "soul_2", providerModelId: "higgsfield-ai/soul/v2/standard" },
+              payload: { prompt: "test" },
+            }),
+          (err) => err.code === "MISSING_CREDENTIAL" && err.statusCode === 401
+        );
+      } finally {
+        for (const [k, v] of Object.entries(prevEnv)) {
+          if (v !== undefined) process.env[k] = v;
+        }
+      }
+
+      // Terminal NSFW & failed status handling from subscribe()
+      await assert.rejects(
+        () =>
+          runHiggsfield({
+            provider: { id: "higgsfield" },
+            binding: { modelId: "soul_2", providerModelId: "higgsfield-ai/soul/v2/standard" },
+            payload: { prompt: "blocked" },
+            options: {
+              sdkClient: {
+                subscribe: async () => ({ status: "nsfw", request_id: "hf-nsfw-1" }),
+              },
+            },
+          }),
+        (err) => err.name === "ProviderContentPolicyError"
+      );
+
+      await assert.rejects(
+        () =>
+          runHiggsfield({
+            provider: { id: "higgsfield" },
+            binding: { modelId: "soul_2", providerModelId: "higgsfield-ai/soul/v2/standard" },
+            payload: { prompt: "fail" },
+            options: {
+              sdkClient: {
+                subscribe: async () => ({ status: "failed", request_id: "hf-fail-1", error: "Upstream render failed" }),
+              },
+            },
+          }),
+        (err) => err.code === "PROVIDER_JOB_FAILED" && err.terminal === true && err.retryable === false
+      );
+
+      // SDK error classification (401 auth, 403 NotEnoughCreditsError -> quota, 422 validation, 429 rate limit, 503 unavailable)
+      const errorCases = [
+        { thrown: new AuthenticationError("Invalid credentials"), code: "MISSING_CREDENTIAL", statusCode: 401 },
+        { thrown: new NotEnoughCreditsError(), code: "PROVIDER_QUOTA_EXCEEDED", statusCode: 402 },
+        { thrown: new HfValidationError([{ loc: ["body", "prompt"], msg: "field required" }]), code: "INVALID_INPUT_REJECTED_BY_PROVIDER", statusCode: 422 },
+        { thrown: Object.assign(new Error("account_queue_full"), { statusCode: 429 }), code: "RATE_LIMITED", statusCode: 429 },
+        { thrown: Object.assign(new Error("Model disabled"), { statusCode: 503 }), code: "PROVIDER_UNAVAILABLE", statusCode: 503 },
+      ];
+
+      for (const tc of errorCases) {
+        await assert.rejects(
+          () =>
+            runHiggsfield({
+              provider: { id: "higgsfield" },
+              binding: { modelId: "cinema_studio_4", providerModelId: "higgsfield/cinema-studio/4.0" },
+              payload: { prompt: "test" },
+              options: {
+                sdkClient: {
+                  subscribe: async () => {
+                    throw tc.thrown;
+                  },
+                },
+              },
+            }),
+          (err) => err.code === tc.code && err.statusCode === tc.statusCode
+        );
+      }
+
+      // Timeout guard
+      await assert.rejects(
+        () =>
+          runHiggsfield({
+            provider: { id: "higgsfield" },
+            binding: { modelId: "cinema_studio_4", providerModelId: "higgsfield/cinema-studio/4.0" },
+            payload: { prompt: "slow" },
+            timeoutMs: 20,
+            options: {
+              sdkClient: {
+                subscribe: () => new Promise(() => {}),
+              },
+            },
+          }),
+        (err) => err.code === "PROVIDER_TIMEOUT" && err.statusCode === 504
       );
     });
   });

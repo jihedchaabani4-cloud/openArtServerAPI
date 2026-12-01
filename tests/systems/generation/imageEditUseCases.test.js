@@ -11,6 +11,7 @@ import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { imagesRouter } from "#generation/api";
 import { relightImage, changeImageAngle, removeImageBackground, editImage } from "../../../src/systems/generation/internal/controllers/imageController.js";
+import { getEditableImageModels } from "../../../src/systems/generation/internal/services/imageEditContract.js";
 import { getProjectData } from "../../../src/systems/generation/internal/controllers/projectController.js";
 import { GenerationRequestService } from "#generation/tools";
 import { appendMediaToWorkflow, completeMedia, WorkflowMediaRepository } from "#media/tools";
@@ -295,7 +296,7 @@ describe("In-Place Image Edit Controllers & Router Boundary (relightImage, chang
       assert.equal(launched.userId, "user-owner");
       assert.equal(launched.useCaseId, "image-relight-v3");
       assert.equal(launched.input.workflow_id, "wf-relight-1");
-      assert.equal(launched.input.model, "nanobana_2");
+      assert.equal(launched.input.model, "nano_banana_2_1");
       assert.equal(launched.input.verify_ownership, false);
       assert.equal(controllerHarness.createdMedia[0].step_id, "image_relight");
       assert.equal(createdCfg.edit_type, "relight");
@@ -410,7 +411,7 @@ describe("In-Place Image Edit Controllers & Router Boundary (relightImage, chang
       assert.equal(createdCfg.edit_type, "angles");
       assert.equal(controllerHarness.createdMedia[0].step_id, "image_angles");
       assert.equal(launched.useCaseId, "image-angles-v3");
-      assert.equal(launched.input.model, "nanobana_2");
+      assert.equal(launched.input.model, "nano_banana_2_1");
       assert.equal(launched.input.verify_ownership, false);
       assert.deepEqual(createdCfg.edit_settings, {
         rotation: -180,
@@ -599,7 +600,7 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
     editType: "relight",
     stepId: "image_relight",
     useCaseId: "image-relight-v3",
-    model: "nanobana_2",
+    model: "nano_banana_2_1",
     prompt: "Relight the existing image. Lighting setup: soft light, brightness 80%, color #FFEEDD, size 50/100, rotation 30 degrees, tilt 15 degrees.",
     userPrompt: "Warm studio bounce",
     editSettings: {
@@ -915,7 +916,7 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
     assert.equal(placeholder.generation_config.source_media_id, "media-src-1");
     assert.equal(placeholder.generation_config.edit_type, "relight");
     assert.deepEqual(placeholder.generation_config.edit_settings, baseEditRequest.editSettings);
-    assert.equal(placeholder.generation_config.model, "nanobana_2");
+    assert.equal(placeholder.generation_config.model, "nano_banana_2_1");
     assert.equal(placeholder.generation_config.aspect_ratio, "16:9");
     assert.equal(placeholder.generation_config.user_prompt, "Warm studio bounce");
 
@@ -930,7 +931,7 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
     assert.equal(launchCalls[0].useCaseId, "image-relight-v3");
     assert.equal(launchCalls[0].input.source_image_url, "https://cdn.example.com/workflows/wf-edit-1/primary.png");
     assert.equal(launchCalls[0].input.source_media_id, "media-src-1");
-    assert.equal(launchCalls[0].input.model, "nanobana_2");
+    assert.equal(launchCalls[0].input.model, "nano_banana_2_1");
     assert.equal(launchCalls[0].input.workflow_id, "wf-edit-1");
     assert.equal(launchCalls[0].input.media_id, result.mediaId);
     assert.equal(launchCalls[0].input.aspect_ratio, "16:9");
@@ -1100,7 +1101,7 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
         height: 1024,
         generation_config: {
           prompt: baseEditRequest.prompt,
-          model: "nanobana_2",
+          model: "nano_banana_2_1",
           edit_type: "relight",
           source_media_id: originalMediaId,
           edit_settings: baseEditRequest.editSettings,
@@ -1456,8 +1457,8 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
   });
 });
 
-describe("POST /api/images/remove-background — Direct & Guided Bria Models + Project Data Config", () => {
-  it("mounts POST /remove-background on imagesRouter and delegates both Bria models cleanly", async () => {
+describe("POST /api/images/remove-background — Active fal.ai Models & Route Contract", () => {
+  it("mounts POST /remove-background on imagesRouter, delegates default Bria RMBG 2.0 and BiRefNet v2, and enforces schema", async () => {
     const route = imagesRouter.stack.find((l) => l.route?.path === "/remove-background");
     assert.ok(route, "imagesRouter must mount /remove-background");
     assert.equal(route.route.methods.post, true);
@@ -1479,48 +1480,62 @@ describe("POST /api/images/remove-background — Direct & Guided Bria Models + P
       db.projects.findByUser = async (uid, pid) =>
         uid === userId && pid === "proj-rmbg-1" ? [{ id: "proj-rmbg-1", user_id: userId }] : [];
 
-      // 1. Default model -> bria_remove_background_3_0
+      // 1. Default model resolves to bria_remove_background_2_0 via image-remove-background-v3
       const res1 = createMockRes();
       await removeImageBackground({ user: { id: userId }, body: { workflow_id: wfId } }, res1);
       assert.equal(res1.getStatus(), 200);
-      assert.equal(harness.launchCalls[0].input.model, "bria_remove_background_3_0");
       assert.equal(harness.launchCalls[0].useCaseId, "image-remove-background-v3");
+      assert.equal(harness.launchCalls[0].input.model, "bria_remove_background_2_0");
       assert.equal(harness.createdMedia[0].generation_config.edit_type, "remove_background");
-      assert.equal(harness.launchCalls[0].input.parameters.preserve_alpha, true);
 
-      // 2. Guided model with alias + prompt
+      // 2. Explicit BiRefNet v2 model with parameters
       const res2 = createMockRes();
       await removeImageBackground(
         {
           user: { id: userId },
           body: {
             workflow_id: wfId,
-            model: "bria/remove-background-guided",
-            prompt: "keep only the jacket",
-            preserve_alpha: false,
+            model: "birefnet_v2_remove_background",
+            parameters: { variant: "Portrait", operating_resolution: "2048x2048", refine_foreground: true },
           },
         },
         res2
       );
       assert.equal(res2.getStatus(), 200);
-      assert.equal(harness.launchCalls[1].input.model, "bria_remove_background_guided");
-      assert.equal(harness.launchCalls[1].input.prompt, "keep only the jacket");
-      assert.equal(harness.launchCalls[1].input.parameters.preserve_alpha, false);
+      assert.equal(harness.launchCalls[1].input.model, "birefnet_v2_remove_background");
+      assert.equal(harness.launchCalls[1].input.parameters.variant, "Portrait");
 
-      // 3. Rejects unsupported model (e.g. nanobana_2)
+      // 2b. Explicit BEN v2 model
+      const resBen = createMockRes();
+      await removeImageBackground(
+        { user: { id: userId }, body: { workflow_id: wfId, model: "ben_v2_remove_background" } },
+        resBen
+      );
+      assert.equal(resBen.getStatus(), 200);
+      assert.equal(harness.launchCalls[2].input.model, "ben_v2_remove_background");
+
+      // 3. Supports guided prompt on Bria RMBG 2.0, rejects prompt on non-guided BiRefNet v2
+      const resBriaPrompt = createMockRes();
+      await removeImageBackground(
+        { user: { id: userId }, body: { workflow_id: wfId, prompt: "only the chair" } },
+        resBriaPrompt
+      );
+      assert.equal(resBriaPrompt.getStatus(), 200);
+      assert.equal(harness.launchCalls[3].input.prompt, "only the chair");
+
+      const resPrompt = createMockRes();
+      await removeImageBackground(
+        { user: { id: userId }, body: { workflow_id: wfId, model: "birefnet_v2_remove_background", prompt: "remove the chair" } },
+        resPrompt
+      );
+      assert.equal(resPrompt.getStatus(), 400);
+      assert.equal(resPrompt.getPayload().code, "PROMPT_NOT_SUPPORTED_FOR_MODEL");
+
+      // 4. Rejects unsupported model (e.g. nano_banana_2_1)
       const resBadModel = createMockRes();
-      await removeImageBackground({ user: { id: userId }, body: { workflow_id: wfId, model: "nanobana_2" } }, resBadModel);
+      await removeImageBackground({ user: { id: userId }, body: { workflow_id: wfId, model: "nano_banana_2_1" } }, resBadModel);
       assert.equal(resBadModel.getStatus(), 400);
       assert.equal(resBadModel.getPayload().code, "INVALID_MODEL");
-
-      // 4. Rejects prompt on non-guided bria_remove_background_3_0
-      const resBadPrompt = createMockRes();
-      await removeImageBackground(
-        { user: { id: userId }, body: { workflow_id: wfId, model: "bria_remove_background_3_0", prompt: "keep chair" } },
-        resBadPrompt
-      );
-      assert.equal(resBadPrompt.getStatus(), 400);
-      assert.equal(resBadPrompt.getPayload().code, "PROMPT_NOT_SUPPORTED_FOR_MODEL");
 
       // 5. Rejects media_id directly
       const resBadMedia = createMockRes();
@@ -1535,30 +1550,29 @@ describe("POST /api/images/remove-background — Direct & Guided Bria Models + P
     }
   });
 
-  it("GET /api/workflows/project-data/:project_id includes both Bria remove-background models in modelConfig", async () => {
+  it("GET /api/workflows/project-data/:project_id exposes fal.ai remove-background & Topaz models and excludes removed WaveSpeed models", async () => {
     const res = createMockRes();
     await getProjectData({ params: { project_id: "null" }, user: { id: "user-1" } }, res);
     assert.equal(res.getStatus(), 200);
 
     const models = res.getPayload()?.result?.data?.json?.modelConfig?.models || [];
-    const direct = models.find((m) => m.key === "bria_remove_background_3_0");
-    const guided = models.find((m) => m.key === "bria_remove_background_guided");
-
-    assert.ok(direct, "project-data modelConfig must include bria_remove_background_3_0");
-    assert.ok(guided, "project-data modelConfig must include bria_remove_background_guided");
-    assert.equal(direct.category, "remove_background");
-    assert.equal(guided.category, "remove_background");
-    assert.deepEqual(direct.supportedModes, ["remove_background"]);
-    assert.deepEqual(guided.supportedModes, ["remove_background"]);
-    assert.equal(direct.pricing.defaultCost, 3);
-    assert.equal(guided.pricing.defaultCost, 4);
-    assert.ok(guided.parameters.prompt, "guided model config must expose optional prompt parameter");
-    assert.equal(direct.parameters.prompt, undefined, "direct 3.0 model config must not expose prompt parameter");
+    assert.equal(models.some((m) => m.key === "bria_remove_background_3_0"), false);
+    assert.equal(models.some((m) => m.key === "bria_remove_background_guided"), false);
+    assert.ok(models.some((m) => m.key === "nano_banana_2_1"));
+    assert.ok(models.some((m) => m.key === "bria_remove_background_2_0" && m.pricing?.defaultCost === 3));
+    assert.ok(models.some((m) => m.key === "birefnet_v2_remove_background" && m.pricing?.defaultCost === 2));
+    assert.ok(models.some((m) => m.key === "ben_v2_remove_background" && m.pricing?.defaultCost === 3));
+    assert.ok(models.some((m) => m.key === "topaz_upscale_image_precision" && m.pricing?.defaultCost === 6));
+    assert.ok(models.some((m) => m.key === "topaz_upscale_image_generative" && m.pricing?.defaultCost === 10));
+    assert.ok(models.some((m) => m.key === "topaz_upscale_image_creative" && m.pricing?.defaultCost === 10));
+    assert.ok(models.some((m) => m.key === "topaz_upscale_video_precision" && m.pricing?.defaultCost === 25));
+    assert.ok(models.some((m) => m.key === "topaz_upscale_video_generative" && m.pricing?.defaultCost === 40));
+    assert.ok(models.some((m) => m.key === "topaz_upscale_video_creative" && m.pricing?.defaultCost === 40));
   });
 });
 
-describe("POST /api/images/edit — General In-Place Image Edit (Dynamic Edit-Capable Models + References)", () => {
-  it("mounts POST /edit, validates edit-capable models & references, enforces ownership, and delegates to image-edit-v3", async () => {
+describe("POST /api/images/edit — In-Place Image Edit (Workflow-Locked nano_banana_2_1 & Fixed Parameters)", () => {
+  it("mounts POST /edit, locks model and parameters to image-edit-v3, enforces ownership, and delegates to image-edit-v3", async () => {
     const route = imagesRouter.stack.find((l) => l.route?.path === "/edit");
     assert.ok(route, "imagesRouter must mount /edit");
     assert.equal(route.route.methods.post, true);
@@ -1581,7 +1595,7 @@ describe("POST /api/images/edit — General In-Place Image Edit (Dynamic Edit-Ca
       db.projects.findByUser = async (uid, pid) =>
         uid === userId && pid === "proj-edit-1" ? [{ id: "proj-edit-1", user_id: userId }] : [];
 
-      // 1. Default model (nanobana_2) + prompt + references
+      // 1. Server-locked model (nano_banana_2_1) + prompt + references (omitted or empty parameters accepted)
       const res1 = createMockRes();
       await editImage(
         {
@@ -1590,42 +1604,41 @@ describe("POST /api/images/edit — General In-Place Image Edit (Dynamic Edit-Ca
             workflow_id: wfId,
             prompt: "Change the jacket to red leather",
             references: [refWfId],
-            parameters: { resolution: "2k" },
+            parameters: {},
           },
         },
         res1
       );
       assert.equal(res1.getStatus(), 200);
-      assert.equal(harness.launchCalls[0].input.model, "nanobana_2");
+      assert.equal(harness.launchCalls[0].input.model, "nano_banana_2_1");
       assert.equal(harness.launchCalls[0].useCaseId, "image-edit-v3");
       assert.equal(harness.createdMedia[0].generation_config.edit_type, "edit");
       assert.equal(harness.createdMedia[0].step_id, "image_edit");
       assert.deepEqual(harness.launchCalls[0].input.references, [refWfId]);
-      assert.equal(harness.launchCalls[0].input.parameters.resolution, "2k");
 
-      // 2. Explicit edit-capable model (gpt_image_2 / nanobana_pro)
-      const res2 = createMockRes();
+      // 2. Rejects client-supplied model (server-locked to image-edit-v3 nano_banana_2_1)
+      const resModelLocked = createMockRes();
       await editImage(
         {
           user: { id: userId },
-          body: { workflow_id: wfId, model: "nanobana_pro", prompt: "Add sunset glow" },
+          body: { workflow_id: wfId, model: "gpt_image_2", prompt: "Add sunset glow" },
         },
-        res2
+        resModelLocked
       );
-      assert.equal(res2.getStatus(), 200);
-      assert.equal(harness.launchCalls[1].input.model, "nanobana_pro");
+      assert.equal(resModelLocked.getStatus(), 400);
+      assert.equal(resModelLocked.getPayload().code, "MODEL_LOCKED");
 
-      // 3. Rejects non-edit-capable image model (seedream_v5)
-      const resSeedream = createMockRes();
+      // 3. Rejects non-empty client-supplied parameters (fixed in image-edit-v3 workflow definition)
+      const resParamsLocked = createMockRes();
       await editImage(
         {
           user: { id: userId },
-          body: { workflow_id: wfId, model: "seedream_v5", prompt: "Add sunglasses" },
+          body: { workflow_id: wfId, prompt: "Add sunglasses", parameters: { resolution: "4k" } },
         },
-        resSeedream
+        resParamsLocked
       );
-      assert.equal(resSeedream.getStatus(), 400);
-      assert.equal(resSeedream.getPayload().code, "MODEL_NOT_EDIT_CAPABLE");
+      assert.equal(resParamsLocked.getStatus(), 400);
+      assert.equal(resParamsLocked.getPayload().code, "PARAMETERS_LOCKED");
 
       // 4. Rejects missing prompt
       const resNoPrompt = createMockRes();
@@ -1699,7 +1712,7 @@ describe("POST /api/images/edit — General In-Place Image Edit (Dynamic Edit-Ca
     }
   });
 
-  it("enforces model.parameters.images.max - 1 cap upfront on POST /api/images/edit (400 TOO_MANY_REFERENCES)", async () => {
+  it("enforces nano_banana_2_1 reference cap upfront on POST /api/images/edit (400 TOO_MANY_REFERENCES)", async () => {
     const wfId = "wf-edit-cap-1";
     const userId = "user-edit-cap-1";
     const harness = createControllerBackedEditService();
@@ -1716,7 +1729,7 @@ describe("POST /api/images/edit — General In-Place Image Edit (Dynamic Edit-Ca
       db.projects.findByUser = async (uid, pid) =>
         uid === userId && pid === "proj-cap-1" ? [{ id: "proj-cap-1", user_id: userId }] : [];
 
-      // nanobana_2 has images.max = 14 -> max 13 additional references (1 slot reserved for source image)
+      // nano_banana_2_1 has images.max = 14 -> max 13 additional references (1 slot reserved for source image)
       const thirteenRefs = Array.from({ length: 13 }, (_, i) => `wf-ref-${i + 1}`);
       const resOk13 = createMockRes();
       await editImage(
@@ -1724,7 +1737,6 @@ describe("POST /api/images/edit — General In-Place Image Edit (Dynamic Edit-Ca
           user: { id: userId },
           body: {
             workflow_id: wfId,
-            model: "nanobana_2",
             prompt: "Add all 13 references",
             references: [...thirteenRefs, wfId, thirteenRefs[0]], // duplicate + target wfId do not inflate count
           },
@@ -1734,14 +1746,13 @@ describe("POST /api/images/edit — General In-Place Image Edit (Dynamic Edit-Ca
       assert.equal(resOk13.getStatus(), 200);
       assert.equal(harness.launchCalls.length, 1);
 
-      // 14 additional references across references + characters + elements exceeds nanobana_2 cap (13) -> 400
+      // 14 additional references across references + characters + elements exceeds nano_banana_2_1 cap (13) -> 400
       const resTooManyNano = createMockRes();
       await editImage(
         {
           user: { id: userId },
           body: {
             workflow_id: wfId,
-            model: "nanobana_2",
             prompt: "Add too many refs",
             references: Array.from({ length: 10 }, (_, i) => `wf-ref-${i + 1}`),
             characters: ["char-1", "char-2"],
@@ -1752,38 +1763,6 @@ describe("POST /api/images/edit — General In-Place Image Edit (Dynamic Edit-Ca
       );
       assert.equal(resTooManyNano.getStatus(), 400);
       assert.equal(resTooManyNano.getPayload().code, "TOO_MANY_REFERENCES");
-
-      // gpt_image_2 has images.max = 16 -> max 15 additional references
-      const resOkGpt15 = createMockRes();
-      await editImage(
-        {
-          user: { id: userId },
-          body: {
-            workflow_id: wfId,
-            model: "gpt_image_2",
-            prompt: "Add 15 refs",
-            references: Array.from({ length: 15 }, (_, i) => `wf-gpt-${i + 1}`),
-          },
-        },
-        resOkGpt15
-      );
-      assert.equal(resOkGpt15.getStatus(), 200);
-
-      const resTooManyGpt16 = createMockRes();
-      await editImage(
-        {
-          user: { id: userId },
-          body: {
-            workflow_id: wfId,
-            model: "gpt_image_2",
-            prompt: "Add 16 refs",
-            references: Array.from({ length: 16 }, (_, i) => `wf-gpt-${i + 1}`),
-          },
-        },
-        resTooManyGpt16
-      );
-      assert.equal(resTooManyGpt16.getStatus(), 400);
-      assert.equal(resTooManyGpt16.getPayload().code, "TOO_MANY_REFERENCES");
     } finally {
       generationRequestService.requestImageEdit = origRequestImageEdit;
       db.workflows.findById = origFindById;
@@ -1859,7 +1838,6 @@ describe("POST /api/images/edit — General In-Place Image Edit (Dynamic Edit-Ca
           user: { id: userId },
           body: {
             workflow_id: wfId,
-            model: "nanobana_2",
             prompt: `Place <character:${charId}> holding <element:${elemId}> next to the lamp`,
             references: [refWfId],
             characters: [charId],
@@ -1928,11 +1906,16 @@ describe("POST /api/images/edit — General In-Place Image Edit (Dynamic Edit-Ca
             text: "Edit @image1 adding @Nova with @Plasma Lantern",
             json: { is_safe: true, prompt: "Edit @image1 adding @Nova with @Plasma Lantern" },
           }),
-          executeProvider: async (_model, params) => {
+          executeProvider: async (model, params) => {
             capturedGenerateImages = params.images;
+            assert.equal(model, "nano_banana_2_1");
+            assert.equal(params.resolution, "1k");
+            assert.equal(params.thinking_level, "medium");
+            assert.equal(params.output_count, 1);
+            assert.equal(params.aspect_ratio, "1:1");
             return {
               assets: [{ url: "https://cdn.example.com/edit-ce-result.png" }],
-              metadata: { model: "nanobana_2", provider: "wavespeed" },
+              metadata: { model: "nano_banana_2_1", provider: "runway" },
             };
           },
           db: {
@@ -1970,6 +1953,26 @@ describe("POST /api/images/edit — General In-Place Image Edit (Dynamic Edit-Ca
       db.projects.findByUser = origFindByUser;
       db.characters.findByCharacterId = origCharFind;
       db.elements.resolveRecord = origElemResolve;
+    }
+  });
+
+  it("getEditableImageModels() scopes to image_generation task and excludes ads_studio and image_layers models", () => {
+    const editable = getEditableImageModels();
+    const ids = new Set(editable.map((m) => m.id));
+
+    assert.ok(editable.length > 0, "Expected at least one editable image_generation model");
+    assert.ok(ids.has("nano_banana_2_1"), "Expected nano_banana_2_1 in editable image models");
+    assert.equal(ids.has("ads_studio"), false, "ads_studio must be excluded from editable image models");
+    assert.equal(ids.has("marketing_studio_image"), false, "marketing_studio_image must be excluded");
+    assert.equal(ids.has("seedream_5_5_layers"), false, "seedream_5_5_layers must be excluded from editable image models");
+    assert.equal(ids.has("seedream_5_pro_layers"), false, "seedream_5_pro_layers must be excluded");
+
+    for (const model of editable) {
+      assert.ok(model.tasks.includes("image_generation"), `Editable model "${model.id}" must belong to image_generation`);
+      assert.ok(
+        Boolean(model.parameters?.input_image || model.parameters?.images),
+        `Editable model "${model.id}" must accept input_image or images`
+      );
     }
   });
 });

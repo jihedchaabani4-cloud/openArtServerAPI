@@ -1,0 +1,114 @@
+{
+  "id": "soul_standard",
+  "domain": "image",
+  "tasks": [
+    "image_generation"
+  ],
+  "displayName": "SOUL",
+  "description": "Photorealistic fashion and portrait image generation with selectable styles, style strength, and Soul ID character consistency.",
+  "status": "active",
+  "aliases": [
+    "soul",
+    "soul-standard"
+  ],
+  "capabilities": {
+    "prompt": true,
+    "input_image": true,
+    "aspect_ratio": true,
+    "resolution": true,
+    "enhance_prompt": true,
+    "style_id": true,
+    "style_strength": true,
+    "custom_reference_id": true,
+    "custom_reference_strength": true,
+    "seed": true,
+    "batch_size": true
+  },
+  "canonicalInputs": {
+    "prompt": {
+      "type": "string",
+      "required": true,
+      "description": "Text prompt describing the image"
+    },
+    "aspect_ratio": {
+      "type": "string",
+      "values": [
+        "9:16",
+        "16:9",
+        "4:3",
+        "3:4",
+        "1:1",
+        "2:3",
+        "3:2"
+      ],
+      "default": "4:3",
+      "description": "Output aspect ratio"
+    },
+    "resolution": {
+      "type": "string",
+      "values": [
+        "720p",
+        "1080p"
+      ],
+      "default": "720p",
+      "description": "Output resolution tier"
+    },
+    "enhance_prompt": {
+      "type": "boolean",
+      "default": false,
+      "description": "Automatically enhance the prompt"
+    },
+    "style_id": {
+      "type": "string",
+      "required": false,
+      "description": "Optional SOUL style preset UUID"
+    },
+    "style_strength": {
+      "type": "number",
+      "required": false,
+      "default": 1,
+      "description": "Style strength (0–1)"
+    },
+    "input_image": {
+      "type": "string",
+      "required": false,
+      "max": 1,
+      "description": "Optional reference image URL"
+    },
+    "custom_reference_id": {
+      "type": "string",
+      "required": false,
+      "description": "Trained Soul ID character reference UUID"
+    },
+    "custom_reference_strength": {
+      "type": "number",
+      "required": false,
+      "default": 1,
+      "description": "Character reference strength (0–1)"
+    },
+    "seed": {
+      "type": "number",
+      "required": false,
+      "description": "Random seed (1–1000000)"
+    },
+    "batch_size": {
+      "type": "number",
+      "values": [
+        "1",
+        "4"
+      ],
+      "default": "1",
+      "description": "Number of images to generate (1 or 4)"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "720p": 6,
+      "1080p": 10,
+      "default": 6
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/higgsfield.svg"
+}

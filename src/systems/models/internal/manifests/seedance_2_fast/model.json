@@ -1,6 +1,9 @@
 {
   "id": "seedance_2_fast",
   "domain": "video",
+  "tasks": [
+    "video_generation"
+  ],
   "displayName": "Seedance 2.0 Fast",
   "description": "ByteDance Seedance 2.0 Fast fast 480p/720p multimodal T2V/I2V/V2V with native audio.",
   "status": "active",

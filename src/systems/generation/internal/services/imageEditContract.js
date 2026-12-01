@@ -15,20 +15,26 @@ export const IMAGE_ANGLES_PROMPT_TEMPLATE =
     "{{#has_settings}}Move the camera relative to the current viewpoint (rotation {{rotation}} degrees, tilt {{tilt}} degrees{{#zoom}}, zoom {{zoom}}/10{{/zoom}}).{{#rotation_dir}} Orbit the camera {{rotation_abs}} degrees {{rotation_dir}} around the subject.{{/rotation_dir}}{{#tilt_dir}} Move the camera {{tilt_abs}} degrees {{tilt_dir}}.{{/tilt_dir}}{{#zoom}} Zoom in {{zoom}}/10 closer toward the subject.{{/zoom}}{{#user_prompt}} Additional direction: {{user_prompt}}.{{/user_prompt}} Preserve the exact subject identity, pose, wardrobe, lighting, and scene continuity; only move the camera viewpoint and naturally reveal newly visible areas.{{/has_settings}}{{^has_settings}}{{fallback_text}}{{/has_settings}}";
 
 export const IMAGE_EDIT_MODELS = Object.freeze({
-    relight: "nanobana_2",
-    angles: "nanobana_2",
+    relight: "nano_banana_2_1",
+    angles: "nano_banana_2_1",
+    edit: "nano_banana_2_1",
 });
 
 export const REMOVE_BACKGROUND_DOMAIN = "remove_background";
-export const DEFAULT_REMOVE_BACKGROUND_MODEL = "bria_remove_background_3_0";
-export const DEFAULT_IMAGE_EDIT_MODEL = "nanobana_2";
+export const DEFAULT_REMOVE_BACKGROUND_MODEL = "bria_remove_background_2_0";
+export const DEFAULT_IMAGE_EDIT_MODEL = "nano_banana_2_1";
 
 export function getRemoveBackgroundModels() {
     return getCatalog({ domain: REMOVE_BACKGROUND_DOMAIN, status: "active" });
 }
 
 export function getEditableImageModels() {
-    return getCatalog({ domain: "image", status: "active" }).filter((m) =>
+    const byTask = getCatalog({ task: "image_generation", status: "active" });
+    const models =
+        Array.isArray(byTask) && byTask.length > 0
+            ? byTask
+            : getCatalog({ domain: "image", status: "active" });
+    return models.filter((m) =>
         Boolean(m.parameters?.input_image || m.parameters?.images)
     );
 }
@@ -666,64 +672,32 @@ export function parseRemoveBackgroundRequest(body) {
 
 /**
  * Parses, validates, and normalizes a `POST /api/images/edit` request body.
- * Dynamically resolves any active edit-capable `image` model (declaring `input_image` or `images`
- * in its manifest schema) via `#models/tools`, requires a non-empty `prompt`, enforces
- * `workflow_id`-only source resolution, and rejects raw URLs in `references` and `parameters`.
+ * Model (`nano_banana_2_1`) and generation parameters are locked to the `image-edit-v3`
+ * workflow definition; rejects client-supplied `model`, non-empty `parameters`, `media_id`,
+ * and raw URLs in `references`, `characters`, or `elements`.
  *
  * @param {Object} body
- * @returns {{ workflowId: string, model: string, prompt: string, userPrompt: string, references: string[], editSettings: Object, parameters: Object }}
+ * @returns {{ workflowId: string, model: string, schema: Object|null, prompt: string, userPrompt: string, references: string[], characters: string[], elements: string[], editSettings: Object, parameters: Object }}
  */
 export function parseImageEditRequest(body) {
-    const workflowId = validateCommonEditRejection(body, { allowModel: true });
+    const workflowId = validateCommonEditRejection(body);
 
     const prompt = parseOptionalPrompt(body.prompt);
     if (!prompt) {
         throw badRequest("prompt is required for image editing.", "MISSING_PROMPT", "prompt");
     }
 
-    const editableModels = getEditableImageModels();
-    const editableIds = editableModels.map((m) => m.id);
-
-    const rawModel = body.model ?? body.model_name;
-    let schema = null;
-    if (rawModel !== undefined && rawModel !== null && rawModel !== "") {
-        if (typeof rawModel !== "string" || !rawModel.trim()) {
-            throw badRequest(
-                `model must be an edit-capable image model: ${editableIds.join(", ")}.`,
-                "INVALID_MODEL",
-                "model"
-            );
-        }
-        try {
-            schema = getModelSchema(rawModel.trim());
-        } catch {
-            schema = null;
-        }
-        const isEditable = Boolean(
-            schema &&
-            schema.domain === "image" &&
-            schema.status === "active" &&
-            (schema.parameters?.input_image || schema.parameters?.images)
+    const clientParameters = parseOptionalParameters(body.parameters);
+    if (Object.keys(clientParameters).length > 0) {
+        throw badRequest(
+            "Model parameters are fixed by the image-edit workflow definition and cannot be specified by the client.",
+            "PARAMETERS_LOCKED",
+            "parameters"
         );
-        if (!isEditable) {
-            throw badRequest(
-                `Model "${rawModel.trim()}" does not support image editing. Supported edit models: ${editableIds.join(", ")}.`,
-                "MODEL_NOT_EDIT_CAPABLE",
-                "model"
-            );
-        }
-    } else {
-        const defaultEntry =
-            editableModels.find((m) => m.id === DEFAULT_IMAGE_EDIT_MODEL) || editableModels[0];
-        if (!defaultEntry) {
-            throw badRequest(
-                "No active edit-capable image models are currently configured.",
-                "NO_EDIT_MODELS",
-                "model"
-            );
-        }
-        schema = getModelSchema(defaultEntry.id);
     }
+
+    const model = IMAGE_EDIT_MODELS.edit;
+    const schema = getOptionalModelSchema(model);
 
     const references = parseResourceIdArray(body.references, {
         field: "references",
@@ -737,9 +711,6 @@ export function parseImageEditRequest(body) {
         field: "elements",
         invalidCode: "INVALID_ELEMENTS",
     });
-
-    const parameters = parseOptionalParameters(body.parameters);
-    const model = schema.id;
 
     assertEditReferenceCap({
         model,
@@ -761,7 +732,7 @@ export function parseImageEditRequest(body) {
         characters,
         elements,
         editSettings: { model },
-        parameters,
+        parameters: {},
     };
 }
 

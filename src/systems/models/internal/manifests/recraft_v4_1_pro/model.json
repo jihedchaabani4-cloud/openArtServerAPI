@@ -1,0 +1,88 @@
+{
+  "id": "recraft_v4_1_pro",
+  "domain": "image",
+  "tasks": [
+    "image_generation"
+  ],
+  "displayName": "Recraft V4.1 Pro",
+  "description": "High-detail 2K design image generation with RGB color palette and background color controls.",
+  "status": "active",
+  "badge": "PRO",
+  "aliases": [
+    "recraft-v4.1-pro",
+    "recraft-4.1-pro"
+  ],
+  "capabilities": {
+    "prompt": true,
+    "resolution": true,
+    "aspect_ratio": true,
+    "output_format": true,
+    "colors": true,
+    "background_color": true
+  },
+  "canonicalInputs": {
+    "prompt": {
+      "type": "string",
+      "required": true,
+      "description": "Text prompt describing the design or illustration"
+    },
+    "resolution": {
+      "type": "string",
+      "values": [
+        "2k"
+      ],
+      "default": "2k",
+      "description": "Output resolution tier"
+    },
+    "aspect_ratio": {
+      "type": "string",
+      "values": [
+        "1:1",
+        "2:1",
+        "1:2",
+        "3:2",
+        "2:3",
+        "4:3",
+        "3:4",
+        "5:4",
+        "4:5",
+        "6:10",
+        "14:10",
+        "10:14",
+        "16:9",
+        "9:16"
+      ],
+      "default": "1:1",
+      "description": "Output aspect ratio"
+    },
+    "output_format": {
+      "type": "string",
+      "values": [
+        "jpg",
+        "png",
+        "webp"
+      ],
+      "default": "jpg",
+      "description": "Output image file format"
+    },
+    "colors": {
+      "type": "array",
+      "required": false,
+      "description": "Optional array of preferred RGB color objects"
+    },
+    "background_color": {
+      "type": "object",
+      "required": false,
+      "description": "Optional RGB background color object"
+    }
+  },
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "2k": 14,
+      "default": 14
+    }
+  },
+  "version": "1.0.0",
+  "iconUrl": "/icons/models/recraft.svg"
+}

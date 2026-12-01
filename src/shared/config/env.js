@@ -99,11 +99,19 @@ export const envConfig = {
   get geminiApiKey() {
     return process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || null;
   },
-  get wavespeedApiKey() {
-    return process.env.WAVESPEED_API_KEY || null;
-  },
   get runwayApiKey() {
     return process.env.RUNWAYML_API_SECRET || process.env.RUNWAY_API_KEY || null;
+  },
+  get falApiKey() {
+    return process.env.FAL_KEY || process.env.FAL_API_KEY || null;
+  },
+  get higgsfieldApiKey() {
+    const direct = process.env.HF_CREDENTIALS || process.env.HF_KEY || process.env.HIGGSFIELD_API_KEY;
+    if (direct && direct.trim()) return direct.trim();
+    const keyId = process.env.HF_API_KEY_ID || process.env.HF_API_KEY;
+    const keySecret = process.env.HF_API_KEY_SECRET || process.env.HF_API_SECRET;
+    if (keyId && keySecret) return `${keyId.trim()}:${keySecret.trim()}`;
+    return null;
   },
   get assetListMaxLimit() {
     return Number(process.env.ASSET_LIST_MAX_LIMIT || 200);

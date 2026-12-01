@@ -4,7 +4,12 @@ import crypto from "node:crypto";
 import http from "node:http";
 import express from "express";
 import { paymentsRouter } from "#billing/api";
-import { toPublicPackage, PUBLIC_PACKAGE_FIELDS } from "../../../src/systems/billing/internal/controllers/payments/paymentsUtils.js";
+import {
+  toPublicPackage,
+  PUBLIC_PACKAGE_FIELDS,
+  buildDomainComparison,
+  buildModelsComparison,
+} from "../../../src/systems/billing/internal/controllers/payments/paymentsUtils.js";
 import { walletService } from "../../../src/container.js";
 import { supabase } from "#shared/db/supabase.js";
 import { WalletError } from "#billing/tools";
@@ -411,6 +416,45 @@ describe("PaymentsUtils — toPublicPackage Allowlist (Commit 1a-3)", () => {
         assert.ok(PUBLIC_PACKAGE_FIELDS.includes("is_active"));
         assert.ok(!PUBLIC_PACKAGE_FIELDS.includes("variant_id"));
         assert.ok(!PUBLIC_PACKAGE_FIELDS.includes("checkout_url"));
+    });
+
+    it("buildDomainComparison and buildModelsComparison scope by generation task and compute positive sorted credit counts", () => {
+        const packages = [
+            { id: "pkg-starter", credits: 100 },
+            { id: "pkg-pro", credits: 1000 },
+        ];
+
+        const videoComparison = buildDomainComparison({
+            domain: "video",
+            defaultParams: { duration: 5, resolution: "720p" },
+            defaultCost: 20,
+            unitLabel: "video",
+            basis: { durationSeconds: 5, resolution: "720p" },
+            packages,
+        });
+
+        assert.ok(videoComparison.length > 0, "Expected video_generation models in comparison");
+        const videoKeys = new Set(videoComparison.map((m) => m.key));
+        assert.ok(videoKeys.has("kling_3_0_pro"), "Expected kling_3_0_pro in video comparison");
+        assert.equal(videoKeys.has("cinema_studio_4"), false, "cinema_studio_4 must not distort video_generation comparison");
+        assert.equal(videoKeys.has("topaz_upscale_video_creative"), false, "video_upscale models must not distort video_generation comparison");
+
+        for (let i = 0; i < videoComparison.length; i += 1) {
+            const item = videoComparison[i];
+            assert.ok(Number.isFinite(item.creditsPerGeneration) && item.creditsPerGeneration > 0);
+            assert.equal(item.packageCounts.length, 2);
+            assert.equal(item.packageCounts[1].count, Math.floor(1000 / item.creditsPerGeneration));
+            if (i > 0) {
+                assert.ok(videoComparison[i - 1].creditsPerGeneration <= item.creditsPerGeneration);
+            }
+        }
+
+        const fullComparison = buildModelsComparison(packages);
+        const imageKeys = new Set(fullComparison.image.map((m) => m.key));
+        assert.ok(imageKeys.has("nano_banana_2_1"));
+        assert.equal(imageKeys.has("ads_studio"), false, "ads_studio must not distort image_generation comparison");
+        assert.equal(imageKeys.has("seedream_5_5_layers"), false, "image_layers must not distort image_generation comparison");
+        assert.equal(fullComparison.video.length, videoComparison.length);
     });
 });
 }

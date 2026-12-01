@@ -1,6 +1,9 @@
 {
   "id": "seedream_5_lite",
   "domain": "image",
+  "tasks": [
+    "image_generation"
+  ],
   "displayName": "Seedream 5 Lite",
   "description": "ByteDance Seedream 5 Lite high-resolution 2K/3K generation with multi-image fusion and web grounding.",
   "status": "active",

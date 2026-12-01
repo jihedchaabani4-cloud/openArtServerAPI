@@ -1,58 +1,93 @@
 {
   "id": "wan_3_0",
   "domain": "video",
+  "tasks": [
+    "video_generation"
+  ],
   "displayName": "Alibaba Wan 3.0",
-  "description": "State-of-the-art cinematic video generation model by Alibaba capable of up to 30s coherent video",
+  "description": "Alibaba Wan 3.0 flagship multimodal video generation up to 30 seconds with native audio, first/last frames, thinking mode, and image/video/audio references.",
   "status": "active",
+  "badge": "PRO",
+  "aliases": [
+    "wan-3.0",
+    "wan3.0",
+    "wan-3"
+  ],
   "capabilities": {
     "prompt": true,
     "input_image": true,
     "last_frame": true,
+    "images": true,
+    "reference_videos": true,
+    "audio_urls": true,
+    "file_url": true,
+    "link_url": true,
     "duration": true,
-    "aspect_ratio": true,
     "resolution": true,
+    "aspect_ratio": true,
     "generate_audio": true,
-    "enable_prompt_expansion": true,
+    "enable_thinking": true,
     "seed": true
   },
   "canonicalInputs": {
     "prompt": {
       "type": "string",
       "required": true,
-      "description": "Textual prompt describing the video scene"
+      "description": "Text prompt describing the video scene"
     },
     "input_image": {
       "type": "string",
       "required": false,
       "max": 1,
-      "description": "Main source image URL being transformed to video"
+      "description": "Starting frame image URL"
     },
     "last_frame": {
       "type": "string",
       "required": false,
       "max": 1,
-      "description": "Last frame image URL for video continuation"
+      "description": "Ending frame image URL (image-to-video)"
+    },
+    "images": {
+      "type": "array",
+      "required": false,
+      "max": 10,
+      "description": "Reference image URLs (up to 10)"
+    },
+    "reference_videos": {
+      "type": "array",
+      "required": false,
+      "max": 5,
+      "description": "Reference video URLs (up to 5)"
+    },
+    "audio_urls": {
+      "type": "array",
+      "required": false,
+      "max": 5,
+      "description": "Reference audio URLs (up to 5)"
+    },
+    "file_url": {
+      "type": "string",
+      "required": false,
+      "description": "Optional script or reference file URL"
+    },
+    "link_url": {
+      "type": "string",
+      "required": false,
+      "description": "Optional external reference link URL"
     },
     "duration": {
       "type": "number",
       "values": [
+        "2",
         "5",
-        "10"
+        "8",
+        "10",
+        "15",
+        "20",
+        "30"
       ],
       "default": "5",
-      "description": "Video duration in seconds"
-    },
-    "aspect_ratio": {
-      "type": "string",
-      "values": [
-        "16:9",
-        "9:16",
-        "1:1",
-        "4:3",
-        "3:4"
-      ],
-      "default": "16:9",
-      "description": "Video aspect ratio"
+      "description": "Output duration in seconds (2–30s)"
     },
     "resolution": {
       "type": "string",
@@ -61,45 +96,47 @@
         "720p",
         "1080p"
       ],
-      "default": "720p",
-      "description": "Video resolution tier"
+      "default": "1080p",
+      "description": "Output resolution tier"
+    },
+    "aspect_ratio": {
+      "type": "string",
+      "values": [
+        "16:9",
+        "4:3",
+        "1:1",
+        "3:4",
+        "9:16",
+        "adaptive"
+      ],
+      "default": "adaptive",
+      "description": "Output aspect ratio"
     },
     "generate_audio": {
       "type": "boolean",
       "default": true,
-      "description": "Whether to include audio in the generated video"
+      "description": "Generate synchronized native audio"
     },
-    "enable_prompt_expansion": {
+    "enable_thinking": {
       "type": "boolean",
       "default": false,
-      "description": "Whether to enable the prompt optimizer"
+      "description": "Enable reasoning mode prior to synthesis"
     },
     "seed": {
       "type": "number",
       "required": false,
-      "description": "Random seed for generation"
+      "description": "Random seed"
     }
   },
-  "operations": {
-    "text_to_video": {
-      "retailPricing": {
-        "currency": "credits",
-        "table": {
-          "5": 35,
-          "10": 65,
-          "default": 35
-        }
-      }
-    },
-    "image_to_video": {
-      "retailPricing": {
-        "currency": "credits",
-        "table": {
-          "5": 38,
-          "10": 70,
-          "default": 38
-        }
-      }
+  "retailPricing": {
+    "currency": "credits",
+    "table": {
+      "5": 42,
+      "10": 80,
+      "15": 115,
+      "20": 150,
+      "30": 220,
+      "default": 42
     }
   },
   "version": "1.0.0",

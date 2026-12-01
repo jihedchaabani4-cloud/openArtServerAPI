@@ -88,17 +88,34 @@ function floorMediaCount(packageCredits, modelCredits) {
     return Math.floor(credits / cost);
 }
 
-function buildDomainComparison({ domain, defaultParams, defaultCost, unitLabel, basis, packages }) {
-    const catalog = getCatalog({ domain });
+export function buildDomainComparison({ domain, defaultParams, defaultCost, unitLabel, basis, packages = [] }) {
+    const targetTask = domain === "video" ? "video_generation" : "image_generation";
+    const taskCatalog = getCatalog({ task: targetTask });
+    const catalog =
+        Array.isArray(taskCatalog) && taskCatalog.length > 0
+            ? taskCatalog
+            : getCatalog({ domain });
+    const safePackages = Array.isArray(packages) ? packages : [];
 
     return catalog
         .map((entry) => {
             let creditsPerGeneration = defaultCost;
-            try {
-                const cost = calculateCost(entry.modelFamily, defaultParams);
-                creditsPerGeneration = typeof cost === "number" && !isNaN(cost) ? cost : defaultCost;
-            } catch {
-                creditsPerGeneration = defaultCost;
+            if (
+                typeof entry.defaultCost === "number" &&
+                Number.isFinite(entry.defaultCost) &&
+                entry.defaultCost > 0
+            ) {
+                creditsPerGeneration = entry.defaultCost;
+            } else {
+                try {
+                    const cost = calculateCost(entry.modelFamily, defaultParams);
+                    creditsPerGeneration =
+                        typeof cost === "number" && Number.isFinite(cost) && cost > 0
+                            ? cost
+                            : defaultCost;
+                } catch {
+                    creditsPerGeneration = defaultCost;
+                }
             }
 
             return {
@@ -109,7 +126,7 @@ function buildDomainComparison({ domain, defaultParams, defaultCost, unitLabel, 
                 creditsPerGeneration,
                 unitLabel,
                 basis,
-                packageCounts: packages.map((pkg) => ({
+                packageCounts: safePackages.map((pkg) => ({
                     packageId: pkg.id,
                     credits: pkg.credits,
                     count: floorMediaCount(pkg.credits, creditsPerGeneration),
@@ -133,7 +150,7 @@ function buildImageComparison(packages) {
 function buildVideoComparison(packages) {
     return buildDomainComparison({
         domain: "video",
-        defaultParams: { durationSeconds: 5, resolution: "720p" },
+        defaultParams: { duration: 5, resolution: "720p" },
         defaultCost: 20,
         unitLabel: "video",
         basis: { durationSeconds: 5, resolution: "720p" },

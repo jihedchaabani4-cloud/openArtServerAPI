@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { PassThrough, Readable } from "node:stream";
 import sharp from "sharp";
 import { ELEMENT_REFERENCE_UPLOAD_POLICY, ELEMENT_SHEET_UPLOAD_POLICY, CHARACTER_SHEET_UPLOAD_POLICY, CHARACTER_DETAIL_UPLOAD_POLICY, ValidationError, UploadError, QuotaError, MediaUploadService, AssetUploadService, MediaService, WorkflowMediaRepository } from "#media/tools";
-import { DEFAULT_UPLOAD_POLICY, ELEMENT_SOURCES_UPLOAD_POLICY, resolveMiddlewarePolicy } from "../../../src/systems/media/internal/ingestion/UploadPolicy.js";
+import { DEFAULT_UPLOAD_POLICY, GENERATED_OUTPUT_UPLOAD_POLICY, AUDIO_UPLOAD_POLICY, CLIP_VIDEO_UPLOAD_POLICY, ELEMENT_SOURCES_UPLOAD_POLICY, resolveMiddlewarePolicy } from "../../../src/systems/media/internal/ingestion/UploadPolicy.js";
+import { MediaInspector } from "../../../src/systems/media/internal/ingestion/MediaInspector.js";
+import { extractAudioMetadata, extractMediaMetadata } from "../../../src/systems/media/internal/ingestion/MediaMetadataExtractor.js";
 import { SourceReader } from "../../../src/systems/media/internal/ingestion/SourceReader.js";
 import { SourcePolicy } from "../../../src/systems/media/internal/ingestion/SourcePolicy.js";
 import { resetActiveUploadsForTest, resetInFlightBytesForTest } from "../../../src/systems/media/internal/ingestion/sizeLimitedStorage.js";
@@ -97,11 +99,22 @@ describe("UploadPolicy frozen presets & error hierarchy", () => {
         assert.ok(Object.isFrozen(CHARACTER_SHEET_UPLOAD_POLICY));
         assert.ok(Object.isFrozen(CHARACTER_DETAIL_UPLOAD_POLICY));
 
-        assert.deepEqual(DEFAULT_UPLOAD_POLICY.allowedTypes, ["image", "video"]);
+        assert.deepEqual(DEFAULT_UPLOAD_POLICY.allowedTypes, ["image", "video", "audio"]);
         assert.equal(DEFAULT_UPLOAD_POLICY.maxImageSize, 20 * 1024 * 1024);
         assert.equal(DEFAULT_UPLOAD_POLICY.maxVideoSize, 100 * 1024 * 1024);
+        assert.equal(DEFAULT_UPLOAD_POLICY.maxAudioSize, 50 * 1024 * 1024);
+        assert.equal(DEFAULT_UPLOAD_POLICY.maxAudioDurationSec, 600);
         assert.equal(DEFAULT_UPLOAD_POLICY.maxFilesPerRequest, 1);
-        assert.deepEqual(DEFAULT_UPLOAD_POLICY.storageFolder, { image: "uploads", video: "video_uploads" });
+        assert.deepEqual(DEFAULT_UPLOAD_POLICY.storageFolder, { image: "uploads", video: "video_uploads", audio: "audio_uploads" });
+
+        assert.ok(Object.isFrozen(AUDIO_UPLOAD_POLICY));
+        assert.deepEqual(AUDIO_UPLOAD_POLICY.allowedTypes, ["audio"]);
+        assert.equal(AUDIO_UPLOAD_POLICY.storageFolder, "audio_uploads");
+        assert.ok(Object.isFrozen(GENERATED_OUTPUT_UPLOAD_POLICY));
+        assert.equal(GENERATED_OUTPUT_UPLOAD_POLICY.maxVideoDurationSec, 600);
+        assert.equal(GENERATED_OUTPUT_UPLOAD_POLICY.storageFolder.audio, "audio_outputs");
+        assert.ok(Object.isFrozen(CLIP_VIDEO_UPLOAD_POLICY));
+        assert.equal(CLIP_VIDEO_UPLOAD_POLICY.maxVideoDurationSec, 600);
 
         assert.deepEqual(ELEMENT_REFERENCE_UPLOAD_POLICY.allowedTypes, ["image"]);
         assert.equal(ELEMENT_REFERENCE_UPLOAD_POLICY.maxFilesPerRequest, 6);
@@ -2074,6 +2087,220 @@ describe("Ticket 02b — Upload Routers Policy Wiring & Route-Level Parity Tests
                 characterService.setCharacterSheetMedia = origSetSheet;
             }
         });
+    });
+});
+}
+
+// ─── Base 2: Multimodal Audio Inspection, Sniffing & Upload Pipeline ───
+{
+function buildSyntheticWavBuffer({ sampleRate = 44100, channels = 1, bitsPerSample = 16, durationMs = 500 } = {}) {
+    const bytesPerSample = bitsPerSample / 8;
+    const numSamples = Math.round((sampleRate * durationMs) / 1000);
+    const dataSize = numSamples * channels * bytesPerSample;
+    const byteRate = sampleRate * channels * bytesPerSample;
+    const blockAlign = channels * bytesPerSample;
+    const buf = Buffer.alloc(44 + dataSize, 0);
+
+    buf.write("RIFF", 0, "ascii");
+    buf.writeUInt32LE(36 + dataSize, 4);
+    buf.write("WAVE", 8, "ascii");
+    buf.write("fmt ", 12, "ascii");
+    buf.writeUInt32LE(16, 16); // PCM fmt chunk size
+    buf.writeUInt16LE(1, 20); // PCM format
+    buf.writeUInt16LE(channels, 22);
+    buf.writeUInt32LE(sampleRate, 24);
+    buf.writeUInt32LE(byteRate, 28);
+    buf.writeUInt16LE(blockAlign, 32);
+    buf.writeUInt16LE(bitsPerSample, 34);
+    buf.write("data", 36, "ascii");
+    buf.writeUInt32LE(dataSize, 40);
+    return buf;
+}
+
+function buildSyntheticFlacBuffer({ sampleRate = 44100, channels = 2, totalSamples = 44100 } = {}) {
+    // fLaC (4) + METADATA_BLOCK_HEADER (4: last=1, type=0, len=34) + STREAMINFO (34)
+    const buf = Buffer.alloc(42, 0);
+    buf.write("fLaC", 0, "ascii");
+    buf[4] = 0x80; // last metadata block, type 0 (STREAMINFO)
+    buf[5] = 0x00;
+    buf[6] = 0x00;
+    buf[7] = 34;
+    const ds = 8;
+    // Bytes 10..17 of STREAMINFO: 20-bit sampleRate | 3-bit (channels-1) | 5-bit (bps-1) | 36-bit totalSamples
+    const bps = 16;
+    buf[ds + 10] = (sampleRate >> 12) & 0xff;
+    buf[ds + 11] = (sampleRate >> 4) & 0xff;
+    buf[ds + 12] = ((sampleRate & 0x0f) << 4) | (((channels - 1) & 0x07) << 1) | (((bps - 1) >> 4) & 0x01);
+    buf[ds + 13] = (((bps - 1) & 0x0f) << 4) | ((Math.floor(totalSamples / 0x100000000)) & 0x0f);
+    buf.writeUInt32BE(totalSamples >>> 0, ds + 14);
+    return buf;
+}
+
+function buildSyntheticM4aBuffer({ timescale = 1000, duration = 2500 } = {}) {
+    const ftyp = Buffer.from([
+        0x00, 0x00, 0x00, 0x18,
+        0x66, 0x74, 0x79, 0x70, // ftyp
+        0x4d, 0x34, 0x41, 0x20, // M4A 
+        0x00, 0x00, 0x00, 0x00,
+        0x4d, 0x34, 0x41, 0x20,
+        0x69, 0x73, 0x6f, 0x6d,
+    ]);
+    // Minimal mvhd box (version 0: 8 header + 20 payload = 28 bytes)
+    const mvhd = Buffer.alloc(28, 0);
+    mvhd.writeUInt32BE(28, 0);
+    mvhd.write("mvhd", 4, "ascii");
+    mvhd.writeUInt32BE(timescale, 8 + 12);
+    mvhd.writeUInt32BE(duration, 8 + 16);
+
+    const moov = Buffer.alloc(8 + mvhd.length, 0);
+    moov.writeUInt32BE(moov.length, 0);
+    moov.write("moov", 4, "ascii");
+    mvhd.copy(moov, 8);
+    return Buffer.concat([ftyp, moov]);
+}
+
+describe("Multimodal Audio Inspection, Magic-Byte Sniffing & Upload Pipeline (Base 2)", () => {
+    it("inspects a synthetic valid 44-byte RIFF/WAVE + PCM buffer with accurate durationMs, null dimensions, hasAudio: true, and codec: 'pcm'", async () => {
+        const wavBuf = buildSyntheticWavBuffer({ sampleRate: 44100, channels: 1, bitsPerSample: 16, durationMs: 500 });
+
+        assert.equal(MediaInspector.sniffMagicBytes(wavBuf), "audio/wav");
+
+        const extracted = extractAudioMetadata(wavBuf, "audio/wav");
+        assert.equal(extracted.codec, "pcm");
+        assert.equal(extracted.has_audio, true);
+        assert.equal(extracted.sample_rate, 44100);
+        assert.equal(extracted.channels, 1);
+        assert.equal(extracted.duration_ms, 500);
+        assert.equal(extracted.duration_sec, 0.5);
+
+        const routed = await extractMediaMetadata(wavBuf, "audio/wav");
+        assert.equal(routed.duration_ms, 500);
+        assert.equal(routed.codec, "pcm");
+
+        const inspected = await MediaInspector.inspect(wavBuf, "audio/wav");
+        assert.equal(inspected.isValid, true);
+        assert.equal(inspected.mediaType, "audio");
+        assert.equal(inspected.type, "audio");
+        assert.equal(inspected.mime, "audio/wav");
+        assert.equal(inspected.detectedMime, "audio/wav");
+        assert.equal(inspected.width, null);
+        assert.equal(inspected.height, null);
+        assert.equal(inspected.aspectRatio, null);
+        assert.equal(inspected.ratio, null);
+        assert.equal(inspected.durationMs, 500);
+        assert.ok(inspected.durationMs > 0);
+        assert.equal(inspected.hasAudio, true);
+        assert.equal(inspected.codec, "pcm");
+        assert.equal(inspected.sampleRate, 44100);
+        assert.equal(inspected.channels, 1);
+        assert.equal(inspected.sizeBytes, wavBuf.length);
+    });
+
+    it("sniffs MP3 (ID3 & MPEG sync), OGG (OggS), FLAC (fLaC), and M4A (ftypM4A ) distinct from MP4 video (ftypisom)", async () => {
+        const mp3Id3 = Buffer.concat([Buffer.from("ID3"), Buffer.alloc(32, 0)]);
+        const mp3Sync = Buffer.from([0xff, 0xfb, 0x90, 0x00, ...new Array(32).fill(0)]);
+        const oggBuf = Buffer.concat([Buffer.from("OggS"), Buffer.alloc(32, 0)]);
+        const flacBuf = buildSyntheticFlacBuffer({ sampleRate: 44100, channels: 2, totalSamples: 44100 });
+        const m4aBuf = buildSyntheticM4aBuffer({ timescale: 1000, duration: 2500 });
+        const mp4VideoBuf = Buffer.from([
+            0x00, 0x00, 0x00, 0x18,
+            0x66, 0x74, 0x79, 0x70, // ftyp
+            0x69, 0x73, 0x6f, 0x6d, // isom
+            0x00, 0x00, 0x02, 0x00,
+            0x69, 0x73, 0x6f, 0x6d,
+            0x69, 0x73, 0x6f, 0x32,
+        ]);
+
+        assert.equal(MediaInspector.sniffMagicBytes(mp3Id3), "audio/mpeg");
+        assert.equal(MediaInspector.sniffMagicBytes(mp3Sync), "audio/mpeg");
+        assert.equal(MediaInspector.sniffMagicBytes(oggBuf), "audio/ogg");
+        assert.equal(MediaInspector.sniffMagicBytes(flacBuf), "audio/flac");
+        assert.equal(MediaInspector.sniffMagicBytes(m4aBuf), "audio/mp4");
+        assert.equal(MediaInspector.sniffMagicBytes(mp4VideoBuf), "video/mp4");
+
+        const flacInspected = await MediaInspector.inspect(flacBuf, "audio/flac");
+        assert.equal(flacInspected.mediaType, "audio");
+        assert.equal(flacInspected.codec, "flac");
+        assert.equal(flacInspected.durationMs, 1000);
+        assert.equal(flacInspected.sampleRate, 44100);
+        assert.equal(flacInspected.channels, 2);
+        assert.equal(flacInspected.width, null);
+        assert.equal(flacInspected.height, null);
+
+        const m4aInspected = await MediaInspector.inspect(m4aBuf, "audio/x-m4a");
+        assert.equal(m4aInspected.mediaType, "audio");
+        assert.equal(m4aInspected.mime, "audio/mp4");
+        assert.equal(m4aInspected.codec, "aac");
+        assert.equal(m4aInspected.durationMs, 2500);
+        assert.equal(m4aInspected.width, null);
+        assert.equal(m4aInspected.height, null);
+
+        const mp3Inspected = await MediaInspector.inspect(mp3Id3, "audio/mpeg");
+        assert.equal(mp3Inspected.mediaType, "audio");
+        assert.equal(mp3Inspected.codec, "mp3");
+        assert.equal(mp3Inspected.hasAudio, true);
+
+        const oggInspected = await MediaInspector.inspect(oggBuf, "audio/ogg");
+        assert.equal(oggInspected.mediaType, "audio");
+        assert.equal(oggInspected.codec, "ogg");
+        assert.equal(oggInspected.hasAudio, true);
+    });
+
+    it("uploads synthetic WAV audio via MediaUploadService into audio_uploads with null dimensions, and rejects audio on image-only policies", async () => {
+        const provider = new InMemoryStorageProvider({
+            bucketName: "test-bucket",
+            baseUrl: "https://cdn.example.com",
+        });
+        const storageService = new StorageService("test-bucket", provider);
+        const uploadService = new MediaUploadService({ storageService });
+        const wavBuf = buildSyntheticWavBuffer({ sampleRate: 16000, channels: 1, bitsPerSample: 16, durationMs: 750 });
+
+        const { uploaded } = await uploadService.upload({
+            files: [{ buffer: wavBuf, originalname: "narration.wav", mimetype: "audio/wav" }],
+            policy: DEFAULT_UPLOAD_POLICY,
+            userId: "user-audio-1",
+        });
+
+        assert.equal(uploaded.length, 1);
+        const item = uploaded[0];
+        assert.match(item.storageKey, /^user-audio-1\/audio_uploads\/\d+_[a-f0-9]+\.wav$/);
+        assert.equal(item.type, "audio");
+        assert.equal(item.mediaType, "audio");
+        assert.equal(item.mimeType, "audio/wav");
+        assert.equal(item.width, null);
+        assert.equal(item.height, null);
+        assert.equal(item.ratio, null);
+        assert.equal(item.durationMs, 750);
+        assert.equal(item.hasAudio, true);
+        assert.equal(item.codec, "pcm");
+        assert.equal(provider.has(item.storageKey), true);
+
+        // Image-only character/element policies must reject audio with 415
+        await assert.rejects(
+            () =>
+                uploadService.upload({
+                    files: [{ buffer: wavBuf, originalname: "narration.wav", mimetype: "audio/wav" }],
+                    policy: CHARACTER_DETAIL_UPLOAD_POLICY,
+                    userId: "user-audio-1",
+                }),
+            (err) => err instanceof ValidationError && err.statusCode === 415 && err.code === "UNSUPPORTED_MEDIA_TYPE"
+        );
+
+        // SourcePolicy validates audio duration & byte caps
+        assert.throws(
+            () =>
+                SourcePolicy.validateMetadata(
+                    {
+                        type: "audio",
+                        mediaType: "audio",
+                        detectedMime: "audio/wav",
+                        sizeBytes: 1024,
+                        durationSec: 601,
+                    },
+                    AUDIO_UPLOAD_POLICY
+                ),
+            (err) => err instanceof ValidationError && /Audio duration/i.test(err.message)
+        );
     });
 });
 }

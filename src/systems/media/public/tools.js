@@ -32,6 +32,7 @@ import {
     isMediaInFlight,
     hasInFlightMedia,
     areAllWorkflowMediaFailed,
+    extractOptionalMediaMetadata,
 } from "../internal/services/MediaLifecycleService.js";
 import { resolveMediaMetadata } from "../internal/services/mediaMetadataResolver.js";
 import {
@@ -116,22 +117,31 @@ export async function createPendingMedia({
     saveType = "default",
     role = "output",
     stepId = "upload",
-    width = 1024,
-    height = 1024,
+    width = undefined,
+    height = undefined,
     projectId = null,
+    mediaType = undefined,
+    media_type = undefined,
 } = {}) {
     if (!userId) {
         throw new MediaValidationError("userId is required to create pending media");
     }
+
+    const explicitMediaType = media_type ?? mediaType;
+    const isAudio = explicitMediaType === "audio" || saveType === "audio_output";
+    const resolvedMediaType = explicitMediaType !== undefined ? explicitMediaType : (isAudio ? "audio" : undefined);
+    const resolvedWidth = isAudio ? (width != null && Number(width) > 0 ? Number(width) : null) : (width ?? 1024);
+    const resolvedHeight = isAudio ? (height != null && Number(height) > 0 ? Number(height) : null) : (height ?? 1024);
 
     const repo = getMediaRepository();
     const media = await repo.createMedia({
         project_id: projectId,
         step_id: stepId,
         url: null,
-        width,
-        height,
+        width: resolvedWidth,
+        height: resolvedHeight,
         status: "processing",
+        ...(resolvedMediaType !== undefined ? { media_type: resolvedMediaType } : {}),
     });
 
     if (workflowId && media?.id) {
@@ -148,9 +158,10 @@ export async function createPendingMedia({
         mediaId: media.id,
         status: media.status || "processing",
         stepId: media.step_id || stepId,
-        width: media.width || width,
-        height: media.height || height,
+        width: isAudio ? (media.width ?? null) : (media.width || resolvedWidth),
+        height: isAudio ? (media.height ?? null) : (media.height || resolvedHeight),
         projectId: media.project_id || projectId,
+        ...(resolvedMediaType !== undefined ? { mediaType: resolvedMediaType, media_type: resolvedMediaType } : {}),
     };
 }
 
@@ -159,6 +170,55 @@ function isAlreadyInOwnStorage(source) {
     const base = (envConfig.rawSupabaseUrl || "").trim().replace(/\/+$/, "");
     if (!base) return false;
     return source.trim().startsWith(`${base}/storage/v1/object/`);
+}
+
+function deriveAllowedTypesFromMimes(mimes = []) {
+    const types = new Set();
+    for (const m of mimes) {
+        if (typeof m !== "string") continue;
+        const lower = m.toLowerCase();
+        if (lower.startsWith("image/")) types.add("image");
+        else if (lower.startsWith("video/")) types.add("video");
+        else if (lower.startsWith("audio/")) types.add("audio");
+    }
+    return types.size > 0 ? [...types] : ["image", "video", "audio"];
+}
+
+function resolveUploadPolicyForSaveType(saveType) {
+    const normalized = typeof saveType === "string" ? saveType.trim().toLowerCase() : "";
+    if (!normalized || normalized === "default") {
+        return GENERATED_OUTPUT_UPLOAD_POLICY;
+    }
+
+    const stConfig = saveTypeRegistry.get(normalized);
+    if (!stConfig) {
+        return GENERATED_OUTPUT_UPLOAD_POLICY;
+    }
+
+    const allowedMimeTypes = Object.freeze([
+        ...(stConfig.allowedMimeTypes || GENERATED_OUTPUT_UPLOAD_POLICY.allowedMimeTypes || []),
+    ]);
+    const allowedTypes = Object.freeze(deriveAllowedTypesFromMimes(allowedMimeTypes));
+    const maxSizeBytes = stConfig.maxSizeBytes || GENERATED_OUTPUT_UPLOAD_POLICY.maxVideoSize || 100 * 1024 * 1024;
+
+    return Object.freeze({
+        ...GENERATED_OUTPUT_UPLOAD_POLICY,
+        allowedTypes,
+        allowedMimeTypes,
+        maxImageSize: allowedTypes.includes("image")
+            ? Math.max(GENERATED_OUTPUT_UPLOAD_POLICY.maxImageSize || 0, Math.min(maxSizeBytes, 50 * 1024 * 1024))
+            : 0,
+        maxVideoSize: allowedTypes.includes("video")
+            ? Math.max(GENERATED_OUTPUT_UPLOAD_POLICY.maxVideoSize || 0, maxSizeBytes)
+            : 0,
+        maxAudioSize: allowedTypes.includes("audio")
+            ? Math.max(GENERATED_OUTPUT_UPLOAD_POLICY.maxAudioSize || 50 * 1024 * 1024, maxSizeBytes)
+            : 0,
+        maxVideoDurationSec: GENERATED_OUTPUT_UPLOAD_POLICY.maxVideoDurationSec ?? 600,
+        maxAudioDurationSec: GENERATED_OUTPUT_UPLOAD_POLICY.maxAudioDurationSec ?? 600,
+        storageFolder: stConfig.storageFolder || GENERATED_OUTPUT_UPLOAD_POLICY.storageFolder || "uploads",
+        preserveOriginal: true,
+    });
 }
 
 function assertPlaceholderCompletable(existingMedia, mediaId) {
@@ -240,15 +300,17 @@ export async function persistExternalMedia({
     let realWidth = baseMeta.width || null;
     let realHeight = baseMeta.height || null;
     let realRatio = baseMeta.ratio || null;
+    let uploadedMeta = {};
     const uploader = uploadService || getInternalMediaUploadService();
 
     if (!isAlreadyInOwnStorage(source)) {
         const stConfig = saveTypeRegistry.get(saveType);
         const folder = stConfig?.storageFolder || "uploads";
+        const uploadPolicy = resolveUploadPolicyForSaveType(saveType);
 
         const uploadResult = await uploader.upload({
             files: [source],
-            policy: GENERATED_OUTPUT_UPLOAD_POLICY,
+            policy: uploadPolicy,
             userId,
             folder,
         });
@@ -261,15 +323,37 @@ export async function persistExternalMedia({
 
         finalUrl = uploaded.url;
         uploadedStorageKey = uploaded.storageKey || uploaded.key || null;
-        if (uploaded.width) realWidth = uploaded.width;
-        if (uploaded.height) realHeight = uploaded.height;
-        if (uploaded.ratio) realRatio = uploaded.ratio;
+        uploadedMeta = extractOptionalMediaMetadata(uploaded);
+        if (uploadedMeta.media_type === "audio") {
+            realWidth = null;
+            realHeight = null;
+            realRatio = null;
+        } else {
+            if (uploaded.width) realWidth = uploaded.width;
+            if (uploaded.height) realHeight = uploaded.height;
+            if (uploaded.ratio) realRatio = uploaded.ratio;
+        }
     }
+
+    const isAudioPersist =
+        uploadedMeta.media_type === "audio" ||
+        baseMeta.media_type === "audio" ||
+        baseMeta.mediaType === "audio" ||
+        saveType === "audio_output";
 
     const mergedMeta = {
         ...baseMeta,
-        ...(realWidth ? { width: realWidth } : {}),
-        ...(realHeight ? { height: realHeight } : {}),
+        ...uploadedMeta,
+        ...(isAudioPersist
+            ? {
+                media_type: "audio",
+                width: null,
+                height: null,
+              }
+            : {
+                ...(realWidth ? { width: realWidth } : {}),
+                ...(realHeight ? { height: realHeight } : {}),
+              }),
         ...(uploadedStorageKey ? { storageKey: uploadedStorageKey } : {}),
     };
 
@@ -288,15 +372,22 @@ export async function persistExternalMedia({
             workflowMediaRepository,
         });
 
-        const finalWidth = completed.width || realWidth || null;
-        const finalHeight = completed.height || realHeight || null;
+        const isAudioOutput =
+            isAudioPersist ||
+            completed.media_type === "audio";
+        const finalWidth = isAudioOutput ? (completed.width ?? null) : (completed.width || realWidth || null);
+        const finalHeight = isAudioOutput ? (completed.height ?? null) : (completed.height || realHeight || null);
         return {
             ...completed,
-            ...(finalWidth ? { width: finalWidth } : {}),
-            ...(finalHeight ? { height: finalHeight } : {}),
-            ratio:
-                realRatio ||
-                (finalWidth && finalHeight ? calculateAspectRatio(finalWidth, finalHeight) : null),
+            ...(isAudioOutput
+                ? { width: finalWidth, height: finalHeight }
+                : {
+                    ...(finalWidth ? { width: finalWidth } : {}),
+                    ...(finalHeight ? { height: finalHeight } : {}),
+                  }),
+            ratio: isAudioOutput
+                ? null
+                : (realRatio || (finalWidth && finalHeight ? calculateAspectRatio(finalWidth, finalHeight) : null)),
         };
     } catch (commitErr) {
         if (uploadedStorageKey && typeof uploader?.discard === "function") {
@@ -398,12 +489,32 @@ export async function completeMedia({
         };
     }
 
+    const optionalMeta = extractOptionalMediaMetadata(meta);
+    const isAudio =
+        optionalMeta.media_type === "audio" ||
+        saveType === "audio_output" ||
+        (typeof optionalMeta.mime_type === "string" && optionalMeta.mime_type.toLowerCase().startsWith("audio/"));
+
+    if (isAudio && optionalMeta.media_type === undefined) {
+        optionalMeta.media_type = "audio";
+    }
+
+    const dimensionPatch = isAudio
+        ? {
+            width: meta.width != null && Number(meta.width) > 0 ? Number(meta.width) : null,
+            height: meta.height != null && Number(meta.height) > 0 ? Number(meta.height) : null,
+          }
+        : {
+            ...(meta.width || existingMedia?.width ? { width: meta.width || existingMedia.width } : {}),
+            ...(meta.height || existingMedia?.height ? { height: meta.height || existingMedia.height } : {}),
+          };
+
     const updated = await updateFn(mediaId, {
         url,
         status: MEDIA_WORKFLOW_STATUS.SUCCESS,
         error_message: null,
-        ...(meta.width || existingMedia?.width ? { width: meta.width || existingMedia.width } : {}),
-        ...(meta.height || existingMedia?.height ? { height: meta.height || existingMedia.height } : {}),
+        ...dimensionPatch,
+        ...optionalMeta,
         ...(mergedConfig && Object.keys(mergedConfig).length > 0 ? { generation_config: mergedConfig } : {}),
     });
 
@@ -443,16 +554,24 @@ export async function completeMedia({
         }
     }
 
+    const resolvedWidth = isAudio
+        ? (updated?.width ?? null)
+        : (updated?.width || meta.width || existingMedia?.width);
+    const resolvedHeight = isAudio
+        ? (updated?.height ?? null)
+        : (updated?.height || meta.height || existingMedia?.height);
+
     return {
         mediaId: updated?.id || mediaId,
         id: updated?.id || mediaId,
         url: updated?.url || url,
-        ...(updated?.width || meta.width || existingMedia?.width
-            ? { width: updated?.width || meta.width || existingMedia?.width }
-            : {}),
-        ...(updated?.height || meta.height || existingMedia?.height
-            ? { height: updated?.height || meta.height || existingMedia?.height }
-            : {}),
+        ...(isAudio
+            ? { width: resolvedWidth, height: resolvedHeight }
+            : {
+                ...(resolvedWidth ? { width: resolvedWidth } : {}),
+                ...(resolvedHeight ? { height: resolvedHeight } : {}),
+              }),
+        ...optionalMeta,
         prompt: finalPrompt || null,
         role,
         save_type: saveType,
@@ -464,15 +583,36 @@ export async function completeMedia({
 
 /**
  * Marks a media record as failed.
+ * Multi-save safety guard: NEVER overwrites a terminal `status === "success"` row.
  *
  * @param {Object} params
  * @param {string} params.mediaId
  * @param {string} [params.errorCode="MEDIA_FAILED"]
  * @param {string} [params.errorMessage]
- * @returns {Promise<{ mediaId: string, status: string, errorCode: string }>}
+ * @param {Object|null} [params.mediaRepository]
+ * @returns {Promise<{ mediaId: string, status: string, errorCode: string, errorMessage?: string|null, skipped?: boolean }>}
  */
 export async function markMediaFailed(firstArg = {}, secondArg, thirdArg) {
     if (secondArg !== undefined || thirdArg !== undefined) {
+        const db = firstArg;
+        const legacyMediaId = secondArg;
+        if (db?.media && legacyMediaId) {
+            if (typeof db.media.findById === "function") {
+                const existing = await db.media.findById(legacyMediaId).catch(() => null);
+                if (existing?.status === MEDIA_WORKFLOW_STATUS.SUCCESS) {
+                    return existing;
+                }
+            }
+            if (typeof db.media.failMediaIfNotSuccess === "function") {
+                const message =
+                    thirdArg && typeof thirdArg.getDisplayMessage === "function"
+                        ? thirdArg.getDisplayMessage()
+                        : typeof thirdArg === "string"
+                            ? thirdArg
+                            : "sorry famam mouchkla 7awel a fuie momment";
+                return db.media.failMediaIfNotSuccess(legacyMediaId, message).catch(() => null);
+            }
+        }
         return internalMarkMediaFailed(firstArg, secondArg, thirdArg);
     }
 
@@ -480,20 +620,49 @@ export async function markMediaFailed(firstArg = {}, secondArg, thirdArg) {
         mediaId,
         errorCode = "MEDIA_FAILED",
         errorMessage = null,
+        mediaRepository = null,
     } = firstArg || {};
     if (!mediaId) throw new MediaValidationError("mediaId is required for markMediaFailed");
 
-    const repo = getMediaRepository();
-    await repo.updateFields(mediaId, {
-        status: "failed",
-        error_message: errorMessage || errorCode,
-    });
+    const repo = mediaRepository || getMediaRepository();
+    const finalMessage = errorMessage || errorCode;
+
+    if (typeof repo?.findById === "function") {
+        const existing = await repo.findById(mediaId).catch(() => null);
+        if (existing?.status === MEDIA_WORKFLOW_STATUS.SUCCESS) {
+            return {
+                mediaId,
+                status: MEDIA_WORKFLOW_STATUS.SUCCESS,
+                errorCode,
+                errorMessage: null,
+                skipped: true,
+            };
+        }
+    }
+
+    if (typeof repo?.failMediaIfNotSuccess === "function") {
+        const updated = await repo.failMediaIfNotSuccess(mediaId, finalMessage);
+        if (!updated) {
+            return {
+                mediaId,
+                status: MEDIA_WORKFLOW_STATUS.SUCCESS,
+                errorCode,
+                errorMessage: null,
+                skipped: true,
+            };
+        }
+    } else {
+        await repo.updateFields(mediaId, {
+            status: "failed",
+            error_message: finalMessage,
+        });
+    }
 
     return {
         mediaId,
         status: "failed",
         errorCode,
-        errorMessage: errorMessage || errorCode,
+        errorMessage: finalMessage,
     };
 }
 
@@ -551,16 +720,31 @@ export async function getMediaUrls(mediaIds = []) {
     const repo = getMediaRepository();
     const rows = await repo.findByIds(mediaIds);
 
-    return rows.map((r) => ({
-        mediaId: r.id,
-        url: r.url || null,
-        status: r.status || "unknown",
-        width: r.width,
-        height: r.height,
-        ...(r.step_id ? { stepId: r.step_id, step_id: r.step_id } : {}),
-        ...(r.mime_type ? { mimeType: r.mime_type, mime_type: r.mime_type } : {}),
-        ...(r.media_type ? { mediaType: r.media_type, media_type: r.media_type } : {}),
-    }));
+    return rows.map((r) => {
+        const meta = r.metadata && typeof r.metadata === "object" ? r.metadata : {};
+        const durationMs = r.duration_ms !== undefined ? r.duration_ms : meta.duration_ms;
+        const fps = r.fps !== undefined ? r.fps : meta.fps;
+        const hasAudio = r.has_audio !== undefined ? r.has_audio : meta.has_audio;
+        const codec = r.codec !== undefined ? r.codec : meta.codec;
+        const thumbnailUrl = r.thumbnail_url !== undefined ? r.thumbnail_url : meta.thumbnail_url;
+        return {
+            mediaId: r.id,
+            url: r.url || null,
+            status: r.status || "unknown",
+            width: r.width !== undefined ? r.width : (meta.width ?? null),
+            height: r.height !== undefined ? r.height : (meta.height ?? null),
+            ...(r.step_id ? { stepId: r.step_id, step_id: r.step_id } : {}),
+            ...(r.mime_type ? { mimeType: r.mime_type, mime_type: r.mime_type } : {}),
+            ...(r.media_type ? { mediaType: r.media_type, media_type: r.media_type } : {}),
+            ...(durationMs !== undefined ? { durationMs, duration_ms: durationMs } : {}),
+            ...(fps !== undefined ? { fps } : {}),
+            ...(hasAudio !== undefined ? { hasAudio, has_audio: hasAudio } : {}),
+            ...(codec !== undefined ? { codec } : {}),
+            ...(r.file_size !== undefined ? { fileSize: r.file_size, file_size: r.file_size } : {}),
+            ...(thumbnailUrl !== undefined ? { thumbnailUrl, thumbnail_url: thumbnailUrl } : {}),
+            ...(Object.keys(meta).length > 0 ? { metadata: meta } : {}),
+        };
+    });
 }
 
 /**
@@ -575,16 +759,30 @@ export async function getMediaById(mediaId) {
     const record = await repo.findById(mediaId);
     if (!record) return null;
 
+    const meta = record.metadata && typeof record.metadata === "object" ? record.metadata : {};
+    const durationMs = record.duration_ms !== undefined ? record.duration_ms : meta.duration_ms;
+    const fps = record.fps !== undefined ? record.fps : meta.fps;
+    const hasAudio = record.has_audio !== undefined ? record.has_audio : meta.has_audio;
+    const codec = record.codec !== undefined ? record.codec : meta.codec;
+    const thumbnailUrl = record.thumbnail_url !== undefined ? record.thumbnail_url : meta.thumbnail_url;
+
     return {
         id: record.id,
         url: record.url,
-        width: record.width,
-        height: record.height,
+        width: record.width !== undefined ? record.width : (meta.width ?? null),
+        height: record.height !== undefined ? record.height : (meta.height ?? null),
         status: record.status,
         stepId: record.step_id,
         ...(record.step_id ? { step_id: record.step_id } : {}),
         ...(record.mime_type ? { mimeType: record.mime_type, mime_type: record.mime_type } : {}),
         ...(record.media_type ? { mediaType: record.media_type, media_type: record.media_type } : {}),
+        ...(durationMs !== undefined ? { durationMs, duration_ms: durationMs } : {}),
+        ...(fps !== undefined ? { fps } : {}),
+        ...(hasAudio !== undefined ? { hasAudio, has_audio: hasAudio } : {}),
+        ...(codec !== undefined ? { codec } : {}),
+        ...(record.file_size !== undefined ? { fileSize: record.file_size, file_size: record.file_size } : {}),
+        ...(thumbnailUrl !== undefined ? { thumbnailUrl, thumbnail_url: thumbnailUrl } : {}),
+        ...(Object.keys(meta).length > 0 ? { metadata: meta } : {}),
         projectId: record.project_id,
         createTime: record.create_time,
         errorMessage: record.error_message,
@@ -662,6 +860,13 @@ function toWorkflowVisualDto(item) {
     const stepId = item.step_id || item.stepId || null;
     const mimeType = item.mime_type || item.mimeType || null;
     const mediaType = item.media_type || item.mediaType || null;
+    const mediaMeta =
+        (item.mediaMetadata && typeof item.mediaMetadata === "object" ? item.mediaMetadata : null) ||
+        (item.metadata && typeof item.metadata === "object" && ("width" in item.metadata || "height" in item.metadata || "duration_ms" in item.metadata)
+            ? item.metadata
+            : {});
+    const width = item.width !== undefined ? item.width : (mediaMeta.width ?? null);
+    const height = item.height !== undefined ? item.height : (mediaMeta.height ?? null);
     return {
         mediaId,
         id: mediaId,
@@ -669,8 +874,8 @@ function toWorkflowVisualDto(item) {
         role: item.role || item.mediaRole || null,
         isPrimary: Boolean(item.is_primary || item.isPrimary),
         status: item.status,
-        width: item.width ?? null,
-        height: item.height ?? null,
+        width,
+        height,
         ...(stepId ? { stepId, step_id: stepId } : {}),
         ...(mimeType ? { mimeType, mime_type: mimeType } : {}),
         ...(mediaType ? { mediaType, media_type: mediaType } : {}),

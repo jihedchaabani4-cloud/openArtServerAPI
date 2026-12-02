@@ -5,7 +5,7 @@
  */
 
 import sharp from "sharp";
-import { extractVideoMetadata } from "./MediaMetadataExtractor.js";
+import { extractAudioMetadata, extractVideoMetadata } from "./MediaMetadataExtractor.js";
 import { calculateAspectRatio } from "#shared";
 
 function getResolutionLabel(w, h) {
@@ -101,7 +101,51 @@ export class MediaInspector {
             return "image/webp";
         }
 
-        // 3. Video / ISO Box Signatures (MP4, MOV, AVIF)
+        // 3. Audio Signatures
+        // WAV: RIFF....WAVE
+        if (
+            buffer.length >= 12 &&
+            buffer.slice(0, 4).toString("ascii") === "RIFF" &&
+            buffer.slice(8, 12).toString("ascii") === "WAVE"
+        ) {
+            return "audio/wav";
+        }
+
+        // MP3: ID3v2 header ("ID3") or raw MPEG audio frame sync
+        if (
+            (buffer[0] === 0x49 && buffer[1] === 0x44 && buffer[2] === 0x33) ||
+            (buffer[0] === 0xff &&
+                (buffer[1] === 0xfb || buffer[1] === 0xfa || buffer[1] === 0xf3 || buffer[1] === 0xf2))
+        ) {
+            return "audio/mpeg";
+        }
+
+        // AAC (ADTS): FF F1 or FF F9
+        if (buffer[0] === 0xff && (buffer[1] === 0xf1 || buffer[1] === 0xf9)) {
+            return "audio/aac";
+        }
+
+        // OGG: OggS
+        if (
+            buffer[0] === 0x4f &&
+            buffer[1] === 0x67 &&
+            buffer[2] === 0x67 &&
+            buffer[3] === 0x53
+        ) {
+            return "audio/ogg";
+        }
+
+        // FLAC: fLaC
+        if (
+            buffer[0] === 0x66 &&
+            buffer[1] === 0x4c &&
+            buffer[2] === 0x61 &&
+            buffer[3] === 0x43
+        ) {
+            return "audio/flac";
+        }
+
+        // 4. Video / Audio / Image ISO Box Signatures (MP4, MOV, M4A, AVIF, HEIC)
         if (buffer.length >= 8) {
             const box = buffer.slice(4, 8).toString("ascii").toLowerCase();
             if (box === "moov" || box === "wide") {
@@ -122,6 +166,9 @@ export class MediaInspector {
                 brand.includes("msf1")
             ) {
                 return "image/heic";
+            }
+            if (brand.startsWith("m4a") || brand.startsWith("m4b")) {
+                return "audio/mp4";
             }
             if (brand.includes("qt")) {
                 return "video/quicktime";
@@ -144,22 +191,11 @@ export class MediaInspector {
 
     /**
      * Deeply inspects the buffer, verifies claimed vs detected format,
-     * and extracts exact dimensions, duration, and resolution.
+     * and extracts exact dimensions, duration, resolution, and audio/video metadata.
      *
      * @param {Buffer} buffer
      * @param {string | null} [claimedMime]
-     * @returns {Promise<{
-     *   isValid: boolean,
-     *   detectedMime: string,
-     *   type: "image" | "video",
-     *   format: string,
-     *   width: number,
-     *   height: number,
-     *   durationSec: number | null,
-     *   ratio: string,
-     *   resolution: string | null,
-     *   sizeBytes: number
-     * }>}
+     * @returns {Promise<Object>}
      */
     static async inspect(buffer, claimedMime = null) {
         if (!buffer || !Buffer.isBuffer(buffer) || buffer.length === 0) {
@@ -173,41 +209,96 @@ export class MediaInspector {
             );
         }
 
-        if (claimedMime && !claimedMime.startsWith("multipart/") && !claimedMime.startsWith("application/octet-stream")) {
-            const bothVideo = claimedMime.startsWith("video/") && detectedMime.startsWith("video/");
-            const bothImage = claimedMime.startsWith("image/") && detectedMime.startsWith("image/");
-            if (!bothVideo && !bothImage && claimedMime !== detectedMime) {
+        const normalizedClaimed = typeof claimedMime === "string" ? claimedMime.trim().toLowerCase() : null;
+        const webmAudioMatch = normalizedClaimed === "audio/webm" && detectedMime === "video/webm";
+
+        if (
+            normalizedClaimed &&
+            !normalizedClaimed.startsWith("multipart/") &&
+            !normalizedClaimed.startsWith("application/octet-stream")
+        ) {
+            const bothVideo = normalizedClaimed.startsWith("video/") && detectedMime.startsWith("video/");
+            const bothImage = normalizedClaimed.startsWith("image/") && detectedMime.startsWith("image/");
+            const bothAudio = normalizedClaimed.startsWith("audio/") && detectedMime.startsWith("audio/");
+            if (!bothVideo && !bothImage && !bothAudio && !webmAudioMatch && normalizedClaimed !== detectedMime) {
                 throw new Error(
                     `[MediaInspector] Content inspection failed: declared MIME "${claimedMime}" does not match file bytes ("${detectedMime}").`
                 );
             }
         }
 
-        const effectiveMime = detectedMime;
+        const effectiveMime = webmAudioMatch ? "audio/webm" : detectedMime;
+        const isAudio = effectiveMime.startsWith("audio/");
         const isVideo = effectiveMime.startsWith("video/");
         const isImage = effectiveMime.startsWith("image/");
-
         const sizeBytes = buffer.length;
 
-        // ── Video Inspection ──────────────────────────────────────────────────
-        if (isVideo) {
-            const videoMeta = extractVideoMetadata(buffer, effectiveMime);
-            const width = videoMeta.width || null;
-            const height = videoMeta.height || null;
-            const durationSec = videoMeta.duration_sec || null;
+        // ── Audio Inspection (pure JS — NEVER passed to Sharp) ────────────────
+        if (isAudio) {
+            const audioMeta = extractAudioMetadata(buffer, effectiveMime) || {};
+            const durationSec = audioMeta.duration_sec ?? null;
+            const durationMs =
+                audioMeta.duration_ms ??
+                (durationSec !== null ? Math.round(durationSec * 1000) : null);
 
             return {
                 isValid: true,
                 detectedMime: effectiveMime,
+                mime: effectiveMime,
+                type: "audio",
+                mediaType: "audio",
+                format: audioMeta.format || effectiveMime.split("/")[1]?.toUpperCase() || "AUDIO",
+                width: null,
+                height: null,
+                ratio: null,
+                aspectRatio: null,
+                resolution: null,
+                durationSec,
+                durationMs,
+                hasAudio: true,
+                codec: audioMeta.codec ?? null,
+                sampleRate: audioMeta.sample_rate ?? null,
+                channels: audioMeta.channels ?? null,
+                sizeBytes,
+            };
+        }
+
+        // ── Video Inspection ──────────────────────────────────────────────────
+        if (isVideo) {
+            const videoMeta = extractVideoMetadata(buffer, effectiveMime) || {};
+            const width = videoMeta.width || null;
+            const height = videoMeta.height || null;
+            const durationSec = videoMeta.duration_sec ?? null;
+            const durationMs =
+                videoMeta.duration_ms ??
+                (durationSec !== null ? Math.round(durationSec * 1000) : null);
+            const ratio = width && height ? calculateAspectRatio(width, height) : "16:9";
+
+            return {
+                isValid: true,
+                detectedMime: effectiveMime,
+                mime: effectiveMime,
                 type: "video",
+                mediaType: "video",
                 format: videoMeta.format || "MP4",
                 width: width || 1920,
                 height: height || 1080,
                 durationSec,
-                ratio: width && height ? calculateAspectRatio(width, height) : "16:9",
+                durationMs,
+                fps: videoMeta.fps ?? null,
+                hasAudio: videoMeta.has_audio ?? null,
+                codec: videoMeta.codec ?? null,
+                ratio,
+                aspectRatio: ratio,
                 resolution: width && height ? getResolutionLabel(width, height) : null,
                 sizeBytes,
             };
+        }
+
+        if (!isImage) {
+            throw new Error(
+                `[MediaInspector] Unsupported media MIME "${effectiveMime}" (claimed "${claimedMime}").`
+            );
         }
 
         // ── Image Inspection (via Sharp) ──────────────────────────────────────
@@ -237,15 +328,21 @@ export class MediaInspector {
             else if (meta.format === "avif") finalMime = "image/avif";
             else if (meta.format === "gif") finalMime = "image/gif";
 
+            const ratio = calculateAspectRatio(width, height);
+
             return {
                 isValid: true,
                 detectedMime: finalMime,
+                mime: finalMime,
                 type: "image",
+                mediaType: "image",
                 format,
                 width,
                 height,
                 durationSec: null,
-                ratio: calculateAspectRatio(width, height),
+                durationMs: null,
+                ratio,
+                aspectRatio: ratio,
                 resolution: getResolutionLabel(width, height),
                 sizeBytes,
             };

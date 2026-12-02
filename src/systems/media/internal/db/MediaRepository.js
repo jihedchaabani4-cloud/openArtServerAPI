@@ -4,6 +4,63 @@ import { MEDIA_IN_FLIGHT_STATUSES } from "../services/mediaStatus.js";
 
 const mediaRepositoryLogger = createLogger("media_repository");
 
+const METADATA_KEYS = new Set([
+    "width",
+    "height",
+    "duration_ms",
+    "fps",
+    "has_audio",
+    "codec",
+    "thumbnail_url",
+    "aspect_ratio",
+    "sample_rate",
+    "channels",
+]);
+
+const DB_MEDIA_COLUMNS = new Set([
+    "id",
+    "project_id",
+    "step_id",
+    "url",
+    "media_type",
+    "mime_type",
+    "file_size",
+    "metadata",
+    "create_time",
+    "status",
+    "error_message",
+    "generation_config",
+]);
+
+function isPlainObject(val) {
+    return Boolean(val && typeof val === "object" && !Array.isArray(val));
+}
+
+function normalizeMediaRow(row) {
+    if (!row || typeof row !== "object") return row;
+    if (row.metadata === undefined && row.width === undefined && row.height === undefined) {
+        return row;
+    }
+    const meta = isPlainObject(row.metadata) ? { ...row.metadata } : {};
+    const width = row.width !== undefined ? row.width : (meta.width ?? null);
+    const height = row.height !== undefined ? row.height : (meta.height ?? null);
+
+    const normalized = {
+        ...row,
+        metadata: meta,
+        width,
+        height,
+    };
+
+    for (const key of ["duration_ms", "fps", "has_audio", "codec", "thumbnail_url", "aspect_ratio", "sample_rate", "channels"]) {
+        if (normalized[key] === undefined && meta[key] !== undefined) {
+            normalized[key] = meta[key];
+        }
+    }
+
+    return normalized;
+}
+
 export class MediaRepository {
     constructor(client = null) {
         this.dbClient = client && typeof client.from === "function" ? client : null;
@@ -17,13 +74,57 @@ export class MediaRepository {
     async findById(id, select = "*") {
         const { data, error } = await this.client().from(this.tableName).select(select).eq("id", id).maybeSingle();
         if (error) throw error;
-        return data;
+        return normalizeMediaRow(data);
     }
 
-    async updateFields(id, fields) {
-        const { data, error } = await this.client().from(this.tableName).update(fields).eq("id", id).select().single();
+    async updateFields(id, fields = {}) {
+        const metaUpdates = isPlainObject(fields.metadata) ? { ...fields.metadata } : {};
+        const dbFields = {};
+
+        for (const [key, value] of Object.entries(fields)) {
+            if (key === "metadata") continue;
+            if (METADATA_KEYS.has(key)) {
+                if (value !== undefined) {
+                    metaUpdates[key] = value;
+                }
+            } else if (DB_MEDIA_COLUMNS.has(key)) {
+                dbFields[key] = value;
+            }
+        }
+
+        const hasMetaPatch = fields.metadata !== undefined || Object.keys(metaUpdates).length > 0;
+        if (hasMetaPatch) {
+            let existingMeta = {};
+            try {
+                const existing = await this.findById(id, "metadata, media_type, mime_type");
+                if (isPlainObject(existing?.metadata)) {
+                    existingMeta = existing.metadata;
+                }
+                const effectiveType = dbFields.media_type || existing?.media_type;
+                const effectiveMime = dbFields.mime_type || existing?.mime_type;
+                const isAudio =
+                    effectiveType === "audio" ||
+                    (typeof effectiveMime === "string" && effectiveMime.toLowerCase().startsWith("audio/"));
+
+                const merged = { ...existingMeta, ...metaUpdates };
+                if (isAudio || merged.width === null) {
+                    if (!(Number(merged.width) > 0)) delete merged.width;
+                }
+                if (isAudio || merged.height === null) {
+                    if (!(Number(merged.height) > 0)) delete merged.height;
+                }
+                dbFields.metadata = merged;
+            } catch {
+                const cleaned = { ...metaUpdates };
+                if (cleaned.width === null) delete cleaned.width;
+                if (cleaned.height === null) delete cleaned.height;
+                dbFields.metadata = cleaned;
+            }
+        }
+
+        const { data, error } = await this.client().from(this.tableName).update(dbFields).eq("id", id).select().single();
         if (error) throw error;
-        return data;
+        return normalizeMediaRow(data);
     }
 
     async delete(id) {
@@ -36,8 +137,9 @@ export class MediaRepository {
     }
 
     /**
-     * Creates a media record.
-     * url is stored directly (no media_versions table in new schema).
+     * Creates a media record storing universal columns (`media_type`, `mime_type`, `file_size`)
+     * and modality-specific attributes (`width`, `height`, `duration_ms`, `fps`, `has_audio`,
+     * `codec`, `thumbnail_url`, etc.) inside `metadata` jsonb.
      *
      * @param {string} step_id - "CAE" for init/upload | "CAM", "CAU"... for edits
      */
@@ -47,24 +149,65 @@ export class MediaRepository {
         url,
         width,
         height,
+        media_type,
+        duration_ms,
+        fps,
+        has_audio,
+        codec,
+        mime_type,
+        file_size,
+        thumbnail_url,
+        metadata,
         ...extra
     }) {
-        const resolvedWidth = width ? Number(width) : 1024;
-        const resolvedHeight = height ? Number(height) : 1024;
+        const isAudio =
+            media_type === "audio" ||
+            (typeof mime_type === "string" && mime_type.toLowerCase().startsWith("audio/"));
+
+        const metaObj = isPlainObject(metadata) ? { ...metadata } : {};
+
+        if (isAudio) {
+            if (width != null && Number(width) > 0) metaObj.width = Number(width);
+            else delete metaObj.width;
+            if (height != null && Number(height) > 0) metaObj.height = Number(height);
+            else delete metaObj.height;
+        } else {
+            metaObj.width = width ? Number(width) : (Number(metaObj.width) > 0 ? Number(metaObj.width) : 1024);
+            metaObj.height = height ? Number(height) : (Number(metaObj.height) > 0 ? Number(metaObj.height) : 1024);
+        }
+
+        const optionalMeta = { duration_ms, fps, has_audio, codec, thumbnail_url };
+        for (const [k, v] of Object.entries(optionalMeta)) {
+            if (v !== undefined) metaObj[k] = v;
+        }
+
+        const dbExtra = {};
+        for (const [k, v] of Object.entries(extra)) {
+            if (METADATA_KEYS.has(k)) {
+                if (v !== undefined) metaObj[k] = v;
+            } else if (DB_MEDIA_COLUMNS.has(k)) {
+                dbExtra[k] = v;
+            }
+        }
+
+        const payload = {
+            project_id,
+            step_id,
+            url,
+            ...(media_type !== undefined ? { media_type } : {}),
+            ...(mime_type !== undefined ? { mime_type } : {}),
+            ...(file_size !== undefined ? { file_size } : {}),
+            metadata: metaObj,
+            ...dbExtra,
+        };
+
         const { data, error } = await this.client()
             .from(this.tableName)
-            .insert({
-                project_id,
-                step_id,
-                url,
-                width: resolvedWidth,
-                height: resolvedHeight,
-                ...extra
-            })
+            .insert(payload)
             .select()
             .single();
         if (error) throw error;
-        return data;
+        return normalizeMediaRow(data);
     }
 
     async findByWorkflow(workflow_id) {
@@ -86,7 +229,7 @@ export class MediaRepository {
                 const media = Array.isArray(row.media) ? row.media[0] : row.media;
                 if (!media) return null;
                 return {
-                    ...media,
+                    ...normalizeMediaRow(media),
                     workflow_id: row.workflow_id,
                     workflowId: row.workflow_id,
                     role: row.role,
@@ -119,7 +262,7 @@ export class MediaRepository {
             if (media && media.url) {
                 const wf = Array.isArray(row.workflow) ? row.workflow[0] : row.workflow;
                 return {
-                    ...media,
+                    ...normalizeMediaRow(media),
                     workflow_id: row.workflow_id,
                     workflowId: row.workflow_id,
                     role: row.role,
@@ -142,7 +285,7 @@ export class MediaRepository {
             .maybeSingle();
 
         if (!byIdErr && byId) {
-            return byId;
+            return normalizeMediaRow(byId);
         }
 
         try {
@@ -164,17 +307,17 @@ export class MediaRepository {
             .order("create_time", { ascending: false })
             .range(offset, offset + limit - 1);
         if (error) throw error;
-        return data;
+        return (data || []).map(normalizeMediaRow);
     }
 
     async findByProjectAll(project_id) {
         const { data, error } = await this.client()
             .from(this.tableName)
-            .select("id, step_id, url, width, height, create_time, status, error_message, generation_config")
+            .select("id, step_id, url, media_type, mime_type, file_size, metadata, create_time, status, error_message, generation_config")
             .eq("project_id", project_id)
             .order("create_time", { ascending: false });
         if (error) throw error;
-        return data || [];
+        return (data || []).map(normalizeMediaRow);
     }
 
     /**
@@ -204,7 +347,7 @@ export class MediaRepository {
 
         const wf = Array.isArray(relRow?.workflow) ? relRow.workflow[0] : relRow?.workflow;
         return {
-            ...data,
+            ...normalizeMediaRow(data),
             workflow_id: relRow?.workflow_id || null,
             role: relRow?.role || null,
             workflow: wf || null,
@@ -222,7 +365,7 @@ export class MediaRepository {
             .eq("url", url)
             .maybeSingle();
         if (error) throw error;
-        return data;
+        return normalizeMediaRow(data);
     }
 
     /**
@@ -253,10 +396,12 @@ export class MediaRepository {
         if (!ids || ids.length === 0) return [];
         const { data, error } = await this.client()
             .from(this.tableName)
-            .select("id, step_id, url, width, height, status, error_message, create_time")
+            .select(
+                "id, step_id, url, status, error_message, create_time, media_type, mime_type, file_size, metadata"
+            )
             .in("id", ids);
         if (error) throw error;
-        return data || [];
+        return (data || []).map(normalizeMediaRow);
     }
 
     /**
@@ -285,13 +430,13 @@ export class MediaRepository {
     async findByProjectPaginated(projectId, { limit = 30, offset = 0 } = {}) {
         let query = this.client()
             .from(this.tableName)
-            .select("id, url, width, height, step_id, create_time, generation_config")
+            .select("id, url, media_type, mime_type, file_size, metadata, step_id, create_time, generation_config")
             .eq("project_id", projectId)
             .order("create_time", { ascending: false })
             .range(Number(offset), Number(offset) + Number(limit) - 1);
         const { data, error } = await query;
         if (error) throw error;
-        return data || [];
+        return (data || []).map(normalizeMediaRow);
     }
 
     /**
@@ -322,7 +467,31 @@ export class MediaRepository {
             .in("status", ["processing", "pending"])
             .select();
         if (error) throw error;
-        return data || [];
+        return (data || []).map(normalizeMediaRow);
+    }
+
+    /**
+     * Atomically marks a single media record as failed ONLY when it is not already in terminal 'success' status.
+     * Prevents late node failures in multi-output / chained DAG workflows from corrupting completed media.
+     *
+     * @param {string} id
+     * @param {string} [errorMessage="Generation failed"]
+     * @returns {Promise<Object|null>} Updated media row, or null if row was already 'success' / not found
+     */
+    async failMediaIfNotSuccess(id, errorMessage = "Generation failed") {
+        if (!id) return null;
+        const { data, error } = await this.client()
+            .from(this.tableName)
+            .update({
+                status: "failed",
+                error_message: errorMessage || "Generation failed",
+            })
+            .eq("id", id)
+            .neq("status", "success")
+            .select()
+            .maybeSingle();
+        if (error) throw error;
+        return normalizeMediaRow(data) || null;
     }
 
     /**

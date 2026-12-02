@@ -7,32 +7,48 @@ import dns from "node:dns/promises";
 import net from "node:net";
 import { ValidationError, createPayloadTooLargeError } from "../errors.js";
 
+function resolveInspectedType(inspected) {
+    return inspected.type || inspected.mediaType || null;
+}
+
+function resolveInspectedMime(inspected) {
+    return inspected.detectedMime || inspected.mime || null;
+}
+
 function validateAllowedTypeAndMime(inspected, profile) {
-    if (Array.isArray(profile.allowedTypes) && profile.allowedTypes.length > 0 && !profile.allowedTypes.includes(inspected.type)) {
+    const mediaType = resolveInspectedType(inspected);
+    const detectedMime = resolveInspectedMime(inspected);
+
+    if (Array.isArray(profile.allowedTypes) && profile.allowedTypes.length > 0 && !profile.allowedTypes.includes(mediaType)) {
         throw new ValidationError(
-            `[SourcePolicy] Media type "${inspected.type}" is not allowed. Allowed types: ${profile.allowedTypes.join(", ")}.`,
+            `[SourcePolicy] Media type "${mediaType}" is not allowed. Allowed types: ${profile.allowedTypes.join(", ")}.`,
             { statusCode: 415, code: "UNSUPPORTED_MEDIA_TYPE" }
         );
     }
 
-    if (profile.allowedMimeTypes && !profile.allowedMimeTypes.includes(inspected.detectedMime)) {
+    if (profile.allowedMimeTypes && !profile.allowedMimeTypes.includes(detectedMime)) {
         throw new ValidationError(
-            `[SourcePolicy] File format "${inspected.detectedMime}" is not allowed for this operation. Allowed: ${profile.allowedMimeTypes.join(", ")}`,
+            `[SourcePolicy] File format "${detectedMime}" is not allowed for this operation. Allowed: ${profile.allowedMimeTypes.join(", ")}`,
             { statusCode: 415, code: "UNSUPPORTED_MEDIA_TYPE" }
         );
     }
 }
 
 function validateByteSizeCaps(inspected, profile) {
+    const mediaType = resolveInspectedType(inspected);
     const imageLimit = profile.maxImageSize ?? profile.imageLimit ?? 0;
     const videoLimit = profile.maxVideoSize ?? profile.videoLimit ?? 0;
-    const outerLimit = profile.maxSizeBytes ?? Math.max(imageLimit, videoLimit);
+    const audioLimit = profile.maxAudioSize ?? profile.audioLimit ?? 0;
+    const outerLimit = profile.maxSizeBytes ?? Math.max(imageLimit, videoLimit, audioLimit);
 
-    if (inspected.type === "image" && imageLimit && inspected.sizeBytes > imageLimit) {
+    if (mediaType === "image" && imageLimit && inspected.sizeBytes > imageLimit) {
         throw createPayloadTooLargeError(inspected.sizeBytes, imageLimit, "[SourcePolicy] Image file");
     }
-    if (inspected.type === "video" && videoLimit && inspected.sizeBytes > videoLimit) {
+    if (mediaType === "video" && videoLimit && inspected.sizeBytes > videoLimit) {
         throw createPayloadTooLargeError(inspected.sizeBytes, videoLimit, "[SourcePolicy] Video file");
+    }
+    if (mediaType === "audio" && audioLimit && inspected.sizeBytes > audioLimit) {
+        throw createPayloadTooLargeError(inspected.sizeBytes, audioLimit, "[SourcePolicy] Audio file");
     }
     if (inspected.sizeBytes && outerLimit && inspected.sizeBytes > outerLimit) {
         throw createPayloadTooLargeError(inspected.sizeBytes, outerLimit, "[SourcePolicy] File");
@@ -40,7 +56,9 @@ function validateByteSizeCaps(inspected, profile) {
 }
 
 function validateDimensionAndDurationCaps(inspected, profile) {
-    if (inspected.type === "image" && profile.maxImagePixels && inspected.width && inspected.height) {
+    const mediaType = resolveInspectedType(inspected);
+
+    if (mediaType === "image" && profile.maxImagePixels && inspected.width && inspected.height) {
         const pixels = inspected.width * inspected.height;
         if (pixels > profile.maxImagePixels) {
             const mp = (pixels / 1000000).toFixed(1);
@@ -49,7 +67,7 @@ function validateDimensionAndDurationCaps(inspected, profile) {
         }
     }
 
-    if (inspected.type === "video") {
+    if (mediaType === "video") {
         if (profile.maxVideoDurationSec && inspected.durationSec && inspected.durationSec > profile.maxVideoDurationSec) {
             throw new ValidationError(
                 `[SourcePolicy] Video duration (${inspected.durationSec}s) exceeds maximum allowed ${profile.maxVideoDurationSec}s.`
@@ -62,6 +80,14 @@ function validateDimensionAndDurationCaps(inspected, profile) {
                 const maxMp = (profile.maxVideoPixels / 1000000).toFixed(1);
                 throw new ValidationError(`[SourcePolicy] Video resolution is too high (${mp}MP). Maximum allowed is ${maxMp}MP.`);
             }
+        }
+    }
+
+    if (mediaType === "audio") {
+        if (profile.maxAudioDurationSec && inspected.durationSec && inspected.durationSec > profile.maxAudioDurationSec) {
+            throw new ValidationError(
+                `[SourcePolicy] Audio duration (${inspected.durationSec}s) exceeds maximum allowed ${profile.maxAudioDurationSec}s.`
+            );
         }
     }
 }

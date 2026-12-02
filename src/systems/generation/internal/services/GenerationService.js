@@ -216,9 +216,14 @@ export class GenerationService {
         };
 
         const formatMediaEntry = (mediaItem, wfId, fallbackAspectRatio) => {
-            const ratio = (mediaItem.width && mediaItem.height)
-                ? calculateAspectRatio(mediaItem.width, mediaItem.height)
-                : (fallbackAspectRatio || "1:1");
+            const mediaMeta =
+                (mediaItem.mediaMetadata && typeof mediaItem.mediaMetadata === "object" ? mediaItem.mediaMetadata : null) ||
+                (mediaItem.metadata && typeof mediaItem.metadata === "object" ? mediaItem.metadata : {});
+            const resolvedWidth = mediaItem.width !== undefined ? mediaItem.width : (mediaMeta.width ?? null);
+            const resolvedHeight = mediaItem.height !== undefined ? mediaItem.height : (mediaMeta.height ?? null);
+            const ratio = (resolvedWidth && resolvedHeight)
+                ? calculateAspectRatio(resolvedWidth, resolvedHeight)
+                : (mediaItem.media_type === "audio" ? null : (fallbackAspectRatio || "1:1"));
             return {
                 id: mediaItem.id,
                 workflow_id: wfId,
@@ -229,8 +234,13 @@ export class GenerationService {
                 generationConfig: mediaItem.generation_config ?? null,
                 step_id: mediaItem.step_id ?? null,
                 url: mediaItem.url ?? null,
-                width: mediaItem.width ?? null,
-                height: mediaItem.height ?? null,
+                media_type: mediaItem.media_type ?? null,
+                mediaType: mediaItem.media_type ?? null,
+                ...(mediaItem.mime_type ? { mime_type: mediaItem.mime_type, mimeType: mediaItem.mime_type } : {}),
+                ...(mediaItem.file_size !== undefined && mediaItem.file_size !== null ? { file_size: mediaItem.file_size, fileSize: mediaItem.file_size } : {}),
+                metadata: mediaMeta,
+                width: resolvedWidth,
+                height: resolvedHeight,
                 ratio,
                 aspectRatio: ratio,
                 status: mediaItem.status ?? null,

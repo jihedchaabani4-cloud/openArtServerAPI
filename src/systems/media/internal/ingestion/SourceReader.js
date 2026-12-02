@@ -7,13 +7,20 @@
 
 import { SourcePolicy } from "./SourcePolicy.js";
 import { MediaInspector } from "./MediaInspector.js";
-import { DEFAULT_UPLOAD_POLICY } from "./UploadPolicy.js";
+import { DEFAULT_UPLOAD_POLICY, DEFAULT_MAX_AUDIO_SIZE } from "./UploadPolicy.js";
 import { ValidationError, createPayloadTooLargeError } from "../errors.js";
 
 const MB = 1024 * 1024;
 const MAGIC_HEADER_MIN_BYTES = 32;
 const BASE64_HEADER_SLICE_CHARS = 48; // 48 base64 chars = 36 decoded bytes
+const DEFAULT_FETCH_TIMEOUT_MS = 60_000;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+function classifyMimeType(mime) {
+    if (mime.startsWith("video/")) return "video";
+    if (mime.startsWith("audio/")) return "audio";
+    return "image";
+}
 
 function resolvePolicyByteLimits(policyOrProfile = DEFAULT_UPLOAD_POLICY) {
     const imageLimit = policyOrProfile.maxImageSize ?? policyOrProfile.imageLimit ?? 20 * MB;
@@ -21,11 +28,24 @@ function resolvePolicyByteLimits(policyOrProfile = DEFAULT_UPLOAD_POLICY) {
         policyOrProfile.maxVideoSize ??
         policyOrProfile.videoLimit ??
         (policyOrProfile.maxSizeBytes ?? 100 * MB);
-    const outerLimit = policyOrProfile.maxSizeBytes ?? Math.max(imageLimit, videoLimit);
+    const hasExplicitAudioLimit =
+        policyOrProfile.maxAudioSize !== undefined || policyOrProfile.audioLimit !== undefined;
+    const audioDisallowed =
+        Array.isArray(policyOrProfile.allowedTypes) && !policyOrProfile.allowedTypes.includes("audio");
+    const audioLimit = hasExplicitAudioLimit
+        ? (policyOrProfile.maxAudioSize ?? policyOrProfile.audioLimit)
+        : (audioDisallowed ? 0 : DEFAULT_MAX_AUDIO_SIZE);
+    const outerLimit =
+        policyOrProfile.maxSizeBytes ?? Math.max(imageLimit, videoLimit, audioLimit);
     const allowedTypes =
-        policyOrProfile.allowedTypes ?? (videoLimit > 0 ? ["image", "video"] : ["image"]);
+        policyOrProfile.allowedTypes ??
+        (videoLimit > 0 ? ["image", "video", "audio"] : ["image"]);
+    const fetchTimeoutMs =
+        typeof policyOrProfile.fetchTimeoutMs === "number" && policyOrProfile.fetchTimeoutMs > 0
+            ? policyOrProfile.fetchTimeoutMs
+            : DEFAULT_FETCH_TIMEOUT_MS;
 
-    return { imageLimit, videoLimit, outerLimit, allowedTypes };
+    return { imageLimit, videoLimit, audioLimit, outerLimit, allowedTypes, fetchTimeoutMs };
 }
 
 function sniffAndResolveByteCap(headerBytes, limits) {
@@ -46,7 +66,7 @@ function sniffAndResolveByteCap(headerBytes, limits) {
         );
     }
 
-    const detectedType = sniffedMime.startsWith("video/") ? "video" : "image";
+    const detectedType = classifyMimeType(sniffedMime);
     if (!limits.allowedTypes.includes(detectedType)) {
         throw new ValidationError(
             `[SourcePolicy] File format "${sniffedMime}" is not allowed for this operation.`,
@@ -54,7 +74,10 @@ function sniffAndResolveByteCap(headerBytes, limits) {
         );
     }
 
-    const effectiveLimit = detectedType === "video" ? limits.videoLimit : limits.imageLimit;
+    let effectiveLimit = limits.imageLimit;
+    if (detectedType === "video") effectiveLimit = limits.videoLimit;
+    else if (detectedType === "audio") effectiveLimit = limits.audioLimit;
+
     return { sniffedMime, detectedType, effectiveLimit };
 }
 
@@ -164,7 +187,11 @@ export class SourceReader {
 
         for (let hop = 0; hop <= maxRedirects; hop++) {
             const validatedUrl = await SourcePolicy.validateUrl(currentUrl);
-            const { res, controller, timeout } = await this._fetchUrlHop(validatedUrl, currentUrl);
+            const { res, controller, timeout } = await this._fetchUrlHop(
+                validatedUrl,
+                currentUrl,
+                limits.fetchTimeoutMs
+            );
 
             if (REDIRECT_STATUSES.has(res.status)) {
                 currentUrl = this._resolveRedirectTarget(res, validatedUrl, currentUrl, hop, maxRedirects, timeout);
@@ -184,23 +211,30 @@ export class SourceReader {
         throw new ValidationError("[SourceReader] Failed to complete download.");
     }
 
-    static async _fetchUrlHop(validatedUrl, currentUrl) {
+    static async _fetchUrlHop(validatedUrl, currentUrl, fetchTimeoutMs = DEFAULT_FETCH_TIMEOUT_MS) {
+        const timeoutMs =
+            typeof fetchTimeoutMs === "number" && fetchTimeoutMs > 0
+                ? fetchTimeoutMs
+                : DEFAULT_FETCH_TIMEOUT_MS;
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 25000);
+        const timeout = setTimeout(() => controller.abort(), timeoutMs);
         try {
             const res = await fetch(validatedUrl.toString(), {
                 signal: controller.signal,
                 redirect: "manual",
                 headers: {
                     "User-Agent": "OpenArt-MediaIngestion/1.0",
-                    Accept: "image/*,video/*;q=0.9,*/*;q=0.5",
+                    Accept: "image/*,video/*;q=0.9,audio/*;q=0.9,*/*;q=0.5",
                 },
             });
             return { res, controller, timeout };
         } catch (err) {
             clearTimeout(timeout);
             if (err.name === "AbortError") {
-                throw new ValidationError(`[SourceReader] Request to "${currentUrl}" timed out after 25 seconds.`);
+                const timeoutSec = Math.round(timeoutMs / 1000);
+                throw new ValidationError(
+                    `[SourceReader] Request to "${currentUrl}" timed out after ${timeoutSec} seconds.`
+                );
             }
             throw new ValidationError(`[SourceReader] Failed to fetch remote URL: ${err.message}`);
         }

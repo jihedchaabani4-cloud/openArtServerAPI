@@ -25,9 +25,15 @@ const DEFAULT_VIDEO_MIMES = Object.freeze([
 
 const DEFAULT_AUDIO_MIMES = Object.freeze([
     "audio/mpeg",
+    "audio/mp3",
     "audio/wav",
-    "audio/ogg",
+    "audio/x-wav",
     "audio/mp4",
+    "audio/x-m4a",
+    "audio/ogg",
+    "audio/flac",
+    "audio/aac",
+    "audio/webm",
 ]);
 
 export const RETENTION_POLICIES = Object.freeze({
@@ -39,6 +45,7 @@ export const RETENTION_POLICIES = Object.freeze({
 export const SAVE_TYPES = Object.freeze({
     DEFAULT: "default",
     ASSET_UPLOAD: "asset_upload",
+    AUDIO_UPLOAD: "audio_upload",
     CHARACTER_SHEET: "character_sheet",
     CHARACTER_DETAIL: "character_detail",
     CHARACTER_REFERENCE: "character_reference",
@@ -48,6 +55,8 @@ export const SAVE_TYPES = Object.freeze({
     WORKFLOW_INPUT: "workflow_input",
     VIDEO_OUTPUT: "video_output",
     AUDIO_OUTPUT: "audio_output",
+    THUMBNAIL: "thumbnail",
+    EXPORT: "export",
     TEMPORARY: "temporary",
     PERMANENT: "permanent",
 });
@@ -56,7 +65,7 @@ const DEFAULT_SAVE_TYPES_CONFIG = {
     [SAVE_TYPES.DEFAULT]: {
         saveType: SAVE_TYPES.DEFAULT,
         storageFolder: "uploads",
-        allowedMimeTypes: [...DEFAULT_IMAGE_MIMES, ...DEFAULT_VIDEO_MIMES],
+        allowedMimeTypes: [...DEFAULT_IMAGE_MIMES, ...DEFAULT_VIDEO_MIMES, ...DEFAULT_AUDIO_MIMES],
         maxSizeBytes: 100 * MB,
         retention: RETENTION_POLICIES.PERMANENT,
         isPublic: true,
@@ -64,8 +73,16 @@ const DEFAULT_SAVE_TYPES_CONFIG = {
     [SAVE_TYPES.ASSET_UPLOAD]: {
         saveType: SAVE_TYPES.ASSET_UPLOAD,
         storageFolder: "uploads",
-        allowedMimeTypes: [...DEFAULT_IMAGE_MIMES, ...DEFAULT_VIDEO_MIMES],
+        allowedMimeTypes: [...DEFAULT_IMAGE_MIMES, ...DEFAULT_VIDEO_MIMES, ...DEFAULT_AUDIO_MIMES],
         maxSizeBytes: 100 * MB,
+        retention: RETENTION_POLICIES.PERMANENT,
+        isPublic: true,
+    },
+    [SAVE_TYPES.AUDIO_UPLOAD]: {
+        saveType: SAVE_TYPES.AUDIO_UPLOAD,
+        storageFolder: "audio_uploads",
+        allowedMimeTypes: DEFAULT_AUDIO_MIMES,
+        maxSizeBytes: 50 * MB,
         retention: RETENTION_POLICIES.PERMANENT,
         isPublic: true,
     },
@@ -120,7 +137,7 @@ const DEFAULT_SAVE_TYPES_CONFIG = {
     [SAVE_TYPES.WORKFLOW_INPUT]: {
         saveType: SAVE_TYPES.WORKFLOW_INPUT,
         storageFolder: "uploads",
-        allowedMimeTypes: [...DEFAULT_IMAGE_MIMES, ...DEFAULT_VIDEO_MIMES],
+        allowedMimeTypes: [...DEFAULT_IMAGE_MIMES, ...DEFAULT_VIDEO_MIMES, ...DEFAULT_AUDIO_MIMES],
         maxSizeBytes: 50 * MB,
         retention: RETENTION_POLICIES.TEMPORARY_30D,
         isPublic: true,
@@ -135,16 +152,32 @@ const DEFAULT_SAVE_TYPES_CONFIG = {
     },
     [SAVE_TYPES.AUDIO_OUTPUT]: {
         saveType: SAVE_TYPES.AUDIO_OUTPUT,
-        storageFolder: "uploads",
+        storageFolder: "audio_outputs",
         allowedMimeTypes: DEFAULT_AUDIO_MIMES,
         maxSizeBytes: 50 * MB,
+        retention: RETENTION_POLICIES.PERMANENT,
+        isPublic: true,
+    },
+    [SAVE_TYPES.THUMBNAIL]: {
+        saveType: SAVE_TYPES.THUMBNAIL,
+        storageFolder: "thumbnails",
+        allowedMimeTypes: DEFAULT_IMAGE_MIMES,
+        maxSizeBytes: 10 * MB,
+        retention: RETENTION_POLICIES.PERMANENT,
+        isPublic: true,
+    },
+    [SAVE_TYPES.EXPORT]: {
+        saveType: SAVE_TYPES.EXPORT,
+        storageFolder: "exports",
+        allowedMimeTypes: [...DEFAULT_IMAGE_MIMES, ...DEFAULT_VIDEO_MIMES, ...DEFAULT_AUDIO_MIMES],
+        maxSizeBytes: 150 * MB,
         retention: RETENTION_POLICIES.PERMANENT,
         isPublic: true,
     },
     [SAVE_TYPES.TEMPORARY]: {
         saveType: SAVE_TYPES.TEMPORARY,
         storageFolder: "uploads",
-        allowedMimeTypes: [...DEFAULT_IMAGE_MIMES, ...DEFAULT_VIDEO_MIMES],
+        allowedMimeTypes: [...DEFAULT_IMAGE_MIMES, ...DEFAULT_VIDEO_MIMES, ...DEFAULT_AUDIO_MIMES],
         maxSizeBytes: 50 * MB,
         retention: RETENTION_POLICIES.TRANSIENT_24H,
         isPublic: true,
@@ -152,7 +185,7 @@ const DEFAULT_SAVE_TYPES_CONFIG = {
     [SAVE_TYPES.PERMANENT]: {
         saveType: SAVE_TYPES.PERMANENT,
         storageFolder: "uploads",
-        allowedMimeTypes: [...DEFAULT_IMAGE_MIMES, ...DEFAULT_VIDEO_MIMES],
+        allowedMimeTypes: [...DEFAULT_IMAGE_MIMES, ...DEFAULT_VIDEO_MIMES, ...DEFAULT_AUDIO_MIMES],
         maxSizeBytes: 100 * MB,
         retention: RETENTION_POLICIES.PERMANENT,
         isPublic: true,

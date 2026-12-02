@@ -553,8 +553,17 @@ export class WorkflowMediaRepository {
         if (error) throw error;
         if (!data) return null;
         const media = Array.isArray(data.media) ? data.media[0] : data.media;
+        const mediaMeta = media?.metadata && typeof media.metadata === "object" ? media.metadata : {};
         return {
             ...(media || {}),
+            width: media?.width !== undefined ? media.width : (mediaMeta.width ?? null),
+            height: media?.height !== undefined ? media.height : (mediaMeta.height ?? null),
+            ...(media?.duration_ms === undefined && mediaMeta.duration_ms !== undefined ? { duration_ms: mediaMeta.duration_ms } : {}),
+            ...(media?.fps === undefined && mediaMeta.fps !== undefined ? { fps: mediaMeta.fps } : {}),
+            ...(media?.has_audio === undefined && mediaMeta.has_audio !== undefined ? { has_audio: mediaMeta.has_audio } : {}),
+            ...(media?.codec === undefined && mediaMeta.codec !== undefined ? { codec: mediaMeta.codec } : {}),
+            ...(media?.thumbnail_url === undefined && mediaMeta.thumbnail_url !== undefined ? { thumbnail_url: mediaMeta.thumbnail_url } : {}),
+            mediaMetadata: mediaMeta,
             workflow_id: data.workflow_id,
             workflowId: data.workflow_id,
             role: data.role,
@@ -632,19 +641,30 @@ export class WorkflowMediaRepository {
             .eq("workflow_id", workflowId)
             .order("created_at", { ascending: true });
         if (error) throw error;
-        return (data || []).map((row) => ({
-            ...(row.media || {}),
-            id: row.media?.id || row.media_id,
-            media_id: row.media_id,
-            workflow_id: row.workflow_id,
-            workflowId: row.workflow_id,
-            role: row.role,
-            mediaRole: row.role,
-            is_primary: Boolean(row.is_primary),
-            isPrimary: Boolean(row.is_primary),
-            metadata: row.metadata || {},
-            workflow_media_created_at: row.created_at,
-        }));
+        return (data || []).map((row) => {
+            const mediaMeta = row.media?.metadata && typeof row.media.metadata === "object" ? row.media.metadata : {};
+            return {
+                ...(row.media || {}),
+                width: row.media?.width !== undefined ? row.media.width : (mediaMeta.width ?? null),
+                height: row.media?.height !== undefined ? row.media.height : (mediaMeta.height ?? null),
+                ...(row.media?.duration_ms === undefined && mediaMeta.duration_ms !== undefined ? { duration_ms: mediaMeta.duration_ms } : {}),
+                ...(row.media?.fps === undefined && mediaMeta.fps !== undefined ? { fps: mediaMeta.fps } : {}),
+                ...(row.media?.has_audio === undefined && mediaMeta.has_audio !== undefined ? { has_audio: mediaMeta.has_audio } : {}),
+                ...(row.media?.codec === undefined && mediaMeta.codec !== undefined ? { codec: mediaMeta.codec } : {}),
+                ...(row.media?.thumbnail_url === undefined && mediaMeta.thumbnail_url !== undefined ? { thumbnail_url: mediaMeta.thumbnail_url } : {}),
+                mediaMetadata: mediaMeta,
+                id: row.media?.id || row.media_id,
+                media_id: row.media_id,
+                workflow_id: row.workflow_id,
+                workflowId: row.workflow_id,
+                role: row.role,
+                mediaRole: row.role,
+                is_primary: Boolean(row.is_primary),
+                isPrimary: Boolean(row.is_primary),
+                metadata: row.metadata || {},
+                workflow_media_created_at: row.created_at,
+            };
+        });
     }
 
     async findByWorkflowIds(workflowIds = []) {
@@ -679,8 +699,10 @@ export class WorkflowMediaRepository {
                     id,
                     step_id,
                     url,
-                    width,
-                    height,
+                    media_type,
+                    mime_type,
+                    file_size,
+                    metadata,
                     status,
                     error_message,
                     create_time,
@@ -694,8 +716,17 @@ export class WorkflowMediaRepository {
             .map((row) => {
                 const media = Array.isArray(row.media) ? row.media[0] : row.media;
                 if (!media) return null;
+                const mediaMeta = media.metadata && typeof media.metadata === "object" ? media.metadata : {};
                 return {
                     ...media,
+                    width: media.width !== undefined ? media.width : (mediaMeta.width ?? null),
+                    height: media.height !== undefined ? media.height : (mediaMeta.height ?? null),
+                    ...(media.duration_ms === undefined && mediaMeta.duration_ms !== undefined ? { duration_ms: mediaMeta.duration_ms } : {}),
+                    ...(media.fps === undefined && mediaMeta.fps !== undefined ? { fps: mediaMeta.fps } : {}),
+                    ...(media.has_audio === undefined && mediaMeta.has_audio !== undefined ? { has_audio: mediaMeta.has_audio } : {}),
+                    ...(media.codec === undefined && mediaMeta.codec !== undefined ? { codec: mediaMeta.codec } : {}),
+                    ...(media.thumbnail_url === undefined && mediaMeta.thumbnail_url !== undefined ? { thumbnail_url: mediaMeta.thumbnail_url } : {}),
+                    mediaMetadata: mediaMeta,
                     id: media.id || row.media_id,
                     media_id: row.media_id,
                     mediaId: row.media_id,

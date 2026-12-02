@@ -19,6 +19,7 @@ import { randomUUID } from "node:crypto";
 import { SourceResolver } from "../ingestion/SourceResolver.js";
 import { DEFAULT_UPLOAD_POLICY } from "../ingestion/UploadPolicy.js";
 import { MediaUploadService } from "./MediaUploadService.js";
+import { extractOptionalMediaMetadata } from "./MediaLifecycleService.js";
 import { crudOperationLog, CrudServiceError, calculateAspectRatio } from "#shared";
 import { MediaValidationError } from "../errors.js";
 
@@ -228,16 +229,29 @@ export class AssetUploadService {
                     mediaId: existingMedia.id,
                 });
 
+                const existingType =
+                    existingMedia.media_type ||
+                    (typeof existingMedia.mime_type === "string" && existingMedia.mime_type.toLowerCase().startsWith("audio/")
+                        ? "audio"
+                        : null) ||
+                    (existingMedia.url?.match(/\.(mp3|wav|m4a|ogg|flac|aac|opus|weba)(\?|$)/i) ? "audio" : null) ||
+                    (existingMedia.url?.match(/\.(mp4|webm|mov)(\?|$)/i) ? "video" : "image");
+                const isExistingAudio = existingType === "audio";
+                const existingWidth = isExistingAudio ? (existingMedia.width ?? null) : (existingMedia.width || 1024);
+                const existingHeight = isExistingAudio ? (existingMedia.height ?? null) : (existingMedia.height || 1024);
+                const existingOptionalMeta = extractOptionalMediaMetadata(existingMedia);
+
                 return {
                     media: existingMedia,
                     isNew: false,
                     mediaId: existingMedia.id,
                     workflowId: workflowId || null,
                     url: existingMedia.url,
-                    type: existingMedia.url?.match(/\.(mp4|webm|mov)$/i) ? "video" : "image",
-                    width: existingMedia.width || 1024,
-                    height: existingMedia.height || 1024,
-                    ratio: calculateAspectRatio(existingMedia.width || 1024, existingMedia.height || 1024),
+                    type: existingType,
+                    width: existingWidth,
+                    height: existingHeight,
+                    ratio: isExistingAudio ? null : calculateAspectRatio(existingWidth, existingHeight),
+                    ...existingOptionalMeta,
                 };
             }
 
@@ -321,6 +335,22 @@ export class AssetUploadService {
 
             const effectiveRole = containerWf ? "original" : "output";
 
+            const isAudioUpload =
+                (uploadItem.type || uploadItem.mediaType || uploadItem.media_type) === "audio" ||
+                (typeof uploadItem.mimeType === "string" && uploadItem.mimeType.toLowerCase().startsWith("audio/"));
+            const extractedMeta = extractOptionalMediaMetadata(uploadItem);
+            if (isAudioUpload && extractedMeta.media_type === undefined) {
+                extractedMeta.media_type = "audio";
+            }
+
+            const normalizedUploadItem = {
+                ...uploadItem,
+                width: isAudioUpload ? null : uploadItem.width,
+                height: isAudioUpload ? null : uploadItem.height,
+                ratio: isAudioUpload ? null : uploadItem.ratio,
+                ...extractedMeta,
+            };
+
             try {
                 const attachResult = await this.workflowMediaService.attachMediaItems({
                     workflowId: targetWorkflowId,
@@ -332,13 +362,41 @@ export class AssetUploadService {
                     items: [
                         {
                             kind: "uploaded",
-                            uploadedFile: uploadItem,
+                            uploadedFile: normalizedUploadItem,
                             stepId: effectiveStepId,
                         },
                     ],
                     req,
                 });
-                const mediaRecord = attachResult.attached[0].media;
+                let mediaRecord = attachResult.attached[0].media;
+
+                // Persist extracted rich metadata (and null dimensions for audio) when not already written by attachMediaItems
+                const metadataPatch = {};
+                for (const [key, value] of Object.entries(extractedMeta)) {
+                    if (value !== undefined && mediaRecord?.[key] === undefined) {
+                        metadataPatch[key] = value;
+                    }
+                }
+                if (isAudioUpload) {
+                    if (mediaRecord?.width !== null) metadataPatch.width = null;
+                    if (mediaRecord?.height !== null) metadataPatch.height = null;
+                }
+
+                if (Object.keys(metadataPatch).length > 0 && mediaRecord?.id) {
+                    const repo = this.mediaService?.mediaRepo || this.db?.media;
+                    const updateFn =
+                        typeof repo?.updateFields === "function"
+                            ? (id, fields) => repo.updateFields(id, fields)
+                            : typeof repo?.updateMedia === "function"
+                                ? (id, fields) => repo.updateMedia(id, fields)
+                                : null;
+                    if (updateFn) {
+                        const updatedRecord = await updateFn(mediaRecord.id, metadataPatch).catch(() => null);
+                        if (updatedRecord) {
+                            mediaRecord = updatedRecord;
+                        }
+                    }
+                }
 
                 crudOperationLog({
                     traceId,
@@ -358,12 +416,13 @@ export class AssetUploadService {
                     folder_id: validatedFolderId,
                     url: uploadItem.url,
                     type: uploadItem.type,
-                    width: uploadItem.width,
-                    height: uploadItem.height,
-                    ratio: uploadItem.ratio,
+                    width: isAudioUpload ? null : uploadItem.width,
+                    height: isAudioUpload ? null : uploadItem.height,
+                    ratio: isAudioUpload ? null : uploadItem.ratio,
                     format: uploadItem.format,
                     sizeBytes: uploadItem.size || uploadItem.sizeBytes,
                     inspection: uploadItem.inspection,
+                    ...extractedMeta,
                 };
             } catch (attachErr) {
                 // If containerWf was created in this call, clean it up ONLY when rollback complete === true

@@ -37,14 +37,28 @@ const MIME_TO_EXT = Object.freeze({
     "video/mp4": "mp4",
     "video/webm": "webm",
     "video/quicktime": "mov",
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/mp4": "m4a",
+    "audio/x-m4a": "m4a",
+    "audio/ogg": "ogg",
+    "audio/flac": "flac",
+    "audio/aac": "aac",
+    "audio/webm": "weba",
 });
 
 function resolveTargetFolder(policy, mediaType, folderOverride) {
     if (folderOverride) return folderOverride;
     if (typeof policy.storageFolder === "string") return policy.storageFolder;
     if (policy.storageFolder && typeof policy.storageFolder === "object") {
-        return policy.storageFolder[mediaType] || "uploads";
+        if (policy.storageFolder[mediaType]) return policy.storageFolder[mediaType];
+        if (mediaType === "audio") return "audio_uploads";
+        if (mediaType === "video") return "video_uploads";
+        return "uploads";
     }
+    if (mediaType === "audio") return "audio_uploads";
     return mediaType === "video" ? "video_uploads" : "uploads";
 }
 
@@ -272,11 +286,18 @@ export class MediaUploadService {
             mimeType: optimized.mimeType,
             size: optimized.size,
             type: optimized.type,
+            ...(optimized.mediaType ? { mediaType: optimized.mediaType } : {}),
             width: optimized.width,
             height: optimized.height,
             ratio: optimized.ratio,
             format: optimized.format,
             durationSec: optimized.durationSec,
+            ...(optimized.durationMs !== undefined ? { durationMs: optimized.durationMs } : {}),
+            ...(optimized.fps !== undefined ? { fps: optimized.fps } : {}),
+            ...(optimized.hasAudio !== undefined ? { hasAudio: optimized.hasAudio } : {}),
+            ...(optimized.codec !== undefined ? { codec: optimized.codec } : {}),
+            ...(optimized.sampleRate !== undefined ? { sampleRate: optimized.sampleRate } : {}),
+            ...(optimized.channels !== undefined ? { channels: optimized.channels } : {}),
             originalName: optimized.originalName,
         };
     }
@@ -296,26 +317,48 @@ export class MediaUploadService {
     }
 
     async _prepareUploadPayload({ buffer, originalName, inspection }, policy) {
+        const mediaType = inspection.type || inspection.mediaType;
+        const mimeType = inspection.detectedMime || inspection.mime;
+        const isAudio = mediaType === "audio";
         const maxDim = policy.maxDimensionPx || 2048;
         const needsResize =
             policy.preserveOriginal !== true &&
-            inspection.type === "image" &&
+            mediaType === "image" &&
             (inspection.width > maxDim || inspection.height > maxDim);
 
         if (needsResize) {
             return this._resizeOversizedImage(buffer, originalName, maxDim);
         }
 
+        const durationSec = inspection.durationSec ?? null;
+        const durationMs =
+            inspection.durationMs !== undefined
+                ? inspection.durationMs
+                : typeof durationSec === "number" && Number.isFinite(durationSec)
+                    ? Math.round(durationSec * 1000)
+                    : undefined;
+
         return {
             buffer,
-            mimeType: inspection.detectedMime,
-            size: inspection.sizeBytes,
-            type: inspection.type,
-            width: inspection.width,
-            height: inspection.height,
-            ratio: inspection.ratio,
-            format: inspection.detectedMime.split("/")[1]?.toUpperCase() || inspection.format,
-            durationSec: inspection.durationSec ?? null,
+            mimeType,
+            size: inspection.sizeBytes ?? buffer.length,
+            type: mediaType,
+            mediaType,
+            width: isAudio ? null : (inspection.width ?? null),
+            height: isAudio ? null : (inspection.height ?? null),
+            ratio: isAudio ? null : (inspection.ratio ?? inspection.aspectRatio ?? null),
+            format: (mimeType && mimeType.split("/")[1]?.toUpperCase()) || inspection.format || null,
+            durationSec,
+            ...(durationMs !== undefined ? { durationMs } : {}),
+            ...(inspection.fps !== undefined ? { fps: inspection.fps } : {}),
+            ...(inspection.hasAudio !== undefined
+                ? { hasAudio: inspection.hasAudio }
+                : isAudio
+                    ? { hasAudio: true }
+                    : {}),
+            ...(inspection.codec !== undefined ? { codec: inspection.codec } : {}),
+            ...(inspection.sampleRate !== undefined ? { sampleRate: inspection.sampleRate } : {}),
+            ...(inspection.channels !== undefined ? { channels: inspection.channels } : {}),
             originalName,
         };
     }

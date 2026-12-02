@@ -1,4 +1,35 @@
 const VIDEO_EXTENSION_REGEX = /\.(?:mp4|webm|mov|m4v)(?:$|[?#])/i;
+const AUDIO_EXTENSION_REGEX = /\.(?:mp3|wav|m4a|ogg|flac|aac|opus|weba)(?:$|[?#])/i;
+
+/**
+ * Checks whether a MIME type string represents an audio format.
+ *
+ * @param {string|null|undefined} mimeType
+ * @returns {boolean}
+ */
+export function isAudioMime(mimeType) {
+  return String(mimeType || "").trim().toLowerCase().startsWith("audio/");
+}
+
+/**
+ * Checks whether a URL or path string points to a known audio extension or audio data URI.
+ *
+ * @param {string|null|undefined} url
+ * @returns {boolean}
+ */
+export function isAudioUrl(url) {
+  if (typeof url !== "string" || !url.trim()) return false;
+  const trimmed = url.trim();
+  if (trimmed.toLowerCase().startsWith("data:")) {
+    const dataMime = trimmed.slice(5).split(/[;,]/, 1)[0].trim().toLowerCase();
+    return dataMime.startsWith("audio/");
+  }
+  try {
+    return AUDIO_EXTENSION_REGEX.test(new URL(trimmed).pathname);
+  } catch {
+    return AUDIO_EXTENSION_REGEX.test(trimmed);
+  }
+}
 
 /**
  * Normalizes a list of allowed media type strings into a lowercase Set (or null if unrestricted).
@@ -42,18 +73,27 @@ export function inferMediaType({
 
   const step = String(stepId || step_id || "").trim().toLowerCase();
   if (step === "video_generation" || step.startsWith("video_")) return "video";
+  if (step === "audio_generation" || step.startsWith("audio_")) return "audio";
 
   if (typeof url === "string" && url.trim()) {
     const trimmed = url.trim();
-    try {
-      const pathname = new URL(trimmed).pathname;
-      if (VIDEO_EXTENSION_REGEX.test(pathname)) return "video";
-    } catch {
-      if (VIDEO_EXTENSION_REGEX.test(trimmed)) return "video";
+    if (trimmed.toLowerCase().startsWith("data:")) {
+      const dataMime = trimmed.slice(5).split(/[;,]/, 1)[0].trim().toLowerCase();
+      if (dataMime.startsWith("video/")) return "video";
+      if (dataMime.startsWith("audio/")) return "audio";
+      if (dataMime.startsWith("image/")) return "image";
     }
+    let target = trimmed;
+    try {
+      target = new URL(trimmed).pathname;
+    } catch {
+      // Fall back to raw path/filename string
+    }
+    if (VIDEO_EXTENSION_REGEX.test(target)) return "video";
+    if (AUDIO_EXTENSION_REGEX.test(target)) return "audio";
   }
 
   return "image";
 }
 
-export default { normalizeAllowedMediaTypes, inferMediaType };
+export default { normalizeAllowedMediaTypes, inferMediaType, isAudioMime, isAudioUrl };

@@ -70,7 +70,9 @@ The 100% frontend-agnostic classification model inside System 2 (`src/systems/mo
 - **Axis 3 — Auto-Derived `modalities` & `requiredInputs`**: Input/output modalities (`text`, `image`, `video`, `audio`) and required parameter keys derived automatically from `domain` and canonical `parameters`, paired with uppercase-normalized `badge` (`PRO`, `FAST`, `ULTRA`, `RECOMMENDED`), `status`, and cached `defaultCost`.
 
 ### Media & Save Types
-Assets stored and tracked by `src/systems/media/` (`media` and `workflow_media` tables) with declarative retention, quota, and storage bucket policies defined in `src/systems/media/internal/services/saveTypes.js`.
+Multimodal (`image`, `video`, `audio`) assets stored and tracked by `src/systems/media/` (`media` and `workflow_media` tables; documented in `docs/adr/0009-multimodal-media-audio-and-metadata.md`) with declarative retention, quota, and storage bucket policies defined in `src/systems/media/internal/services/saveTypes.js` and folder allowlists in `src/systems/media/internal/storage/StoragePathResolver.js`.
+- **Pure-JS Ingestion & Metadata Persistence**: `src/systems/media/internal/ingestion/MediaInspector.js` and `MediaMetadataExtractor.js` perform zero-binary magic-byte sniffing and container parsing across image, video, and audio formats, persisting universal columns (`media_type`, `mime_type`, `file_size`) and modality-specific technical attributes (`width`, `height`, `duration_ms`, `fps`, `has_audio`, `codec`, `sample_rate`, `channels`, `thumbnail_url`) inside `public.media.metadata` (`jsonb`, `supabase/migrations/20261202143000_media_audio_and_metadata.sql`).
+- **Modality-Aware Metadata & Terminal-Success Safety**: `MediaRepository.js` packs modality attributes into `metadata jsonb` on writes (without fabricating `width`/`height` for audio) and hydrates normalized DTO fields on reads; `markMediaFailed` refuses to overwrite terminal `status = 'success'` rows to protect multi-output and chained workflows.
 
 ### In-Place Image Edit (Relighting & Camera Angles)
 A single-output image transformation (`Relighting` or `Camera Angles`) targeting an existing `Workflow` by `workflow_id`:

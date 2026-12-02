@@ -391,6 +391,26 @@ export class WorkflowMediaService {
                         width: uf.width,
                         height: uf.height,
                         status: "success",
+                        ...(uf.media_type !== undefined || uf.mediaType !== undefined
+                            ? { media_type: uf.media_type ?? uf.mediaType }
+                            : {}),
+                        ...(uf.mime_type !== undefined || uf.mimeType !== undefined
+                            ? { mime_type: uf.mime_type ?? uf.mimeType }
+                            : {}),
+                        ...(uf.file_size !== undefined || uf.sizeBytes !== undefined || uf.size !== undefined
+                            ? { file_size: uf.file_size ?? uf.sizeBytes ?? uf.size }
+                            : {}),
+                        ...(uf.duration_ms !== undefined || uf.durationMs !== undefined
+                            ? { duration_ms: uf.duration_ms ?? uf.durationMs }
+                            : {}),
+                        ...(uf.fps !== undefined ? { fps: uf.fps } : {}),
+                        ...(uf.has_audio !== undefined || uf.hasAudio !== undefined
+                            ? { has_audio: uf.has_audio ?? uf.hasAudio }
+                            : {}),
+                        ...(uf.codec !== undefined ? { codec: uf.codec } : {}),
+                        ...(uf.thumbnail_url !== undefined || uf.thumbnailUrl !== undefined
+                            ? { thumbnail_url: uf.thumbnail_url ?? uf.thumbnailUrl }
+                            : {}),
                     });
                     entry.mediaId = mediaRecord.id;
                     entry.mediaCreatedInCall = true;

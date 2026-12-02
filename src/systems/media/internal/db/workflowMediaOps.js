@@ -98,6 +98,8 @@ export async function createGenerationPlaceholderAtomic(
         height = 1024,
         role = null,
         generationConfig = null,
+        mediaType = null,
+        metadata = null,
         operation = "createGenerationPlaceholderAtomic:linkWorkflowMedia",
         rpcClient = null,
     }
@@ -105,6 +107,13 @@ export async function createGenerationPlaceholderAtomic(
     const resolvedRole = inferWorkflowMediaRole({ role, stepId, workflowType });
     const resolvedWidth = Number(width) > 0 ? Number(width) : 1024;
     const resolvedHeight = Number(height) > 0 ? Number(height) : 1024;
+    const resolvedMediaType =
+        mediaType ||
+        (typeof stepId === "string" && stepId.toLowerCase().includes("audio")
+            ? "audio"
+            : typeof stepId === "string" && stepId.toLowerCase().includes("video")
+                ? "video"
+                : null);
 
     const hasMockedRepos = Boolean(
         (db?.workflows && (
@@ -136,6 +145,8 @@ export async function createGenerationPlaceholderAtomic(
             p_generation_config: generationConfig ?? null,
             p_workflow_id: workflowId || null,
             p_media_id: mediaId || null,
+            ...(resolvedMediaType ? { p_media_type: resolvedMediaType } : {}),
+            ...(metadata && typeof metadata === "object" ? { p_metadata: metadata } : {}),
         });
 
         if (!error && data?.workflow_id && data?.media_id) {

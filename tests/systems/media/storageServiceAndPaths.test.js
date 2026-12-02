@@ -353,6 +353,13 @@ describe("StoragePathResolver.projectAsset — folder segment contract", () => {
             resolver.projectAsset("user-1", "character-details", "a1b2.mov"),
             "user-1/character-details/a1b2.mov"
         );
+        for (const folder of ["audio_uploads", "audio_outputs", "thumbnails", "exports"]) {
+            assert.equal(
+                resolver.projectAsset("user-1", folder, "asset.wav"),
+                `user-1/${folder}/asset.wav`
+            );
+            assert.equal(StoragePathResolver.validateFolderSegment(folder), folder);
+        }
     });
 
     it("falls back to the uploads default when folder is missing or blank", () => {
@@ -424,6 +431,76 @@ describe("MediaUploadService — fail-fast folder rejection", () => {
         await assert.rejects(
             async () => service.upload({ files: [source], userId: "user-1", folder: "../evil" }),
             (err) => err.statusCode === 400 && err.errorCode === "VALIDATION_ERROR"
+        );
+    });
+});
+
+describe("StorageService — Multimodal Audio Uploads & Magic-Byte Distinction", () => {
+    it("accepts WAV, MP3, OGG, FLAC, and M4A audio payloads into audio_uploads/audio_outputs and distinguishes M4A from MP4 video", async () => {
+        const provider = new InMemoryStorageProvider({
+            bucketName: "test_bucket",
+            baseUrl: "https://cdn.example.com/storage/v1/object/public",
+        });
+        const service = new StorageService("test_bucket", provider);
+
+        const wavBuf = Buffer.concat([
+            Buffer.from("RIFF"),
+            Buffer.alloc(4, 0),
+            Buffer.from("WAVE"),
+            Buffer.alloc(32, 0),
+        ]);
+        const mp3Buf = Buffer.concat([Buffer.from("ID3"), Buffer.alloc(32, 0)]);
+        const oggBuf = Buffer.concat([Buffer.from("OggS"), Buffer.alloc(32, 0)]);
+        const flacBuf = Buffer.concat([Buffer.from("fLaC"), Buffer.alloc(40, 0)]);
+        const m4aBuf = Buffer.from([
+            0x00, 0x00, 0x00, 0x18,
+            0x66, 0x74, 0x79, 0x70, // ftyp
+            0x4d, 0x34, 0x41, 0x20, // M4A 
+            0x00, 0x00, 0x00, 0x00,
+            0x4d, 0x34, 0x41, 0x20,
+            0x69, 0x73, 0x6f, 0x6d,
+        ]);
+        const mp4VideoBuf = Buffer.from([
+            0x00, 0x00, 0x00, 0x18,
+            0x66, 0x74, 0x79, 0x70, // ftyp
+            0x69, 0x73, 0x6f, 0x6d, // isom
+            0x00, 0x00, 0x02, 0x00,
+            0x69, 0x73, 0x6f, 0x6d,
+            0x69, 0x73, 0x6f, 0x32,
+        ]);
+
+        const wavKey = service.buildKey({ userId: "u1", folder: "audio_uploads", filename: "voice.wav" });
+        const wavUrl = await service.upload(wavKey, wavBuf, { contentType: "audio/x-wav" });
+        assert.match(wavUrl, /\/u1\/audio_uploads\/voice\.wav$/);
+
+        const mp3Key = service.buildKey({ userId: "u1", folder: "audio_outputs", filename: "track.mp3" });
+        const mp3Url = await service.upload(mp3Key, mp3Buf, { contentType: "audio/mpeg" });
+        assert.match(mp3Url, /\/u1\/audio_outputs\/track\.mp3$/);
+
+        const oggKey = service.buildKey({ userId: "u1", folder: "audio_outputs", filename: "clip.ogg" });
+        await service.upload(oggKey, oggBuf, { contentType: "audio/ogg" });
+
+        const flacKey = service.buildKey({ userId: "u1", folder: "audio_outputs", filename: "lossless.flac" });
+        await service.upload(flacKey, flacBuf, { contentType: "audio/flac" });
+
+        const m4aKey = service.buildKey({ userId: "u1", folder: "audio_uploads", filename: "memo.m4a" });
+        await service.upload(m4aKey, m4aBuf, { contentType: "audio/x-m4a" });
+
+        assert.equal(provider.has(wavKey), true);
+        assert.equal(provider.has(mp3Key), true);
+        assert.equal(provider.has(oggKey), true);
+        assert.equal(provider.has(flacKey), true);
+        assert.equal(provider.has(m4aKey), true);
+
+        // M4A bytes declared as video/mp4 must be rejected (detected audio/mp4 != video/mp4)
+        await assert.rejects(
+            () => service.upload("u1/video_uploads/spoof.mp4", m4aBuf, { contentType: "video/mp4" }),
+            (err) => err.statusCode === 400 && /does not match file bytes/i.test(err.message)
+        );
+        // MP4 video bytes declared as audio/mp4 must be rejected (detected video/mp4 != audio/mp4)
+        await assert.rejects(
+            () => service.upload("u1/audio_uploads/spoof.m4a", mp4VideoBuf, { contentType: "audio/mp4" }),
+            (err) => err.statusCode === 400 && /does not match file bytes/i.test(err.message)
         );
     });
 });

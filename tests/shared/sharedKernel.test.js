@@ -21,6 +21,8 @@ import {
   getValueByPath,
   renderTextTemplate,
   inferMediaType,
+  isAudioMime,
+  isAudioUrl,
   normalizeAllowedMediaTypes,
   scrubSensitiveText,
   sanitizePublicError,
@@ -306,6 +308,29 @@ describe("Shared Redis & Config Kernel", () => {
     assert.equal(inferMediaType({ url: "https://cdn.example.com/clip.mp4" }), "video");
     assert.equal(inferMediaType({ url: "https://cdn.example.com/photo.png" }), "image");
     assert.deepEqual(normalizeAllowedMediaTypes(["IMAGE", " Video ", "image"]), new Set(["image", "video"]));
+
+    // Multimodal audio URL/MIME detection without regressing image/video detection
+    for (const ext of ["mp3", "wav", "m4a", "ogg", "flac", "aac", "opus", "weba"]) {
+      const audioUrl = `https://cdn.example.com/tracks/sample.${ext}?token=abc`;
+      assert.equal(inferMediaType({ url: audioUrl }), "audio", `Expected .${ext} URL to infer "audio"`);
+      assert.equal(isAudioUrl(audioUrl), true, `Expected isAudioUrl true for .${ext}`);
+    }
+    for (const mime of ["audio/mpeg", "audio/wav", "audio/x-wav", "audio/mp4", "audio/x-m4a", "audio/ogg", "audio/flac"]) {
+      assert.equal(inferMediaType({ mimeType: mime }), "audio", `Expected MIME ${mime} to infer "audio"`);
+      assert.equal(isAudioMime(mime), true, `Expected isAudioMime true for ${mime}`);
+    }
+    assert.equal(inferMediaType({ url: "data:audio/wav;base64,UklGRg==" }), "audio");
+    assert.equal(isAudioUrl("data:audio/mpeg;base64,SUQz"), true);
+    assert.equal(inferMediaType({ stepId: "audio_generation" }), "audio");
+    assert.equal(inferMediaType({ media_type: "audio" }), "audio");
+    assert.equal(isAudioUrl("https://cdn.example.com/clip.mp4"), false);
+    assert.equal(isAudioUrl("https://cdn.example.com/photo.webp"), false);
+    assert.equal(isAudioMime("video/mp4"), false);
+    assert.equal(isAudioMime("image/png"), false);
+    assert.equal(inferMediaType({ url: "https://cdn.example.com/clip.webm?v=1" }), "video");
+    assert.equal(inferMediaType({ mimeType: "video/quicktime" }), "video");
+    assert.equal(inferMediaType({ mimeType: "image/avif" }), "image");
+    assert.deepEqual(normalizeAllowedMediaTypes(["IMAGE", " Video ", "AUDIO"]), new Set(["image", "video", "audio"]));
 
     assert.ok(!/wavespeed|https|SELECT/i.test(scrubSensitiveText("wavespeed error at https://api.wavespeed.ai/v1 SELECT * FROM media")));
     const sanitized = sanitizePublicError(new ProviderError("UPSTREAM_FAIL", "wavespeed 502 from https://internal.host/v1"));

@@ -16,6 +16,8 @@ import {
 
 const lifecycleLogger = createLogger("media_lifecycle");
 
+const VALID_MEDIA_TYPES = new Set(["image", "video", "audio"]);
+
 export {
   MEDIA_WORKFLOW_STATUS,
   MEDIA_IN_FLIGHT_STATUSES,
@@ -24,6 +26,69 @@ export {
   hasInFlightMedia,
   areAllWorkflowMediaFailed,
 };
+
+/**
+ * Extracts optional persisted media metadata columns from camelCase or snake_case inputs.
+ * Only includes non-undefined keys so minimal DB insert/update payloads stay unchanged.
+ *
+ * @param {Object} [source={}]
+ * @returns {Object}
+ */
+export function extractOptionalMediaMetadata(source = {}) {
+  if (!source || typeof source !== "object") return {};
+
+  const out = {};
+
+  const rawMediaType =
+    source.media_type ??
+    source.mediaType ??
+    (VALID_MEDIA_TYPES.has(source.type) ? source.type : undefined);
+  if (rawMediaType !== undefined) {
+    out.media_type = rawMediaType;
+  }
+
+  if (source.duration_ms !== undefined) {
+    out.duration_ms = source.duration_ms;
+  } else if (source.durationMs !== undefined) {
+    out.duration_ms = source.durationMs;
+  } else {
+    const rawSec = source.duration_sec ?? source.durationSec;
+    if (typeof rawSec === "number" && Number.isFinite(rawSec) && rawSec >= 0) {
+      out.duration_ms = Math.round(rawSec * 1000);
+    }
+  }
+
+  if (source.fps !== undefined) {
+    out.fps = source.fps;
+  }
+
+  if (source.has_audio !== undefined) {
+    out.has_audio = source.has_audio;
+  } else if (source.hasAudio !== undefined) {
+    out.has_audio = source.hasAudio;
+  }
+
+  if (source.codec !== undefined) {
+    out.codec = source.codec;
+  }
+
+  const rawMime = source.mime_type ?? source.mimeType ?? source.detectedMime ?? source.mime;
+  if (rawMime !== undefined) {
+    out.mime_type = rawMime;
+  }
+
+  const rawFileSize = source.file_size ?? source.fileSize ?? source.sizeBytes ?? source.size;
+  if (rawFileSize !== undefined) {
+    out.file_size = rawFileSize;
+  }
+
+  const rawThumbnail = source.thumbnail_url ?? source.thumbnailUrl;
+  if (rawThumbnail !== undefined) {
+    out.thumbnail_url = rawThumbnail;
+  }
+
+  return out;
+}
 
 function normalizeError(error, fallback = "Generation failed") {
   if (!error) return fallback;
@@ -81,6 +146,18 @@ export class MediaWorkflowLifecycleService {
     if (!this.db?.media || !mediaId) return false;
     const message = normalizeError(error);
     try {
+      if (typeof this.db.media.findById === "function") {
+        const existing = await this.db.media.findById(mediaId).catch(() => null);
+        if (existing?.status === MEDIA_WORKFLOW_STATUS.SUCCESS) {
+          return false;
+        }
+      }
+
+      if (typeof this.db.media.failMediaIfNotSuccess === "function") {
+        const updated = await this.db.media.failMediaIfNotSuccess(mediaId, message);
+        return Boolean(updated);
+      }
+
       if (typeof this.db.media.updateFields === "function") {
         await this.db.media.updateFields(mediaId, {
           status: MEDIA_WORKFLOW_STATUS.FAILED,
@@ -102,6 +179,69 @@ export class MediaWorkflowLifecycleService {
       );
       return false;
     }
+  }
+
+  /**
+   * Completes a media placeholder row with its final URL, dimensions, and optional rich metadata.
+   * For audio media (`media_type === "audio"`), preserves `width: null, height: null` without
+   * fabricating fake 1024x1024 dimensions. Only non-undefined optional metadata fields are written.
+   *
+   * @param {Object} params
+   * @param {string} params.mediaId
+   * @param {string} params.url
+   * @param {number|null} [params.width]
+   * @param {number|null} [params.height]
+   * @param {Object} [params.metadata={}]
+   * @param {Object} [params.generationConfig]
+   * @returns {Promise<Object|null>}
+   */
+  async completeMedia({
+    mediaId,
+    url,
+    width = undefined,
+    height = undefined,
+    metadata = {},
+    generationConfig = undefined,
+    ...rest
+  } = {}) {
+    if (!this.db?.media || !mediaId || !url) return null;
+
+    const optionalMeta = extractOptionalMediaMetadata({
+      ...rest,
+      ...(metadata && typeof metadata === "object" ? metadata : {}),
+    });
+    const isAudio =
+      optionalMeta.media_type === "audio" ||
+      (typeof optionalMeta.mime_type === "string" && optionalMeta.mime_type.toLowerCase().startsWith("audio/"));
+
+    if (isAudio && optionalMeta.media_type === undefined) {
+      optionalMeta.media_type = "audio";
+    }
+
+    const patch = {
+      url,
+      status: MEDIA_WORKFLOW_STATUS.SUCCESS,
+      error_message: null,
+      ...(isAudio
+        ? {
+            width: width != null && Number(width) > 0 ? Number(width) : null,
+            height: height != null && Number(height) > 0 ? Number(height) : null,
+          }
+        : {
+            ...(width !== undefined ? { width } : {}),
+            ...(height !== undefined ? { height } : {}),
+          }),
+      ...optionalMeta,
+      ...(generationConfig !== undefined ? { generation_config: generationConfig } : {}),
+    };
+
+    if (typeof this.db.media.updateMedia === "function") {
+      return await this.db.media.updateMedia(mediaId, patch);
+    }
+    if (typeof this.db.media.updateFields === "function") {
+      return await this.db.media.updateFields(mediaId, patch);
+    }
+    return null;
   }
 
   /**

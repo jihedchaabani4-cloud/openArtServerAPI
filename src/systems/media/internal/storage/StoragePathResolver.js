@@ -17,6 +17,10 @@ export class StoragePathResolver {
     static ALLOWED_STORAGE_FOLDERS = new Set([
         "uploads",
         "video_uploads",
+        "audio_uploads",
+        "audio_outputs",
+        "thumbnails",
+        "exports",
         "element-references",
         "element-sheets",
         "character-sheets",

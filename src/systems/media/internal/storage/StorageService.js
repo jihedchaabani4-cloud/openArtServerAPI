@@ -54,12 +54,12 @@ function assertSafeStoragePayload(buffer) {
 }
 
 /**
- * Detects common raster image and video container MIME types from raw magic bytes.
+ * Detects common raster image, video, and audio container MIME types from raw magic bytes.
  *
  * @param {Buffer} buffer - Raw file bytes
  * @returns {string | null} Detected MIME type or null if unrecognized
  */
-function detectRasterOrVideoMime(buffer) {
+function detectMediaMime(buffer) {
     if (!buffer || buffer.length < 4) return null;
 
     if (
@@ -87,6 +87,34 @@ function detectRasterOrVideoMime(buffer) {
     ) {
         return "image/webp";
     }
+    // WAV: RIFF....WAVE
+    if (
+        buffer.length >= 12 &&
+        buffer.slice(0, 4).toString("ascii") === "RIFF" &&
+        buffer.slice(8, 12).toString("ascii") === "WAVE"
+    ) {
+        return "audio/wav";
+    }
+    // OGG: OggS
+    if (buffer[0] === 0x4f && buffer[1] === 0x67 && buffer[2] === 0x67 && buffer[3] === 0x53) {
+        return "audio/ogg";
+    }
+    // FLAC: fLaC
+    if (buffer[0] === 0x66 && buffer[1] === 0x4c && buffer[2] === 0x61 && buffer[3] === 0x43) {
+        return "audio/flac";
+    }
+    // MP3: ID3 tag or MPEG audio frame sync (FF FB / FF FA / FF F3 / FF F2)
+    if (
+        (buffer[0] === 0x49 && buffer[1] === 0x44 && buffer[2] === 0x33) ||
+        (buffer[0] === 0xff &&
+            (buffer[1] === 0xfb || buffer[1] === 0xfa || buffer[1] === 0xf3 || buffer[1] === 0xf2))
+    ) {
+        return "audio/mpeg";
+    }
+    // AAC ADTS sync (FF F1 / FF F9)
+    if (buffer[0] === 0xff && (buffer[1] === 0xf1 || buffer[1] === 0xf9)) {
+        return "audio/aac";
+    }
     if (buffer.length >= 8) {
         const box = buffer.slice(4, 8).toString("ascii").toLowerCase();
         if (box === "moov" || box === "wide") {
@@ -108,6 +136,9 @@ function detectRasterOrVideoMime(buffer) {
         ) {
             return "image/heic";
         }
+        if (brand.startsWith("m4a") || brand.startsWith("m4b")) {
+            return "audio/mp4";
+        }
         if (brand.includes("qt")) {
             return "video/quicktime";
         }
@@ -119,6 +150,14 @@ function detectRasterOrVideoMime(buffer) {
 
     return null;
 }
+
+const CANONICAL_AUDIO_MIME_ALIASES = new Map([
+    ["audio/x-wav", "audio/wav"],
+    ["audio/wave", "audio/wav"],
+    ["audio/x-m4a", "audio/mp4"],
+    ["audio/m4a", "audio/mp4"],
+    ["audio/mp3", "audio/mpeg"],
+]);
 
 const SAFE_MEDIA_MIME_TYPES = new Set([
     "image/jpeg",
@@ -140,8 +179,11 @@ const SAFE_MEDIA_MIME_TYPES = new Set([
     "audio/mp3",
     "audio/wav",
     "audio/x-wav",
+    "audio/mp4",
+    "audio/x-m4a",
     "audio/aac",
     "audio/ogg",
+    "audio/opus",
     "audio/webm",
     "audio/flac",
     "application/octet-stream",
@@ -195,6 +237,11 @@ function resolveUploadContentType(path, detectedMime, options = {}) {
         else if (lowerPath.endsWith(".heic")) contentType = "image/heic";
         else if (lowerPath.endsWith(".mp3")) contentType = "audio/mpeg";
         else if (lowerPath.endsWith(".wav")) contentType = "audio/wav";
+        else if (lowerPath.endsWith(".m4a")) contentType = "audio/mp4";
+        else if (lowerPath.endsWith(".ogg")) contentType = "audio/ogg";
+        else if (lowerPath.endsWith(".flac")) contentType = "audio/flac";
+        else if (lowerPath.endsWith(".aac")) contentType = "audio/aac";
+        else if (lowerPath.endsWith(".weba")) contentType = "audio/webm";
         else if (lowerPath.endsWith(".jpg") || lowerPath.endsWith(".jpeg")) contentType = "image/jpeg";
         else contentType = isProviderOrInternal ? "application/octet-stream" : "image/jpeg";
         declaredMime = contentType;
@@ -206,6 +253,9 @@ function resolveUploadContentType(path, detectedMime, options = {}) {
         }
 
         if (detectedMime) {
+            if (declaredMime?.toLowerCase() === "audio/webm" && detectedMime === "video/webm") {
+                return "audio/webm";
+            }
             return detectedMime;
         }
 
@@ -230,7 +280,13 @@ function resolveUploadContentType(path, detectedMime, options = {}) {
         !declaredMime.startsWith("application/octet-stream") &&
         !declaredMime.startsWith("multipart/")
     ) {
-        if (declaredMime !== detectedMime) {
+        const lowerDeclared = declaredMime.toLowerCase();
+        const canonicalDeclared = CANONICAL_AUDIO_MIME_ALIASES.get(lowerDeclared) || lowerDeclared;
+        const isWebmAudioMatch = lowerDeclared === "audio/webm" && detectedMime === "video/webm";
+        if (isWebmAudioMatch) {
+            return "audio/webm";
+        }
+        if (canonicalDeclared !== detectedMime) {
             throw new StorageValidationError(
                 `[StorageService] Content inspection failed: declared MIME "${declaredMime}" does not match file bytes ("${detectedMime}").`
             );
@@ -322,7 +378,7 @@ export class StorageService {
         let detectedMime = null;
         if (Buffer.isBuffer(normalizedPayload) && normalizedPayload.length >= 4) {
             assertSafeStoragePayload(normalizedPayload);
-            detectedMime = detectRasterOrVideoMime(normalizedPayload);
+            detectedMime = detectMediaMime(normalizedPayload);
         }
 
         const contentType = resolveUploadContentType(path, detectedMime, options);

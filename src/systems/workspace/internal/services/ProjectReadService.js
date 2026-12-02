@@ -265,7 +265,15 @@ export class ProjectReadService {
         for (const m of mediaItems || []) {
             const config = Array.isArray(m.generation_config) ? m.generation_config[0] : (m.generation_config || null);
             const refs = (config?.references || []).sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
-            const isVideo = m.url && /\.(mp4|webm|mov)$/i.test(m.url);
+            const mediaMeta = m.metadata && typeof m.metadata === "object" && !Array.isArray(m.metadata) ? m.metadata : {};
+            const isAudio =
+                m.media_type === "audio" ||
+                (typeof m.mime_type === "string" && m.mime_type.toLowerCase().startsWith("audio/")) ||
+                Boolean(m.url && /\.(mp3|wav|m4a|ogg|flac|aac|opus|weba)(\?|$)/i.test(m.url));
+            const isVideo =
+                !isAudio &&
+                (m.media_type === "video" || Boolean(m.url && /\.(mp4|webm|mov|m4v)(\?|$)/i.test(m.url)));
+            const resolvedMediaType = m.media_type || (isAudio ? "audio" : isVideo ? "video" : "image");
             const mRelations = relationsByMediaId.get(m.id) || [];
             const primaryRelation = mRelations[0] || null;
             const mediaWorkflowId = primaryRelation?.workflow_id || null;
@@ -313,7 +321,11 @@ export class ProjectReadService {
                 mediaRole,
                 is_primary: Boolean(primaryRelation?.is_primary || (primaryMediaByWorkflowId.get(mediaWorkflowId) === m.id)),
                 isPrimary: Boolean(primaryRelation?.is_primary || (primaryMediaByWorkflowId.get(mediaWorkflowId) === m.id)),
-                metadata: primaryRelation?.metadata || m.metadata || {},
+                mediaType: resolvedMediaType,
+                media_type: resolvedMediaType,
+                ...(m.mime_type ? { mimeType: m.mime_type, mime_type: m.mime_type } : {}),
+                ...(m.file_size !== undefined && m.file_size !== null ? { fileSize: m.file_size, file_size: m.file_size } : {}),
+                metadata: { ...mediaMeta, ...(primaryRelation?.metadata || {}) },
                 step_id: m.step_id,
                 workflowStepId: m.step_id || (isUpload ? "upload" : "GEN"),
                 create_time: m.create_time,
@@ -348,13 +360,25 @@ export class ProjectReadService {
                 },
             };
 
-            const resolvedWidth = m.width || (isVideo ? 1280 : 1024);
-            const resolvedHeight = m.height || (isVideo ? 720 : 1024);
-            const resolvedRatio = (m.width && m.height)
-                ? calculateAspectRatio(m.width, m.height)
-                : (config?.aspect_ratio || (isVideo ? "16:9" : "1:1"));
+            const rawWidth = m.width !== undefined ? m.width : (mediaMeta.width ?? null);
+            const rawHeight = m.height !== undefined ? m.height : (mediaMeta.height ?? null);
+            const resolvedWidth = isAudio ? null : (rawWidth || (isVideo ? 1280 : 1024));
+            const resolvedHeight = isAudio ? null : (rawHeight || (isVideo ? 720 : 1024));
+            const resolvedRatio = isAudio
+                ? null
+                : (rawWidth && rawHeight)
+                    ? calculateAspectRatio(rawWidth, rawHeight)
+                    : (config?.aspect_ratio || (isVideo ? "16:9" : "1:1"));
 
-            if (isVideo) {
+            if (isAudio) {
+                mediaObject.audio = {
+                    url: m.url,
+                    durationMs: m.duration_ms ?? mediaMeta.duration_ms ?? null,
+                    codec: m.codec ?? mediaMeta.codec ?? null,
+                    sampleRate: m.sample_rate ?? mediaMeta.sample_rate ?? null,
+                    channels: m.channels ?? mediaMeta.channels ?? null,
+                };
+            } else if (isVideo) {
                 mediaObject.video = {
                     generatedVideo: config
                         ? {
@@ -391,7 +415,7 @@ export class ProjectReadService {
             mediaObject.height = resolvedHeight;
             mediaObject.aspectRatio = resolvedRatio;
             mediaObject.ratio = resolvedRatio;
-            mediaObject.dimensions = { width: resolvedWidth, height: resolvedHeight };
+            mediaObject.dimensions = isAudio ? null : { width: resolvedWidth, height: resolvedHeight };
             mediaObject.params = {
                 ratio: resolvedRatio,
                 aspectRatio: resolvedRatio,

@@ -36,14 +36,23 @@ export const MEDIA_PARAM_KEYS = [
     "mask",
     "last_frame",
     "input_video",
+    "reference_video",
     "images",
     "reference_images",
     "reference_videos",
+    "audio_url",
+    "audio_urls",
 ];
-const ARRAY_MEDIA_PARAM_KEYS = ["images", "reference_images", "reference_videos"];
+const ARRAY_MEDIA_PARAM_KEYS = ["images", "reference_images", "reference_videos", "audio_urls"];
 const RAW_HTTP_URL_REGEX = /https?:\/\//i;
 const SECRET_PARAM_PATTERN = /secret|token|password|auth|bearer|api[_-]?key/i;
-const CLIENT_BATCH_KEYS = new Set(["count", "outputCount", "output_count"]);
+const CLIENT_BATCH_KEYS = new Set(["count", "outputCount", "output_count", "batch_size"]);
+const STANDARD_GENERATION_TASK_BY_USE_CASE = Object.freeze({
+    "image-generation-v3": "image_generation",
+    imageGeneration: "image_generation",
+    "video-generation-v3": "video_generation",
+    videoGeneration: "video_generation",
+});
 const BILLING_ERROR_CODES = new Set(["INSUFFICIENT_FUNDS", "INSUFFICIENT_CREDITS", "BILLING_HOLD_REQUIRED"]);
 const EDIT_LOCK_TTL_MS = 15_000;
 const RELEASE_LOCK_LUA = `
@@ -310,10 +319,18 @@ export class GenerationRequestService {
     /**
      * Runs canonical model validation and builds normalized non-prompt parameters.
      */
-    _validateAndSanitizeParams({ model, validationInput, omitFromSanitized = [] }) {
+    _validateAndSanitizeParams({
+        model,
+        validationInput,
+        omitFromSanitized = [],
+        validationOptions = undefined,
+    }) {
         let cleanInput;
         try {
-            cleanInput = this.modelValidator(model, validationInput);
+            cleanInput =
+                validationOptions !== undefined
+                    ? this.modelValidator(model, validationInput, validationOptions)
+                    : this.modelValidator(model, validationInput);
         } catch (valErr) {
             const statusCode = valErr.statusCode || 400;
             const appErr = new AppError(valErr.message, statusCode);
@@ -322,14 +339,15 @@ export class GenerationRequestService {
             throw appErr;
         }
 
+        const safeCleanInput = cleanInput && typeof cleanInput === "object" ? cleanInput : {};
         const omitted = new Set(["prompt", ...omitFromSanitized]);
         const sanitizedParams = {};
-        for (const [k, v] of Object.entries(cleanInput)) {
+        for (const [k, v] of Object.entries(safeCleanInput)) {
             if (!omitted.has(k)) {
                 sanitizedParams[k] = v;
             }
         }
-        return { cleanInput, sanitizedParams };
+        return { cleanInput: safeCleanInput, sanitizedParams };
     }
 
     /**
@@ -475,13 +493,18 @@ export class GenerationRequestService {
 
         // 1. Validate required request fields & reject raw URLs before any DB/ownership checks
         const trimmedPrompt = typeof resolvedPrompt === "string" ? resolvedPrompt.trim() : "";
-        if (!trimmedPrompt) {
+        const chosenModel = typeof resolvedModel === "string" ? resolvedModel.trim() : "";
+        const modelSchema = chosenModel ? this._getOptionalModelSchema(chosenModel) : null;
+        const promptParamDef = modelSchema?.parameters?.prompt;
+        const isPromptOptional = Boolean(
+            modelSchema && (!promptParamDef || promptParamDef.required === false)
+        );
+        if (!trimmedPrompt && !isPromptOptional) {
             throw new AppError("prompt is required", 400, { code: "MISSING_PROMPT" });
         }
         if (!resolvedProjectId) {
             throw new AppError("project_id is required", 400, { code: "MISSING_PROJECT_ID" });
         }
-        const chosenModel = typeof resolvedModel === "string" ? resolvedModel.trim() : "";
         if (!chosenModel) {
             throw new AppError("model is required", 400, { code: "MISSING_MODEL" });
         }
@@ -541,17 +564,29 @@ export class GenerationRequestService {
             }
         }
         if (resolvedMediaMeta?.aspect_ratio && !resolvedParams.aspect_ratio) {
-            const schema = this._getOptionalModelSchema(chosenModel);
-            if (schema?.parameters?.aspect_ratio) {
+            if (modelSchema?.parameters?.aspect_ratio) {
                 resolvedParams.aspect_ratio = resolvedMediaMeta.aspect_ratio;
             }
         }
 
         // 5. Strip secrets & client batch params, validate against schema, and build config
         const preValidationParams = this._filterClientParams(resolvedParams);
+        const validationInput =
+            trimmedPrompt || promptParamDef
+                ? { prompt: trimmedPrompt, ...preValidationParams }
+                : { ...preValidationParams };
+        const expectedTask = STANDARD_GENERATION_TASK_BY_USE_CASE[resolvedUseCaseId] || null;
+        const validationOptions = expectedTask
+            ? {
+                allowSystemOnly: false,
+                allowInactive: false,
+                allowedTasks: [expectedTask],
+            }
+            : undefined;
         const { cleanInput, sanitizedParams } = this._validateAndSanitizeParams({
             model: chosenModel,
-            validationInput: { prompt: trimmedPrompt, ...preValidationParams },
+            validationInput,
+            validationOptions,
         });
 
         const initialGenerationConfig = {

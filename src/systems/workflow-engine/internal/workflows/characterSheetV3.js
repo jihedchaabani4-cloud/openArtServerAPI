@@ -5,6 +5,13 @@ export const characterSheetV3 = Object.freeze({
   version: "3.0.0",
   category: "character",
   requiredInputs: Object.freeze(["prompt"]),
+  rules: Object.freeze({
+    allowClientModelSelection: false,
+    lockedModel: "gpt-image-2",
+    allowSystemOnlyModels: false,
+    promptPolicy: "required",
+    maxOutputs: 1,
+  }),
   description:
     "Declarative 5-node character turnaround sheet pipeline: reference resolution, single-call LLM safety check + translation + 3-view character sheet skill, parallel character description extraction and sheet generation, and explicit media persistence.",
 

@@ -140,17 +140,88 @@ export function getModelSchema(modelOrFamily) {
   return buildModelSchemaDto(model);
 }
 
+const INACTIVE_MODEL_STATUSES = new Set(["maintenance", "deprecated", "disabled"]);
+
 /**
- * Validates and sanitizes raw input against model's canonical schema.
+ * Validates and sanitizes raw input against model's canonical schema, rules, and eligibility options.
  *
  * @param {string} modelId
- * @param {object} params
+ * @param {object} [params={}]
+ * @param {object} [options={}]
+ * @param {boolean} [options.allowSystemOnly]
+ * @param {boolean} [options.allowInactive]
+ * @param {string[]} [options.allowedTasks]
+ * @param {string[]} [options.allowedDomains]
  * @returns {object} Clean sanitized input DTO
  */
-export function validateModelInputs(modelId, params = {}) {
+export function validateModelInputs(modelId, params = {}, options = {}) {
   const model = getModel(modelId);
+  const opts = options && typeof options === "object" ? options : {};
+
+  if (opts.allowSystemOnly === false && (model.systemOnly || model.visibility === "internal")) {
+    throw new ModelsNotFoundError(`Model "${modelId}" not found`, { modelFamily: modelId });
+  }
+
+  const modelStatus = model.status || "active";
+  if (opts.allowInactive === false && INACTIVE_MODEL_STATUSES.has(modelStatus)) {
+    const replacementHint = model.replacedBy ? ` Use "${model.replacedBy}" instead.` : "";
+    const maintenanceHint =
+      modelStatus === "maintenance" && model.maintenanceMessage ? ` ${model.maintenanceMessage}` : "";
+    throw new ModelsValidationError(
+      `Model "${model.id}" is currently ${modelStatus} and unavailable.${replacementHint}${maintenanceHint}`,
+      {
+        field: "model",
+        context: {
+          modelId: model.id,
+          status: modelStatus,
+          ...(model.replacedBy ? { replacedBy: model.replacedBy } : {}),
+        },
+      }
+    );
+  }
+
+  if (Array.isArray(opts.allowedTasks) && opts.allowedTasks.length > 0) {
+    const modelTasks = Array.isArray(model.tasks) ? model.tasks : [];
+    if (!modelTasks.some((task) => opts.allowedTasks.includes(task))) {
+      const err = new ModelsValidationError(
+        `Model "${model.id}" is not eligible for task(s): ${opts.allowedTasks.join(", ")}.`,
+        {
+          field: "model",
+          context: {
+            modelId: model.id,
+            modelTasks,
+            allowedTasks: opts.allowedTasks,
+          },
+        }
+      );
+      err.code = "MODEL_TASK_MISMATCH";
+      throw err;
+    }
+  }
+
+  if (Array.isArray(opts.allowedDomains) && opts.allowedDomains.length > 0) {
+    if (!opts.allowedDomains.includes(model.domain)) {
+      const err = new ModelsValidationError(
+        `Model "${model.id}" (domain "${model.domain}") is not eligible for domain(s): ${opts.allowedDomains.join(", ")}.`,
+        {
+          field: "model",
+          context: {
+            modelId: model.id,
+            domain: model.domain,
+            allowedDomains: opts.allowedDomains,
+          },
+        }
+      );
+      err.code = "MODEL_DOMAIN_MISMATCH";
+      throw err;
+    }
+  }
+
   const modelContract = getModelSchema(model);
-  return validateCanonicalInput(modelContract.parameters, params);
+  return validateCanonicalInput(
+    { parameters: modelContract.parameters, rules: model.rules || [] },
+    params
+  );
 }
 
 /**

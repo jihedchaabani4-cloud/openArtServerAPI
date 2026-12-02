@@ -12,7 +12,9 @@ import {
   getModelBindings,
   ALLOWED_MODEL_TASKS,
   ALLOWED_MODEL_BADGES,
+  ALLOWED_MODEL_STATUSES,
 } from "../../../src/systems/models/internal/registry/modelRegistry.js";
+import { validateCanonicalInput } from "../../../src/systems/models/internal/schema/schemaValidator.js";
 import { resolveExecutionPlan, resolveBindingForTest } from "../../../src/systems/models/internal/registry/bindingResolver.js";
 import { resolveProviderRoute } from "../../../src/systems/models/internal/runtime/providerRuntimeRegistry.js";
 import { calculateCost as calculateCostInternal } from "../../../src/systems/models/internal/services/catalogQueries.js";
@@ -915,6 +917,289 @@ describe("Sealed Models Subsystem Architecture", () => {
       assert.ok(cinema, "Expected cinema_studio_4 in public catalog");
       assert.strictEqual(cinema.badge, "PRO");
       assert.ok(typeof cinema.defaultCost === "number" && cinema.defaultCost > 0);
+
+      // reference_video modality check (runway_act_two)
+      const actTwo = byId.get("runway_act_two");
+      assert.ok(actTwo, "Expected runway_act_two in public catalog");
+      assert.ok(
+        actTwo.modalities.input.includes("video"),
+        "reference_video parameter must cause modalities.input to include 'video'"
+      );
+      const actTwoSchema = models.getModelSchema("runway_act_two");
+      assert.ok(actTwoSchema.modalities.input.includes("video"));
+      assert.ok(actTwoSchema.requiredInputs.includes("reference_video"));
+    });
+  });
+
+  // ── 7. MODEL LIFECYCLE, ELIGIBILITY OPTIONS, CONDITIONAL RULES & SCHEMA HARDENING ─
+  describe("7. Model Lifecycle, Eligibility Options, Conditional Rules & Schema Hardening", () => {
+    function createLifecycleTempRoot(modelOverrides = {}) {
+      const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "models-lifecycle-test-"));
+      const providersDir = path.join(tmpRoot, "providers");
+      const modelDir = path.join(tmpRoot, "manifests", "lifecycle_model");
+      const bindingsDir = path.join(modelDir, "bindings");
+      fs.mkdirSync(providersDir, { recursive: true });
+      fs.mkdirSync(bindingsDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(providersDir, "mock.json"),
+        JSON.stringify({ id: "mock", displayName: "Mock Provider", status: "active" }),
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(modelDir, "model.json"),
+        JSON.stringify({
+          id: "lifecycle_model",
+          displayName: "Lifecycle Test Model",
+          domain: "image",
+          tasks: ["image_generation"],
+          status: "active",
+          canonicalInputs: {
+            prompt: { type: "string", required: true },
+          },
+          retailPricing: { type: "flat", credits: 5 },
+          ...modelOverrides,
+        }),
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(bindingsDir, "mock.json"),
+        JSON.stringify({
+          providerId: "mock",
+          providerModelId: "mock/lifecycle",
+          status: "active",
+          priority: 1,
+          parameterMap: { prompt: { providerField: "prompt" } },
+          outputMap: { images: "images" },
+        }),
+        "utf8"
+      );
+      return tmpRoot;
+    }
+
+    it("enforces ALLOWED_MODEL_STATUSES in initRegistry and blocks maintenance/disabled models in validateModelInputs and modelRunner", async () => {
+      assert.deepStrictEqual(
+        [...ALLOWED_MODEL_STATUSES].sort(),
+        ["active", "beta", "deprecated", "disabled", "maintenance"]
+      );
+
+      // Unknown status fails fast with ConfigIntegrityError
+      const badStatusRoot = createLifecycleTempRoot({ status: "offline" });
+      try {
+        assert.throws(
+          () => initRegistry({ rootDir: badStatusRoot, forceReload: true }),
+          (err) => err instanceof ConfigIntegrityError && /invalid or unknown status/i.test(err.message)
+        );
+      } finally {
+        fs.rmSync(badStatusRoot, { recursive: true, force: true });
+        initRegistry({ forceReload: true });
+      }
+
+      // Empty replacedBy fails fast with ConfigIntegrityError
+      const badReplaceRoot = createLifecycleTempRoot({ status: "deprecated", replacedBy: "   " });
+      try {
+        assert.throws(
+          () => initRegistry({ rootDir: badReplaceRoot, forceReload: true }),
+          (err) => err instanceof ConfigIntegrityError && /replacedBy/i.test(err.message)
+        );
+      } finally {
+        fs.rmSync(badReplaceRoot, { recursive: true, force: true });
+        initRegistry({ forceReload: true });
+      }
+
+      // maintenance and disabled models are rejected by validateModelInputs({ allowInactive: false }) and modelRunner.run()
+      for (const blockedStatus of ["maintenance", "disabled"]) {
+        const tmpRoot = createLifecycleTempRoot({
+          status: blockedStatus,
+          replacedBy: "nano_banana_2_1",
+          maintenanceMessage: "Scheduled upgrade",
+        });
+        try {
+          initRegistry({ rootDir: tmpRoot, forceReload: true });
+
+          assert.throws(
+            () => models.validateModelInputs("lifecycle_model", { prompt: "hi" }, { allowInactive: false }),
+            (err) =>
+              err instanceof models.ModelsValidationError &&
+              err.message.includes(blockedStatus) &&
+              err.message.includes("nano_banana_2_1")
+          );
+
+          await assert.rejects(
+            () =>
+              models.run(
+                "lifecycle_model",
+                { prompt: "hi" },
+                {
+                  userId: "u-lifecycle",
+                  sdkRunner: async () => ({ images: [{ url: "https://cdn.example.com/should-not-run.png" }] }),
+                }
+              ),
+            (err) =>
+              err instanceof models.ModelsValidationError &&
+              err.message.includes(blockedStatus) &&
+              err.message.includes("nano_banana_2_1")
+          );
+        } finally {
+          fs.rmSync(tmpRoot, { recursive: true, force: true });
+          initRegistry({ forceReload: true });
+        }
+      }
+
+      // deprecated model is rejected when allowInactive: false with replacedBy hint
+      const depRoot = createLifecycleTempRoot({ status: "deprecated", replacedBy: "nano_banana_2_1" });
+      try {
+        initRegistry({ rootDir: depRoot, forceReload: true });
+        assert.throws(
+          () => models.validateModelInputs("lifecycle_model", { prompt: "hi" }, { allowInactive: false }),
+          (err) => err instanceof models.ModelsValidationError && err.message.includes("nano_banana_2_1")
+        );
+      } finally {
+        fs.rmSync(depRoot, { recursive: true, force: true });
+        initRegistry({ forceReload: true });
+      }
+    });
+
+    it("validateModelInputs enforces allowSystemOnly, allowedTasks, and allowedDomains eligibility options", () => {
+      // allowSystemOnly: false rejects internal LLM model gemini_2_0_flash
+      assert.throws(
+        () =>
+          models.validateModelInputs(
+            "gemini_2_0_flash",
+            { prompt: "hello" },
+            { allowSystemOnly: false }
+          ),
+        (err) => err instanceof models.ModelsNotFoundError && err.statusCode === 404
+      );
+
+      // allowedTasks: ["video_generation"] rejects video_upscale and cinema_studio models
+      for (const crossTaskModel of ["topaz_upscale_video_creative", "cinema_studio_4"]) {
+        assert.throws(
+          () =>
+            models.validateModelInputs(
+              crossTaskModel,
+              { prompt: "cinematic shot", input_video: "https://cdn.example.com/v.mp4" },
+              { allowedTasks: ["video_generation"] }
+            ),
+          (err) => err instanceof models.ModelsValidationError && err.code === "MODEL_TASK_MISMATCH"
+        );
+      }
+
+      // allowedTasks: ["video_generation"] accepts a real video_generation model
+      const okVideo = models.validateModelInputs(
+        "kling_3_0_pro",
+        { prompt: "Ocean waves at sunrise", duration: 5 },
+        { allowSystemOnly: false, allowInactive: false, allowedTasks: ["video_generation"] }
+      );
+      assert.strictEqual(okVideo.prompt, "Ocean waves at sunrise");
+
+      // allowedDomains rejects mismatched domain
+      assert.throws(
+        () =>
+          models.validateModelInputs(
+            "kling_3_0_pro",
+            { prompt: "Ocean waves" },
+            { allowedDomains: ["image"] }
+          ),
+        (err) => err instanceof models.ModelsValidationError && err.code === "MODEL_DOMAIN_MISMATCH"
+      );
+    });
+
+    it("enforces conditionalRules (require, anyOf, forbid) and schemaValidator numeric min/max & array checks end-to-end", () => {
+      // 1. Auto-injected last_frame -> require: ["input_image"] wired end-to-end via validateModelInputs
+      assert.throws(
+        () =>
+          models.validateModelInputs("kling_3_0_pro", {
+            prompt: "Morph to sunset",
+            last_frame: "https://cdn.example.com/end.png",
+          }),
+        (err) => err instanceof ValidationError && /input_image/.test(err.message)
+      );
+      const validFirstLast = models.validateModelInputs("kling_3_0_pro", {
+        prompt: "Morph to sunset",
+        input_image: "https://cdn.example.com/start.png",
+        last_frame: "https://cdn.example.com/end.png",
+      });
+      assert.strictEqual(validFirstLast.input_image, "https://cdn.example.com/start.png");
+      assert.strictEqual(validFirstLast.last_frame, "https://cdn.example.com/end.png");
+
+      // 2. Direct conditionalRules (require, anyOf, forbid) via validateCanonicalInput
+      const contract = {
+        parameters: {
+          mode: { type: "string", values: ["standard", "deterministic"] },
+          input_image: { type: "string" },
+          input_video: { type: "string" },
+          mask: { type: "string" },
+          seed: { type: "number", min: 0, max: 1000 },
+          tags: { type: "array", min: 1, max: 3 },
+        },
+        rules: [
+          { if: { always: true }, then: { anyOf: ["input_image", "input_video"] } },
+          { if: { param: "mask", exists: true }, then: { require: ["input_image"] } },
+          { if: { param: "mode", eq: "deterministic" }, then: { forbid: ["mask"] } },
+        ],
+      };
+
+      // anyOf fails when neither input_image nor input_video provided
+      assert.throws(
+        () => validateCanonicalInput(contract, { mode: "standard" }),
+        (err) => err instanceof ValidationError && /at least one of \[input_image, input_video\]/i.test(err.message)
+      );
+
+      // require fails when mask provided without input_image (even if input_video satisfies anyOf)
+      assert.throws(
+        () => validateCanonicalInput(contract, { input_video: "https://cdn.example.com/v.mp4", mask: "https://cdn.example.com/m.png" }),
+        (err) => err instanceof ValidationError && /"input_image" is required/i.test(err.message)
+      );
+
+      // forbid fails when mode === "deterministic" and mask is supplied
+      assert.throws(
+        () =>
+          validateCanonicalInput(contract, {
+            mode: "deterministic",
+            input_image: "https://cdn.example.com/i.png",
+            mask: "https://cdn.example.com/m.png",
+          }),
+        (err) => err instanceof ValidationError && /"mask" is forbidden/i.test(err.message)
+      );
+
+      // Numeric finite check + min/max bounds
+      assert.throws(
+        () => validateCanonicalInput(contract, { input_image: "https://cdn.example.com/i.png", seed: "abc" }),
+        (err) => err instanceof ValidationError && /finite number/i.test(err.message)
+      );
+      assert.throws(
+        () => validateCanonicalInput(contract, { input_image: "https://cdn.example.com/i.png", seed: -1 }),
+        (err) => err instanceof ValidationError && /at least 0/i.test(err.message)
+      );
+      assert.throws(
+        () => validateCanonicalInput(contract, { input_image: "https://cdn.example.com/i.png", seed: 1001 }),
+        (err) => err instanceof ValidationError && /at most 1000/i.test(err.message)
+      );
+
+      // Array type + min/max length bounds
+      assert.throws(
+        () => validateCanonicalInput(contract, { input_image: "https://cdn.example.com/i.png", tags: "not-an-array" }),
+        (err) => err instanceof ValidationError && /must be an array/i.test(err.message)
+      );
+      assert.throws(
+        () => validateCanonicalInput(contract, { input_image: "https://cdn.example.com/i.png", tags: [] }),
+        (err) => err instanceof ValidationError && /at least 1 item/i.test(err.message)
+      );
+      assert.throws(
+        () => validateCanonicalInput(contract, { input_image: "https://cdn.example.com/i.png", tags: ["a", "b", "c", "d"] }),
+        (err) => err instanceof ValidationError && /at most 3 items/i.test(err.message)
+      );
+
+      // Valid input passes with numeric coercion
+      const valid = validateCanonicalInput(contract, {
+        mode: "standard",
+        input_image: "https://cdn.example.com/i.png",
+        seed: "42",
+        tags: ["cinematic", "noir"],
+      });
+      assert.strictEqual(valid.seed, 42);
+      assert.deepStrictEqual(valid.tags, ["cinematic", "noir"]);
     });
   });
 });

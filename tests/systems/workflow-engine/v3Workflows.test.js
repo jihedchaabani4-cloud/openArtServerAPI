@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { completeMedia, persistExternalMedia } from "#media/tools";
-import { configureWorkflowAdapters } from "#workflow-engine/tools";
+import { configureWorkflowAdapters, verifyInput, WorkflowValidationError } from "#workflow-engine/tools";
 configureWorkflowAdapters({ completeMedia, persistExternalMedia });
 import { NodeRegistry } from "../../../src/systems/workflow-engine/internal/core/NodeRegistry.js";
 import { GraphCompiler } from "../../../src/systems/workflow-engine/internal/core/GraphCompiler.js";
@@ -1086,5 +1086,170 @@ describe("V3 Declarative Workflows & Internal Engine", () => {
     assert.deepEqual(providerCalls[0].params.images, [sourceImageUrl, "https://cdn.example.com/ref-media-42.png"]);
     assert.equal(savedUpdates[0].id, "media-edit-e2e");
     assert.equal(savedUpdates[0].fields.status, "success");
+  });
+
+  it("all 7 V3 workflows declare frozen declarative rules and verifyInput() enforces them without throwing", async () => {
+    const expectedWorkflowIds = [
+      "image-generation-v3",
+      "video-generation-v3",
+      "character-sheet-v3",
+      "image-relight-v3",
+      "image-angles-v3",
+      "image-edit-v3",
+      "image-remove-background-v3",
+    ];
+
+    for (const wfId of expectedWorkflowIds) {
+      const wf = getV3Workflow(wfId);
+      assert.ok(wf, `Expected workflow "${wfId}" to be registered`);
+      assert.ok(wf.rules && typeof wf.rules === "object", `${wfId} must declare rules`);
+      assert.equal(Object.isFrozen(wf.rules), true, `${wfId}.rules must be frozen`);
+      assert.equal(wf.rules.allowSystemOnlyModels, false, `${wfId} must block systemOnly models`);
+      assert.equal(wf.rules.maxOutputs, 1, `${wfId} must cap maxOutputs at 1`);
+    }
+
+    // 1. video-generation-v3 rejects video_upscale, cinema_studio, and systemOnly LLM models
+    const videoUpscaleRes = verifyInput("video-generation-v3", {
+      prompt: "Upscale clip",
+      model: "topaz_upscale_video_creative",
+    });
+    assert.equal(videoUpscaleRes.valid, false);
+    assert.ok(videoUpscaleRes.errors.some((e) => e.code === "MODEL_TASK_MISMATCH"));
+
+    const cinemaRes = verifyInput("video-generation-v3", {
+      prompt: "Cinema dolly shot",
+      model: "cinema_studio_4",
+    });
+    assert.equal(cinemaRes.valid, false);
+    assert.ok(cinemaRes.errors.some((e) => e.code === "MODEL_TASK_MISMATCH"));
+
+    const llmOnVideoRes = verifyInput("video-generation-v3", {
+      prompt: "Generate video",
+      model: "gemini_2_0_flash",
+    });
+    assert.equal(llmOnVideoRes.valid, false);
+    assert.ok(llmOnVideoRes.errors.some((e) => e.code === "MODEL_NOT_ALLOWED"));
+
+    // 2. image-generation-v3 rejects ads_studio cross-task model
+    const adsOnImageRes = verifyInput("image-generation-v3", {
+      prompt: "Product ad banner",
+      model: "ads_studio",
+    });
+    assert.equal(adsOnImageRes.valid, false);
+    assert.ok(adsOnImageRes.errors.some((e) => e.code === "MODEL_TASK_MISMATCH"));
+
+    // 3. image-relight-v3 & image-angles-v3 reject client model overrides (MODEL_LOCKED)
+    for (const lockedWfId of ["image-relight-v3", "image-angles-v3"]) {
+      const overrideRes = verifyInput(lockedWfId, {
+        prompt: "Warm rim light",
+        source_image_url: "https://cdn.example.com/src.png",
+        model: "gpt_image_2",
+      });
+      assert.equal(overrideRes.valid, false, `${lockedWfId} must reject client model override`);
+      assert.ok(overrideRes.errors.some((e) => e.code === "MODEL_LOCKED"));
+
+      const omittedRes = verifyInput(lockedWfId, {
+        prompt: "Warm rim light",
+        source_image_url: "https://cdn.example.com/src.png",
+      });
+      assert.equal(omittedRes.valid, true, `${lockedWfId} must pass when model is omitted`);
+
+      const matchingRes = verifyInput(lockedWfId, {
+        prompt: "Warm rim light",
+        source_image_url: "https://cdn.example.com/src.png",
+        model: "nano_banana_2_1",
+      });
+      assert.equal(matchingRes.valid, true, `${lockedWfId} must pass when model matches lockedModel`);
+    }
+
+    // 4. Rejects batch_size > 1 (and output_count > 1)
+    const batchRes = verifyInput("image-generation-v3", {
+      prompt: "Neon street",
+      model: "nano_banana_2_1",
+      parameters: { batch_size: 4 },
+    });
+    assert.equal(batchRes.valid, false);
+    assert.ok(batchRes.errors.some((e) => e.code === "MAX_OUTPUTS_EXCEEDED" && e.field === "parameters.batch_size"));
+
+    const outputCountRes = verifyInput("video-generation-v3", {
+      prompt: "Ocean waves",
+      model: "kling_3_0_pro",
+      parameters: { output_count: 2 },
+    });
+    assert.equal(outputCountRes.valid, false);
+    assert.ok(
+      outputCountRes.errors.some((e) => e.code === "MAX_OUTPUTS_EXCEEDED" && e.field === "parameters.output_count")
+    );
+
+    // 5. ExecutionEngine.runWorkflow throws WorkflowValidationError on rule violation before Wave 1
+    const engine = new ExecutionEngine();
+    await assert.rejects(
+      () =>
+        engine.runWorkflow("video-generation-v3", {
+          prompt: "Cinema shot",
+          model: "cinema_studio_4",
+          media_id: "media-rule-reject",
+        }),
+      (err) => err instanceof WorkflowValidationError && err.code === "MODEL_TASK_MISMATCH"
+    );
+  });
+
+  it("videoGenerationV3 wires resolve_refs mediaParameters (input_image, last_frame) into generate_video cleanly", async () => {
+    const reg = createDefaultV3NodeRegistry();
+    const executor = new WorkflowExecutor(reg);
+    const baseCtx = createMockNodeExecutionContext();
+
+    const ownershipChecked = [];
+    const providerCalls = [];
+    const primaryMediaByWorkflow = new Map([
+      ["wf-start-frame", { id: "m-start", url: "https://cdn.example.com/resolved-start.png", status: "completed" }],
+      ["wf-end-frame", { id: "m-end", url: "https://cdn.example.com/resolved-end.png", status: "completed" }],
+    ]);
+
+    const res = await executor.execute({
+      workflow: videoGenerationV3,
+      input: {
+        prompt: "Camera smoothly transitions from start frame to end frame",
+        model: "kling_3_0_pro",
+        media_id: "media-vid-frames-1",
+        parameters: {
+          input_image: "wf-start-frame",
+          last_frame: "wf-end-frame",
+          duration: 5,
+        },
+      },
+      context: {
+        ...baseCtx,
+        assertOwnsAny: async (types, id, uid) => {
+          ownershipChecked.push({ types, id, uid });
+          return true;
+        },
+        getWorkflowPrimaryMedia: async (wfId) => primaryMediaByWorkflow.get(wfId) || null,
+        executeProvider: async (model, params) => {
+          providerCalls.push({ model, params });
+          return {
+            assets: [{ url: "https://cdn.example.com/kling-frames-out.mp4" }],
+            metadata: { model },
+          };
+        },
+      },
+    });
+
+    assert.equal(res.status, "completed");
+    assert.deepEqual(
+      ownershipChecked.map((c) => c.id),
+      ["wf-start-frame", "wf-end-frame"]
+    );
+    assert.equal(res.nodeOutputs.resolve_refs.start_image_url, "https://cdn.example.com/resolved-start.png");
+    assert.equal(res.nodeOutputs.resolve_refs.end_image_url, "https://cdn.example.com/resolved-end.png");
+    assert.equal(res.nodeOutputs.resolve_refs.resolved_parameters.input_image, "https://cdn.example.com/resolved-start.png");
+    assert.equal(res.nodeOutputs.resolve_refs.resolved_parameters.last_frame, "https://cdn.example.com/resolved-end.png");
+    assert.equal(res.nodeOutputs.resolve_refs.resolved_parameters.duration, 5);
+
+    assert.equal(providerCalls.length, 1);
+    assert.equal(providerCalls[0].model, "kling_3_0_pro");
+    assert.equal(providerCalls[0].params.input_image, "https://cdn.example.com/resolved-start.png");
+    assert.equal(providerCalls[0].params.last_frame, "https://cdn.example.com/resolved-end.png");
+    assert.equal(providerCalls[0].params.duration, 5);
   });
 });

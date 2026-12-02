@@ -37,6 +37,14 @@ export const ALLOWED_MODEL_BADGES = new Set([
   "RECOMMENDED",
 ]);
 
+export const ALLOWED_MODEL_STATUSES = new Set([
+  "active",
+  "beta",
+  "maintenance",
+  "deprecated",
+  "disabled",
+]);
+
 const DOMAIN_FALLBACK_TASKS = {
   image: ["image_generation"],
   video: ["video_generation"],
@@ -197,6 +205,62 @@ export function initRegistry(options = {}) {
         } else {
           modelDef.badge = null;
         }
+      }
+
+      // Validation & normalization: lifecycle status and metadata
+      if (modelDef.status === undefined || modelDef.status === null) {
+        modelDef.status = "active";
+      } else if (typeof modelDef.status !== "string" || !ALLOWED_MODEL_STATUSES.has(modelDef.status)) {
+        throw new ConfigIntegrityError(
+          `Model "${modelDef.id}" declares invalid or unknown status "${String(modelDef.status)}". ` +
+          `Allowed statuses: ${[...ALLOWED_MODEL_STATUSES].join(", ")}.`
+        );
+      }
+
+      if (modelDef.replacedBy !== undefined && modelDef.replacedBy !== null) {
+        if (typeof modelDef.replacedBy !== "string" || modelDef.replacedBy.trim().length === 0) {
+          throw new ConfigIntegrityError(
+            `Model "${modelDef.id}" declares invalid "replacedBy" (must be a non-empty string).`
+          );
+        }
+        modelDef.replacedBy = modelDef.replacedBy.trim();
+      }
+
+      if (modelDef.sunsetAt !== undefined && modelDef.sunsetAt !== null) {
+        if (typeof modelDef.sunsetAt !== "string") {
+          throw new ConfigIntegrityError(
+            `Model "${modelDef.id}" declares invalid "sunsetAt" (must be a string).`
+          );
+        }
+      }
+
+      if (modelDef.maintenanceMessage !== undefined && modelDef.maintenanceMessage !== null) {
+        if (typeof modelDef.maintenanceMessage !== "string") {
+          throw new ConfigIntegrityError(
+            `Model "${modelDef.id}" declares invalid "maintenanceMessage" (must be a string).`
+          );
+        }
+      }
+
+      // Validation & default conditional rules (e.g., last_frame requires input_image)
+      if (modelDef.rules !== undefined && !Array.isArray(modelDef.rules)) {
+        throw new ConfigIntegrityError(
+          `Model "${modelDef.id}" declares invalid "rules" (must be an array).`
+        );
+      }
+      const modelRules = Array.isArray(modelDef.rules) ? [...modelDef.rules] : [];
+      if (
+        modelDef.canonicalInputs?.last_frame &&
+        modelDef.canonicalInputs?.input_image &&
+        !modelRules.some((r) => r?.if?.param === "last_frame")
+      ) {
+        modelRules.push({
+          if: { param: "last_frame", exists: true },
+          then: { require: ["input_image"] },
+        });
+      }
+      if (modelRules.length > 0) {
+        modelDef.rules = modelRules;
       }
 
       models.set(modelDef.id, modelDef);

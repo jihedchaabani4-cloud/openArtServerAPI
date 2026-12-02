@@ -1874,6 +1874,48 @@ describe("Models Error Classification, Circuit Breaker, Retry-After Fast-Fail, a
         (err) => err.code === "PROVIDER_TIMEOUT" && err.statusCode === 504
       );
     });
+
+    it("exposes lifecycle status (and optional replacedBy) in HTTP formatModelDto, catalog endpoint, and getModelSchema", () => {
+      const activeDto = formatModelDto({
+        id: "kling_3_0_pro",
+        displayName: "Kling 3.0 Pro",
+        domain: "video",
+        tasks: ["video_generation"],
+        status: "active",
+      });
+      assert.strictEqual(activeDto.status, "active");
+      assert.strictEqual("replacedBy" in activeDto, false);
+
+      const deprecatedDto = formatModelDto({
+        id: "legacy_model_v1",
+        displayName: "Legacy Model",
+        domain: "image",
+        tasks: ["image_generation"],
+        status: "deprecated",
+        replacedBy: "nano_banana_2_1",
+      });
+      assert.strictEqual(deprecatedDto.status, "deprecated");
+      assert.strictEqual(deprecatedDto.replacedBy, "nano_banana_2_1");
+
+      let catalogPayload = null;
+      handleGetCatalog(
+        { query: { task: "motion_control" } },
+        { json: (body) => { catalogPayload = body; } },
+        (err) => { throw err; }
+      );
+      assert.ok(catalogPayload?.success === true && Array.isArray(catalogPayload.data?.models));
+      const actTwoDto = catalogPayload.data.models.find((m) => m.key === "runway_act_two");
+      assert.ok(actTwoDto, "Expected runway_act_two in motion_control HTTP catalog");
+      assert.strictEqual(actTwoDto.status, "active");
+      assert.ok(actTwoDto.modalities.input.includes("video"));
+      assert.strictEqual(actTwoDto.systemOnly, undefined);
+
+      const schema = getModelSchema("kling_3_0_pro");
+      assert.strictEqual(schema.status, "active");
+      assert.deepStrictEqual(schema.tasks, ["video_generation"]);
+      assert.ok(Array.isArray(schema.rules) && schema.rules.length > 0);
+      assert.strictEqual(schema.systemOnly, undefined);
+    });
   });
 });
 }

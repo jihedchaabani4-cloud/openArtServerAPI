@@ -1,3 +1,14 @@
+const VIDEO_GENERATION_MEDIA_PARAMETERS = Object.freeze([
+  "input_image",
+  "last_frame",
+  "input_video",
+  "images",
+  "reference_images",
+  "reference_videos",
+  "reference_video",
+  "audio_urls",
+]);
+
 export const videoGenerationV3 = Object.freeze({
   id: "video-generation-v3",
   aliases: Object.freeze(["videoGeneration"]),
@@ -5,6 +16,14 @@ export const videoGenerationV3 = Object.freeze({
   version: "3.0.0",
   category: "video",
   requiredInputs: Object.freeze(["prompt"]),
+  rules: Object.freeze({
+    allowedTasks: Object.freeze(["video_generation"]),
+    allowClientModelSelection: true,
+    allowSystemOnlyModels: false,
+    promptPolicy: "schema",
+    mediaParameters: VIDEO_GENERATION_MEDIA_PARAMETERS,
+    maxOutputs: 1,
+  }),
   description:
     "Declarative 4-node video generation pipeline: reference & tag resolution, single-call LLM safety check + translation + video prompt preparation, video generation, and explicit media persistence.",
 
@@ -17,6 +36,11 @@ export const videoGenerationV3 = Object.freeze({
         references: { fromInput: "references", default: [] },
         characters: { fromInput: "characters", default: [] },
         elements: { fromInput: "elements", default: [] },
+        parameters: { fromInput: "parameters", default: {} },
+        mediaParameters: VIDEO_GENERATION_MEDIA_PARAMETERS,
+        start_image_url: { fromInput: "start_image_url" },
+        end_image_url: { fromInput: "end_image_url" },
+        input_video_url: { fromInput: "input_video_url" },
         verify_ownership: { fromInput: "verify_ownership", default: true },
       },
     },
@@ -35,10 +59,11 @@ export const videoGenerationV3 = Object.freeze({
       inputs: {
         model: { fromInput: "model", default: "ltx_2_3_fast" },
         prompt: { fromNode: "llm_process", output: "text" },
-        start_image_url: { fromInput: "start_image_url" },
-        end_image_url: { fromInput: "end_image_url" },
-        input_video_url: { fromInput: "input_video_url" },
-        parameters: { fromInput: "parameters", default: {} },
+        start_image_url: { fromNode: "resolve_refs", output: "start_image_url" },
+        end_image_url: { fromNode: "resolve_refs", output: "end_image_url" },
+        input_video_url: { fromNode: "resolve_refs", output: "input_video_url" },
+        references: { fromNode: "resolve_refs", output: "reference_urls" },
+        parameters: { fromNode: "resolve_refs", output: "resolved_parameters" },
       },
     },
     {

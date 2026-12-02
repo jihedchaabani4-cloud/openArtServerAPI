@@ -6,6 +6,30 @@ import {
 } from "../errors.js";
 import { evaluateRules } from "./conditionalRules.js";
 
+// Framework-level properties exempt from canonical unknown/binding parameter checks
+const FRAMEWORK_EXEMPT = new Set([
+  "operation",
+  "userId",
+  "idempotencyKey",
+  "domain",
+  "model",
+  "modelKey",
+  "modelFamily",
+  "workflow_id",
+  "workflowId",
+  "project_id",
+  "projectId",
+  "media_id",
+  "mediaId",
+  "parameters",
+  "references",
+  "skill",
+  "skills",
+  "jsonMode",
+  "userPrompt",
+  "systemPromptOverride",
+]);
+
 /**
  * Canonical Input Validator
  *
@@ -80,30 +104,6 @@ export function validateCanonicalInput(operationDefOrSchema = {}, rawInput = {},
   const rules = operationDefOrSchema.rules || [];
   const allowUnknown = opts.allowUnknown === true;
 
-  // Framework-level properties exempt from validation
-  const FRAMEWORK_EXEMPT = new Set([
-    "operation",
-    "userId",
-    "idempotencyKey",
-    "domain",
-    "model",
-    "modelKey",
-    "modelFamily",
-    "workflow_id",
-    "workflowId",
-    "project_id",
-    "projectId",
-    "media_id",
-    "mediaId",
-    "parameters",
-    "references",
-    "skill",
-    "skills",
-    "jsonMode",
-    "userPrompt",
-    "systemPromptOverride",
-  ]);
-
   const cleanInput = {};
 
   // Validate all schema-defined parameters
@@ -127,9 +127,21 @@ export function validateCanonicalInput(operationDefOrSchema = {}, rawInput = {},
     // Type coercion and checking
     let coerced = value;
 
-    if (paramDef.type === "number" && typeof value === "string") {
-      const n = Number(value);
-      if (!isNaN(n)) coerced = n;
+    if (paramDef.type === "number") {
+      if (typeof value === "string") {
+        const trimmed = value.trim();
+        const n = trimmed === "" ? NaN : Number(trimmed);
+        if (!Number.isFinite(n)) {
+          throw new ValidationError(`Parameter "${paramName}" must be a finite number`, {
+            field: paramName,
+          });
+        }
+        coerced = n;
+      } else if (typeof value !== "number" || !Number.isFinite(value)) {
+        throw new ValidationError(`Parameter "${paramName}" must be a finite number`, {
+          field: paramName,
+        });
+      }
     }
 
     if (paramDef.type === "boolean" && typeof value === "string") {
@@ -145,17 +157,41 @@ export function validateCanonicalInput(operationDefOrSchema = {}, rawInput = {},
       }
     }
 
-    // Array max length validation (e.g., images.max)
-    if (
-      paramDef.type === "array" &&
-      Array.isArray(coerced) &&
-      typeof paramDef.max === "number" &&
-      coerced.length > paramDef.max
-    ) {
-      throw new ValidationError(
-        `Parameter "${paramName}" supports at most ${paramDef.max} item${paramDef.max === 1 ? "" : "s"} (received ${coerced.length}).`,
-        { field: paramName }
-      );
+    // Numeric min/max bounds validation
+    if (paramDef.type === "number") {
+      if (typeof paramDef.min === "number" && coerced < paramDef.min) {
+        throw new ValidationError(
+          `Parameter "${paramName}" must be at least ${paramDef.min} (received ${coerced}).`,
+          { field: paramName }
+        );
+      }
+      if (typeof paramDef.max === "number" && coerced > paramDef.max) {
+        throw new ValidationError(
+          `Parameter "${paramName}" must be at most ${paramDef.max} (received ${coerced}).`,
+          { field: paramName }
+        );
+      }
+    }
+
+    // Array type and min/max length validation (e.g., images.max)
+    if (paramDef.type === "array") {
+      if (!Array.isArray(coerced)) {
+        throw new ValidationError(`Parameter "${paramName}" must be an array`, {
+          field: paramName,
+        });
+      }
+      if (typeof paramDef.min === "number" && coerced.length < paramDef.min) {
+        throw new ValidationError(
+          `Parameter "${paramName}" requires at least ${paramDef.min} item${paramDef.min === 1 ? "" : "s"} (received ${coerced.length}).`,
+          { field: paramName }
+        );
+      }
+      if (typeof paramDef.max === "number" && coerced.length > paramDef.max) {
+        throw new ValidationError(
+          `Parameter "${paramName}" supports at most ${paramDef.max} item${paramDef.max === 1 ? "" : "s"} (received ${coerced.length}).`,
+          { field: paramName }
+        );
+      }
     }
 
     cleanInput[paramName] = coerced;
@@ -195,30 +231,6 @@ export function validateCanonicalInput(operationDefOrSchema = {}, rawInput = {},
  */
 export function validateBindingConstraints(binding, cleanInput = {}, rawInput = null) {
   if (!binding) return;
-
-  const FRAMEWORK_EXEMPT = new Set([
-    "operation",
-    "userId",
-    "idempotencyKey",
-    "domain",
-    "model",
-    "modelKey",
-    "modelFamily",
-    "workflow_id",
-    "workflowId",
-    "project_id",
-    "projectId",
-    "media_id",
-    "mediaId",
-    "parameters",
-    "references",
-    "skill",
-    "skills",
-    "jsonMode",
-    "userPrompt",
-    "systemPromptOverride",
-  ]);
-
 
   // 1. Prevent silent parameter dropping: reject canonical parameters supplied by caller that are not supported/mapped
   if (!binding.customAdapter) {

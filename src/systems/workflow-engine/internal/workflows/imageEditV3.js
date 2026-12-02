@@ -21,6 +21,13 @@ export const imageEditV3 = Object.freeze({
   version: "3.1.0",
   category: "image",
   requiredInputs: Object.freeze(["prompt", "source_image_url"]),
+  rules: Object.freeze({
+    allowClientModelSelection: false,
+    lockedModel: "nano_banana_2_1",
+    allowSystemOnlyModels: false,
+    promptPolicy: "required",
+    maxOutputs: 1,
+  }),
   description:
     "Declarative 4-node in-place image editing pipeline locked to Runway nano_banana_2_1 with use-case-owned fixed parameters, single-call LLM safety/translation/edit synthesis, and explicit media persistence.",
 

@@ -4,6 +4,7 @@ import { GraphCompiler } from "./GraphCompiler.js";
 import { WorkflowExecutor } from "./WorkflowExecutor.js";
 import { createJobExecutionContext } from "./JobExecutionContext.js";
 import { createDefaultV3NodeRegistry } from "../nodes/index.js";
+import { inspectModelMetadata } from "../nodes/base/imageGenerateNode.js";
 import { getV3Workflow } from "../workflows/index.js";
 import { resolveWorkflowAdapters } from "../adapters.js";
 import {
@@ -14,6 +15,7 @@ import {
 } from "../errors.js";
 
 const engineLogger = createLogger("workflow-engine");
+const INACTIVE_MODEL_STATUSES = new Set(["maintenance", "deprecated", "disabled"]);
 
 function isPlainObject(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -21,9 +23,38 @@ function isPlainObject(value) {
   return proto === Object.prototype || proto === null;
 }
 
-function resolvePlannedBinding(binding, safeInput) {
+function normalizeModelIdentifier(modelId) {
+  if (typeof modelId !== "string") return "";
+  const trimmed = modelId.trim();
+  if (!trimmed) return "";
+  const meta = inspectModelMetadata(trimmed);
+  return meta?.schema?.id || trimmed;
+}
+
+function resolveDefaultModelFromWorkflow(workflow) {
+  if (!workflow || !Array.isArray(workflow.nodes)) return null;
+  for (const node of workflow.nodes) {
+    if (node?.type !== "base.image_generate" && node?.type !== "base.video_generate") {
+      continue;
+    }
+    const modelBinding = node.inputs?.model;
+    if (typeof modelBinding === "string" && modelBinding.trim()) {
+      return modelBinding.trim();
+    }
+    if (modelBinding && typeof modelBinding === "object" && typeof modelBinding.default === "string" && modelBinding.default.trim()) {
+      return modelBinding.default.trim();
+    }
+  }
+  return null;
+}
+
+function resolvePlannedBinding(binding, safeInput, plannedOutputs = null) {
   if (isPlainObject(binding)) {
     if (binding.fromNode) {
+      const upstream = plannedOutputs?.[binding.fromNode];
+      if (upstream && Object.prototype.hasOwnProperty.call(upstream, binding.output)) {
+        return upstream[binding.output];
+      }
       return undefined;
     }
     if (binding.fromInput) {
@@ -32,7 +63,7 @@ function resolvePlannedBinding(binding, safeInput) {
     }
     const resolvedObj = {};
     for (const [k, v] of Object.entries(binding)) {
-      const rv = resolvePlannedBinding(v, safeInput);
+      const rv = resolvePlannedBinding(v, safeInput, plannedOutputs);
       if (rv !== undefined) {
         resolvedObj[k] = rv;
       }
@@ -42,7 +73,7 @@ function resolvePlannedBinding(binding, safeInput) {
   return binding;
 }
 
-function resolvePlannedInputs(step, def, safeInput) {
+function resolvePlannedInputs(step, def, safeInput, plannedOutputs = null) {
   const plannedInputs = {};
 
   for (const [k, spec] of Object.entries(def.INPUT_TYPES?.required || {})) {
@@ -57,10 +88,7 @@ function resolvePlannedInputs(step, def, safeInput) {
   }
 
   for (const [inputName, binding] of Object.entries(step.inputs || {})) {
-    if (binding && typeof binding === "object" && binding.fromNode) {
-      continue;
-    }
-    const resolvedVal = resolvePlannedBinding(binding, safeInput);
+    const resolvedVal = resolvePlannedBinding(binding, safeInput, plannedOutputs);
     if (resolvedVal !== undefined) {
       plannedInputs[inputName] = resolvedVal;
     }
@@ -180,9 +208,34 @@ export class ExecutionEngine {
     const safeInput = input && typeof input === "object" ? input : {};
     const missing = [];
     const errors = [];
+    const rules = workflow.rules && typeof workflow.rules === "object" ? workflow.rules : null;
+
+    const rawInputModel = typeof safeInput.model === "string" ? safeInput.model.trim() : "";
+    const defaultWorkflowModel =
+      (typeof rules?.lockedModel === "string" && rules.lockedModel.trim()) ||
+      resolveDefaultModelFromWorkflow(workflow) ||
+      "";
+    const effectiveModel = rawInputModel || defaultWorkflowModel;
+    const modelMeta = effectiveModel ? inspectModelMetadata(effectiveModel) : null;
+    const modelSchema = modelMeta?.schema || null;
 
     const requiredInputs = Array.isArray(workflow.requiredInputs) ? workflow.requiredInputs : [];
+    const promptPolicy = typeof rules?.promptPolicy === "string" ? rules.promptPolicy : null;
+
+    const isPromptRequired = () => {
+      if (promptPolicy === "required") return true;
+      if (promptPolicy === "optional" || promptPolicy === "none") return false;
+      if (promptPolicy === "schema") {
+        // Default to required when schema is unavailable (preserves unit tests with mock models)
+        return !modelSchema ? true : modelSchema.parameters?.prompt?.required === true;
+      }
+      return requiredInputs.includes("prompt");
+    };
+
     for (const reqField of requiredInputs) {
+      if (reqField === "prompt" && promptPolicy !== null && !isPromptRequired()) {
+        continue;
+      }
       const val = safeInput[reqField];
       if (val === undefined || val === null || (typeof val === "string" && !val.trim())) {
         missing.push(reqField);
@@ -191,6 +244,86 @@ export class ExecutionEngine {
           field: reqField,
           message: `Workflow "${workflow.id}" requires input "${reqField}"`,
         });
+      }
+    }
+
+    if (promptPolicy !== null && !requiredInputs.includes("prompt") && isPromptRequired()) {
+      const promptVal = safeInput.prompt;
+      if (promptVal === undefined || promptVal === null || (typeof promptVal === "string" && !promptVal.trim())) {
+        missing.push("prompt");
+        errors.push({
+          code: "MISSING_REQUIRED_INPUT",
+          field: "prompt",
+          message: `Workflow "${workflow.id}" requires input "prompt"`,
+        });
+      }
+    }
+
+    if (rules) {
+      if (rules.allowClientModelSelection === false && rawInputModel) {
+        const lockedModel =
+          (typeof rules.lockedModel === "string" && rules.lockedModel.trim()) || defaultWorkflowModel;
+        const lockedCanonical = normalizeModelIdentifier(lockedModel);
+        const inputCanonical = normalizeModelIdentifier(rawInputModel);
+        if (!lockedCanonical || inputCanonical !== lockedCanonical) {
+          errors.push({
+            code: "MODEL_LOCKED",
+            field: "model",
+            message: `Workflow "${workflow.id}" locks model to "${lockedModel || lockedCanonical}"; client model "${rawInputModel}" is not allowed`,
+          });
+        }
+      }
+
+      if (rules.maxOutputs !== undefined && rules.maxOutputs !== null) {
+        const maxOutputs = Number(rules.maxOutputs);
+        const params =
+          safeInput.parameters && typeof safeInput.parameters === "object" && !Array.isArray(safeInput.parameters)
+            ? safeInput.parameters
+            : {};
+        for (const countKey of ["batch_size", "output_count"]) {
+          const rawCount = params[countKey];
+          if (rawCount !== undefined && rawCount !== null && rawCount !== "") {
+            const numericCount = Number(rawCount);
+            if (!Number.isFinite(numericCount) || numericCount > maxOutputs) {
+              errors.push({
+                code: "MAX_OUTPUTS_EXCEEDED",
+                field: `parameters.${countKey}`,
+                message: `Workflow "${workflow.id}" allows at most ${maxOutputs} output(s); received ${countKey}=${rawCount}`,
+              });
+            }
+          }
+        }
+      }
+
+      if (modelSchema) {
+        if (rules.allowSystemOnlyModels === false && modelMeta?.isSystemOnly) {
+          errors.push({
+            code: "MODEL_NOT_ALLOWED",
+            field: "model",
+            message: `Model "${modelSchema.id}" is system-only and not allowed for workflow "${workflow.id}"`,
+          });
+        }
+
+        const modelStatus = typeof modelSchema.status === "string" ? modelSchema.status.trim().toLowerCase() : "active";
+        if (INACTIVE_MODEL_STATUSES.has(modelStatus)) {
+          errors.push({
+            code: "MODEL_INACTIVE",
+            field: "model",
+            message: `Model "${modelSchema.id}" is currently "${modelStatus}" and cannot be used in workflow "${workflow.id}"`,
+          });
+        }
+
+        if (Array.isArray(rules.allowedTasks) && rules.allowedTasks.length > 0) {
+          const modelTasks = Array.isArray(modelSchema.tasks) ? modelSchema.tasks : [];
+          const hasAllowedTask = modelTasks.some((t) => rules.allowedTasks.includes(t));
+          if (!hasAllowedTask) {
+            errors.push({
+              code: "MODEL_TASK_MISMATCH",
+              field: "model",
+              message: `Model "${modelSchema.id}" (tasks: ${modelTasks.join(", ") || "none"}) is not allowed for workflow "${workflow.id}" (allowedTasks: ${rules.allowedTasks.join(", ")})`,
+            });
+          }
+        }
       }
     }
 
@@ -218,10 +351,18 @@ export class ExecutionEngine {
 
     let totalCredits = 0;
     const breakdown = [];
+    const plannedOutputs = {};
 
     for (const step of plan.activeNodes) {
       const def = this.registry.get(step.type);
-      const plannedInputs = resolvePlannedInputs(step, def, safeInput);
+      const plannedInputs = resolvePlannedInputs(step, def, safeInput, plannedOutputs);
+
+      if (typeof def.planOutputs === "function") {
+        const nodePlanOut = def.planOutputs(plannedInputs);
+        if (nodePlanOut && typeof nodePlanOut === "object") {
+          plannedOutputs[step.id] = nodePlanOut;
+        }
+      }
 
       let credits = 0;
       if (typeof def.estimateCost === "function") {
@@ -338,6 +479,24 @@ export class ExecutionEngine {
       jobCtx.markRunning();
 
       const plan = this.compiler.compile(workflow);
+      if (this.executor instanceof WorkflowExecutor) {
+        const validation = this.verifyInput(workflow, safeInput);
+        if (!validation.valid) {
+          const firstErr =
+            validation.errors.find((e) => e.code !== "COMPILATION_ERROR") || validation.errors[0];
+          throw new WorkflowValidationError(
+            firstErr?.message || `Workflow "${workflow.id}" input validation failed`,
+            {
+              field: firstErr?.field || null,
+              code: firstErr?.code || "WORKFLOW_VALIDATION_ERROR",
+              context: {
+                workflowId: workflow.id,
+                errors: validation.errors,
+              },
+            }
+          );
+        }
+      }
       this.#assertRequiredAdaptersBeforeWave1(plan, safeInput, effectiveAdaptersAndContext);
 
       const execResult = await this.executor.execute({

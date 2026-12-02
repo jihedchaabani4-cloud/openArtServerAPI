@@ -483,6 +483,200 @@ describe("GenerationRequestService unit tests", () => {
             ]
         );
     });
+
+    it("rejects systemOnly models (gemini_2_0_flash) and cross-task models (topaz_upscale_video_creative, ads_studio) at intake before creating placeholders", async () => {
+        let createdCount = 0;
+        let dispatchedCount = 0;
+        const service = new GenerationRequestService({
+            db: {
+                workflows: {
+                    createWorkflow: async (w) => {
+                        createdCount++;
+                        return w;
+                    },
+                },
+                media: {
+                    createMedia: async (m) => {
+                        createdCount++;
+                        return m;
+                    },
+                    updateMedia: async () => {},
+                },
+                workflowMedia: { linkMedia: async () => {} },
+            },
+            workflowDispatcher: {
+                dispatch: async () => {
+                    dispatchedCount++;
+                    return { jobId: "job-should-not-run", executionId: "exec-1" };
+                },
+            },
+            folderService: { validateAndAssertUsable: async () => null },
+            assertOwns: async () => true,
+            assertOwnsAny: async () => true,
+        });
+
+        // 1. systemOnly LLM model rejected on standard image generation
+        await assert.rejects(
+            () =>
+                service.requestGeneration({
+                    userId: "user-1",
+                    mediaType: "image",
+                    body: {
+                        prompt: "A skyline at dusk",
+                        model: "gemini_2_0_flash",
+                        project_id: "proj-1",
+                    },
+                }),
+            (err) => err.statusCode === 404
+        );
+
+        // 2. video_upscale model rejected on standard video generation
+        await assert.rejects(
+            () =>
+                service.requestGeneration({
+                    userId: "user-1",
+                    mediaType: "video",
+                    body: {
+                        prompt: "Upscale this video",
+                        model: "topaz_upscale_video_creative",
+                        project_id: "proj-1",
+                        parameters: { input_video: "wf-vid-1" },
+                    },
+                }),
+            (err) => err.statusCode === 400 && err.code === "MODEL_TASK_MISMATCH"
+        );
+
+        // 3. ads_studio model rejected on standard image generation
+        await assert.rejects(
+            () =>
+                service.requestGeneration({
+                    userId: "user-1",
+                    mediaType: "image",
+                    body: {
+                        prompt: "Ad banner",
+                        model: "ads_studio",
+                        project_id: "proj-1",
+                    },
+                }),
+            (err) => err.statusCode === 400 && err.code === "MODEL_TASK_MISMATCH"
+        );
+
+        assert.equal(createdCount, 0, "Rejected intake requests must create 0 DB placeholders");
+        assert.equal(dispatchedCount, 0, "Rejected intake requests must never dispatch jobs");
+    });
+
+    it("verifies ownership for audio_urls (and reference_video) and strips client batch_size before schema validation and dispatch", async () => {
+        const ownershipCalls = [];
+        let dispatchedArgs = null;
+        let createdCount = 0;
+
+        const makeService = (assertOwnsAnyImpl) =>
+            new GenerationRequestService({
+                db: {
+                    workflows: {
+                        createWorkflow: async (w) => {
+                            createdCount++;
+                            return w;
+                        },
+                    },
+                    media: {
+                        createMedia: async (m) => {
+                            createdCount++;
+                            return m;
+                        },
+                        updateMedia: async () => {},
+                    },
+                    workflowMedia: { linkMedia: async () => {} },
+                },
+                workflowDispatcher: {
+                    dispatch: async (args) => {
+                        dispatchedArgs = args;
+                        return { jobId: "job-guard-1", executionId: args.executionId, cost: { totalCredits: 10 } };
+                    },
+                },
+                folderService: { validateAndAssertUsable: async () => null },
+                assertOwns: async (type, id) => {
+                    ownershipCalls.push({ fn: "assertOwns", type, id });
+                    return true;
+                },
+                assertOwnsAny: assertOwnsAnyImpl,
+            });
+
+        // 1. Foreign audio_urls ID fails ownership check fail-fast before creating placeholders
+        const rejectingService = makeService(async (types, id) => {
+            ownershipCalls.push({ fn: "assertOwnsAny", types, id });
+            if (id === "wf-foreign-audio") {
+                throw new AppError("Forbidden audio asset", 403, { code: "FORBIDDEN" });
+            }
+            return true;
+        });
+
+        await assert.rejects(
+            () =>
+                rejectingService.requestGeneration({
+                    userId: "user-1",
+                    mediaType: "video",
+                    body: {
+                        prompt: "Music video clip",
+                        model: "wan_3_0",
+                        project_id: "proj-1",
+                        parameters: {
+                            audio_urls: ["wf-owned-audio", "wf-foreign-audio"],
+                        },
+                    },
+                }),
+            (err) => err.statusCode === 403
+        );
+        assert.equal(createdCount, 0, "Foreign audio_urls must fail before placeholder creation");
+        assert.ok(
+            ownershipCalls.some((c) => c.fn === "assertOwnsAny" && c.id === "wf-owned-audio"),
+            "Must verify ownership for first audio_urls entry"
+        );
+        assert.ok(
+            ownershipCalls.some((c) => c.fn === "assertOwnsAny" && c.id === "wf-foreign-audio"),
+            "Must verify ownership for foreign audio_urls entry"
+        );
+
+        // 2. Owned audio_urls passes ownership check and client batch_size is stripped before validation & dispatch
+        ownershipCalls.length = 0;
+        const allowingService = makeService(async (types, id) => {
+            ownershipCalls.push({ fn: "assertOwnsAny", types, id });
+            return true;
+        });
+
+        const res = await allowingService.requestGeneration({
+            userId: "user-1",
+            mediaType: "video",
+            body: {
+                prompt: "Music video with owned audio",
+                model: "wan_3_0",
+                project_id: "proj-1",
+                parameters: {
+                    audio_urls: ["wf-owned-audio-1"],
+                    batch_size: 4,
+                    output_count: 3,
+                },
+            },
+        });
+
+        assert.equal(res.ok, true);
+        assert.ok(
+            ownershipCalls.some((c) => c.fn === "assertOwnsAny" && c.id === "wf-owned-audio-1"),
+            "audio_urls ID must be verified via assertOwnsAny"
+        );
+        assert.ok(dispatchedArgs, "Valid request must dispatch workflow");
+        assert.equal(
+            "batch_size" in dispatchedArgs.input.parameters,
+            false,
+            "Client batch_size must be stripped before dispatch"
+        );
+        assert.equal(
+            "output_count" in dispatchedArgs.input.parameters,
+            false,
+            "Client output_count must be stripped before dispatch"
+        );
+        assert.deepEqual(dispatchedArgs.input.parameters.audio_urls, ["wf-owned-audio-1"]);
+    });
 });
 }
 

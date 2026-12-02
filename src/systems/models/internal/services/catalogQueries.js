@@ -23,7 +23,7 @@ const IMAGE_INPUT_PARAMS = [
   "image_url",
   "mask",
 ];
-const VIDEO_INPUT_PARAMS = ["input_video", "reference_videos"];
+const VIDEO_INPUT_PARAMS = ["input_video", "reference_video", "reference_videos"];
 const AUDIO_INPUT_PARAMS = ["audio_urls", "audio_url", "input_audio"];
 const IMAGE_OUTPUT_DOMAINS = new Set(["image", "upscale", "remove_background"]);
 
@@ -151,6 +151,7 @@ function getOrBuildCatalogCache() {
       parameters: schema,
       retailPricing: model.retailPricing || null,
       status: model.status || "active",
+      ...(model.replacedBy ? { replacedBy: model.replacedBy } : {}),
       version: model.version || "1.0.0",
     };
 
@@ -224,8 +225,10 @@ export function buildModelSchemaDto(model) {
     requiredInputs: deriveRequiredInputs(schema),
     badge: model.badge || null,
     parameters: schema,
+    rules: Array.isArray(model.rules) ? [...model.rules] : [],
     retailPricing: model.retailPricing || null,
     status: model.status || "active",
+    ...(model.replacedBy ? { replacedBy: model.replacedBy } : {}),
     version: model.version || "1.0.0",
   };
 }
@@ -235,7 +238,10 @@ export function buildModelSchemaDto(model) {
  */
 export function estimateModelPrice(model, rawInput = {}, options = {}) {
   const schema = getModelSchemaInternal(model);
-  const cleanInput = validateCanonicalInput(schema, rawInput);
+  const cleanInput = validateCanonicalInput(
+    { parameters: schema, rules: model.rules || [] },
+    rawInput
+  );
   const { model: planModel, route } = resolveExecutionPlan(model.id, cleanInput, options);
   validateBindingConstraints(route, cleanInput);
   const amount = calculateRetailCredits(planModel, cleanInput, route);

@@ -1,3 +1,10 @@
+const IMAGE_GENERATION_MEDIA_PARAMETERS = Object.freeze([
+  "input_image",
+  "images",
+  "reference_images",
+  "mask",
+]);
+
 export const imageGenerationV3 = Object.freeze({
   id: "image-generation-v3",
   aliases: Object.freeze(["imageGeneration"]),
@@ -5,6 +12,14 @@ export const imageGenerationV3 = Object.freeze({
   version: "3.0.0",
   category: "image",
   requiredInputs: Object.freeze(["prompt"]),
+  rules: Object.freeze({
+    allowedTasks: Object.freeze(["image_generation"]),
+    allowClientModelSelection: true,
+    allowSystemOnlyModels: false,
+    promptPolicy: "schema",
+    mediaParameters: IMAGE_GENERATION_MEDIA_PARAMETERS,
+    maxOutputs: 1,
+  }),
   description:
     "Declarative 4-node image generation pipeline: reference & tag resolution, single-call LLM safety check + translation + image prompt preparation, image generation, and explicit media persistence.",
 
@@ -17,6 +32,8 @@ export const imageGenerationV3 = Object.freeze({
         references: { fromInput: "references", default: [] },
         characters: { fromInput: "characters", default: [] },
         elements: { fromInput: "elements", default: [] },
+        parameters: { fromInput: "parameters", default: {} },
+        mediaParameters: IMAGE_GENERATION_MEDIA_PARAMETERS,
         allowedMediaTypes: ["image"],
         maxReferences: { fromInput: "max_references" },
         verify_ownership: { fromInput: "verify_ownership", default: true },
@@ -38,7 +55,7 @@ export const imageGenerationV3 = Object.freeze({
         model: { fromInput: "model", default: "nano_banana_2_1" },
         prompt: { fromNode: "llm_process", output: "text" },
         images: { fromNode: "resolve_refs", output: "reference_urls" },
-        parameters: { fromInput: "parameters", default: {} },
+        parameters: { fromNode: "resolve_refs", output: "resolved_parameters" },
       },
     },
     {

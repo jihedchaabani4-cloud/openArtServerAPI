@@ -1,5 +1,5 @@
 import { inferMediaType, normalizeAllowedMediaTypes } from "#shared";
-import { requireAdapter } from "../../adapters.js";
+import { requireAdapter, getWorkflowAdapters } from "../../adapters.js";
 import { WorkflowEngineError } from "../../errors.js";
 
 export { inferMediaType, normalizeAllowedMediaTypes };
@@ -207,6 +207,11 @@ export const ResolveRefsNode = {
       verify_ownership: { type: "BOOLEAN", default: true },
       allowedMediaTypes: { type: "ARRAY" },
       maxReferences: { type: "INT" },
+      parameters: { type: "JSON", default: {} },
+      mediaParameters: { type: "ARRAY", default: [] },
+      start_image_url: { type: "IMAGE_URL" },
+      end_image_url: { type: "IMAGE_URL" },
+      input_video_url: { type: "VIDEO_URL" },
     },
   },
 
@@ -216,9 +221,40 @@ export const ResolveRefsNode = {
     reference_urls: "ARRAY",
     entities: "ARRAY",
     media_url: "IMAGE_URL",
+    resolved_parameters: "JSON",
+    start_image_url: "IMAGE_URL",
+    end_image_url: "IMAGE_URL",
+    input_video_url: "VIDEO_URL",
   },
 
   estimateCost: () => 0,
+
+  planOutputs(plannedInputs = {}) {
+    const params =
+      plannedInputs.parameters &&
+      typeof plannedInputs.parameters === "object" &&
+      !Array.isArray(plannedInputs.parameters)
+        ? { ...plannedInputs.parameters }
+        : {};
+    const startImageUrl =
+      (typeof params.input_image === "string" && params.input_image.trim()) ||
+      (typeof plannedInputs.start_image_url === "string" && plannedInputs.start_image_url.trim()) ||
+      null;
+    const endImageUrl =
+      (typeof params.last_frame === "string" && params.last_frame.trim()) ||
+      (typeof plannedInputs.end_image_url === "string" && plannedInputs.end_image_url.trim()) ||
+      null;
+    const inputVideoUrl =
+      (typeof params.input_video === "string" && params.input_video.trim()) ||
+      (typeof plannedInputs.input_video_url === "string" && plannedInputs.input_video_url.trim()) ||
+      null;
+    return {
+      resolved_parameters: params,
+      start_image_url: startImageUrl,
+      end_image_url: endImageUrl,
+      input_video_url: inputVideoUrl,
+    };
+  },
 
   async execute(inputs = {}, ctx = {}) {
     const userId = ctx.userId || null;
@@ -648,12 +684,133 @@ export const ResolveRefsNode = {
       ? `${basePrepared}${basePrepared ? "\n\n" : ""}${referenceGuide}`.trim()
       : basePrepared;
 
+    // 6. Resolve declared mediaParameters (workflow/media IDs -> verified URLs)
+    const rawParameters =
+      inputs.parameters && typeof inputs.parameters === "object" && !Array.isArray(inputs.parameters)
+        ? { ...inputs.parameters }
+        : {};
+    const mediaParamKeys = Array.isArray(inputs.mediaParameters)
+      ? inputs.mediaParameters.filter((k) => typeof k === "string" && k.trim().length > 0)
+      : [];
+
+    const getOptionalAdapter = (name) => {
+      if (typeof ctx[name] === "function") return ctx[name];
+      const globals = getWorkflowAdapters();
+      return typeof globals[name] === "function" ? globals[name] : null;
+    };
+
+    const resolveMediaIdToRecord = async (id) => {
+      const wfPrimaryFn = getOptionalAdapter("getWorkflowPrimaryMedia");
+      const mediaByIdFn = getOptionalAdapter("getMediaById");
+      const mediaUrlsFn = getOptionalAdapter("getMediaUrls");
+
+      if (!wfPrimaryFn && !mediaByIdFn && !mediaUrlsFn) {
+        // Fail closed when no media resolution adapter is configured at all
+        requireAdapter("getWorkflowPrimaryMedia", ctx);
+      }
+
+      let record = null;
+      if (wfPrimaryFn) {
+        record = await wfPrimaryFn(id).catch((err) => {
+          if (isProbeMissError(err)) return null;
+          throw err;
+        });
+      }
+      if (!isUsableMediaRecord(record) && mediaByIdFn) {
+        record = await mediaByIdFn(id).catch((err) => {
+          if (isProbeMissError(err)) return null;
+          throw err;
+        });
+      }
+      if (!isUsableMediaRecord(record) && mediaUrlsFn) {
+        const list = await mediaUrlsFn([id]).catch((err) => {
+          if (isProbeMissError(err)) return [];
+          throw err;
+        });
+        record = Array.isArray(list) ? list.find(isUsableMediaRecord) || null : null;
+      }
+      return isUsableMediaRecord(record) ? record : null;
+    };
+
+    const resolveSingleMediaParamEntry = async (rawValue, paramKey) => {
+      if (typeof rawValue !== "string") return null;
+      const trimmed = rawValue.trim();
+      if (!trimmed) return null;
+      if (isHttpUrl(trimmed)) {
+        assertMediaAllowed({ url: trimmed }, paramKey);
+        return trimmed;
+      }
+
+      const owned = await checkOwnership(["media", "workflow"], trimmed, {
+        strictFlag: ctx.strictMediaLoad === true,
+      });
+      if (!owned) {
+        return null;
+      }
+
+      const record = await resolveMediaIdToRecord(trimmed);
+      if (!record) {
+        return null;
+      }
+      const cleanUrl = record.url.trim();
+      assertMediaAllowed({ ...record, url: cleanUrl }, trimmed);
+      return cleanUrl;
+    };
+
+    const resolvedParameters = { ...rawParameters };
+    for (const key of mediaParamKeys) {
+      if (!Object.prototype.hasOwnProperty.call(resolvedParameters, key)) continue;
+      const rawVal = resolvedParameters[key];
+      if (typeof rawVal === "string") {
+        const trimmed = rawVal.trim();
+        if (!trimmed) {
+          continue;
+        }
+        const resolvedUrl = await resolveSingleMediaParamEntry(trimmed, key);
+        if (resolvedUrl) {
+          resolvedParameters[key] = resolvedUrl;
+        } else {
+          delete resolvedParameters[key];
+        }
+      } else if (Array.isArray(rawVal)) {
+        const resolvedList = [];
+        for (const item of rawVal) {
+          const resolvedUrl = await resolveSingleMediaParamEntry(item, key);
+          if (resolvedUrl) {
+            resolvedList.push(resolvedUrl);
+          }
+        }
+        if (rawVal.length === 0 || resolvedList.length > 0) {
+          resolvedParameters[key] = resolvedList;
+        } else {
+          delete resolvedParameters[key];
+        }
+      }
+    }
+
+    const resolvedStartImageUrl =
+      (typeof resolvedParameters.input_image === "string" && resolvedParameters.input_image.trim()) ||
+      (await resolveSingleMediaParamEntry(inputs.start_image_url, "start_image_url")) ||
+      null;
+    const resolvedEndImageUrl =
+      (typeof resolvedParameters.last_frame === "string" && resolvedParameters.last_frame.trim()) ||
+      (await resolveSingleMediaParamEntry(inputs.end_image_url, "end_image_url")) ||
+      null;
+    const resolvedInputVideoUrl =
+      (typeof resolvedParameters.input_video === "string" && resolvedParameters.input_video.trim()) ||
+      (await resolveSingleMediaParamEntry(inputs.input_video_url, "input_video_url")) ||
+      null;
+
     return {
       status: "success",
       prepared_prompt,
       reference_urls: referenceUrls,
       entities,
       media_url: loadedMediaUrl || referenceUrls[0] || "",
+      resolved_parameters: resolvedParameters,
+      start_image_url: resolvedStartImageUrl,
+      end_image_url: resolvedEndImageUrl,
+      input_video_url: resolvedInputVideoUrl,
     };
   },
 };

@@ -1,4 +1,4 @@
-import { calculateCost, getModelSchema } from "#models/tools";
+import { calculateCost, getModelSchema, getCatalog } from "#models/tools";
 import { createLogger } from "#shared";
 import {
   WorkflowValidationError,
@@ -14,20 +14,42 @@ import {
 
 const logger = createLogger("workflow.image_generate");
 
-function getModelMaxImages(model) {
+function getOptionalModelSchema(model) {
+  if (!model || typeof model !== "string" || !model.trim()) return null;
   try {
-    const schema = getModelSchema(model);
-    const maxVal = Number(schema?.parameters?.images?.max);
-    if (Number.isInteger(maxVal) && maxVal >= 1) return maxVal;
-    if (schema?.parameters?.input_image) return 1;
+    return getModelSchema(model.trim());
   } catch {
     // Unknown/test model not registered in catalog
+    return null;
   }
+}
+
+export function inspectModelMetadata(modelId) {
+  const schema = getOptionalModelSchema(modelId);
+  if (!schema) return null;
+  let isSystemOnly = false;
+  try {
+    const systemModels = getCatalog({ systemOnly: true });
+    isSystemOnly = Array.isArray(systemModels) && systemModels.some((m) => m.id === schema.id);
+  } catch {
+    isSystemOnly = false;
+  }
+  return {
+    schema,
+    isSystemOnly,
+  };
+}
+
+function getModelMaxImages(model, schema = null) {
+  const resolvedSchema = schema || getOptionalModelSchema(model);
+  const maxVal = Number(resolvedSchema?.parameters?.images?.max);
+  if (Number.isInteger(maxVal) && maxVal >= 1) return maxVal;
+  if (resolvedSchema?.parameters?.input_image && !resolvedSchema?.parameters?.images) return 1;
   return null;
 }
 
-function capImagesForModel(images, model) {
-  const maxImages = getModelMaxImages(model);
+function capImagesForModel(images, model, schema = null) {
+  const maxImages = getModelMaxImages(model, schema);
   if (maxImages !== null && images.length > maxImages) {
     logger.warn(
       { model, receivedCount: images.length, maxImages },
@@ -52,6 +74,48 @@ function hasValidImagesParam(params) {
 
 function hasValidInputImageParam(params) {
   return isValidImageUrl(params.input_image);
+}
+
+function hasNonEmptyInputImageParam(params) {
+  return typeof params.input_image === "string" && params.input_image.trim().length > 0;
+}
+
+function attachSchemaAwareImages(params, images, model, schema) {
+  const schemaParams = schema?.parameters || null;
+  const cappedImages = capImagesForModel(images, model, schema);
+
+  if (!schemaParams) {
+    // Unknown/test model not in catalog: preserve legacy images behavior
+    if (cappedImages.length > 0 && !hasImagesParam(params)) {
+      params.images = cappedImages;
+    } else if (hasImagesParam(params)) {
+      params.images = capImagesForModel(normalizeImages(params.images), model, schema);
+    }
+    return cappedImages;
+  }
+
+  const supportsImages = Boolean(schemaParams.images);
+  const supportsInputImage = Boolean(schemaParams.input_image);
+
+  if (supportsImages) {
+    if (cappedImages.length > 0 && !hasImagesParam(params)) {
+      params.images = cappedImages;
+    } else if (hasImagesParam(params)) {
+      params.images = capImagesForModel(normalizeImages(params.images), model, schema);
+    }
+  } else if (supportsInputImage) {
+    const paramImages = normalizeImages(params.images);
+    delete params.images;
+    const candidate = cappedImages[0] || paramImages[0] || null;
+    if (candidate && !hasNonEmptyInputImageParam(params)) {
+      params.input_image = candidate;
+    }
+  } else {
+    // Model declares neither images nor input_image: never inject unknown images param
+    delete params.images;
+  }
+
+  return cappedImages;
 }
 
 function normalizeOperation(rawOperation) {
@@ -87,6 +151,8 @@ export const ImageGenerateNode = {
     if (!plannedInputs.model) {
       throw new WorkflowCompilationError("Missing required model for base.image_generate cost estimation");
     }
+    const schema = getOptionalModelSchema(plannedInputs.model);
+    const hasPromptParam = !schema || Boolean(schema.parameters?.prompt);
     const baseParams = normalizeParameters(plannedInputs.parameters);
     const images = normalizeImages(plannedInputs.images);
     const operation = normalizeOperation(plannedInputs.operation);
@@ -100,7 +166,7 @@ export const ImageGenerateNode = {
       const costInput = {
         ...baseParams,
         input_image: sourceUrl,
-        ...(trimmedPrompt ? { prompt: trimmedPrompt } : {}),
+        ...(hasPromptParam && trimmedPrompt ? { prompt: trimmedPrompt } : {}),
       };
       delete costInput.images;
       const res = calculateCost(plannedInputs.model, costInput);
@@ -108,18 +174,23 @@ export const ImageGenerateNode = {
     }
 
     const costInput = {
-      prompt: plannedInputs.prompt || "<planned>",
+      ...(hasPromptParam ? { prompt: plannedInputs.prompt || "<planned>" } : {}),
       ...baseParams,
-      ...(images.length > 0 && !hasImagesParam(baseParams) ? { images } : {}),
     };
+    attachSchemaAwareImages(costInput, images, plannedInputs.model, schema);
+
     if (operation === "edit") {
       costInput.operation = "edit";
       const hasPlannedSource =
         images.length > 0 ||
-        hasImagesParam(baseParams) ||
-        (typeof baseParams.input_image === "string" && baseParams.input_image.trim().length > 0);
+        hasImagesParam(costInput) ||
+        hasNonEmptyInputImageParam(costInput);
       if (!hasPlannedSource) {
-        costInput.images = ["https://planned.edit/source.png"];
+        if (!schema || schema.parameters?.images) {
+          costInput.images = ["https://planned.edit/source.png"];
+        } else if (schema.parameters?.input_image) {
+          costInput.input_image = "https://planned.edit/source.png";
+        }
       }
     }
     const res = calculateCost(plannedInputs.model, costInput);
@@ -131,6 +202,9 @@ export const ImageGenerateNode = {
       throw new WorkflowValidationError("model is required for base.image_generate", { field: "model" });
     }
 
+    const schema = getOptionalModelSchema(inputs.model);
+    const hasPromptParam = !schema || Boolean(schema.parameters?.prompt);
+    const isPromptRequired = !schema ? true : schema.parameters?.prompt?.required === true;
     const operation = normalizeOperation(inputs.operation);
     const images = normalizeImages(inputs.images);
 
@@ -145,16 +219,20 @@ export const ImageGenerateNode = {
         });
       }
       const trimmedPrompt = typeof inputs.prompt === "string" ? inputs.prompt.trim() : "";
+      const includePrompt = hasPromptParam && trimmedPrompt.length > 0;
       const params = {
         ...baseParams,
         input_image: sourceUrl,
-        ...(trimmedPrompt ? { prompt: trimmedPrompt } : {}),
+        ...(includePrompt ? { prompt: trimmedPrompt } : {}),
       };
       delete params.images;
+      if (!includePrompt) {
+        delete params.prompt;
+      }
 
       const res = await invokeModelGeneration({
         model: inputs.model,
-        ...(trimmedPrompt ? { prompt: trimmedPrompt } : {}),
+        ...(includePrompt ? { prompt: trimmedPrompt } : {}),
         params,
         ctx,
       });
@@ -171,20 +249,22 @@ export const ImageGenerateNode = {
       };
     }
 
-    if (!inputs.prompt || (typeof inputs.prompt === "string" && !inputs.prompt.trim())) {
+    const rawPrompt = typeof inputs.prompt === "string" ? inputs.prompt : "";
+    const trimmedPrompt = rawPrompt.trim();
+    if (isPromptRequired && !trimmedPrompt) {
       throw new WorkflowValidationError("prompt is required for base.image_generate", { field: "prompt" });
     }
 
+    const includePrompt = hasPromptParam && trimmedPrompt.length > 0;
     const params = {
       ...normalizeParameters(inputs.parameters),
-      prompt: inputs.prompt,
+      ...(includePrompt ? { prompt: rawPrompt } : {}),
     };
-    const cappedImages = capImagesForModel(images, inputs.model);
-    if (cappedImages.length > 0 && !hasImagesParam(params)) {
-      params.images = cappedImages;
-    } else if (hasImagesParam(params)) {
-      params.images = capImagesForModel(normalizeImages(params.images), inputs.model);
+    if (!includePrompt) {
+      delete params.prompt;
     }
+
+    const cappedImages = attachSchemaAwareImages(params, images, inputs.model, schema);
 
     if (operation === "edit") {
       const hasEditSource =
@@ -200,7 +280,7 @@ export const ImageGenerateNode = {
 
     const res = await invokeModelGeneration({
       model: inputs.model,
-      prompt: inputs.prompt,
+      ...(includePrompt ? { prompt: rawPrompt } : {}),
       params,
       references: cappedImages,
       ctx,

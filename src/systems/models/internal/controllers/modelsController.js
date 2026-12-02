@@ -56,6 +56,8 @@ export function formatModelDto(m) {
     tasks:          m.tasks || [],
     modalities:     m.modalities || { input: [], output: [] },
     requiredInputs: m.requiredInputs || [],
+    status:         m.status || "active",
+    ...(m.replacedBy ? { replacedBy: m.replacedBy } : {}),
     tier:           m.badge || "standard",
     badge:          m.badge || null,
     tags:           m.badge ? [m.badge.toLowerCase()] : [],

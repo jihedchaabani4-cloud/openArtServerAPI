@@ -163,7 +163,7 @@ describe("System 9: Standalone Workflow Engine (#workflow-engine/tools) Contract
     // 1. Global default
     await runWorkflow(
       "image-remove-background-v3",
-      { model: "nano_banana_2_1", source_image_url: "https://cdn.example.com/in.png", media_id: "m-global" },
+      { model: "bria_remove_background_2_0", source_image_url: "https://cdn.example.com/in.png", media_id: "m-global" },
       { nodeContext: { executeProvider: mockProvider } }
     );
 
@@ -178,14 +178,14 @@ describe("System 9: Standalone Workflow Engine (#workflow-engine/tools) Contract
     });
     await engine.runWorkflow(
       "image-remove-background-v3",
-      { model: "nano_banana_2_1", source_image_url: "https://cdn.example.com/in.png", media_id: "m-engine" },
+      { model: "bria_remove_background_2_0", source_image_url: "https://cdn.example.com/in.png", media_id: "m-engine" },
       { nodeContext: { executeProvider: mockProvider } }
     );
 
     // 3. Per-run adapter overrides engine
     await engine.runWorkflow(
       "image-remove-background-v3",
-      { model: "nano_banana_2_1", source_image_url: "https://cdn.example.com/in.png", media_id: "m-run" },
+      { model: "bria_remove_background_2_0", source_image_url: "https://cdn.example.com/in.png", media_id: "m-run" },
       {
         adapters: {
           completeMedia: async (args) => {
@@ -218,7 +218,7 @@ describe("System 9: Standalone Workflow Engine (#workflow-engine/tools) Contract
       () =>
         engine.runWorkflow(
           "image-remove-background-v3",
-          { model: "nano_banana_2_1", source_image_url: "https://cdn.example.com/in.png", media_id: "m-fail" },
+          { model: "bria_remove_background_2_0", source_image_url: "https://cdn.example.com/in.png", media_id: "m-fail" },
           {
             adapters: { completeMedia: async () => ({}) },
             nodeContext: {

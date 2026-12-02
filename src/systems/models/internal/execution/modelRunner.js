@@ -10,7 +10,12 @@ import { defaultRuntimeExecutor } from "./runtimeExecutor.js";
 import { getCustomAdapter } from "../runtime/adapters/adapterLoader.js";
 import { resolveCredential } from "../services/credentialResolver.js";
 import { idempotencyStore as defaultIdempotencyStore } from "./idempotencyStore.js";
-import { MissingUserIdError, ProviderTransientError, ConfigIntegrityError } from "../errors.js";
+import {
+  MissingUserIdError,
+  ProviderTransientError,
+  ConfigIntegrityError,
+  ModelsValidationError,
+} from "../errors.js";
 import { createLogger } from "#shared";
 
 const logger = createLogger("models");
@@ -77,12 +82,34 @@ export async function run(modelId, rawInput = {}, options = {}) {
   // 2. Resolve Logical Model
   const model = options.model || getModel(modelId);
 
+  // 2b. Reject unavailable lifecycle statuses before executing provider binding
+  if (model.status === "maintenance" || model.status === "disabled") {
+    const replacementHint = model.replacedBy ? ` Use "${model.replacedBy}" instead.` : "";
+    const maintenanceHint =
+      model.status === "maintenance" && model.maintenanceMessage ? ` ${model.maintenanceMessage}` : "";
+    throw new ModelsValidationError(
+      `Model "${model.id || modelId}" is currently ${model.status} and unavailable for execution.${replacementHint}${maintenanceHint}`,
+      {
+        field: "model",
+        context: {
+          modelId: model.id || modelId,
+          status: model.status,
+          ...(model.replacedBy ? { replacedBy: model.replacedBy } : {}),
+        },
+      }
+    );
+  }
+
   // 3. Resolve Model Schema and Validate Canonical Semantic Inputs
   // Uses authoritative model-level schema, merging all parameters if legacy operations exist.
   const schema = getModelSchema(model);
-  const cleanInput = validateCanonicalInput(schema, rawInput, {
-    allowUnknown: options.allowUnknown || false,
-  });
+  const cleanInput = validateCanonicalInput(
+    { parameters: schema, rules: model.rules || [] },
+    rawInput,
+    {
+      allowUnknown: options.allowUnknown || false,
+    }
+  );
 
   // 4. Resolve Provider Execution Plan (Binding + Concrete Route + Provider)
   const { binding, route, provider, planIdentity } = resolveExecutionPlan(model.id, cleanInput, options);

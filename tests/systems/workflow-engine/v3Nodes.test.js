@@ -156,24 +156,33 @@ describe("V3 Base Nodes Suite", () => {
     assert.match(out.prepared_prompt, /\[Reference Guide\]/);
     assert.match(out.prepared_prompt, /@image1/);
     assert.deepEqual(Object.keys(out).sort(), [
+      "end_image_url",
       "entities",
+      "input_video_url",
       "media_url",
       "prepared_prompt",
       "reference_urls",
+      "resolved_parameters",
+      "start_image_url",
       "status",
     ]);
   });
 
-  it("base.resolve_references exposes the 8-input / 5-output contract (including allowedMediaTypes and maxReferences) and enforces strict ownership when enabled", async () => {
+  it("base.resolve_references exposes the 13-input / 9-output contract (including mediaParameters and resolved media outputs) and enforces strict ownership when enabled", async () => {
     assert.deepEqual(ResolveRefsNode.INPUT_TYPES.required, {});
     assert.deepEqual(Object.keys(ResolveRefsNode.INPUT_TYPES.optional).sort(), [
       "allowedMediaTypes",
       "characters",
       "elements",
+      "end_image_url",
+      "input_video_url",
       "maxReferences",
+      "mediaParameters",
       "media_id",
+      "parameters",
       "prompt",
       "references",
+      "start_image_url",
       "verify_ownership",
     ]);
     assert.deepEqual(ResolveRefsNode.INPUT_TYPES.optional, {
@@ -185,6 +194,11 @@ describe("V3 Base Nodes Suite", () => {
       verify_ownership: { type: "BOOLEAN", default: true },
       allowedMediaTypes: { type: "ARRAY" },
       maxReferences: { type: "INT" },
+      parameters: { type: "JSON", default: {} },
+      mediaParameters: { type: "ARRAY", default: [] },
+      start_image_url: { type: "IMAGE_URL" },
+      end_image_url: { type: "IMAGE_URL" },
+      input_video_url: { type: "VIDEO_URL" },
     });
     for (const removedInput of ["style", "template_suffix"]) {
       assert.equal(ResolveRefsNode.INPUT_TYPES.required[removedInput], undefined);
@@ -197,6 +211,10 @@ describe("V3 Base Nodes Suite", () => {
       reference_urls: "ARRAY",
       entities: "ARRAY",
       media_url: "IMAGE_URL",
+      resolved_parameters: "JSON",
+      start_image_url: "IMAGE_URL",
+      end_image_url: "IMAGE_URL",
+      input_video_url: "VIDEO_URL",
     });
     for (const removedOutput of ["context", "entities_context", "reference_guide", "video_url"]) {
       assert.equal(ResolveRefsNode.RETURN_TYPES[removedOutput], undefined);
@@ -1357,12 +1375,14 @@ describe("V3 Base Nodes Suite", () => {
       "end_image_url",
       "input_video_url",
       "parameters",
+      "references",
       "start_image_url",
     ]);
     assert.deepEqual(VideoGenerateNode.INPUT_TYPES.optional, {
       start_image_url: { type: "IMAGE_URL" },
       end_image_url: { type: "IMAGE_URL" },
       input_video_url: { type: "VIDEO_URL" },
+      references: { type: "ARRAY", default: [] },
       parameters: { type: "JSON", default: {} },
     });
 
@@ -2364,5 +2384,94 @@ describe("V3 Base Nodes Suite", () => {
       ["u1/uploads/perm.webp"],
       "Uploaded storage object must be discarded immediately when completeMedia fails"
     );
+  });
+
+  it("base.resolve_references resolves parameters.input_image, parameters.last_frame, and array mediaParameters workflow IDs into verified URLs", async () => {
+    const ownedIds = new Set(["wf-first", "wf-last", "wf-audio-1"]);
+    const mediaMap = new Map([
+      ["wf-first", { id: "m-1", url: "https://cdn.example.com/first.png", status: "completed" }],
+      ["wf-last", { id: "m-2", url: "https://cdn.example.com/last.png", status: "completed" }],
+      ["wf-audio-1", { id: "m-3", url: "https://cdn.example.com/track.mp3", status: "completed" }],
+      ["wf-foreign", { id: "m-4", url: "https://cdn.example.com/stolen.mp3", status: "completed" }],
+    ]);
+
+    const out = await ResolveRefsNode.execute(
+      {
+        prompt: "Cinematic transition",
+        parameters: {
+          input_image: "wf-first",
+          last_frame: "wf-last",
+          audio_urls: ["wf-audio-1", "wf-foreign"],
+          duration: 5,
+        },
+        mediaParameters: ["input_image", "last_frame", "audio_urls"],
+        verify_ownership: true,
+      },
+      {
+        userId: "user-media-1",
+        assertOwnsAny: async (_types, id) => {
+          if (!ownedIds.has(id)) {
+            throw new Error(`Forbidden resource ${id}`);
+          }
+          return true;
+        },
+        getWorkflowPrimaryMedia: async (id) => mediaMap.get(id) || null,
+      }
+    );
+
+    assert.equal(out.status, "success");
+    assert.equal(out.start_image_url, "https://cdn.example.com/first.png");
+    assert.equal(out.end_image_url, "https://cdn.example.com/last.png");
+    assert.equal(out.input_video_url, null);
+    assert.deepEqual(out.resolved_parameters, {
+      input_image: "https://cdn.example.com/first.png",
+      last_frame: "https://cdn.example.com/last.png",
+      audio_urls: ["https://cdn.example.com/track.mp3"],
+      duration: 5,
+    });
+  });
+
+  it("base.image_generate maps reference images to input_image (without injecting unknown images) for input_image-only models like ideogram_4", async () => {
+    const providerCalls = [];
+    const out = await ImageGenerateNode.execute(
+      {
+        model: "ideogram_4",
+        prompt: "Minimalist poster typography saying OPENART",
+        images: [
+          "https://cdn.example.com/style-ref-1.png",
+          "https://cdn.example.com/style-ref-2.png",
+        ],
+        parameters: { aspect_ratio: "1:1" },
+      },
+      {
+        userId: "user-ideogram",
+        executeProvider: async (model, params) => {
+          providerCalls.push({ model, params });
+          return {
+            images: [{ url: "https://cdn.example.com/ideogram-out.png" }],
+            metadata: { model },
+          };
+        },
+      }
+    );
+
+    assert.equal(out.status, "success");
+    assert.equal(out.image_url, "https://cdn.example.com/ideogram-out.png");
+    assert.equal(providerCalls.length, 1);
+    assert.equal(providerCalls[0].model, "ideogram_4");
+    assert.equal(providerCalls[0].params.input_image, "https://cdn.example.com/style-ref-1.png");
+    assert.equal(
+      "images" in providerCalls[0].params,
+      false,
+      "input_image-only model ideogram_4 must NOT receive unknown images array"
+    );
+
+    // Cost estimation also succeeds without injecting unknown images
+    const cost = ImageGenerateNode.estimateCost({
+      model: "ideogram_4",
+      prompt: "Minimalist poster",
+      images: ["https://cdn.example.com/style-ref-1.png"],
+    });
+    assert.ok(typeof cost === "number" && cost > 0);
   });
 });

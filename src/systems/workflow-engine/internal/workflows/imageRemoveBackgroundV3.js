@@ -5,6 +5,14 @@ export const imageRemoveBackgroundV3 = Object.freeze({
   version: "3.0.0",
   category: "image",
   requiredInputs: Object.freeze(["source_image_url"]),
+  rules: Object.freeze({
+    allowedTasks: Object.freeze(["remove_background"]),
+    allowClientModelSelection: true,
+    allowSystemOnlyModels: false,
+    promptPolicy: "optional",
+    mediaParameters: Object.freeze(["input_image"]),
+    maxOutputs: 1,
+  }),
   description:
     "Direct 2-node background removal pipeline (zero LLM): executes the selected remove-background model directly on the resolved source image and persists the output media.",
 

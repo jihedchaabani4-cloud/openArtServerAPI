@@ -16,6 +16,13 @@ export const imageAnglesV3 = Object.freeze({
   version: "3.2.0",
   category: "image",
   requiredInputs: Object.freeze(["prompt", "source_image_url"]),
+  rules: Object.freeze({
+    allowClientModelSelection: false,
+    lockedModel: "nano_banana_2_1",
+    allowSystemOnlyModels: false,
+    promptPolicy: "optional",
+    maxOutputs: 1,
+  }),
   description:
     "Zero-LLM 3-node virtual camera angle pipeline: source image reference resolution, server-locked nano_banana_2_1 edit execution using the pre-rendered prompt, and explicit media persistence.",
 

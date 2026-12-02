@@ -9,6 +9,7 @@ import { deleteWorkflow, bulkDeleteWorkflows, deleteMedia } from "../../../src/s
 import { imagesRouter, workflowsRouter } from "#generation/api";
 import { generationRequestService, db, workflowService, workflowDispatcher, characterService, folderService, trashService } from "../../../src/container.js";
 import { MediaConflictError } from "#media/tools";
+import { validateModelInputs } from "#models/tools";
 import { AppError } from "#shared";
 import { redisConnection, workerRedisConnection, rateLimitRedisConnection } from "#shared/redis";
 import { randomUUID } from "node:crypto";
@@ -1755,7 +1756,22 @@ describe("Generation & Gen-Edit APIs — All Models & Parameters Boundary Suite"
       }
     });
 
-    it("ltx_retake: accepts input_video, prompt, start_time, duration (2..10), retake_mode, and resolution (1920x1080/1080x1920)", async () => {
+    it("ltx_retake: rejected on /api/video/generated (video_edit task mismatch) while accepting full video_edit canonical schema", async () => {
+      const { status, data } = await postJson("/api/video/generated", {
+        prompt: "LTX Retake 4s replace_video",
+        model: "ltx_retake",
+        project_id: "proj-A",
+        parameters: {
+          input_video: "media-vid-1",
+          start_time: 1.5,
+          duration: 4,
+          retake_mode: "replace_video",
+          resolution: "1920x1080",
+        },
+      });
+      assert.equal(status, 400, JSON.stringify(data));
+      assert.equal(data.errorCode || data.code, "MODEL_TASK_MISMATCH");
+
       const durations = [2, 4, 6, 8, 10];
       const modes = ["replace_audio_and_video", "replace_video", "replace_audio"];
       const resolutions = ["1920x1080", "1080x1920"];
@@ -1763,26 +1779,24 @@ describe("Generation & Gen-Edit APIs — All Models & Parameters Boundary Suite"
       for (const duration of durations) {
         for (const retake_mode of modes) {
           for (const resolution of resolutions) {
-            const { status, data } = await postJson("/api/video/generated", {
-              prompt: `LTX Retake ${duration}s ${retake_mode}`,
-              model: "ltx_retake",
-              project_id: "proj-A",
-              parameters: {
-                input_video: "media-vid-1",
+            const clean = validateModelInputs(
+              "ltx_retake",
+              {
+                prompt: `LTX Retake ${duration}s ${retake_mode}`,
+                input_video: "https://cdn.example.com/input.mp4",
                 start_time: 1.5,
                 duration,
                 retake_mode,
                 resolution,
               },
-            });
-            assert.equal(status, 200, `Failed for ltx_retake ${duration}/${retake_mode}/${resolution}: ${JSON.stringify(data)}`);
-            const params = enqueueCalls.at(-1).input.parameters;
-            assert.equal(params.input_video, "media-vid-1");
-            assert.equal(params.start_time, 1.5);
-            assert.equal(params.duration, duration);
-            assert.equal(params.retake_mode, retake_mode);
-            assert.equal(params.resolution, resolution);
-            assert.equal(params.aspect_ratio, undefined);
+              { allowedTasks: ["video_edit"] }
+            );
+            assert.equal(clean.input_video, "https://cdn.example.com/input.mp4");
+            assert.equal(clean.start_time, 1.5);
+            assert.equal(clean.duration, duration);
+            assert.equal(clean.retake_mode, retake_mode);
+            assert.equal(clean.resolution, resolution);
+            assert.equal(clean.aspect_ratio, undefined);
           }
         }
       }

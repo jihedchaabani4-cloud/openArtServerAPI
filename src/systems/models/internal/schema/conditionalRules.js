@@ -24,14 +24,17 @@ import { ValidationError } from "../errors.js";
  * ```
  *
  * Supported condition operators:
- *   eq    - cleanInput[param] === value
- *   neq   - cleanInput[param] !== value
- *   in    - cleanInput[param] is in array
- *   nin   - cleanInput[param] is not in array
- *   exists - cleanInput[param] is not null/undefined
+ *   eq     - cleanInput[param] == value
+ *   neq    - cleanInput[param] != value
+ *   in     - cleanInput[param] is in array
+ *   nin    - cleanInput[param] is not in array
+ *   exists - cleanInput[param] is present (non-null/undefined/empty)
+ *   always - true unconditionally
  *
  * Supported consequence types:
- *   require  - listed params must be present and non-null in cleanInput
+ *   require  - listed params must be present in cleanInput
+ *   anyOf    - at least one of the listed params must be present in cleanInput
+ *   forbid   - none of the listed params may be present in cleanInput
  *   reject   - always throw with provided message when condition is met
  *   default  - apply default values if param is absent
  */
@@ -51,7 +54,15 @@ export function evaluateRules(rules, cleanInput, schema = {}) {
   }
 }
 
+function _isPresent(val) {
+  if (val === undefined || val === null || val === "") return false;
+  if (Array.isArray(val)) return val.length > 0;
+  return true;
+}
+
 function _evaluateCondition(condition, cleanInput) {
+  if (condition.always === true) return true;
+
   const { param, eq, neq, in: inValues, nin, exists } = condition;
 
   if (!param) return false;
@@ -73,7 +84,7 @@ function _evaluateCondition(condition, cleanInput) {
     return !nin.map(String).includes(String(value));
   }
   if (exists !== undefined) {
-    const paramExists = value !== undefined && value !== null;
+    const paramExists = _isPresent(value);
     return exists ? paramExists : !paramExists;
   }
 
@@ -84,12 +95,43 @@ function _applyConsequence(consequence, cleanInput, schema, rule) {
   // require: listed params must be present
   if (Array.isArray(consequence.require)) {
     for (const paramName of consequence.require) {
-      const val = cleanInput[paramName];
-      if (val === undefined || val === null) {
+      if (!_isPresent(cleanInput[paramName])) {
         const condStr = _describeCondition(rule.if);
         throw new ValidationError(
           `Conditional rule: when ${condStr}, "${paramName}" is required but missing`,
           { field: paramName, safeMessage: `"${paramName}" is required for this configuration` }
+        );
+      }
+    }
+  }
+
+  // anyOf: at least one of the listed params must be present
+  if (Array.isArray(consequence.anyOf) && consequence.anyOf.length > 0) {
+    const hasAny = consequence.anyOf.some((paramName) => _isPresent(cleanInput[paramName]));
+    if (!hasAny) {
+      const condStr = _describeCondition(rule.if);
+      const listStr = consequence.anyOf.join(", ");
+      throw new ValidationError(
+        `Conditional rule: when ${condStr}, at least one of [${listStr}] is required`,
+        {
+          field: consequence.anyOf[0],
+          safeMessage: `At least one of [${listStr}] is required for this configuration`,
+        }
+      );
+    }
+  }
+
+  // forbid: none of the listed params may be present
+  if (Array.isArray(consequence.forbid)) {
+    for (const paramName of consequence.forbid) {
+      if (_isPresent(cleanInput[paramName])) {
+        const condStr = _describeCondition(rule.if);
+        throw new ValidationError(
+          `Conditional rule: when ${condStr}, "${paramName}" is forbidden`,
+          {
+            field: paramName,
+            safeMessage: `"${paramName}" cannot be used with this configuration`,
+          }
         );
       }
     }
@@ -113,6 +155,7 @@ function _applyConsequence(consequence, cleanInput, schema, rule) {
 }
 
 function _describeCondition(condition) {
+  if (condition.always === true) return "always";
   const { param, eq, neq, in: inValues, nin, exists } = condition;
   if (eq !== undefined) return `"${param}" = "${eq}"`;
   if (neq !== undefined) return `"${param}" ≠ "${neq}"`;

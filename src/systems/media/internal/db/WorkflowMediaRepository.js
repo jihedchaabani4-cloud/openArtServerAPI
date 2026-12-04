@@ -912,17 +912,66 @@ export class WorkflowMediaRepository {
         return this.unlink({ mediaId });
     }
 
-    async countLinksForMedia(mediaId) {
+    async _countSiblingRepoLinks(repo, mediaId) {
+        if (!repo || !mediaId) return 0;
+        if (typeof repo.countLinksForMedia === "function") {
+            return Number(await repo.countLinksForMedia(mediaId)) || 0;
+        }
+        if (typeof repo.findByMedia === "function") {
+            const rows = await repo.findByMedia(mediaId);
+            return Array.isArray(rows) ? rows.length : 0;
+        }
+        return 0;
+    }
+
+    async _countSiblingTableLinks(client, tableName, mediaId) {
+        const { count, error } = await client
+            .from(tableName)
+            .select("media_id", { count: "exact", head: true })
+            .eq("media_id", mediaId);
+        if (error) {
+            if (error.code === "42P01" || String(error.message || "").includes("does not exist")) {
+                return 0;
+            }
+            throw error;
+        }
+        return Number(count || 0);
+    }
+
+    async countLinksForMedia(
+        mediaId,
+        { workflowOnly = false, characterMediaRepo = null, elementMediaRepo = null } = {}
+    ) {
         if (!mediaId) return 0;
         if (this._isMemoryMode()) {
-            return memoryWorkflowMedia.filter((m) => m.media_id === mediaId).length;
+            let total = memoryWorkflowMedia.filter((m) => m.media_id === mediaId).length;
+            if (!workflowOnly) {
+                total += await this._countSiblingRepoLinks(characterMediaRepo, mediaId);
+                total += await this._countSiblingRepoLinks(elementMediaRepo, mediaId);
+            }
+            return total;
         }
-        const { count, error } = await this._getClientOrThrow()
+        const client = this._getClientOrThrow();
+        const { count, error } = await client
             .from(this.tableName)
             .select("media_id", { count: "exact", head: true })
             .eq("media_id", mediaId);
         if (error) throw error;
-        return count || 0;
+        let total = Number(count || 0);
+
+        if (!workflowOnly) {
+            const [charCount, elemCount] = await Promise.all([
+                characterMediaRepo
+                    ? this._countSiblingRepoLinks(characterMediaRepo, mediaId)
+                    : this._countSiblingTableLinks(client, "character_media", mediaId),
+                elementMediaRepo
+                    ? this._countSiblingRepoLinks(elementMediaRepo, mediaId)
+                    : this._countSiblingTableLinks(client, "element_media", mediaId),
+            ]);
+            total += charCount + elemCount;
+        }
+
+        return total;
     }
 
     /**
@@ -931,7 +980,15 @@ export class WorkflowMediaRepository {
      *
      * Returns: { unlinked: boolean, is_orphan: boolean, storage_url: string|null, remaining_links: number, was_primary: boolean }
      */
-    async unlinkAndReapOrphan({ workflowId, workflow_id, mediaId, media_id, role = null } = {}) {
+    async unlinkAndReapOrphan({
+        workflowId,
+        workflow_id,
+        mediaId,
+        media_id,
+        role = null,
+        characterMediaRepo = null,
+        elementMediaRepo = null,
+    } = {}) {
         const resolvedWorkflowId = workflowId || workflow_id;
         const resolvedMediaId = mediaId || media_id;
         if (!resolvedWorkflowId || !resolvedMediaId) {
@@ -956,7 +1013,10 @@ export class WorkflowMediaRepository {
             }
 
             if (matchingIndices.length === 0) {
-                const currentRemaining = memoryWorkflowMedia.filter((m) => m.media_id === resolvedMediaId).length;
+                const currentRemaining = await this.countLinksForMedia(resolvedMediaId, {
+                    characterMediaRepo,
+                    elementMediaRepo,
+                });
                 return {
                     unlinked: false,
                     is_orphan: false,
@@ -970,7 +1030,10 @@ export class WorkflowMediaRepository {
                 memoryWorkflowMedia.splice(matchingIndices[i], 1);
             }
 
-            const remaining = memoryWorkflowMedia.filter((m) => m.media_id === resolvedMediaId).length;
+            const remaining = await this.countLinksForMedia(resolvedMediaId, {
+                characterMediaRepo,
+                elementMediaRepo,
+            });
             const isOrphan = remaining === 0;
 
             return {

@@ -32,6 +32,96 @@ function normalizeMediaStatus(status, url) {
     return status || (url ? "success" : "processing");
 }
 
+const LEGACY_SHEET_WORKFLOW_TYPES = new Set([
+    "CHARACTER",
+    "CHARACTER_SHEET",
+    "ELEMENT",
+    "ELEMENT_SHEET",
+]);
+
+const LEGACY_ENTITY_STEP_IDS = new Set([
+    "character_sheet",
+    "character_detail",
+    "character_reference",
+    "element_sheet",
+    "element_reference",
+]);
+
+function isLegacySheetWorkflow(wf) {
+    const wfType = String(wf?.workflow_type || wf?.workflowType || "").trim().toUpperCase();
+    return LEGACY_SHEET_WORKFLOW_TYPES.has(wfType);
+}
+
+function resolveEntityMediaId(row) {
+    if (!row || typeof row !== "object") return null;
+    const embedded = Array.isArray(row.media) ? row.media[0] : row.media;
+    return row.media_id || row.mediaId || embedded?.id || row.id || null;
+}
+
+function formatEntityMediaItem({ row, mediaRecord, entityType, entityId, projectId }) {
+    const embedded = Array.isArray(row?.media) ? row.media[0] : (row?.media || null);
+    const mediaId = resolveEntityMediaId(row);
+    const m = mediaRecord || embedded || row || {};
+    const mediaMeta =
+        (m.mediaMetadata && typeof m.mediaMetadata === "object" && !Array.isArray(m.mediaMetadata) ? m.mediaMetadata : null) ||
+        (m.metadata && typeof m.metadata === "object" && !Array.isArray(m.metadata) ? m.metadata : {});
+    const relMeta =
+        row?.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata) && row !== m
+            ? row.metadata
+            : {};
+    const url = m.url ?? embedded?.url ?? row?.url ?? null;
+    const status = normalizeMediaStatus(m.status ?? embedded?.status ?? row?.status, url);
+    const mimeType = m.mime_type ?? embedded?.mime_type ?? row?.mime_type ?? null;
+    const rawMediaType = m.media_type ?? embedded?.media_type ?? row?.media_type ?? null;
+    const isAudio =
+        rawMediaType === "audio" ||
+        (typeof mimeType === "string" && mimeType.toLowerCase().startsWith("audio/")) ||
+        Boolean(url && /\.(mp3|wav|m4a|ogg|flac|aac|opus|weba)(\?|$)/i.test(url));
+    const isVideo =
+        !isAudio &&
+        (rawMediaType === "video" || Boolean(url && /\.(mp4|webm|mov|m4v)(\?|$)/i.test(url)));
+    const resolvedMediaType = rawMediaType || (isAudio ? "audio" : isVideo ? "video" : "image");
+    const rawWidth = m.width !== undefined ? m.width : (embedded?.width !== undefined ? embedded.width : (mediaMeta.width ?? null));
+    const rawHeight = m.height !== undefined ? m.height : (embedded?.height !== undefined ? embedded.height : (mediaMeta.height ?? null));
+    const fileSize = m.file_size !== undefined ? m.file_size : (embedded?.file_size !== undefined ? embedded.file_size : row?.file_size);
+    const role = row?.role || row?.mediaRole || "detail";
+    const isPrimary = Boolean(row?.is_primary || row?.isPrimary);
+    const createdAt =
+        row?.created_at ||
+        row?.character_media_created_at ||
+        row?.element_media_created_at ||
+        m.create_time ||
+        null;
+
+    return {
+        id: mediaId,
+        media_id: mediaId,
+        mediaId,
+        ...(entityType === "character"
+            ? { character_id: entityId, characterId: entityId }
+            : { element_id: entityId, elementId: entityId }),
+        projectId: m.project_id || projectId,
+        url,
+        file_url: url,
+        status,
+        error: m.error_message || null,
+        role,
+        mediaRole: role,
+        is_primary: isPrimary,
+        isPrimary,
+        media_type: resolvedMediaType,
+        mediaType: resolvedMediaType,
+        ...(mimeType ? { mime_type: mimeType, mimeType } : {}),
+        ...(fileSize !== undefined && fileSize !== null ? { file_size: fileSize, fileSize } : {}),
+        width: isAudio ? null : rawWidth,
+        height: isAudio ? null : rawHeight,
+        metadata: { ...mediaMeta, ...relMeta },
+        step_id: m.step_id ?? embedded?.step_id ?? null,
+        create_time: m.create_time || createdAt,
+        created_at: createdAt,
+    };
+}
+
 function isUploadMediaItem({ wf, role, config, stepId }) {
     const isExplicitUpload =
         role === "original" ||
@@ -117,8 +207,26 @@ export class ProjectReadService {
 
         const projectName = projectData?.project_name || "Unknown Project";
 
-        // Fetch workflows, media, and folders concurrently to minimize latency
-        const [workflowsResult, mediaResult, foldersResult] = await Promise.all([
+        // Fetch workflows, media, folders, characters, and standalone elements concurrently
+        const fetchCharacters = () => {
+            if (typeof this.db?.characters?.findByProject === "function") {
+                return this.db.characters.findByProject(projectId).catch((err) => {
+                    projectLogger.warn({ event: "project_read.character_query_warn", err: err?.message || String(err) }, "Characters query warning");
+                    return [];
+                });
+            }
+            if (typeof this.db?.characters?.findByProjectOrWorkflowIds === "function") {
+                return this.db.characters.findByProjectOrWorkflowIds({ projectId }).catch((err) => {
+                    projectLogger.warn({ event: "project_read.character_query_warn", err: err?.message || String(err) }, "Characters query warning");
+                    return [];
+                });
+            }
+            return Promise.resolve([]);
+        };
+
+        const hasDirectElementProjectQuery = typeof this.db?.elements?.findByProject === "function";
+
+        const [workflowsResult, mediaResult, foldersResult, charactersResult, directElementsResult] = await Promise.all([
             this.db?.workflows?.findByProject
                 ? this.db.workflows
                       .findByProject(projectId, {
@@ -141,99 +249,220 @@ export class ProjectReadService {
             this.folderService?.list
                 ? this.folderService.list({ projectId, userId }).then((r) => r.items || []).catch(() => [])
                 : this._getFolderRepo().listByProject(projectId, userId).catch(() => []),
+            fetchCharacters(),
+            hasDirectElementProjectQuery
+                ? this.db.elements.findByProject(projectId).catch((err) => {
+                      projectLogger.warn({ event: "project_read.element_query_warn", err: err?.message || String(err) }, "Element query warning");
+                      return [];
+                  })
+                : Promise.resolve(null),
         ]);
 
-        const workflows = Array.isArray(workflowsResult)
+        const rawActiveWorkflows = Array.isArray(workflowsResult)
             ? workflowsResult
             : (workflowsResult?.active || []);
-        const rawTrashedWorkflows = Array.isArray(workflowsResult)
+        const rawTrashed = Array.isArray(workflowsResult)
             ? []
             : (workflowsResult?.trashed || []);
 
-        const mediaItems = mediaResult || [];
+        const workflows = rawActiveWorkflows.filter((w) => !isLegacySheetWorkflow(w));
+        const rawTrashedWorkflows = rawTrashed.filter((w) => !isLegacySheetWorkflow(w));
 
-        const workflowIds = (workflows || []).map((w) => w.id);
-        const trashedWorkflowIds = (rawTrashedWorkflows || []).map((w) => w.id);
+        const mediaItems = mediaResult || [];
+        const mediaById = new Map();
+        for (const m of mediaItems) {
+            if (m?.id) mediaById.set(m.id, m);
+        }
+
+        const workflowIds = workflows.map((w) => w.id);
+        const trashedWorkflowIds = rawTrashedWorkflows.map((w) => w.id);
         const trashedWorkflowIdSet = new Set(trashedWorkflowIds);
         const allWorkflowIds = [...workflowIds, ...trashedWorkflowIds];
+        const allWorkflowIdSet = new Set(allWorkflowIds);
 
-        let elementMap = {};
-        let characterMap = {};
-        let elementsList = [];
-        let charactersList = [];
+        const rawCharactersList = Array.isArray(charactersResult) ? charactersResult : [];
+        let rawElementsList = Array.isArray(directElementsResult) ? directElementsResult : [];
+
+        // Graceful fallback for partial mock DBs that only implement legacy findByWorkflowIds
+        if (!hasDirectElementProjectQuery && workflowIds.length > 0 && typeof this.db?.elements?.findByWorkflowIds === "function") {
+            rawElementsList = await this.db.elements.findByWorkflowIds(workflowIds).catch((err) => {
+                projectLogger.warn({ event: "project_read.element_query_warn", err: err?.message || String(err) }, "Element query warning");
+                return [];
+            });
+            if (!Array.isArray(rawElementsList)) rawElementsList = [];
+        }
+
+        const characterIds = rawCharactersList.map((c) => c?.id).filter(Boolean);
+        const elementIds = rawElementsList.map((e) => e?.id).filter(Boolean);
+
         const primaryMediaByWorkflowId = new Map();
-        const workflowMediaRelationByMediaId = new Map();
         const relationsByMediaId = new Map();
 
-        if (allWorkflowIds.length > 0) {
-            const [elemResult, charResult, relationResult] = await Promise.all([
-                workflowIds.length > 0 && this.db.elements?.findByWorkflowIds
-                    ? this.db.elements.findByWorkflowIds(workflowIds).catch((err) => {
-                          projectLogger.warn({ event: "project_read.element_query_warn", err: err?.message || String(err) }, "Element query warning");
-                          return [];
-                      })
-                    : Promise.resolve([]),
-                workflowIds.length > 0 && this.db.characters?.findByProjectOrWorkflowIds
-                    ? this.db.characters.findByProjectOrWorkflowIds({ projectId, workflowIds }).catch((err) => {
-                          projectLogger.warn({ event: "project_read.character_query_warn", err: err?.message || String(err) }, "Characters query warning");
-                          return [];
-                      })
-                    : Promise.resolve([]),
-                (this.db.workflowMedia?.findRelationsByWorkflowIds
-                    ? this.db.workflowMedia.findRelationsByWorkflowIds(allWorkflowIds)
-                    : getWorkflowMediaRepository().findRelationsByWorkflowIds(allWorkflowIds)
-                ).catch((err) => {
-                    projectLogger.warn(
-                        { event: "project_read.workflow_media_query_warn", err: err?.message || String(err) },
-                        "Workflow media relation query warning"
-                    );
-                    return [];
-                }),
-            ]);
+        const [relationResult, charMediaRows, elemMediaRows] = await Promise.all([
+            allWorkflowIds.length > 0
+                ? (this.db.workflowMedia?.findRelationsByWorkflowIds
+                      ? this.db.workflowMedia.findRelationsByWorkflowIds(allWorkflowIds)
+                      : getWorkflowMediaRepository().findRelationsByWorkflowIds(allWorkflowIds)
+                  ).catch((err) => {
+                      projectLogger.warn(
+                          { event: "project_read.workflow_media_query_warn", err: err?.message || String(err) },
+                          "Workflow media relation query warning"
+                      );
+                      return [];
+                  })
+                : Promise.resolve([]),
+            characterIds.length > 0 && typeof this.db?.characterMedia?.findByCharacterIds === "function"
+                ? this.db.characterMedia.findByCharacterIds(characterIds).catch((err) => {
+                      projectLogger.warn(
+                          { event: "project_read.character_media_query_warn", err: err?.message || String(err) },
+                          "Character media relation query warning"
+                      );
+                      return [];
+                  })
+                : Promise.resolve([]),
+            elementIds.length > 0 && typeof this.db?.elementMedia?.findByElementIds === "function"
+                ? this.db.elementMedia.findByElementIds(elementIds).catch((err) => {
+                      projectLogger.warn(
+                          { event: "project_read.element_media_query_warn", err: err?.message || String(err) },
+                          "Element media relation query warning"
+                      );
+                      return [];
+                  })
+                : Promise.resolve([]),
+        ]);
 
-            elementsList = elemResult || [];
-            elementsList.forEach((elem) => {
-                elementMap[elem.workflow_id] = elem;
-            });
-
-            charactersList = charResult || [];
-            charactersList.forEach((c) => {
-                if (c.workflow_id) characterMap[c.workflow_id] = c;
-                if (c.id) characterMap[c.id] = c;
-            });
-
-            for (const row of relationResult || []) {
-                if (row?.media_id) {
-                    workflowMediaRelationByMediaId.set(row.media_id, row);
-                    if (!relationsByMediaId.has(row.media_id)) {
-                        relationsByMediaId.set(row.media_id, []);
-                    }
-                    relationsByMediaId.get(row.media_id).push(row);
+        for (const row of relationResult || []) {
+            if (!row?.workflow_id || !allWorkflowIdSet.has(row.workflow_id)) continue;
+            if (row?.media_id) {
+                if (!relationsByMediaId.has(row.media_id)) {
+                    relationsByMediaId.set(row.media_id, []);
                 }
-                if (row?.is_primary && row?.workflow_id && row?.media_id) {
-                    primaryMediaByWorkflowId.set(row.workflow_id, row.media_id);
+                relationsByMediaId.get(row.media_id).push(row);
+            }
+            if (row?.is_primary && row?.workflow_id && row?.media_id) {
+                primaryMediaByWorkflowId.set(row.workflow_id, row.media_id);
+            }
+        }
+
+        // Hydrate any character/element linked media not already returned by findByProjectAll
+        const entityLinkedMediaIds = new Set();
+        const missingEntityMediaIds = new Set();
+
+        const collectEntityMediaIds = (rows = []) => {
+            for (const row of rows || []) {
+                const mId = resolveEntityMediaId(row);
+                if (!mId) continue;
+                entityLinkedMediaIds.add(mId);
+                const embedded = Array.isArray(row.media) ? row.media[0] : row.media;
+                if (!mediaById.has(mId) && !embedded?.url && !row.url) {
+                    missingEntityMediaIds.add(mId);
                 }
             }
-        } else {
-            // Also fetch characters directly by project_id when no workflows exist yet
-            if (this.db.characters?.findByProjectOrWorkflowIds) {
-                try {
-                    const chars = await this.db.characters.findByProjectOrWorkflowIds({ projectId });
-                    charactersList = chars || [];
-                    charactersList.forEach((c) => {
-                        if (c.workflow_id) characterMap[c.workflow_id] = c;
-                        if (c.id) characterMap[c.id] = c;
-                    });
-                } catch (charErr) {
-                    projectLogger.warn({ event: "project_read.character_query_warn", err: charErr?.message || String(charErr) }, "Characters query warning");
+        };
+        collectEntityMediaIds(charMediaRows);
+        collectEntityMediaIds(elemMediaRows);
+
+        for (const c of rawCharactersList) {
+            if (c?.primary_media_id) {
+                entityLinkedMediaIds.add(c.primary_media_id);
+                if (!mediaById.has(c.primary_media_id)) missingEntityMediaIds.add(c.primary_media_id);
+            }
+        }
+        for (const e of rawElementsList) {
+            if (e?.primary_media_id) {
+                entityLinkedMediaIds.add(e.primary_media_id);
+                if (!mediaById.has(e.primary_media_id)) missingEntityMediaIds.add(e.primary_media_id);
+            }
+        }
+
+        if (missingEntityMediaIds.size > 0 && typeof this.db?.media?.findByIds === "function") {
+            const extraMedia = await this.db.media.findByIds([...missingEntityMediaIds]).catch(() => []);
+            for (const m of extraMedia || []) {
+                if (m?.id && !mediaById.has(m.id)) {
+                    mediaById.set(m.id, m);
                 }
             }
         }
 
-        const formattedWorkflows = (workflows || []).map((wf) => {
-            const elem = elementMap[wf.id] || {};
-            const char = characterMap[wf.id] || {};
-            const displayName = char.name || char.title || elem.name || wf.display_name || "Untitled Workflow";
+        const charMediaByCharId = new Map();
+        for (const row of charMediaRows || []) {
+            const cId = row?.character_id || row?.characterId;
+            const mId = resolveEntityMediaId(row);
+            if (!cId || !mId) continue;
+            if (!charMediaByCharId.has(cId)) charMediaByCharId.set(cId, []);
+            charMediaByCharId.get(cId).push(
+                formatEntityMediaItem({
+                    row,
+                    mediaRecord: mediaById.get(mId) || null,
+                    entityType: "character",
+                    entityId: cId,
+                    projectId,
+                })
+            );
+        }
+
+        const elemMediaByElemId = new Map();
+        for (const row of elemMediaRows || []) {
+            const eId = row?.element_id || row?.elementId;
+            const mId = resolveEntityMediaId(row);
+            if (!eId || !mId) continue;
+            if (!elemMediaByElemId.has(eId)) elemMediaByElemId.set(eId, []);
+            elemMediaByElemId.get(eId).push(
+                formatEntityMediaItem({
+                    row,
+                    mediaRecord: mediaById.get(mId) || null,
+                    entityType: "element",
+                    entityId: eId,
+                    projectId,
+                })
+            );
+        }
+
+        const charactersList = rawCharactersList.map((c) => {
+            const media = charMediaByCharId.get(c.id) || [];
+            const primaryItem =
+                media.find((item) => item.is_primary) ||
+                (c.primary_media_id ? media.find((item) => item.id === c.primary_media_id) : null) ||
+                null;
+            const primaryMediaId = primaryItem?.id || c.primary_media_id || null;
+            const primaryMediaUrl =
+                primaryItem?.url ||
+                (primaryMediaId ? mediaById.get(primaryMediaId)?.url || null : null);
+
+            return {
+                ...c,
+                primary_media_id: primaryMediaId,
+                primaryMediaId: primaryMediaId,
+                primary_media_url: primaryMediaUrl,
+                primaryMediaUrl: primaryMediaUrl,
+                media,
+            };
+        });
+
+        const elementsList = rawElementsList.map((e) => {
+            const media = elemMediaByElemId.get(e.id) || [];
+            const primaryItem =
+                media.find((item) => item.is_primary) ||
+                (e.primary_media_id ? media.find((item) => item.id === e.primary_media_id) : null) ||
+                null;
+            const primaryMediaId = primaryItem?.id || e.primary_media_id || null;
+            const primaryMediaUrl =
+                primaryItem?.url ||
+                (primaryMediaId ? mediaById.get(primaryMediaId)?.url || null : null);
+
+            return {
+                ...e,
+                is_favorited: Boolean(e.is_favorited ?? e.favorited ?? false),
+                primary_media_id: primaryMediaId,
+                primaryMediaId: primaryMediaId,
+                primary_media_url: primaryMediaUrl,
+                primaryMediaUrl: primaryMediaUrl,
+                media,
+            };
+        });
+
+        const formattedWorkflows = workflows.map((wf) => {
+            const displayName = wf.display_name || "Untitled Workflow";
             const primaryMediaId = primaryMediaByWorkflowId.get(wf.id) || "";
 
             return {
@@ -257,12 +486,19 @@ export class ProjectReadService {
             };
         });
 
-        const workflowMap = new Map((workflows || []).map((w) => [w.id, w]));
-        const trashedWorkflowMap = new Map((rawTrashedWorkflows || []).map((w) => [w.id, w]));
+        const workflowMap = new Map(workflows.map((w) => [w.id, w]));
+        const trashedWorkflowMap = new Map(rawTrashedWorkflows.map((w) => [w.id, w]));
         const trashedMediaByWorkflowId = new Map();
 
         const formattedMedia = [];
         for (const m of mediaItems || []) {
+            const mRelations = relationsByMediaId.get(m.id) || [];
+            // Do NOT leak character-only or element-only media into general workflow/asset media list.
+            // Media that ALSO belongs to an active/trashed container workflow stays visible on that workflow.
+            if (mRelations.length === 0 && (entityLinkedMediaIds.has(m.id) || LEGACY_ENTITY_STEP_IDS.has(m.step_id))) {
+                continue;
+            }
+
             const config = Array.isArray(m.generation_config) ? m.generation_config[0] : (m.generation_config || null);
             const refs = (config?.references || []).sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
             const mediaMeta = m.metadata && typeof m.metadata === "object" && !Array.isArray(m.metadata) ? m.metadata : {};
@@ -274,7 +510,6 @@ export class ProjectReadService {
                 !isAudio &&
                 (m.media_type === "video" || Boolean(m.url && /\.(mp4|webm|mov|m4v)(\?|$)/i.test(m.url)));
             const resolvedMediaType = m.media_type || (isAudio ? "audio" : isVideo ? "video" : "image");
-            const mRelations = relationsByMediaId.get(m.id) || [];
             const primaryRelation = mRelations[0] || null;
             const mediaWorkflowId = primaryRelation?.workflow_id || null;
             const mediaRole = primaryRelation?.role || null;
@@ -456,7 +691,7 @@ export class ProjectReadService {
                         mediaRole: otherRel.role,
                         is_primary: Boolean(otherRel.is_primary),
                         isPrimary: Boolean(otherRel.is_primary),
-                        metadata: otherRel.metadata || {},
+                        metadata: { ...mediaMeta, ...(otherRel.metadata || {}) },
                         step_id: authenticStepId,
                         workflowStepId: authenticStepId || (isOtherUpload ? "upload" : "GEN"),
                     };

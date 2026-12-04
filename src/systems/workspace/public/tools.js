@@ -29,7 +29,7 @@ import { setWorkspaceServices } from "../internal/services/serviceAccessor.js";
 let _defaultTrashService = null;
 
 export function configureWorkspace(services = {}) {
-    if (services.trashService) _defaultTrashService = services.trashService;
+    if ("trashService" in services) _defaultTrashService = services.trashService || null;
     setWorkspaceServices(services);
 }
 
@@ -95,7 +95,13 @@ export async function moveItemToTrash({ userId, itemType = "workflow", itemId, t
         });
     }
 
-    // Fallback: direct trash persistence
+    if (itemType === "character" || itemType === "element") {
+        throw new WorkspaceValidationError(
+            `TrashService must be configured to delete standalone ${itemType} items (entities do not use public.trash)`
+        );
+    }
+
+    // Fallback: direct trash persistence (container workflows only)
     const inserted = await trashRepository.insertIfAbsent({
         workflowId: itemId,
         userId,

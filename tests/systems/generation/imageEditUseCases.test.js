@@ -640,8 +640,8 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
     assert.equal(createdMedia.length, 0);
   });
 
-  it("throws 400 UNSUPPORTED_WORKFLOW_TYPE for CHARACTER, CHARACTER_SHEET, ELEMENT, and ELEMENT_SHEET workflows without mutating media or primary", async () => {
-    for (const workflowType of ["CHARACTER", "CHARACTER_SHEET", "ELEMENT", "ELEMENT_SHEET", "character_sheet"]) {
+  it("throws 400 UNSUPPORTED_WORKFLOW_TYPE for non-container workflows without mutating media or primary", async () => {
+    for (const workflowType of ["CHARACTER", "CHARACTER_SHEET", "ELEMENT", "ELEMENT_SHEET", "character_sheet", "LEGACY_UNKNOWN"]) {
       const { service, createdMedia, primarySwaps, launchCalls } = createEditMocks({
         workflow: {
           id: "wf-edit-1",

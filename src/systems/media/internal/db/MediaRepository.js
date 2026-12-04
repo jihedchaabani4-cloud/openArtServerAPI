@@ -368,24 +368,97 @@ export class MediaRepository {
         return normalizeMediaRow(data);
     }
 
+    async _countJunctionLinks(client, tableName, mediaId) {
+        const { count, error } = await client
+            .from(tableName)
+            .select("media_id", { count: "exact", head: true })
+            .eq("media_id", mediaId);
+        if (error) {
+            if (error.code === "42P01" || String(error.message || "").includes("does not exist")) {
+                return 0;
+            }
+            throw error;
+        }
+        return Number(count || 0);
+    }
+
     /**
-     * Deletes a media record by id and unlinks its workflow_media association.
+     * Unlinks a media record from workflow_media (when workflowId is provided) and deletes
+     * the public.media row ONLY when zero links remain across ALL 3 junction tables
+     * (workflow_media, character_media, element_media).
+     *
+     * Prefers the atomic 3-table SQL RPC `unlink_workflow_media_and_reap_orphan` when
+     * `workflowId` and `client.rpc` are available.
+     *
      * @param {string} mediaId
-     * @param {string} workflowId
+     * @param {string|null} workflowId
+     * @returns {Promise<{ deleted: boolean, unlinked: boolean, remainingLinks: number, storageUrl?: string|null }>}
      */
     async deleteByIdAndWorkflow(mediaId, workflowId) {
+        const client = this.client();
+
+        if (workflowId && typeof client.rpc === "function") {
+            const { data, error } = await client.rpc("unlink_workflow_media_and_reap_orphan", {
+                p_workflow_id: workflowId,
+                p_media_id: mediaId,
+                p_role: null,
+            });
+            if (!error && data) {
+                return {
+                    deleted: data.is_orphan === true,
+                    unlinked: data.unlinked === true,
+                    remainingLinks: Number(data.remaining_links || 0),
+                    storageUrl: data.storage_url || null,
+                };
+            }
+            if (error) {
+                const isMissingFunction =
+                    error.code === "42883" ||
+                    error.code === "PGRST202" ||
+                    (typeof error.message === "string" &&
+                        error.message.includes("unlink_workflow_media_and_reap_orphan") &&
+                        (error.message.includes("Could not find the function") || error.message.includes("does not exist")));
+                if (!isMissingFunction) {
+                    throw error;
+                }
+            }
+        }
+
         if (workflowId) {
-            await this.client()
+            const { error: unlinkErr } = await client
                 .from("workflow_media")
                 .delete()
                 .eq("workflow_id", workflowId)
                 .eq("media_id", mediaId);
+            if (unlinkErr) throw unlinkErr;
         }
-        const { error } = await this.client()
+
+        const [wfLinks, charLinks, elemLinks] = await Promise.all([
+            this._countJunctionLinks(client, "workflow_media", mediaId),
+            this._countJunctionLinks(client, "character_media", mediaId),
+            this._countJunctionLinks(client, "element_media", mediaId),
+        ]);
+        const remainingLinks = wfLinks + charLinks + elemLinks;
+
+        if (remainingLinks > 0) {
+            return {
+                deleted: false,
+                unlinked: Boolean(workflowId),
+                remainingLinks,
+            };
+        }
+
+        const { error } = await client
             .from(this.tableName)
             .delete()
             .eq("id", mediaId);
         if (error) throw error;
+
+        return {
+            deleted: true,
+            unlinked: Boolean(workflowId),
+            remainingLinks: 0,
+        };
     }
 
     /**

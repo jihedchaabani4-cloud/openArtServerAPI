@@ -162,16 +162,31 @@ export class WorkflowMediaService {
             });
         }
 
-        // Verify workflow_media link presence (fail-closed)
-        const links = await this.db.workflowMedia.findByMedia(sourceMedia.id).catch(() => []);
-        if (!Array.isArray(links) || links.length === 0) {
-            throw new CrudServiceError("Media not found", {
-                statusCode: 404,
-                errorCode: "NOT_FOUND",
-                mediaId: sourceMedia.id,
-            });
-        }
-        if (workflowId && !links.some((l) => (l.workflow_id || l.workflowId) === workflowId)) {
+        // Verify junction link presence across workflow_media, character_media, and element_media (fail-closed)
+        const [workflowLinksRaw, characterLinksRaw, elementLinksRaw] = await Promise.all([
+            typeof this.db.workflowMedia?.findByMedia === "function"
+                ? this.db.workflowMedia.findByMedia(sourceMedia.id).catch(() => [])
+                : Promise.resolve([]),
+            !workflowId && typeof this.db.characterMedia?.findByMedia === "function"
+                ? this.db.characterMedia.findByMedia(sourceMedia.id).catch(() => [])
+                : Promise.resolve([]),
+            !workflowId && typeof this.db.elementMedia?.findByMedia === "function"
+                ? this.db.elementMedia.findByMedia(sourceMedia.id).catch(() => [])
+                : Promise.resolve([]),
+        ]);
+        const links = Array.isArray(workflowLinksRaw) ? workflowLinksRaw : [];
+        const characterLinks = Array.isArray(characterLinksRaw) ? characterLinksRaw : [];
+        const elementLinks = Array.isArray(elementLinksRaw) ? elementLinksRaw : [];
+
+        if (workflowId) {
+            if (!links.some((l) => (l.workflow_id || l.workflowId) === workflowId)) {
+                throw new CrudServiceError("Media not found", {
+                    statusCode: 404,
+                    errorCode: "NOT_FOUND",
+                    mediaId: sourceMedia.id,
+                });
+            }
+        } else if (links.length === 0 && characterLinks.length === 0 && elementLinks.length === 0) {
             throw new CrudServiceError("Media not found", {
                 statusCode: 404,
                 errorCode: "NOT_FOUND",
@@ -183,8 +198,10 @@ export class WorkflowMediaService {
             sourceWf = await this.db.workflows.getWorkflow(linkedWfId).catch(() => null);
         }
 
-        // Ownership verification: authService is the single authority (fail-closed, no DB fallbacks)
+        // Ownership verification (fail-closed)
         let isAuthorized = false;
+        const resolvedCharacters = [];
+        const resolvedElements = [];
 
         if (workflowId) {
             try {
@@ -199,7 +216,7 @@ export class WorkflowMediaService {
                 isAuthorized = false;
             }
         } else {
-            // If sourceWorkflowId is NULL, verify ownership through linked workflows via authService
+            // 1. Verify ownership through linked workflows via authService
             for (const link of links) {
                 const lWfId = link.workflow_id || link.workflowId;
                 if (!lWfId) continue;
@@ -220,6 +237,69 @@ export class WorkflowMediaService {
                     break;
                 }
             }
+
+            // 2. For media linked via character_media or element_media, verify via authService.verifyMediaOwnership
+            // (falling back to linked entity ownership only when media.project_id is absent or verifyMediaOwnership is unavailable)
+            if (!isAuthorized && (characterLinks.length > 0 || elementLinks.length > 0)) {
+                let mediaAuthThrew = false;
+                if (typeof this.authService?.verifyMediaOwnership === "function") {
+                    try {
+                        isAuthorized = await this.authService.verifyMediaOwnership(sourceMedia.id, userId, req);
+                    } catch (authErr) {
+                        logger.error({
+                            operation: "resolveOwnedSourceMedia:verifyMediaOwnership:error",
+                            mediaId: sourceMedia.id,
+                            userId,
+                            error: authErr?.message,
+                        }, "Media authorization check threw an error; failing closed");
+                        isAuthorized = false;
+                        mediaAuthThrew = true;
+                    }
+                }
+
+                const canVerifyViaEntityOwner =
+                    !isAuthorized &&
+                    !mediaAuthThrew &&
+                    (!sourceMedia.project_id || typeof this.authService?.verifyMediaOwnership !== "function");
+
+                if (canVerifyViaEntityOwner) {
+                    const isProjectOwned = async (projId) => {
+                        if (!projId || typeof this.db.projects?.findByUser !== "function") return false;
+                        try {
+                            const owned = await this.db.projects.findByUser(userId, projId);
+                            return Array.isArray(owned) && owned.length > 0;
+                        } catch {
+                            return false;
+                        }
+                    };
+
+                    for (const link of characterLinks) {
+                        const charId = link.character_id || link.characterId;
+                        if (!charId || typeof this.db.characters?.findById !== "function") continue;
+                        const charRec = await this.db.characters.findById(charId).catch(() => null);
+                        if (!charRec) continue;
+                        resolvedCharacters.push(charRec);
+                        if (charRec.user_id === userId || (charRec.project_id && await isProjectOwned(charRec.project_id))) {
+                            isAuthorized = true;
+                            break;
+                        }
+                    }
+
+                    if (!isAuthorized) {
+                        for (const link of elementLinks) {
+                            const elemId = link.element_id || link.elementId;
+                            if (!elemId || typeof this.db.elements?.findById !== "function") continue;
+                            const elemRec = await this.db.elements.findById(elemId).catch(() => null);
+                            if (!elemRec) continue;
+                            resolvedElements.push(elemRec);
+                            if (elemRec.user_id === userId || (elemRec.project_id && await isProjectOwned(elemRec.project_id))) {
+                                isAuthorized = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if (!isAuthorized) {
@@ -230,7 +310,7 @@ export class WorkflowMediaService {
             });
         }
 
-        // Project boundary verification: resolve project from media, sourceWf, or linked workflows
+        // Project boundary verification: resolve project from media, sourceWf, linked workflows, or linked entities
         let ownerProjectId = sourceMedia.project_id || sourceWf?.project_id || null;
         if (!ownerProjectId && Array.isArray(links)) {
             for (const link of links) {
@@ -240,6 +320,34 @@ export class WorkflowMediaService {
                 if (linkedWf?.project_id) {
                     ownerProjectId = linkedWf.project_id;
                     break;
+                }
+            }
+        }
+        if (!ownerProjectId && characterLinks.length > 0) {
+            ownerProjectId = resolvedCharacters.find((c) => c?.project_id)?.project_id || null;
+            if (!ownerProjectId && typeof this.db.characters?.findById === "function") {
+                for (const link of characterLinks) {
+                    const charId = link.character_id || link.characterId;
+                    if (!charId) continue;
+                    const charRec = await this.db.characters.findById(charId).catch(() => null);
+                    if (charRec?.project_id) {
+                        ownerProjectId = charRec.project_id;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!ownerProjectId && elementLinks.length > 0) {
+            ownerProjectId = resolvedElements.find((e) => e?.project_id)?.project_id || null;
+            if (!ownerProjectId && typeof this.db.elements?.findById === "function") {
+                for (const link of elementLinks) {
+                    const elemId = link.element_id || link.elementId;
+                    if (!elemId) continue;
+                    const elemRec = await this.db.elements.findById(elemId).catch(() => null);
+                    if (elemRec?.project_id) {
+                        ownerProjectId = elemRec.project_id;
+                        break;
+                    }
                 }
             }
         }
@@ -1143,16 +1251,26 @@ export class WorkflowMediaService {
 
         const deletedOrphanIds = [];
 
-        // Atomic unlink-and-reap protocol per media item
+        // Atomic unlink-and-reap protocol per media item (3-table cross-junction safe)
         if (typeof this.db.workflowMedia?.unlinkAndReapOrphan === "function") {
             for (const media of mediaItems) {
                 if (!media?.id) continue;
-                const reapResult = await this.db.workflowMedia.unlinkAndReapOrphan({
+                const reapParams = {
                     workflowId,
                     mediaId: media.id,
-                });
+                    ...(this.db.characterMedia ? { characterMediaRepo: this.db.characterMedia } : {}),
+                    ...(this.db.elementMedia ? { elementMediaRepo: this.db.elementMedia } : {}),
+                };
+                const reapResult = await this.db.workflowMedia.unlinkAndReapOrphan(reapParams);
                 if (reapResult?.unlinked) {
-                    if (reapResult.is_orphan) {
+                    let isOrphan = Boolean(reapResult.is_orphan);
+                    if (isOrphan && (this.db.characterMedia || this.db.elementMedia)) {
+                        const entityLinks = await this._countEntityJunctionLinks(media.id, { failClosed: true });
+                        if (entityLinks > 0) {
+                            isOrphan = false;
+                        }
+                    }
+                    if (isOrphan) {
                         deletedOrphanIds.push(media.id);
                         if (this.db.media?.deleteById) {
                             await this.db.media.deleteById(media.id).catch(() => null);
@@ -1176,16 +1294,14 @@ export class WorkflowMediaService {
             return { unlinkedMediaIds, deletedOrphanIds };
         }
 
-        // Legacy sequential fallback for minimal mock harnesses
+        // Legacy sequential fallback for minimal mock harnesses (counts across all 3 junction tables)
         if (this.db.workflowMedia?.unlinkByWorkflow) {
             await this.db.workflowMedia.unlinkByWorkflow(workflowId);
         }
         for (const media of mediaItems) {
             if (!media?.id) continue;
 
-            const remainingLinks = this.db.workflowMedia?.countLinksForMedia
-                ? await this.db.workflowMedia.countLinksForMedia(media.id).catch(() => 0)
-                : 0;
+            const remainingLinks = await this._countAllJunctionLinks(media.id, { failClosed: true });
 
             if (remainingLinks > 0) {
                 continue;
@@ -1199,8 +1315,9 @@ export class WorkflowMediaService {
     }
 
     /**
-     * Dry-run review utility that inspects candidate media rows against `workflow_media`
-     * and lists candidate orphan media IDs and sanitized storage paths without performing any deletions.
+     * Dry-run review utility that inspects candidate media rows against `workflow_media`,
+     * `character_media`, and `element_media` and lists candidate orphan media IDs and
+     * sanitized storage paths without performing any deletions.
      *
      * Safety gate: Strictly read-only (`dryRun: true`). Never mutates DB or storage.
      */
@@ -1220,13 +1337,7 @@ export class WorkflowMediaService {
         for (const media of candidates) {
             if (!media?.id) continue;
 
-            let linkCount = 0;
-            if (typeof this.db.workflowMedia?.countLinksForMedia === "function") {
-                linkCount = await this.db.workflowMedia.countLinksForMedia(media.id).catch(() => 0);
-            } else if (typeof this.db.workflowMedia?.findByMedia === "function") {
-                const links = await this.db.workflowMedia.findByMedia(media.id).catch(() => []);
-                linkCount = Array.isArray(links) ? links.length : 0;
-            }
+            const linkCount = await this._countAllJunctionLinks(media.id, { failClosed: true });
 
             if (linkCount === 0) {
                 orphanMediaIds.push(media.id);
@@ -1357,10 +1468,13 @@ export class WorkflowMediaService {
 
             let reapResult;
             try {
-                reapResult = await this.db.workflowMedia.unlinkAndReapOrphan({
+                const reapParams = {
                     workflowId,
                     mediaId,
-                });
+                    ...(this.db.characterMedia ? { characterMediaRepo: this.db.characterMedia } : {}),
+                    ...(this.db.elementMedia ? { elementMediaRepo: this.db.elementMedia } : {}),
+                };
+                reapResult = await this.db.workflowMedia.unlinkAndReapOrphan(reapParams);
             } catch (err) {
                 if (err.code === "RPC_UNAVAILABLE" || err.statusCode === 503) {
                     throw new CrudServiceError("Media deletion service temporarily unavailable: atomic cleanup RPC is not installed", {
@@ -1384,6 +1498,12 @@ export class WorkflowMediaService {
             }
 
             isOrphan = Boolean(reapResult.is_orphan);
+            if (isOrphan && (this.db.characterMedia || this.db.elementMedia)) {
+                const entityLinks = await this._countEntityJunctionLinks(mediaId, { failClosed: true });
+                if (entityLinks > 0) {
+                    isOrphan = false;
+                }
+            }
             storageUrlToDelete = reapResult.storage_url || mediaRec?.url || null;
 
             // 2. Only delete the media record and storage when it has become a true orphan.
@@ -1406,11 +1526,7 @@ export class WorkflowMediaService {
                         ? await this.db.workflowMedia.findByWorkflow(workflowId).catch(() => [])
                         : [];
                     if (remainingWfMedia.length === 0) {
-                        const wfRec = await this.db.workflows?.findById
-                            ? await this.db.workflows.findById(workflowId, "id, workflow_type").catch(() => null)
-                            : null;
-                        const sidecarPreserved = await this._hasSidecarEntity(workflowId, wfRec).catch(() => false);
-                        if (!sidecarPreserved && this.db.workflows?.deleteById) {
+                        if (this.db.workflows?.deleteById) {
                             await this.db.workflows.deleteById(workflowId).catch((wfErr) => {
                                 logger.warn({ workflowId, message: wfErr.message }, "deleteMedia: delete workflow notice");
                             });
@@ -1463,28 +1579,12 @@ export class WorkflowMediaService {
                 const remainingMedia = await this.db.media.findByWorkflow(wfId).catch(() => []);
 
                 if (!remainingMedia || remainingMedia.length === 0) {
-                    const workflowRecord = await this.db.workflows?.findById
-                        ? await this.db.workflows.findById(wfId, "id, workflow_type").catch(() => null)
-                        : null;
-                    const hasSidecar = await this._hasSidecarEntity(wfId, workflowRecord);
-
-                    if (hasSidecar) {
-                        // Preserve workflow container when a character or element sidecar is attached
-                        if (this.db.workflowMedia?.clearPrimaryMedia) {
-                            await this.db.workflowMedia.clearPrimaryMedia({ workflowId: wfId }).catch(() => null);
-                        }
-                        if (this.db.workflows?.updatePrimaryMedia) {
-                            await this.db.workflows.updatePrimaryMedia(wfId, null).catch(() => null);
-                        }
-                    } else {
-                        // Empty plain workflow: delete workflow container
-                        if (this.db.workflows?.deleteById) {
-                            await this.db.workflows.deleteById(wfId).catch((wfErr) => {
-                                logger.warn({ workflowId: wfId, message: wfErr.message }, "deleteMedia: delete workflow notice");
-                            });
-                        }
-                        workflowDeleted = true;
+                    if (this.db.workflows?.deleteById) {
+                        await this.db.workflows.deleteById(wfId).catch((wfErr) => {
+                            logger.warn({ workflowId: wfId, message: wfErr.message }, "deleteMedia: delete workflow notice");
+                        });
                     }
+                    workflowDeleted = true;
                 } else {
                     if (this.db.workflowMedia?.clearPrimaryMedia) {
                         await this.db.workflowMedia.clearPrimaryMedia({ workflowId: wfId }).catch(() => null);
@@ -1524,39 +1624,65 @@ export class WorkflowMediaService {
     }
 
     /**
-     * Checks whether a workflow container is referenced by a Character or Element sidecar entity,
-     * or is typed as a character/element workflow.
+     * Counts remaining links for a media row across decoupled entity junction tables
+     * (`character_media` and `element_media`). When `failClosed` is true, repository
+     * errors conservatively return 1 so live media is never prematurely reaped.
      */
-    async _hasSidecarEntity(workflowId, workflowRecord = null) {
-        if (!workflowId) return false;
-
-        const wfType = String(workflowRecord?.workflow_type || "").toUpperCase();
-        if (
-            wfType === "CHARACTER" ||
-            wfType === "CHARACTER_SHEET" ||
-            wfType === "ELEMENT" ||
-            wfType === "ELEMENT_SHEET"
-        ) {
-            return true;
+    async _countEntityJunctionLinks(mediaId, { failClosed = false } = {}) {
+        if (!mediaId) return 0;
+        let total = 0;
+        for (const repo of [this.db.characterMedia, this.db.elementMedia]) {
+            if (!repo) continue;
+            try {
+                if (typeof repo.countLinksForMedia === "function") {
+                    total += Number(await repo.countLinksForMedia(mediaId)) || 0;
+                } else if (typeof repo.findByMedia === "function") {
+                    const rows = await repo.findByMedia(mediaId);
+                    total += Array.isArray(rows) ? rows.length : 0;
+                }
+            } catch (err) {
+                logger.warn(
+                    { mediaId, message: err?.message },
+                    "WorkflowMediaService: entity junction link count failed"
+                );
+                if (failClosed) {
+                    return 1;
+                }
+            }
         }
+        return total;
+    }
 
-        if (this.db.characters?.findByCharacterId) {
-            const char = await this.db.characters.findByCharacterId(workflowId).catch(() => null);
-            if (char) return true;
-        } else if (this.db.characters?.findByWorkflowId) {
-            const char = await this.db.characters.findByWorkflowId(workflowId).catch(() => null);
-            if (char) return true;
+    /**
+     * Counts remaining links for a media row across all three junction tables
+     * (`workflow_media`, `character_media`, `element_media`).
+     */
+    async _countAllJunctionLinks(mediaId, { failClosed = false } = {}) {
+        if (!mediaId) return 0;
+        const hasEntityRepos = Boolean(this.db.characterMedia || this.db.elementMedia);
+        let workflowCount = 0;
+        try {
+            if (typeof this.db.workflowMedia?.countLinksForMedia === "function") {
+                workflowCount = hasEntityRepos
+                    ? Number(await this.db.workflowMedia.countLinksForMedia(mediaId, { workflowOnly: true })) || 0
+                    : Number(await this.db.workflowMedia.countLinksForMedia(mediaId)) || 0;
+            } else if (typeof this.db.workflowMedia?.findByMedia === "function") {
+                const links = await this.db.workflowMedia.findByMedia(mediaId);
+                workflowCount = Array.isArray(links) ? links.length : 0;
+            }
+        } catch (err) {
+            logger.warn(
+                { mediaId, message: err?.message },
+                "WorkflowMediaService: workflow junction link count failed"
+            );
+            if (failClosed) {
+                return 1;
+            }
         }
-
-        if (this.db.elements?.findByWorkflowId) {
-            const elem = await this.db.elements.findByWorkflowId(workflowId).catch(() => null);
-            if (elem) return true;
-        } else if (this.db.elements?.resolveRecord) {
-            const elem = await this.db.elements.resolveRecord(workflowId).catch(() => null);
-            if (elem) return true;
-        }
-
-        return false;
+        const entityCount = hasEntityRepos
+            ? await this._countEntityJunctionLinks(mediaId, { failClosed })
+            : 0;
+        return workflowCount + entityCount;
     }
 }
 

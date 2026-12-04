@@ -1125,9 +1125,32 @@ describe("Media Deletion Status Predicates, MediaConflictError & deleteMedia Gua
                 deletedCalls.map((c) => c.mediaId),
                 ["m-failed", "m-success", "m-minimal"]
             );
+
+            // Preserved shared media returns { deleted: false, preserved: true, mediaId, remainingLinks }
+            configureMedia({
+                mediaRepo: {
+                    findById: async () => ({ id: "m-shared", status: "success", url: "https://cdn/shared.png" }),
+                    deleteByIdAndWorkflow: async () => ({ deleted: false, remainingLinks: 1 }),
+                },
+            });
+            const preservedRes = await deleteMedia({ mediaId: "m-shared", workflowId: "wf-1" });
+            assert.deepEqual(preservedRes, {
+                deleted: false,
+                preserved: true,
+                mediaId: "m-shared",
+                remainingLinks: 1,
+            });
         } finally {
             configureMedia({ mediaRepo: previousRepo });
         }
+    });
+
+    it("isWorkflowReferenceQuotaError recognizes character_media and element_media quota hints while ignoring role CHECK constraints", () => {
+        const { isWorkflowReferenceQuotaError } = mediaToolsNamespace;
+        assert.equal(isWorkflowReferenceQuotaError({ hint: "character_media_quota_exceeded" }), true);
+        assert.equal(isWorkflowReferenceQuotaError({ hint: "element_media_quota_exceeded" }), true);
+        assert.equal(isWorkflowReferenceQuotaError({ message: "character_media_role_check violation" }), false);
+        assert.equal(isWorkflowReferenceQuotaError({ message: "element_media_role_check violation" }), false);
     });
 });
 }

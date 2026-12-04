@@ -251,6 +251,29 @@ describe("System 8: Workspace — moveItemToTrash", () => {
             }
         );
     });
+
+    it("should reject character and element items in unconfigured fallback instead of inserting into public.trash", async () => {
+        const origInsert = trashRepository.insertIfAbsent;
+        let trashInsertCalled = false;
+        trashRepository.insertIfAbsent = async () => {
+            trashInsertCalled = true;
+            return { id: "should-not-happen" };
+        };
+        configureWorkspace({ trashService: null });
+        try {
+            await assert.rejects(
+                () => moveItemToTrash({ userId: "user-1", itemType: "character", itemId: "char-1" }),
+                (err) => err instanceof WorkspaceValidationError && err.statusCode === 400
+            );
+            await assert.rejects(
+                () => moveItemToTrash({ userId: "user-1", itemType: "element", itemId: "elem-1" }),
+                (err) => err instanceof WorkspaceValidationError && err.statusCode === 400
+            );
+            assert.equal(trashInsertCalled, false, "Standalone entities must never be inserted into public.trash");
+        } finally {
+            trashRepository.insertIfAbsent = origInsert;
+        }
+    });
 });
 
 describe("System 8: Workspace — folderTree algorithms", () => {

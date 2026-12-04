@@ -189,8 +189,8 @@ describe("B3: workflow_media junction readers, tenant isolation & candidate libr
     assert.equal(result.items.length, 1);
   });
 
-  it("GenerationService.#buildLibraryPayload caps candidates at 8 (created_at ASC) while ALWAYS preserving pinned primary_media_id and sheet role", async () => {
-    // 12 candidate media rows for wf-many; sheet is at #10, pinned primary_media_id is at #11
+  it("GenerationService.#buildLibraryPayload caps candidates at 8 (created_at ASC) while preserving pinned primary_media_id without sheet-role pinning", async () => {
+    // 12 candidate media rows for wf-many; legacy sheet-tagged item at #10, pinned primary_media_id at #11
     const allCandidates = Array.from({ length: 12 }, (_, idx) => {
       const n = idx + 1;
       const padded = String(n).padStart(2, "0");
@@ -224,10 +224,10 @@ describe("B3: workflow_media junction readers, tenant isolation & candidate libr
               id: "wf-many",
               project_id: "proj-1",
               session_id: "sess-1",
-              display_name: "Hero Character",
+              display_name: "Hero Asset",
               primary_media_id: "m-11",
               favorited: false,
-              workflow_type: "CHARACTER",
+              workflow_type: "GENERATION",
               create_time: "2026-01-01T00:00:00.000Z",
             },
             {
@@ -296,8 +296,8 @@ describe("B3: workflow_media junction readers, tenant isolation & candidate libr
     assert.equal(entryMany.candidates.length, 8, "Candidates must be capped at 8 items");
 
     const candidateIds = entryMany.candidates.map((c) => c.id);
-    // Must preserve m-10 (sheet) and m-11 (pinned primary_media_id) plus first 6 items in created_at ASC order
-    assert.deepEqual(candidateIds, ["m-1", "m-2", "m-3", "m-4", "m-5", "m-6", "m-10", "m-11"]);
+    // Must preserve m-11 (pinned primary_media_id) plus first 7 items in created_at ASC order (no sheet-role pinning)
+    assert.deepEqual(candidateIds, ["m-1", "m-2", "m-3", "m-4", "m-5", "m-6", "m-7", "m-11"]);
     assert.equal(entryMany.primary_media?.id, "m-11");
     assert.equal(entryMany.primary_media?.workflow_id, "wf-many");
 
@@ -442,27 +442,172 @@ describe("B3: workflow_media junction readers, tenant isolation & candidate libr
 // ─── Source: workflowMediaRole.test.js ───
 {
 describe("workflow media role inference", () => {
-  it("maps legacy generation and upload step ids to canonical roles", () => {
+  it("maps container generation and upload step ids to canonical container roles", () => {
     assert.equal(inferWorkflowMediaRole({ stepId: "image_generation" }), "output");
     assert.equal(inferWorkflowMediaRole({ stepId: "video_generation" }), "output");
     assert.equal(inferWorkflowMediaRole({ stepId: "upload" }), "original");
     assert.equal(inferWorkflowMediaRole({ stepId: "CAE", workflowType: "UPLOAD" }), "original");
   });
 
-  it("maps character and element step ids to canonical roles (element has detail only, no sheet)", () => {
-    assert.equal(inferWorkflowMediaRole({ stepId: "character_sheet" }), "sheet");
-    assert.equal(inferWorkflowMediaRole({ stepId: "character_detail" }), "detail");
-    assert.equal(inferWorkflowMediaRole({ stepId: "element_sheet" }), "detail");
-    assert.equal(inferWorkflowMediaRole({ stepId: "element_reference" }), "detail");
-    assert.equal(inferWorkflowMediaRole({ stepId: "CAE", workflowType: "CHARACTER_SHEET" }), "sheet");
-    assert.equal(inferWorkflowMediaRole({ stepId: "CAE", workflowType: "ELEMENT_SHEET" }), "detail");
-    assert.equal(inferWorkflowMediaRole({ stepId: "anything", workflowType: "ELEMENT" }), "detail");
+  it("strips legacy CHARACTER_SHEET and ELEMENT_SHEET workflow-type inference from container role helper", () => {
+    assert.equal(inferWorkflowMediaRole({ stepId: "CAE", workflowType: "CHARACTER_SHEET" }), "output");
+    assert.equal(inferWorkflowMediaRole({ stepId: "CAE", workflowType: "ELEMENT_SHEET" }), "output");
+    assert.equal(inferWorkflowMediaRole({ stepId: "anything", workflowType: "ELEMENT" }), "output");
+    assert.equal(inferWorkflowMediaRole({ stepId: "character_sheet" }), "output");
+    assert.equal(inferWorkflowMediaRole({ stepId: "element_sheet" }), "output");
+    assert.equal(inferWorkflowMediaRole({ stepId: "element_reference" }), "output");
   });
 
   it("accepts explicit valid roles and falls back to output", () => {
     assert.equal(inferWorkflowMediaRole({ role: "detail", stepId: "image_generation" }), "detail");
+    assert.equal(inferWorkflowMediaRole({ role: "sheet", stepId: "image_generation" }), "sheet");
     assert.equal(inferWorkflowMediaRole({ role: "not-a-role", stepId: "unknown" }), "output");
     assert.deepEqual(WORKFLOW_MEDIA_ROLES, ["output", "original", "sheet", "detail", "reference", "avatar", "turnaround"]);
+  });
+});
+
+describe("3-Table Cross-Junction Media Safety (MediaRepository & WorkflowMediaRepository)", () => {
+  it("MediaRepository.deleteByIdAndWorkflow uses 3-table RPC when workflowId + rpc available and preserves shared media", async () => {
+    const rpcCalls = [];
+    let directMediaDeleteCalled = false;
+    const repo = new MediaRepository({
+      rpc: async (fn, params) => {
+        rpcCalls.push({ fn, params });
+        return {
+          data: { unlinked: true, is_orphan: false, remaining_links: 1, storage_url: null },
+          error: null,
+        };
+      },
+      from: (table) => {
+        if (table === "media") {
+          return {
+            delete: () => ({
+              eq: async () => {
+                directMediaDeleteCalled = true;
+                return { error: null };
+              },
+            }),
+          };
+        }
+        throw new Error(`unexpected direct table access: ${table}`);
+      },
+    });
+
+    const res = await repo.deleteByIdAndWorkflow("media-shared-1", "wf-upload-1");
+    assert.equal(rpcCalls.length, 1);
+    assert.equal(rpcCalls[0].fn, "unlink_workflow_media_and_reap_orphan");
+    assert.deepEqual(rpcCalls[0].params, {
+      p_workflow_id: "wf-upload-1",
+      p_media_id: "media-shared-1",
+      p_role: null,
+    });
+    assert.equal(directMediaDeleteCalled, false, "must not directly delete public.media when RPC preserves shared media");
+    assert.equal(res.deleted, false);
+    assert.equal(res.remainingLinks, 1);
+  });
+
+  it("MediaRepository.deleteByIdAndWorkflow fallback refuses to delete public.media while linked in character_media or element_media, and deletes only when all 3 junction tables have 0 links", async () => {
+    const counts = { workflow_media: 0, character_media: 1, element_media: 0 };
+    const mediaDeleted = [];
+    const wfUnlinked = [];
+
+    const repo = new MediaRepository({
+      from: (table) => ({
+        delete: () => ({
+          eq: (col, val) => {
+            if (table === "workflow_media") {
+              return {
+                eq: async (_col2, val2) => {
+                  wfUnlinked.push({ workflowId: val, mediaId: val2 });
+                  return { error: null };
+                },
+              };
+            }
+            if (table === "media") {
+              mediaDeleted.push(val);
+              return Promise.resolve({ error: null });
+            }
+            throw new Error(`unexpected delete on ${table}`);
+          },
+        }),
+        select: () => ({
+          eq: async () => ({ count: counts[table] ?? 0, error: null }),
+        }),
+      }),
+    });
+
+    // 1. Linked in character_media -> media row MUST be preserved!
+    const keptByChar = await repo.deleteByIdAndWorkflow("m-shared", "wf-1");
+    assert.equal(keptByChar.deleted, false);
+    assert.equal(keptByChar.remainingLinks, 1);
+    assert.deepEqual(mediaDeleted, []);
+    assert.equal(wfUnlinked.length, 1);
+
+    // 2. Linked in element_media -> media row MUST be preserved!
+    counts.character_media = 0;
+    counts.element_media = 1;
+    const keptByElem = await repo.deleteByIdAndWorkflow("m-shared", null);
+    assert.equal(keptByElem.deleted, false);
+    assert.equal(keptByElem.remainingLinks, 1);
+    assert.deepEqual(mediaDeleted, []);
+
+    // 3. 0 links across all 3 tables -> media row IS deleted!
+    counts.element_media = 0;
+    const deleted = await repo.deleteByIdAndWorkflow("m-shared", "wf-1");
+    assert.equal(deleted.deleted, true);
+    assert.equal(deleted.remainingLinks, 0);
+    assert.deepEqual(mediaDeleted, ["m-shared"]);
+  });
+
+  it("WorkflowMediaRepository.countLinksForMedia sums across workflow_media, character_media, and element_media in both DB and JS fallback modes", async () => {
+    // A. DB client mode sums all 3 tables
+    const dbRepo = new WorkflowMediaRepository();
+    dbRepo.client = () => ({
+      from: (table) => ({
+        select: () => ({
+          eq: async () => {
+            if (table === "workflow_media") return { count: 1, error: null };
+            if (table === "character_media") return { count: 2, error: null };
+            if (table === "element_media") return { count: 1, error: null };
+            return { count: 0, error: null };
+          },
+        }),
+      }),
+    });
+
+    assert.equal(await dbRepo.countLinksForMedia("m-3table"), 4);
+    assert.equal(await dbRepo.countLinksForMedia("m-3table", { workflowOnly: true }), 1);
+
+    // B. Memory/JS fallback mode with sibling repos sums all 3 tables and blocks orphan reaping when linked in character_media
+    WorkflowMediaRepository.enableTestMemoryFallback();
+    WorkflowMediaRepository.clearMemory();
+    try {
+      const memRepo = new WorkflowMediaRepository();
+      await memRepo.linkMedia({ workflowId: "wf-1", mediaId: "m-mem-shared", role: "original" });
+      const fakeCharRepo = { countLinksForMedia: async (id) => (id === "m-mem-shared" ? 1 : 0) };
+      const fakeElemRepo = { countLinksForMedia: async () => 0 };
+
+      assert.equal(
+        await memRepo.countLinksForMedia("m-mem-shared", {
+          characterMediaRepo: fakeCharRepo,
+          elementMediaRepo: fakeElemRepo,
+        }),
+        2
+      );
+
+      const reapRes = await memRepo.unlinkAndReapOrphan({
+        workflowId: "wf-1",
+        mediaId: "m-mem-shared",
+        characterMediaRepo: fakeCharRepo,
+        elementMediaRepo: fakeElemRepo,
+      });
+      assert.equal(reapRes.unlinked, true);
+      assert.equal(reapRes.is_orphan, false, "must NOT mark orphan when still linked in character_media");
+      assert.equal(reapRes.remaining_links, 1);
+    } finally {
+      WorkflowMediaRepository.clearMemory();
+      WorkflowMediaRepository.disableTestMemoryFallback();
+    }
   });
 });
 }

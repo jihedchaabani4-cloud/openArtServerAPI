@@ -641,25 +641,32 @@ describe("Sealed Models Subsystem Architecture", () => {
     });
 
     it("Static Architectural Deduplication Test: rejects route that duplicates common parameters", () => {
-      const manifestPath = path.join(apiRoot, "src/systems/models/internal/manifests/seedance_2_5/bindings/runway.json");
-      const originalContent = fs.readFileSync(manifestPath, "utf8");
-
+      const modelsInternalRoot = path.join(apiRoot, "src/systems/models/internal");
+      const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "models-dedup-test-"));
       try {
-        const duplicateBinding = JSON.parse(originalContent);
+        fs.cpSync(path.join(modelsInternalRoot, "providers"), path.join(tmpRoot, "providers"), { recursive: true });
+        fs.cpSync(
+          path.join(modelsInternalRoot, "manifests", "seedance_2_5"),
+          path.join(tmpRoot, "manifests", "seedance_2_5"),
+          { recursive: true }
+        );
+
+        const tmpBindingPath = path.join(tmpRoot, "manifests", "seedance_2_5", "bindings", "runway.json");
+        const duplicateBinding = JSON.parse(fs.readFileSync(tmpBindingPath, "utf8"));
         duplicateBinding.operations[0].parameterMap = {
           prompt: { providerField: "promptText" },
         };
-        fs.writeFileSync(manifestPath, JSON.stringify(duplicateBinding, null, 2), "utf8");
+        fs.writeFileSync(tmpBindingPath, JSON.stringify(duplicateBinding, null, 2), "utf8");
 
         assert.throws(
-          () => models.initRegistry({ forceReload: true }),
+          () => models.initRegistry({ rootDir: tmpRoot, forceReload: true }),
           (err) =>
             err.name === "ConfigIntegrityError" &&
             err.message.includes("Architectural Duplication Invariant Violated") &&
             err.message.includes("prompt")
         );
       } finally {
-        fs.writeFileSync(manifestPath, originalContent, "utf8");
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
         models.initRegistry({ forceReload: true });
       }
     });

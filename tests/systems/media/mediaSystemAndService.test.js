@@ -1288,8 +1288,12 @@ describe("D2.6 — Media Ratio & Dimension Preservation Boundary Tests", () => {
 
     let createdMediaRow = null;
     const mockDb = {
-      workflows: {
-        getWorkflow: async () => ({ id: "wf-char", project_id: "proj-1", user_id: "user-1" }),
+      characters: {
+        findByCharacterId: async (id) => ({ id, project_id: "proj-1", user_id: "user-1" }),
+      },
+      characterMedia: {
+        findByCharacter: async () => [],
+        attachMedia: async ({ characterId, mediaId, role }) => ({ character_id: characterId, media_id: mediaId, role, is_primary: false }),
       },
       media: {
         createMedia: async (m) => {
@@ -1311,28 +1315,12 @@ describe("D2.6 — Media Ratio & Dimension Preservation Boundary Tests", () => {
       }),
       discard: async () => ({}),
     };
-    const mockWorkflowMediaService = {
-      attachMediaItems: async ({ items }) => {
-        const uploadedFile = items[0].uploadedFile;
-        createdMediaRow = {
-          id: "media-detail-1",
-          url: uploadedFile.url,
-          width: uploadedFile.width,
-          height: uploadedFile.height,
-        };
-        return { attached: [{ media: createdMediaRow }] };
-      },
-    };
-    const mockAuthService = {
-      verifyWorkflowOwnership: async () => true,
-    };
 
     const service = new CharacterMediaService({
       db: mockDb,
       storageService: {},
       mediaUploadService: mockUploadService,
-      workflowMediaService: mockWorkflowMediaService,
-      authService: mockAuthService,
+      assertOwns: async () => ({ id: "char-123", project_id: "proj-1", user_id: "user-1" }),
     });
 
     const res = await service.uploadDetailMedia({
@@ -1346,23 +1334,24 @@ describe("D2.6 — Media Ratio & Dimension Preservation Boundary Tests", () => {
     assert.equal(createdMediaRow.height, 768);
   });
 
-  it("TEST 8: ElementMediaService fallback createMedia uses resolveMediaMetadata for non-1024 dimensions", async () => {
+  it("TEST 8: ElementMediaService createMedia preserves ingested non-1024 dimensions", async () => {
     const { ElementMediaService } = await import("#elements/tools");
 
     let createdMediaRow = null;
     const mockDb = {
       elements: {
-        resolveRecord: async (id) => ({ id, workflow_id: "wf-elem", project_id: "proj-1" }),
+        resolveRecord: async (id) => ({ id, workflow_id: null, project_id: "proj-1", user_id: "user-1" }),
         update: async () => {},
+      },
+      elementMedia: {
+        findByElement: async () => [],
+        attachMedia: async ({ elementId, mediaId, role }) => ({ element_id: elementId, media_id: mediaId, role, is_primary: true }),
       },
       media: {
         createMedia: async (m) => {
           createdMediaRow = m;
           return { id: "elem-media-1", ...m };
         },
-      },
-      workflows: {
-        updatePrimaryMedia: async () => {},
       },
     };
 
@@ -1380,28 +1369,12 @@ describe("D2.6 — Media Ratio & Dimension Preservation Boundary Tests", () => {
         };
       },
     };
-    const mockWorkflowMediaService = {
-      attachMediaItems: async ({ items }) => {
-        const uploadedFile = items[0].uploadedFile;
-        createdMediaRow = await mockDb.media.createMedia({
-          url: uploadedFile.url,
-          width: uploadedFile.width,
-          height: uploadedFile.height,
-        });
-        return { attached: [{ media: createdMediaRow }] };
-      },
-    };
-    const mockAuthService = {
-      verifyWorkflowOwnership: async () => true,
-    };
 
-    // Instantiate with migrated upload and attach services
     const service = new ElementMediaService({
       db: mockDb,
       storageService: {},
       mediaUploadService: mockUploadService,
-      workflowMediaService: mockWorkflowMediaService,
-      authService: mockAuthService,
+      assertOwns: async () => ({ id: "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d", project_id: "proj-1", user_id: "user-1" }),
     });
 
     await service.addReferenceMedia({

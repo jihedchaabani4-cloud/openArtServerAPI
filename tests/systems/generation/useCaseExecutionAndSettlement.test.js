@@ -737,6 +737,7 @@ describe("F2.3 — ServerContext Fail-Closed, Hold Release, and Multi-Asset Outp
       const testEngine = new ExecutionEngine();
 
       const origLaunch = workflowDispatcher.dispatch;
+      const origCharMedia = db.characterMedia;
       workflowDispatcher.dispatch = testDispatcher.dispatch.bind(testDispatcher);
 
       try {
@@ -759,12 +760,13 @@ describe("F2.3 — ServerContext Fail-Closed, Hold Release, and Multi-Asset Outp
           updateCharacter: async (id, patch) => ({ id, ...patch }),
         };
 
-        db.workflowMedia = {
-          linkMedia: async ({ workflowId, mediaId, role }) => {
-            const row = { workflow_id: workflowId, media_id: mediaId, role };
+        db.characterMedia = {
+          attachMedia: async ({ characterId: cId, mediaId, role }) => {
+            const row = { character_id: cId, media_id: mediaId, role, is_primary: true };
             dbRelationRows.push(row);
             return row;
           },
+          setPrimaryMedia: async (cId, mediaId) => ({ character_id: cId, media_id: mediaId, is_primary: true }),
         };
 
         db.media = {
@@ -775,10 +777,6 @@ describe("F2.3 — ServerContext Fail-Closed, Hold Release, and Multi-Asset Outp
             return record;
           },
           findById: async (id) => dbMediaStore.get(id),
-          findByWorkflow: async (wfId) => {
-            const linkedIds = new Set(dbRelationRows.filter((r) => r.workflow_id === wfId).map((r) => r.media_id));
-            return Array.from(dbMediaStore.values()).filter((m) => linkedIds.has(m.id));
-          },
           updateMedia: async (id, patch) => {
             const existing = dbMediaStore.get(id) || {};
             const updated = { ...existing, ...patch };
@@ -812,7 +810,8 @@ describe("F2.3 — ServerContext Fail-Closed, Hold Release, and Multi-Asset Outp
         assert.ok(responseData?.ok, "Character sheet response must be ok");
         assert.ok(capturedJobPayload, "Job was enqueued via launch");
 
-        assert.strictEqual(capturedJobPayload.serverContext.workflowId, characterId);
+        assert.strictEqual(capturedJobPayload.serverContext.targetType, "character");
+        assert.strictEqual(capturedJobPayload.serverContext.characterId, characterId);
         assert.ok(capturedJobPayload.serverContext.mediaIds.length > 0);
         const placeholderMediaId = capturedJobPayload.serverContext.mediaIds[0];
 
@@ -829,6 +828,7 @@ describe("F2.3 — ServerContext Fail-Closed, Hold Release, and Multi-Asset Outp
         assert.strictEqual(completedMedia.status, "success");
       } finally {
         workflowDispatcher.dispatch = origLaunch;
+        db.characterMedia = origCharMedia;
       }
     });
 
@@ -845,6 +845,7 @@ describe("F2.3 — ServerContext Fail-Closed, Hold Release, and Multi-Asset Outp
       const testEngine = new ExecutionEngine();
 
       const origLaunch = workflowDispatcher.dispatch;
+      const origCharMedia = db.characterMedia;
       workflowDispatcher.dispatch = testDispatcher.dispatch.bind(testDispatcher);
 
       try {
@@ -873,12 +874,13 @@ describe("F2.3 — ServerContext Fail-Closed, Hold Release, and Multi-Asset Outp
           updateCharacter: async (id, patch) => ({ id, ...patch }),
         };
 
-        db.workflowMedia = {
-          linkMedia: async ({ workflowId, mediaId, role }) => {
-            const row = { workflow_id: workflowId, media_id: mediaId, role };
+        db.characterMedia = {
+          attachMedia: async ({ characterId: cId, mediaId, role }) => {
+            const row = { character_id: cId, media_id: mediaId, role, is_primary: true };
             dbRelationRows.push(row);
             return row;
           },
+          setPrimaryMedia: async (cId, mediaId) => ({ character_id: cId, media_id: mediaId, is_primary: true }),
         };
 
         db.media = {
@@ -889,10 +891,6 @@ describe("F2.3 — ServerContext Fail-Closed, Hold Release, and Multi-Asset Outp
             return record;
           },
           findById: async (id) => dbMediaStore.get(id),
-          findByWorkflow: async (wfId) => {
-            const linkedIds = new Set(dbRelationRows.filter((r) => r.workflow_id === wfId).map((r) => r.media_id));
-            return Array.from(dbMediaStore.values()).filter((m) => linkedIds.has(m.id));
-          },
           updateMedia: async (id, patch) => {
             const existing = dbMediaStore.get(id) || {};
             const updated = { ...existing, ...patch };
@@ -926,7 +924,8 @@ describe("F2.3 — ServerContext Fail-Closed, Hold Release, and Multi-Asset Outp
         assert.ok(responseData?.ok, "createCharacter response must be ok");
         assert.ok(capturedJobPayload, "Job was enqueued via launch");
 
-        assert.strictEqual(capturedJobPayload.serverContext.workflowId, responseData.characterId);
+        assert.strictEqual(capturedJobPayload.serverContext.targetType, "character");
+        assert.strictEqual(capturedJobPayload.serverContext.characterId, responseData.characterId);
         assert.ok(capturedJobPayload.serverContext.mediaIds.length > 0);
         const placeholderMediaId = capturedJobPayload.serverContext.mediaIds[0];
 
@@ -943,6 +942,7 @@ describe("F2.3 — ServerContext Fail-Closed, Hold Release, and Multi-Asset Outp
         assert.strictEqual(completedMedia.status, "success");
       } finally {
         workflowDispatcher.dispatch = origLaunch;
+        db.characterMedia = origCharMedia;
       }
     });
   });

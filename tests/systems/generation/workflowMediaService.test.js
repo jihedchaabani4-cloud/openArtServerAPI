@@ -2125,84 +2125,79 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
     assert.equal(elementLookupCalls, 0, "deleteMedia must not consult db.elements sidecar lookups");
   });
 
-  it("Test 2 (B4a): explicit user DELETE of element or character deletes the sidecar entity and releases its workflow container", async () => {
+  it("Test 2 (B4a): explicit user DELETE of standalone element or character unlinks entity_media (3-table safe) and deletes entity directly without workflows", async () => {
     const deletedElementIds = [];
     const deletedCharacterIds = [];
-    const deletedWorkflowIds = [];
+    const deletedStorageUrls = [];
 
     const elemService = new ElementService({
       db: {
         elements: {
-          resolveRecord: async (id) => ({ id, workflow_id: "wf-elem-del-1", name: "Prop" }),
+          resolveRecord: async (id) => ({ id, workflow_id: null, name: "Prop" }),
           deleteById: async (id) => { deletedElementIds.push(id); return { id }; },
         },
-        workflows: {
-          deleteById: async (wfId) => { deletedWorkflowIds.push(wfId); },
+        elementMedia: {
+          findByElement: async () => [{ element_id: "elem-del-1", media_id: "m-e-1" }],
+          unlinkAndReapOrphan: async () => ({ unlinked: true, is_orphan: true, storage_url: "https://cdn.example.com/e1.png" }),
         },
         media: {},
       },
-      workflowService: {
-        deleteWorkflow: async ({ workflowId }) => { deletedWorkflowIds.push(workflowId); },
-      },
+      storageService: { deleteByUrl: async (url) => deletedStorageUrls.push(url) },
       mediaService: {},
+      assertOwns: async () => true,
     });
 
     const elemDeleted = await elemService.deleteElement("elem-del-1", "user-1");
     assert.deepEqual(elemDeleted, {
-      workflowId: "wf-elem-del-1",
-      unlinkedMediaCount: 0,
-      deletedOrphanCount: 0,
-      deletedMediaCount: 0,
+      elementId: "elem-del-1",
+      workflowId: "elem-del-1",
+      unlinkedMediaCount: 1,
+      deletedOrphanCount: 1,
+      deletedMediaCount: 1,
       storageFailures: [],
     });
     assert.deepEqual(deletedElementIds, ["elem-del-1"]);
-    assert.deepEqual(deletedWorkflowIds, ["wf-elem-del-1"]);
+    assert.deepEqual(deletedStorageUrls, ["https://cdn.example.com/e1.png"]);
 
     const charService = new CharacterService({
       mediaService: {},
+      storageService: { deleteByUrl: async (url) => deletedStorageUrls.push(url) },
       db: {
-        workflows: {
-          getWorkflow: async (id) => ({ id, user_id: "user-1", project_id: "proj-1", workflow_type: "CHARACTER" }),
-          deleteById: async (id) => { deletedWorkflowIds.push(id); },
-        },
         characters: {
-          findByCharacterId: async (id) => ({ id, workflow_id: id }),
-          deleteById: async (id) => { deletedCharacterIds.push(id); },
+          findByCharacterId: async (id) => ({ id, workflow_id: null, user_id: "user-1" }),
+          deleteById: async (id) => { deletedCharacterIds.push(id); return true; },
         },
-      },
-      workflowService: {
-        deleteWorkflow: async ({ workflowId }) => {
-          deletedWorkflowIds.push(workflowId);
-          return { ok: true };
+        characterMedia: {
+          findByCharacter: async () => [{ character_id: "char-del-1", media_id: "m-c-1" }],
+          unlinkAndReapOrphan: async () => ({ unlinked: true, is_orphan: false, storage_url: null }),
         },
       },
     });
 
-    const charDeleted = await charService.deleteCharacter({ characterId: "wf-char-del-1" });
-    assert.equal(charDeleted.ok, true);
-    assert.deepEqual(deletedCharacterIds, ["wf-char-del-1"]);
-    assert.equal(deletedWorkflowIds.includes("wf-char-del-1"), true);
+    const charDeleted = await charService.deleteCharacter({ characterId: "char-del-1" });
+    assert.equal(charDeleted.characterId, "char-del-1");
+    assert.equal(charDeleted.unlinkedMediaCount, 1);
+    assert.equal(charDeleted.deletedOrphanCount, 0);
+    assert.deepEqual(deletedCharacterIds, ["char-del-1"]);
   });
 
-  it("Test 3 (B4a): ElementRepository and ElementService handle workflow_id = null safely without throwing or dropping entities", async () => {
+  it("Test 3 (B4a): ElementRepository and ElementService handle standalone workflow_id = null safely without touching workflows", async () => {
     const repo = new ElementRepository();
     assert.equal(await repo.findByWorkflowId(null), null);
     assert.equal(await repo.resolveRecord(null), null);
 
     let getPrimaryMediaCalled = false;
     let findByWorkflowCalled = false;
-    let deleteWorkflowCalled = false;
 
     const service = new ElementService({
       db: {
         elements: {
-          list: async () => [
+          findByProject: async () => [
             {
               id: "11111111-1111-4111-8111-111111111111",
               name: "Detached Element",
               description: "Still intact",
               workflow_id: null,
-              source_images: [],
               tags: ["object"],
               create_time: "2026-01-01T00:00:00Z",
             },
@@ -2212,7 +2207,6 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
             name: "Detached Element",
             description: "Still intact",
             workflow_id: null,
-            source_images: [],
             tags: ["object"],
           }),
           findById: async () => ({
@@ -2223,13 +2217,14 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
           }),
           deleteById: async (id) => ({ id }),
         },
+        elementMedia: {
+          findByElement: async () => [],
+          findByElementIds: async () => [],
+        },
         workflows: {
           getPrimaryMediaUrl: async () => {
             getPrimaryMediaCalled = true;
             throw new Error("Should not call getPrimaryMediaUrl with null workflow_id");
-          },
-          deleteById: async () => {
-            deleteWorkflowCalled = true;
           },
         },
         media: {
@@ -2239,12 +2234,8 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
           },
         },
       },
-      workflowService: {
-        deleteWorkflow: async () => {
-          deleteWorkflowCalled = true;
-        },
-      },
       mediaService: {},
+      assertOwns: async () => true,
     });
 
     const list = await service.listProjectElements("proj-1");
@@ -2270,241 +2261,171 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
 
     const delRes = await service.deleteElement("11111111-1111-4111-8111-111111111111", "user-1");
     assert.deepEqual(delRes, {
+      elementId: "11111111-1111-4111-8111-111111111111",
       workflowId: "11111111-1111-4111-8111-111111111111",
       unlinkedMediaCount: 0,
       deletedOrphanCount: 0,
       deletedMediaCount: 0,
       storageFailures: [],
     });
-    assert.equal(deleteWorkflowCalled, false, "deleteElement must not call deleteWorkflow when workflow_id is null");
   });
 
-  it("T0 (STD-08/STD-10): ElementService.deleteElement deletes the workflow BEFORE deleting the element row, keeps the element row if deleteWorkflow fails, and throws if workflowService is missing", async () => {
+  it("T0 (STD-08/STD-10): ElementService.deleteElement unlinks element_media BEFORE deleting the element row and keeps the element row if reaping fails", async () => {
     const callOrder = [];
     const elemService = new ElementService({
       db: {
         elements: {
-          resolveRecord: async (id) => ({ id: "elem-order-1", workflow_id: "wf-elem-order-1", name: "Ordered Prop" }),
+          resolveRecord: async () => ({ id: "elem-order-1", workflow_id: null, name: "Ordered Prop" }),
           deleteById: async (id) => {
             callOrder.push(`deleteElementRow:${id}`);
             return { id };
           },
         },
-        workflows: {
-          deleteById: async () => {
-            callOrder.push("directDbWorkflowDelete");
+        elementMedia: {
+          findByElement: async () => [
+            { element_id: "elem-order-1", media_id: "m-1" },
+            { element_id: "elem-order-1", media_id: "m-2" },
+          ],
+          unlinkAndReapOrphan: async (elementId, mediaId) => {
+            callOrder.push(`unlink:${elementId}:${mediaId}`);
+            return {
+              unlinked: true,
+              is_orphan: mediaId === "m-1",
+              storage_url: mediaId === "m-1" ? "https://cdn.example.com/m-1.png" : null,
+            };
           },
         },
         media: {},
       },
-      workflowService: {
-        deleteWorkflow: async ({ workflowId, userId }) => {
-          callOrder.push(`deleteWorkflow:${workflowId}:${userId}`);
-          return {
-            workflowId,
-            unlinkedMediaCount: 2,
-            deletedOrphanCount: 1,
-            deletedMediaCount: 1,
-            storageFailures: [],
-          };
+      storageService: {
+        deleteByUrl: async (url) => {
+          callOrder.push(`deleteStorage:${url}`);
         },
       },
       mediaService: {},
+      assertOwns: async () => true,
     });
 
     const result = await elemService.deleteElement("elem-order-1", "user-order-1");
     assert.deepEqual(callOrder, [
-      "deleteWorkflow:wf-elem-order-1:user-order-1",
+      "unlink:elem-order-1:m-1",
+      "deleteStorage:https://cdn.example.com/m-1.png",
+      "unlink:elem-order-1:m-2",
       "deleteElementRow:elem-order-1",
-    ], "workflowService.deleteWorkflow must run BEFORE db.elements.deleteById");
+    ], "element_media unlink/reap must run BEFORE db.elements.deleteById");
     assert.deepEqual(result, {
-      workflowId: "wf-elem-order-1",
+      elementId: "elem-order-1",
+      workflowId: "elem-order-1",
       unlinkedMediaCount: 2,
       deletedOrphanCount: 1,
       deletedMediaCount: 1,
       storageFailures: [],
     });
 
-    // Partial failure: deleteWorkflow rejects -> element row is KEPT
+    // Partial failure: unlinkAndReapOrphan rejects -> element row is KEPT
     let elementRowDeletedOnFailure = false;
     const failingElemService = new ElementService({
       db: {
         elements: {
-          resolveRecord: async () => ({ id: "elem-fail-1", workflow_id: "wf-elem-fail-1", name: "Keep On Fail" }),
+          resolveRecord: async () => ({ id: "elem-fail-1", workflow_id: null, name: "Keep On Fail" }),
           deleteById: async () => {
             elementRowDeletedOnFailure = true;
           },
         },
-        workflows: {},
+        elementMedia: {
+          findByElement: async () => [{ element_id: "elem-fail-1", media_id: "m-fail" }],
+          unlinkAndReapOrphan: async () => {
+            throw new Error("unlinkAndReapOrphan failed mid-reap");
+          },
+        },
         media: {},
       },
-      workflowService: {
-        deleteWorkflow: async () => {
-          throw new Error("deleteWorkflow failed mid-reap");
-        },
-      },
       mediaService: {},
+      assertOwns: async () => true,
     });
 
     await assert.rejects(
       () => failingElemService.deleteElement("elem-fail-1", "user-1"),
-      /deleteWorkflow failed mid-reap/
+      /unlinkAndReapOrphan failed mid-reap/
     );
-    assert.equal(elementRowDeletedOnFailure, false, "element row must be kept when deleteWorkflow rejects");
-
-    // Missing workflowService on non-null workflow_id -> throws and never falls back to db.workflows.deleteById
-    let fallbackWorkflowDeleteCalled = false;
-    let elementDeletedWithoutWfService = false;
-    const noWfServiceElem = new ElementService({
-      db: {
-        elements: {
-          resolveRecord: async () => ({ id: "elem-nowf-1", workflow_id: "wf-elem-nowf-1", name: "No Fallback" }),
-          deleteById: async () => {
-            elementDeletedWithoutWfService = true;
-          },
-        },
-        workflows: {
-          deleteById: async () => {
-            fallbackWorkflowDeleteCalled = true;
-          },
-        },
-        media: {},
-      },
-      workflowService: null,
-      mediaService: {},
-    });
-
-    await assert.rejects(
-      () => noWfServiceElem.deleteElement("elem-nowf-1", "user-1"),
-      /ElementService\.deleteElement requires workflowService/
-    );
-    assert.equal(fallbackWorkflowDeleteCalled, false, "must never call db.workflows.deleteById fallback");
-    assert.equal(elementDeletedWithoutWfService, false, "must not delete element row when workflowService is missing");
+    assert.equal(elementRowDeletedOnFailure, false, "element row must be kept when reaping rejects");
   });
 
-  it("T0 (STD-08): CharacterService.deleteCharacter deletes the workflow BEFORE deleting the characters row, keeps the characters row if deleteWorkflow fails, and handles orphan characters with workflow_id = null", async () => {
+  it("T0 (STD-08): CharacterService.deleteCharacter unlinks character_media BEFORE deleting the characters row and keeps the characters row if reaping fails", async () => {
     const callOrder = [];
     const charService = new CharacterService({
       mediaService: {},
-      db: {
-        workflows: {
-          getWorkflow: async (id) => ({ id, user_id: "user-char-1", project_id: "proj-1", workflow_type: "CHARACTER" }),
+      storageService: {
+        deleteByUrl: async (url) => {
+          callOrder.push(`deleteStorage:${url}`);
         },
+      },
+      db: {
         characters: {
-          findByCharacterId: async (id) => ({ id, user_id: "user-char-1", project_id: "proj-1", workflow_id: id }),
+          findByCharacterId: async (id) => ({ id, user_id: "user-char-1", project_id: "proj-1", workflow_id: null }),
           deleteById: async (id) => {
             callOrder.push(`deleteCharacterRow:${id}`);
             return true;
           },
         },
-      },
-      workflowService: {
-        deleteWorkflow: async ({ workflowId }) => {
-          callOrder.push(`deleteWorkflow:${workflowId}`);
-          return {
-            workflowId,
-            unlinkedMediaCount: 3,
-            deletedOrphanCount: 2,
-            deletedMediaCount: 2,
-            storageFailures: [],
-          };
+        characterMedia: {
+          findByCharacter: async () => [
+            { character_id: "char-order-1", media_id: "m-c1" },
+            { character_id: "char-order-1", media_id: "m-c2" },
+          ],
+          unlinkAndReapOrphan: async (charId, mediaId) => {
+            callOrder.push(`unlink:${charId}:${mediaId}`);
+            return {
+              unlinked: true,
+              is_orphan: mediaId === "m-c1",
+              storage_url: mediaId === "m-c1" ? "https://cdn.example.com/c1.png" : null,
+            };
+          },
         },
       },
     });
 
     const delResult = await charService.deleteCharacter({ characterId: "char-order-1" });
     assert.deepEqual(callOrder, [
-      "deleteWorkflow:char-order-1",
+      "unlink:char-order-1:m-c1",
+      "deleteStorage:https://cdn.example.com/c1.png",
+      "unlink:char-order-1:m-c2",
       "deleteCharacterRow:char-order-1",
-    ], "workflowService.deleteWorkflow must run BEFORE db.characters.deleteById");
+    ], "character_media unlink/reap must run BEFORE db.characters.deleteById");
     assert.deepEqual(delResult, {
+      characterId: "char-order-1",
       workflowId: "char-order-1",
-      unlinkedMediaCount: 3,
-      deletedOrphanCount: 2,
-      deletedMediaCount: 2,
+      unlinkedMediaCount: 2,
+      deletedOrphanCount: 1,
+      deletedMediaCount: 1,
       storageFailures: [],
     });
 
-    // Partial failure: deleteWorkflow rejects -> characters row is KEPT
+    // Partial failure: unlinkAndReapOrphan rejects -> characters row is KEPT
     let charRowDeletedOnFailure = false;
     const failingCharService = new CharacterService({
       mediaService: {},
       db: {
-        workflows: {},
         characters: {
-          findByCharacterId: async (id) => ({ id, user_id: "user-char-1", project_id: "proj-1", workflow_id: id }),
+          findByCharacterId: async (id) => ({ id, user_id: "user-char-1", project_id: "proj-1", workflow_id: null }),
           deleteById: async () => {
             charRowDeletedOnFailure = true;
           },
         },
-      },
-      workflowService: {
-        deleteWorkflow: async () => {
-          throw new Error("character workflow delete failed");
+        characterMedia: {
+          findByCharacter: async () => [{ character_id: "char-fail-1", media_id: "m-fail" }],
+          unlinkAndReapOrphan: async () => {
+            throw new Error("character media reap failed");
+          },
         },
       },
     });
 
     await assert.rejects(
       () => failingCharService.deleteCharacter({ characterId: "char-fail-1" }),
-      /character workflow delete failed/
+      /character media reap failed/
     );
-    assert.equal(charRowDeletedOnFailure, false, "characters row must be kept when deleteWorkflow rejects");
-
-    // Missing workflowService on non-null workflow_id -> throws and keeps characters row
-    let charRowDeletedWithoutWfService = false;
-    const noWfCharService = new CharacterService({
-      mediaService: {},
-      db: {
-        workflows: {},
-        characters: {
-          findByCharacterId: async (id) => ({ id, user_id: "user-char-1", project_id: "proj-1", workflow_id: id }),
-          deleteById: async () => {
-            charRowDeletedWithoutWfService = true;
-          },
-        },
-      },
-      workflowService: null,
-    });
-
-    await assert.rejects(
-      () => noWfCharService.deleteCharacter({ characterId: "char-nowf-1" }),
-      /CharacterService\.deleteCharacter requires workflowService/
-    );
-    assert.equal(charRowDeletedWithoutWfService, false, "characters row must be kept when workflowService is missing");
-
-    // Orphan character (workflow_id === null): deletes characters row directly without calling deleteWorkflow
-    let orphanDeleteWorkflowCalled = false;
-    const deletedOrphanCharIds = [];
-    const orphanCharService = new CharacterService({
-      mediaService: {},
-      db: {
-        workflows: {},
-        characters: {
-          findByCharacterId: async (id) => ({ id, user_id: "user-char-1", project_id: "proj-1", workflow_id: null }),
-          deleteById: async (id) => {
-            deletedOrphanCharIds.push(id);
-            return true;
-          },
-        },
-      },
-      workflowService: {
-        deleteWorkflow: async () => {
-          orphanDeleteWorkflowCalled = true;
-        },
-      },
-    });
-
-    const orphanRes = await orphanCharService.deleteCharacter({ characterId: "char-orphan-1" });
-    assert.equal(orphanDeleteWorkflowCalled, false, "deleteCharacter must not call deleteWorkflow when workflow_id is null");
-    assert.deepEqual(deletedOrphanCharIds, ["char-orphan-1"]);
-    assert.deepEqual(orphanRes, {
-      workflowId: "char-orphan-1",
-      unlinkedMediaCount: 0,
-      deletedOrphanCount: 0,
-      deletedMediaCount: 0,
-      storageFailures: [],
-    });
+    assert.equal(charRowDeletedOnFailure, false, "characters row must be kept when reaping rejects");
   });
 
   it("Test 1 (B4b): deleting a character's turnaround sheet sets primary_media_id to null while remaining detail photos remain unpinned", async () => {
@@ -2639,52 +2560,37 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
     assert.equal(oldWfPrimaryClear.mediaId, null, "Old workflow primary pin must be nullified, never auto-promoted");
   });
 
-  it("Test 1 (B4c): reference-counted unlinking in ElementMediaService.removeReferenceMedia and CharacterMediaService.removeDetailMedia deletes DB row and storage ONLY when countLinksForMedia === 0", async () => {
+  it("Test 1 (B4c): atomic 3-table reaping in ElementMediaService.removeReferenceMedia and CharacterMediaService.removeDetailMedia deletes storage ONLY when is_orphan === true", async () => {
     const elemUnlinkCalls = [];
-    const elemDeletedIds = [];
     const elemStorageDeletes = [];
     const elemOrder = [];
 
     let elemLinkCount = 1; // Shared at first
     const elemMediaService = new ElementMediaService({
       mediaUploadService: { upload: async () => ({ uploaded: [] }), discard: async () => ({}) },
-      workflowMediaService: { attachMediaItems: async () => ({ attached: [] }) },
-      authService: { verifyWorkflowOwnership: async () => true },
+      assertOwns: async () => ({ id: "11111111-1111-4111-8111-111111111111", user_id: "user-1", project_id: "proj-1" }),
       db: {
         elements: {
           resolveRecord: async () => ({
             id: "11111111-1111-4111-8111-111111111111",
-            workflow_id: "wf-elem-ref",
-            source_images: ["m-elem-ref-1", "m-elem-ref-2"],
+            workflow_id: null,
+            user_id: "user-1",
           }),
           update: async () => ({}),
         },
-        workflows: {
-          findById: async () => ({ id: "wf-elem-ref", primary_media_id: "m-elem-ref-1" }),
-          updatePrimaryMedia: async () => ({}),
-        },
         media: {
           findById: async (id) => ({ id, url: `https://cdn.example.com/${id}.png` }),
-          deleteById: async (id) => {
-            elemOrder.push("deleteById");
-            elemDeletedIds.push(id);
-          },
         },
-        workflowMedia: {
-          unlink: async (args) => {
-            elemOrder.push("unlink");
-            elemUnlinkCalls.push(args);
-          },
-          unlinkAndReapOrphan: async (args) => {
-            elemOrder.push("unlink");
-            elemUnlinkCalls.push(args);
+        elementMedia: {
+          unlinkAndReapOrphan: async (elementId, mediaId, role) => {
+            elemOrder.push("unlinkAndReap");
+            elemUnlinkCalls.push({ elementId, mediaId, role });
             return {
               unlinked: true,
               is_orphan: elemLinkCount === 0,
-              storage_url: `https://cdn.example.com/${args.mediaId}.png`,
+              storage_url: elemLinkCount === 0 ? `https://cdn.example.com/${mediaId}.png` : null,
             };
           },
-          countLinksForMedia: async () => elemLinkCount,
         },
       },
       storageService: {
@@ -2695,17 +2601,16 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
       },
     });
 
-    // Case A: Shared media (countLinksForMedia = 1) -> unlinks, does NOT delete media row or storage
+    // Case A: Shared media (remaining > 0) -> unlinks, does NOT delete storage
     await elemMediaService.removeReferenceMedia({
       elementId: "11111111-1111-4111-8111-111111111111",
       mediaId: "m-elem-ref-1",
       userId: "user-1",
     });
     assert.equal(elemUnlinkCalls.length, 1);
-    assert.deepEqual(elemDeletedIds, [], "Must NOT delete media row when remainingLinks > 0");
     assert.deepEqual(elemStorageDeletes, [], "Must NOT delete storage file when remainingLinks > 0");
 
-    // Case B: Orphaned media (countLinksForMedia = 0) -> unlinks, deletes media row FIRST, then deletes storage
+    // Case B: Orphaned media (remaining = 0) -> atomic DB unlink+reap FIRST, then storage delete
     elemLinkCount = 0;
     elemOrder.length = 0;
     await elemMediaService.removeReferenceMedia({
@@ -2713,29 +2618,27 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
       mediaId: "m-elem-ref-2",
       userId: "user-1",
     });
-    assert.deepEqual(elemDeletedIds, ["m-elem-ref-2"]);
     assert.deepEqual(elemStorageDeletes, ["https://cdn.example.com/m-elem-ref-2.png"]);
-    assert.deepEqual(elemOrder, ["unlink", "deleteById", "deleteByUrl"], "Storage delete must run post-DB-delete");
+    assert.deepEqual(elemOrder, ["unlinkAndReap", "deleteByUrl"], "Storage delete must run post-DB-reap");
 
-    // Case C: CharacterMediaService.removeDetailMedia with countLinksForMedia = 0 and db.media.deleteById
+    // Case C: CharacterMediaService.removeDetailMedia with is_orphan = true
     const charOrder = [];
     const charMediaService = new CharacterMediaService({
       mediaUploadService: { upload: async () => ({}) },
-      workflowMediaService: { attachMediaItems: async () => ({}) },
-      authService: { verifyWorkflowOwnership: async () => true },
+      assertOwns: async () => ({ id: "char-1", user_id: "user-1", project_id: "proj-1" }),
       db: {
-        workflows: {
-          getWorkflow: async (id) => ({ id, primary_media_id: "m-char-det-1" }),
-          updatePrimaryMedia: async () => ({}),
+        characters: {
+          findByCharacterId: async (id) => ({ id, user_id: "user-1", project_id: "proj-1" }),
         },
         media: {
           findById: async (id) => ({ id, url: "https://cdn.example.com/char-det-1.png", step_id: "character_detail", role: "detail" }),
-          deleteById: async () => { charOrder.push("deleteById"); },
         },
-        workflowMedia: {
-          findByMedia: async () => [{ workflow_id: "wf-char-1", media_id: "m-char-det-1", role: "detail" }],
-          unlink: async () => { charOrder.push("unlink"); },
-          countLinksForMedia: async () => 0,
+        characterMedia: {
+          findByMedia: async () => [{ character_id: "char-1", media_id: "m-char-det-1", role: "detail" }],
+          unlinkAndReapOrphan: async () => {
+            charOrder.push("unlinkAndReap");
+            return { unlinked: true, is_orphan: true, storage_url: "https://cdn.example.com/char-det-1.png" };
+          },
         },
       },
       storageService: {
@@ -2744,11 +2647,11 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
     });
 
     await charMediaService.removeDetailMedia({
-      characterId: "wf-char-1",
+      characterId: "char-1",
       mediaId: "m-char-det-1",
       userId: "user-1",
     });
-    assert.deepEqual(charOrder, ["unlink", "deleteById", "deleteByUrl"]);
+    assert.deepEqual(charOrder, ["unlinkAndReap", "deleteByUrl"]);
   });
 
   it("Test 2 (B4c): scanOrphanMediaDryRun lists candidate orphan media IDs and sanitized storage paths without performing deletions", async () => {

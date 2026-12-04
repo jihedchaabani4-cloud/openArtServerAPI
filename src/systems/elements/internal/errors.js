@@ -93,10 +93,21 @@ export class ElementsUnauthorizedError extends ElementsError {
     }
 }
 
+export function isElementMediaQuotaError(err) {
+    if (!err) return false;
+    if (err.errorCode === "LIMIT_EXCEEDED" || err.code === "LIMIT_EXCEEDED") return true;
+    if (err.hint === "element_media_quota_exceeded") return true;
+    const msg = String(err.message || "");
+    if (msg.includes("element_media_quota_exceeded")) return true;
+    if (msg.includes("element_media_role_check")) return false;
+    return err.code === "23514" && /Maximum\s+\d+\s+(?:reference|detail)\s+images\s+allowed/i.test(msg);
+}
+
 export default {
     ElementsError,
     ElementsValidationError,
     ElementsNotFoundError,
     ElementsConflictError,
     ElementsUnauthorizedError,
+    isElementMediaQuotaError,
 };

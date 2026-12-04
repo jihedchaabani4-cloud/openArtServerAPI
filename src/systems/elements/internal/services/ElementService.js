@@ -1,24 +1,22 @@
 /**
  * @owns System 7: Elements
  * ElementService
- * Application / Domain Service for the AI Element Reference System — V1 Direct Save
- * Feature: 018-element-reference-system
+ * Application / Domain Service for standalone AI Elements (decoupled from `public.workflow`).
  *
  * Clean Architecture Boundary:
- *   - Orchestrates Element lifecycle: create, read, update, delete, prompt-building.
- *   - Coordinates with ElementMediaService for storage/media DB rows.
- *   - Follows ADR-0007, ADR-0009, and ADR-0010:
- *       - Eliminates sourceImages from creation contract (images optional at creation).
- *       - workflow_media.is_primary is the single source of truth for Element Cover.
- *       - Reference images are dynamically derived from workflow_media with role = 'detail'.
- *       - Keeps public DTO compatible (source_images_count as alias for reference_images_count).
+ *   - Orchestrates standalone Element lifecycle: create, read, update, favorite toggle, cover switch, delete, prompt-building.
+ *   - Coordinates with ElementMediaService & ElementMediaRepository (`public.element_media`).
+ *   - `element_media.is_primary` (+ `element.primary_media_id`) is the single source of truth for Element Cover.
+ *   - Reference images are dynamically derived from `element_media`.
+ *   - Zero reads/writes to `public.workflow` or `public.workflow_media`.
  */
 
 import { randomUUID } from "node:crypto";
 import { crudOperationLog, CrudServiceError, createLogger } from "#shared";
 import { assertOwns } from "#identity/tools";
 import { elementRepository } from "../db/ElementRepository.js";
-import { MediaRepository, WorkflowMediaRepository } from "#media/tools";
+import { elementMediaRepository } from "../db/ElementMediaRepository.js";
+import { MediaRepository } from "#media/tools";
 import { ElementMediaService } from "./ElementMediaService.js";
 import { ElementAnalysisService } from "./ElementAnalysisService.js";
 import promptBuilderProService, { extractElementTokens } from "./promptBuilderProService.js";
@@ -28,9 +26,7 @@ const logger = createLogger("elements:service");
 
 // ─── Default repos (singleton fallbacks) ──────────────────────────────────────
 
-const defaultMediaRepo         = new MediaRepository();
-const defaultWorkflowRepo      = null;
-const defaultWorkflowMediaRepo = new WorkflowMediaRepository();
+const defaultMediaRepo = new MediaRepository();
 
 // ─── Input validation ──────────────────────────────────────────────────────────
 
@@ -53,26 +49,25 @@ function validateCreateInputs({ name, projectId, project_id }) {
 export class ElementService {
     /**
      * @param {Object} deps
-     * @param {Object} deps.db                       - { elements, workflows, media, workflowMedia }
-     * @param {Object} [deps.workflowService]
-     * @param {Object} [deps.mediaService]           - ElementMediaService instance
-     * @param {Object} [deps.analysisService]        - ElementAnalysisService instance
+     * @param {Object} deps.db                 - { elements, elementMedia, media }
+     * @param {Object} deps.mediaService       - ElementMediaService instance (required)
+     * @param {Object} [deps.analysisService]  - ElementAnalysisService instance
+     * @param {Object} [deps.storageService]   - Optional StorageService (falls back to mediaService.storageService)
+     * @param {Function} [deps.assertOwns]     - Ownership assertion function
      */
     constructor({
         db,
-        workflowService       = null,
-        mediaService          = null,
-        elementMediaService   = null,
-        analysisService       = null,
+        mediaService = null,
+        elementMediaService = null,
+        analysisService = null,
+        storageService = null,
         assertOwns: assertOwnsFn = assertOwns,
     } = {}) {
         this.db = {
-            elements:      db?.elements      || elementRepository,
-            workflows:     db?.workflows     || defaultWorkflowRepo,
-            media:         db?.media         || defaultMediaRepo,
-            workflowMedia: db?.workflowMedia || defaultWorkflowMediaRepo,
+            elements:     db?.elements     || elementRepository,
+            elementMedia: db?.elementMedia || elementMediaRepository,
+            media:        db?.media        || defaultMediaRepo,
         };
-        this.workflowService       = workflowService;
         const resolvedMediaService = mediaService || elementMediaService;
         if (!resolvedMediaService) {
             throw new ElementsError(
@@ -81,21 +76,64 @@ export class ElementService {
                 { statusCode: 500, category: "SERVER_FAULT" }
             );
         }
-        this.mediaService          = resolvedMediaService;
-        this.analysisService       = analysisService || new ElementAnalysisService();
-        this.assertOwns            = assertOwnsFn || assertOwns;
+        this.mediaService    = resolvedMediaService;
+        this.storageService  = storageService || resolvedMediaService.storageService || null;
+        this.analysisService = analysisService || new ElementAnalysisService({
+            elementRepo: this.db.elements,
+            elementMediaRepo: this.db.elementMedia,
+            mediaRepo: this.db.media,
+        });
+        this.assertOwns      = assertOwnsFn || assertOwns;
+    }
+
+    async _resolveLinkMediaUrl(link) {
+        if (!link) return null;
+        if (link.url) return link.url;
+        const mediaId = link.media_id || link.id;
+        if (mediaId && typeof this.db.media?.findById === "function") {
+            const mediaRec = await this.db.media.findById(mediaId).catch(() => null);
+            return mediaRec?.url || null;
+        }
+        return null;
+    }
+
+    async _hydrateElementLinks(links = []) {
+        if (!Array.isArray(links) || links.length === 0) return [];
+        const hydrated = [];
+        for (const link of links) {
+            if (!link) continue;
+            if (link.url) {
+                hydrated.push(link);
+                continue;
+            }
+            const mediaId = link.media_id || link.id;
+            if (mediaId && typeof this.db.media?.findById === "function") {
+                const mediaRec = await this.db.media.findById(mediaId).catch(() => null);
+                if (mediaRec) {
+                    hydrated.push({
+                        ...mediaRec,
+                        ...link,
+                        id: mediaRec.id || mediaId,
+                        url: mediaRec.url || null,
+                    });
+                    continue;
+                }
+            }
+            hydrated.push(link);
+        }
+        return hydrated;
     }
 
     // ── CREATE ─────────────────────────────────────────────────────────────────
 
     /**
-     * Create and persist a new Element and its workflow container.
-     * Initial images are optional. If supplied, they are attached via canonical workflow_media relations.
+     * Create and persist a standalone Element in `public.element` (zero workflow container).
+     * Initial images are optional; if supplied, they are attached via `element_media`.
      */
     async createElement({ name, description, projectId, project_id, tags = [], userId, element_type, type, images, imageUrls, sourceImages }) {
-        const traceId    = randomUUID();
-        const start      = Date.now();
-        const pId        = projectId || project_id;
+        const traceId     = randomUUID();
+        const start       = Date.now();
+        const pId         = projectId || project_id;
         const elementType = element_type || type || "object";
 
         crudOperationLog({ traceId, operation: "createElement:start", name, projectId: pId, elementType });
@@ -121,27 +159,22 @@ export class ElementService {
                 });
             }
 
-            // 1. Workflow container
-            const workflow = await this.db.workflows.createWorkflow({
-                project_id:    pId,
-                workflow_type: "ELEMENT_SHEET",
-                display_name:  name.trim(),
-                user_id:       userId,
-            });
-
-            // 2. Persist element domain record
+            // 1. Persist standalone element record directly (no ELEMENT_SHEET workflow row!)
             const element = await this.db.elements.create({
-                workflow_id:      workflow.id,
-                name:             name.trim(),
-                element_type:     elementType,
-                description:      description?.trim() || null,
+                user_id:      userId,
+                project_id:   pId,
+                workflow_id:  null,
+                name:         name.trim(),
+                element_type: elementType,
+                description:  description?.trim() || null,
+                is_favorited: false,
                 tags,
             });
 
-            // 3. Attach initial images if provided
-            let mediaRecords = [];
+            // 2. Attach initial images if provided
+            const mediaRecords = [];
             let primaryMedia = null;
-            let storageUrls = [];
+            const storageUrls = [];
 
             if (initialImages.length > 0 && this.mediaService?.addReferenceMedia) {
                 for (let i = 0; i < initialImages.length; i++) {
@@ -154,43 +187,35 @@ export class ElementService {
                     if (added?.media) {
                         mediaRecords.push(added.media);
                         if (i === 0) primaryMedia = added.media;
-                        if (added.url) storageUrls.push(added.url);
+                        if (added.url || added.media.url) storageUrls.push(added.url || added.media.url);
                     }
                 }
             }
 
-            // 4. Background vision analysis if initial images were attached
+            // 3. Background vision analysis if initial images were attached
             if (this.analysisService && storageUrls.length > 0) {
                 this.analysisService
-                    .analyzeElement({ projectId: pId, workflowId: workflow.id, imageUrls: storageUrls, elementName: name.trim(), elementType, userId })
+                    .analyzeElement({
+                        projectId: pId,
+                        elementId: element.id,
+                        imageUrls: storageUrls,
+                        elementName: name.trim(),
+                        elementType,
+                        userId,
+                    })
                     .catch((err) => logger.warn({ message: err.message }, "[ElementService] Background vision analysis error"));
             }
 
-            crudOperationLog({ traceId, operation: "createElement:success", status: "ok", durationMs: Date.now() - start, elementId: element.id, workflowId: workflow.id });
+            crudOperationLog({ traceId, operation: "createElement:success", status: "ok", durationMs: Date.now() - start, elementId: element.id });
 
             return {
                 element: {
                     ...element,
-                    primary_media_id: primaryMedia?.id || null,
+                    is_favorited: Boolean(element.is_favorited),
+                    primary_media_id: primaryMedia?.id || element.primary_media_id || null,
                     primary_media_url: primaryMedia?.url || null,
                     reference_images_count: mediaRecords.length,
                     source_images_count: mediaRecords.length,
-                },
-                workflow: {
-                    id:               workflow.id,
-                    name:             workflow.id,
-                    project_id:       pId,
-                    workflow_type:    "ELEMENT_SHEET",
-                    element_type:     elementType,
-                    tags:             [elementType],
-                    display_name:     name.trim(),
-                    primary_media_id: primaryMedia?.id || null,
-                    items:            mediaRecords,
-                    metadata: {
-                        displayName: name.trim(),
-                        elementType,
-                        createTime:  workflow.create_time || new Date().toISOString(),
-                    },
                 },
                 media: mediaRecords,
             };
@@ -203,7 +228,7 @@ export class ElementService {
     // ── READ ───────────────────────────────────────────────────────────────────
 
     /**
-     * List all elements for a project with cover thumbnail URL resolved from is_primary.
+     * List all elements for a project directly via `element.project_id` + batch `element_media`.
      */
     async listProjectElements(projectId, { userId = null } = {}) {
         const traceId = randomUUID();
@@ -214,39 +239,59 @@ export class ElementService {
                 await this.assertOwns("project", projectId, userId);
             }
 
-            const elements = await this.db.elements.list({ projectId });
+            const elements = typeof this.db.elements.findByProject === "function"
+                ? await this.db.elements.findByProject(projectId)
+                : await this.db.elements.list({ projectId });
 
-            const workflowIds = elements.map((el) => el.workflow_id).filter(Boolean);
-            const detailCountsByWorkflow = new Map();
-            if (workflowIds.length > 0 && this.db.workflowMedia?.findByWorkflowIds) {
+            const elementIds = (elements || []).map((el) => el.id).filter(Boolean);
+            const linksByElement = new Map();
+
+            if (elementIds.length > 0 && typeof this.db.elementMedia?.findByElementIds === "function") {
                 try {
-                    const links = await this.db.workflowMedia.findByWorkflowIds(workflowIds);
-                    for (const link of (links || [])) {
-                        if (link.role === "detail" || !link.role) {
-                            const count = detailCountsByWorkflow.get(link.workflow_id) || 0;
-                            detailCountsByWorkflow.set(link.workflow_id, count + 1);
-                        }
+                    const allLinks = (await this.db.elementMedia.findByElementIds(elementIds)) || [];
+                    for (const link of allLinks) {
+                        const eid = link.element_id || link.elementId;
+                        if (!eid) continue;
+                        if (!linksByElement.has(eid)) linksByElement.set(eid, []);
+                        linksByElement.get(eid).push(link);
                     }
                 } catch {
                     // Non-fatal fallback
                 }
+            } else if (elementIds.length > 0 && typeof this.db.elementMedia?.findByElement === "function") {
+                await Promise.all(
+                    elementIds.map(async (eid) => {
+                        const rows = await this.db.elementMedia.findByElement(eid).catch(() => []);
+                        linksByElement.set(eid, rows || []);
+                    })
+                );
             }
 
             const enriched = await Promise.all(
-                elements.map(async (el) => {
-                    const primaryUrl = el.workflow_id
-                        ? await this.db.workflows.getPrimaryMediaUrl(el.workflow_id).catch(() => null)
+                (elements || []).map(async (el) => {
+                    const elLinks = linksByElement.get(el.id) || [];
+                    const detailCount = elLinks.filter((l) => (l.role || l.mediaRole) === "detail" || !(l.role || l.mediaRole)).length;
+                    const primaryLink = elLinks.find((l) => l.is_primary === true || l.isPrimary === true) || null;
+                    const primaryMediaId = primaryLink?.media_id || primaryLink?.id || el.primary_media_id || null;
+                    const primaryUrl = primaryLink
+                        ? await this._resolveLinkMediaUrl(primaryLink)
                         : null;
-                    const count = detailCountsByWorkflow.get(el.workflow_id) || 0;
+
                     return {
                         id:                      el.id,
                         name:                    el.name,
                         description:             el.description,
+                        element_type:            el.element_type || "object",
+                        guidelines:              el.guidelines || "",
+                        project_id:              el.project_id || projectId,
+                        user_id:                 el.user_id || null,
+                        is_favorited:            Boolean(el.is_favorited),
+                        primary_media_id:        primaryMediaId,
                         primary_media_url:       primaryUrl,
-                        reference_images_count:  count,
-                        source_images_count:     count, // compatibility alias
+                        reference_images_count:  detailCount,
+                        source_images_count:     detailCount, // compatibility alias
                         tags:                    el.tags || [],
-                        workflow_id:             el.workflow_id,
+                        workflow_id:             el.workflow_id || null,
                         created_at:              el.create_time,
                     };
                 })
@@ -261,7 +306,7 @@ export class ElementService {
     }
 
     /**
-     * Retrieve full element details with reference image URLs and cover resolved from is_primary.
+     * Retrieve full element details with reference image URLs and cover resolved from `element_media`.
      */
     async getElementById(id, { userId = null } = {}) {
         const traceId = randomUUID();
@@ -274,23 +319,27 @@ export class ElementService {
             const element = await this.db.elements.resolveRecord(id);
             if (!element) return null;
 
-            const mediaRecords = element.workflow_id
-                ? await this.db.media.findByWorkflow(element.workflow_id).catch(() => [])
+            const rawLinks = typeof this.db.elementMedia?.findByElement === "function"
+                ? (await this.db.elementMedia.findByElement(element.id).catch(() => []))
                 : [];
-            const referenceImages = mediaRecords.map((m) => m.url).filter(Boolean);
+            const hydratedLinks = await this._hydrateElementLinks(rawLinks);
+            const referenceImages = hydratedLinks.map((m) => m.url).filter(Boolean);
 
-            const primaryUrl = element.workflow_id
-                ? await this.db.workflows.getPrimaryMediaUrl(element.workflow_id).catch(() => null)
-                : null;
+            const primaryLink = hydratedLinks.find((m) => m.is_primary === true || m.isPrimary === true) || null;
+            const primaryMediaId = primaryLink?.media_id || primaryLink?.id || null;
+            const primaryUrl = primaryLink ? (primaryLink.url || await this._resolveLinkMediaUrl(primaryLink)) : null;
 
-            crudOperationLog({ traceId, operation: "getElementById", status: "ok", elementId: id });
+            crudOperationLog({ traceId, operation: "getElementById", status: "ok", elementId: element.id });
 
             return {
                 ...element,
-                reference_images:        referenceImages,
+                is_favorited:            Boolean(element.is_favorited),
+                primary_media_id:        primaryMediaId,
                 primary_media_url:       primaryUrl,
+                reference_images:        referenceImages,
                 reference_images_count:  referenceImages.length,
                 source_images_count:     referenceImages.length, // compatibility alias
+                media:                   hydratedLinks,
             };
         } catch (err) {
             crudOperationLog({ traceId, operation: "getElementById", status: "error", message: err.message });
@@ -299,17 +348,49 @@ export class ElementService {
     }
 
     /**
-     * Explicitly set or switch the element's cover media via atomic primary RPC.
+     * Toggle or explicitly set favorite state on `public.element.is_favorited`.
+     */
+    async toggleLike({ elementId, favorited = undefined, userId = null } = {}) {
+        const traceId = randomUUID();
+        if (!elementId) {
+            throw new CrudServiceError("elementId is required", {
+                statusCode: 400, errorCode: "VALIDATION_ERROR", traceId, operation: "toggleLike",
+            });
+        }
+
+        if (userId) {
+            await this.assertOwns("element", elementId, userId);
+        }
+
+        const existing = await this.db.elements.resolveRecord(elementId);
+        if (!existing) {
+            throw new CrudServiceError(`Element not found: ${elementId}`, {
+                statusCode: 404, errorCode: "NOT_FOUND", traceId, operation: "toggleLike",
+            });
+        }
+
+        const nextFavorited = favorited !== undefined ? Boolean(favorited) : !Boolean(existing.is_favorited);
+        const updated = (await this.db.elements.update(existing.id, { is_favorited: nextFavorited })) || existing;
+
+        return {
+            ...existing,
+            ...updated,
+            is_favorited: nextFavorited,
+        };
+    }
+
+    /**
+     * Explicitly set or switch the element's cover media via atomic primary RPC (`set_element_primary_media`).
      */
     async setElementCover({ elementId, mediaId, userId }) {
-        if (!mediaId) {
+        if (mediaId === undefined || mediaId === "") {
             throw new CrudServiceError("mediaId is required", { statusCode: 400, errorCode: "VALIDATION_ERROR" });
         }
         return this.updateElement(elementId, { primaryMediaId: mediaId }, userId);
     }
 
     /**
-     * Generic workflow-level primary media setter for elements.
+     * Standalone primary media setter for elements (`PATCH /api/v2/elements/:id/primary-media`).
      */
     async setPrimaryMedia({ elementId, mediaId, userId }) {
         return this.setElementCover({ elementId, mediaId, userId });
@@ -330,15 +411,16 @@ export class ElementService {
             }
             if (!element) return null;
 
-            const mediaRecords = element.workflow_id
-                ? await this.db.media.findByWorkflow(element.workflow_id).catch(() => [])
+            const rawLinks = typeof this.db.elementMedia?.findByElement === "function"
+                ? (await this.db.elementMedia.findByElement(element.id).catch(() => []))
                 : [];
+            const hydratedLinks = await this._hydrateElementLinks(rawLinks);
 
             return {
-                name:              element.name,
-                description:       element.description || null,
-                referenceImageUrls: mediaRecords.map((m) => m.url).filter(Boolean),
-                contextNote:       element.description
+                name:               element.name,
+                description:        element.description || null,
+                referenceImageUrls: hydratedLinks.map((m) => m.url).filter(Boolean),
+                contextNote:        element.description
                     ? `Element Context (${element.name}): ${element.description}`
                     : null,
             };
@@ -352,10 +434,9 @@ export class ElementService {
 
     /**
      * Partial update — only explicitly provided fields are updated.
-     * Allowed entity fields: name, description, guidelines, tags.
-     * Cover lifecycle: optional coverMediaId (preserves current Cover when omitted; clears Cover when null;
-     * updates Cover atomically when provided as mediaId belonging to the workflow).
-     * Omitted fields remain strictly unchanged.
+     * Allowed entity fields: name, description, guidelines, tags, element_type, is_favorited.
+     * Cover lifecycle: optional primaryMediaId / coverMediaId (preserves current Cover when omitted;
+     * clears Cover when null; updates Cover atomically via `element_media` when provided).
      */
     async updateElement(id, patchData = {}, userId = null) {
         const traceId = randomUUID();
@@ -372,38 +453,33 @@ export class ElementService {
             });
         }
 
-        const wfId = existing.workflow_id;
+        const elementId = existing.id;
 
-        // 1. Cover / Primary media lifecycle via generic primaryMediaId (coverMediaId supported as alias)
-        const requestedPrimaryMediaId = patchData.primaryMediaId !== undefined
-            ? patchData.primaryMediaId
-            : patchData.coverMediaId;
+        // 1. Cover / Primary media lifecycle via `element_media`
+        const requestedPrimaryMediaId =
+            patchData.primaryMediaId !== undefined
+                ? patchData.primaryMediaId
+                : patchData.primary_media_id !== undefined
+                    ? patchData.primary_media_id
+                    : patchData.coverMediaId;
 
         let primaryMediaIdResult = undefined;
 
         if (requestedPrimaryMediaId !== undefined) {
             if (requestedPrimaryMediaId === null) {
-                // Explicit null: clear the Cover
-                if (wfId && this.workflowService?.clearPrimaryMedia) {
-                    await this.workflowService.clearPrimaryMedia({ workflowId: wfId, userId });
-                } else if (wfId && this.mediaService?.clearElementCover) {
-                    await this.mediaService.clearElementCover({ workflowId: wfId });
-                } else if (wfId && this.db.workflowMedia?.clearPrimaryMedia) {
-                    await this.db.workflowMedia.clearPrimaryMedia({ workflowId: wfId });
+                if (this.mediaService?.clearElementCover) {
+                    await this.mediaService.clearElementCover({ elementId });
+                } else if (this.db.elementMedia?.clearPrimaryMedia) {
+                    await this.db.elementMedia.clearPrimaryMedia(elementId);
                 }
                 primaryMediaIdResult = null;
             } else {
                 const targetMediaId = String(requestedPrimaryMediaId).trim();
-                // Validate membership in the same Element workflow
-                const wfMedia = wfId
-                    ? await (this.db.workflowMedia?.findByWorkflow?.(wfId)
-                        || this.db.media?.findByWorkflow?.(wfId)
-                        || [])
-                    : [];
+                const elemMedia = (await this.db.elementMedia?.findByElement?.(elementId)) || [];
 
-                const isLinked = wfMedia.some((m) => (m.media_id || m.id) === targetMediaId);
+                const isLinked = elemMedia.some((m) => (m.media_id || m.id) === targetMediaId);
                 if (!isLinked) {
-                    throw new CrudServiceError(`Media ${targetMediaId} does not belong to element workflow ${wfId}`, {
+                    throw new CrudServiceError(`Media ${targetMediaId} does not belong to element ${elementId}`, {
                         statusCode: 400,
                         errorCode: "INVALID_MEDIA",
                         traceId,
@@ -411,12 +487,10 @@ export class ElementService {
                     });
                 }
 
-                if (wfId && this.workflowService?.setPrimaryMedia) {
-                    await this.workflowService.setPrimaryMedia({ workflowId: wfId, mediaId: targetMediaId, userId });
-                } else if (this.mediaService?.setElementCover) {
-                    await this.mediaService.setElementCover({ workflowId: wfId, mediaId: targetMediaId });
-                } else if (this.db.workflowMedia?.setPrimaryMedia) {
-                    await this.db.workflowMedia.setPrimaryMedia({ workflowId: wfId, mediaId: targetMediaId });
+                if (this.mediaService?.setElementCover) {
+                    await this.mediaService.setElementCover({ elementId, mediaId: targetMediaId });
+                } else if (this.db.elementMedia?.setPrimaryMedia) {
+                    await this.db.elementMedia.setPrimaryMedia(elementId, targetMediaId);
                 }
                 primaryMediaIdResult = targetMediaId;
             }
@@ -443,6 +517,14 @@ export class ElementService {
         if (patchData.tags !== undefined) {
             allowedPatch.tags = Array.isArray(patchData.tags) ? patchData.tags : [];
         }
+        if (patchData.is_favorited !== undefined) {
+            allowedPatch.is_favorited = Boolean(patchData.is_favorited);
+        } else if (patchData.favorited !== undefined) {
+            allowedPatch.is_favorited = Boolean(patchData.favorited);
+        }
+        if (primaryMediaIdResult !== undefined) {
+            allowedPatch.primary_media_id = primaryMediaIdResult;
+        }
 
         const resolvedType = patchData.element_type ?? patchData.type ?? patchData.elementType;
         if (resolvedType !== undefined) {
@@ -451,29 +533,27 @@ export class ElementService {
 
         let updated = existing;
         if (Object.keys(allowedPatch).length > 0) {
-            updated = (await this.db.elements.update(existing.id, allowedPatch)) || existing;
+            updated = (await this.db.elements.update(elementId, allowedPatch)) || existing;
         }
 
-        // Keep workflow.display_name in sync when name changes
-        if (allowedPatch.name && wfId && this.db.workflows?.updateFields) {
-            await this.db.workflows
-                .updateFields(wfId, { display_name: allowedPatch.name })
-                .catch((err) => logger.warn({ message: err.message }, "[ElementService] sync workflow display_name warning"));
-        }
-
-        // 3. Resolve primary_media_url dynamically from canonical workflow_media relation
-        const primaryMediaUrl = (wfId && this.db.workflows?.getPrimaryMediaUrl)
-            ? await this.db.workflows.getPrimaryMediaUrl(wfId).catch(() => null)
+        // 3. Resolve primary_media_url dynamically from canonical `element_media`
+        const primaryLink = typeof this.db.elementMedia?.getPrimaryMedia === "function"
+            ? await this.db.elementMedia.getPrimaryMedia(elementId).catch(() => null)
             : null;
+        const primaryMediaUrl = primaryLink ? await this._resolveLinkMediaUrl(primaryLink) : null;
+        const resolvedPrimaryId =
+            primaryMediaIdResult !== undefined
+                ? primaryMediaIdResult
+                : (primaryLink?.media_id || primaryLink?.id || updated.primary_media_id || null);
 
-        crudOperationLog({ traceId, operation: "updateElement", status: "ok", durationMs: Date.now() - start, id });
+        crudOperationLog({ traceId, operation: "updateElement", status: "ok", durationMs: Date.now() - start, id: elementId });
 
         return {
             ...existing,
             ...updated,
-            primaryMediaId: primaryMediaIdResult !== undefined
-                ? primaryMediaIdResult
-                : (existing.primaryMediaId ?? existing.primary_media_id ?? undefined),
+            is_favorited: Boolean(updated.is_favorited ?? existing.is_favorited),
+            primary_media_id: resolvedPrimaryId,
+            primaryMediaId: resolvedPrimaryId,
             primary_media_url: primaryMediaUrl,
         };
     }
@@ -481,40 +561,90 @@ export class ElementService {
     // ── DELETE ─────────────────────────────────────────────────────────────────
 
     /**
-     * Delete an element, its workflow, and all associated storage/media.
+     * Directly delete a standalone element and unlink all `element_media` rows via
+     * 3-table safe `unlink_element_media_and_reap_orphan`, cleaning cloud storage ONLY
+     * when `reapResult.is_orphan === true && reapResult.storage_url`.
      */
     async deleteElement(id, userId = null) {
         const traceId = randomUUID();
         const start   = Date.now();
 
         try {
+            if (!id) {
+                throw new CrudServiceError("elementId is required", {
+                    statusCode: 400, errorCode: "VALIDATION_ERROR", traceId, operation: "deleteElement",
+                });
+            }
+
+            if (userId) {
+                await this.assertOwns("element", id, userId);
+            }
+
             const element = await this.db.elements.resolveRecord(id);
-            const elementId = element?.id || null;
-            const targetWorkflowId = element ? element.workflow_id : id;
+            if (!element) {
+                throw new CrudServiceError(`Element not found: ${id}`, {
+                    statusCode: 404, errorCode: "NOT_FOUND", traceId, operation: "deleteElement",
+                });
+            }
 
-            let wfResult = null;
-            if (targetWorkflowId) {
-                if (!this.workflowService) {
-                    throw new ElementsError(
-                        "ELEMENTS_CONFIGURATION_ERROR",
-                        "ElementService.deleteElement requires workflowService",
-                        { statusCode: 500, category: "SERVER_FAULT" }
-                    );
+            const elementId = element.id;
+            const links = typeof this.db.elementMedia?.findByElement === "function"
+                ? (await this.db.elementMedia.findByElement(elementId)) || []
+                : [];
+
+            const uniqueMediaIds = [...new Set(links.map((l) => l.media_id || l.id).filter(Boolean))];
+            let unlinkedMediaCount = 0;
+            let deletedOrphanCount = 0;
+            const storageFailures = [];
+
+            for (const mediaId of uniqueMediaIds) {
+                const reapResult = await this.db.elementMedia.unlinkAndReapOrphan(elementId, mediaId, null);
+                if (reapResult?.unlinked === true) {
+                    unlinkedMediaCount += 1;
                 }
-                wfResult = await this.workflowService.deleteWorkflow({ workflowId: targetWorkflowId, userId });
+                if (reapResult?.unlinked === true && reapResult.is_orphan === true) {
+                    deletedOrphanCount += 1;
+                    if (reapResult.storage_url && this.storageService?.deleteByUrl) {
+                        try {
+                            await this.storageService.deleteByUrl(reapResult.storage_url);
+                        } catch (storageErr) {
+                            storageFailures.push({
+                                mediaId,
+                                url: reapResult.storage_url,
+                                message: storageErr?.message || String(storageErr),
+                            });
+                            crudOperationLog({
+                                traceId,
+                                operation: "deleteElement:storageDelete",
+                                status: "warning",
+                                elementId,
+                                mediaId,
+                                message: storageErr?.message,
+                            });
+                        }
+                    }
+                }
             }
 
-            if (elementId) {
-                await this.db.elements.deleteById(elementId);
-            }
+            await this.db.elements.deleteById(elementId);
 
-            crudOperationLog({ traceId, operation: "deleteElement", status: "ok", durationMs: Date.now() - start, id });
+            crudOperationLog({
+                traceId,
+                operation: "deleteElement",
+                status: "ok",
+                durationMs: Date.now() - start,
+                id: elementId,
+                unlinkedMediaCount,
+                deletedOrphanCount,
+            });
+
             return {
-                workflowId: targetWorkflowId || elementId || id,
-                unlinkedMediaCount: wfResult?.unlinkedMediaCount || 0,
-                deletedOrphanCount: wfResult?.deletedOrphanCount || 0,
-                deletedMediaCount: wfResult?.deletedMediaCount || 0,
-                storageFailures: wfResult?.storageFailures || [],
+                elementId,
+                workflowId: element.workflow_id || elementId,
+                unlinkedMediaCount,
+                deletedOrphanCount,
+                deletedMediaCount: deletedOrphanCount,
+                storageFailures,
             };
         } catch (err) {
             crudOperationLog({ traceId, operation: "deleteElement", status: "error", durationMs: Date.now() - start, message: err.message });
@@ -525,17 +655,19 @@ export class ElementService {
     // ── AI ANALYSIS ────────────────────────────────────────────────────────────
 
     /**
-     * Trigger Vision AI analysis for an element (delegates to ElementAnalysisService).
+     * Trigger Vision AI analysis for a standalone element (accepts `elementId` or legacy `workflowId`).
      */
-    async analyzeElement({ projectId, workflowId, imageUrls, elementName, elementType, userId = null }) {
+    async analyzeElement({ projectId, elementId, workflowId, imageUrls, elementName, elementType, userId = null }) {
+        const targetElementId = elementId || workflowId || null;
         if (userId && projectId) {
             await this.assertOwns("project", projectId, userId);
         }
-        if (userId && workflowId) {
-            await this.assertOwns("workflow", workflowId, userId);
+        if (userId && targetElementId) {
+            await this.assertOwns("element", targetElementId, userId);
         }
         return this.analysisService.analyzeElement({
             projectId,
+            elementId: targetElementId,
             workflowId,
             imageUrls,
             elementName: elementName || "Element",
@@ -593,15 +725,13 @@ export class ElementService {
 // ─── Default singleton instance ────────────────────────────────────────────────
 
 const defaultElementMediaService = new ElementMediaService({
-    db: { elements: elementRepository, workflows: defaultWorkflowRepo, media: defaultMediaRepo },
-    storageService:        null,
-    mediaUploadService:    { upload: async () => ({ files: [], uploaded: [] }), discard: async () => ({}) },
-    workflowMediaService:  { attachMediaItems: async () => ({ attached: [] }) },
-    authService:           { verifyWorkflowOwnership: async () => false },
+    db: { elements: elementRepository, elementMedia: elementMediaRepository, media: defaultMediaRepo },
+    storageService:     null,
+    mediaUploadService: { upload: async () => ({ files: [], uploaded: [] }), discard: async () => ({}) },
 });
 
 const defaultInstance = new ElementService({
-    db: { elements: elementRepository, workflows: defaultWorkflowRepo, media: defaultMediaRepo },
+    db: { elements: elementRepository, elementMedia: elementMediaRepository, media: defaultMediaRepo },
     mediaService:    defaultElementMediaService,
     analysisService: new ElementAnalysisService(),
 });
@@ -613,10 +743,11 @@ export const listProjectElements       = (projectId, options)    => defaultInsta
 export const getElementById            = (id, options)           => defaultInstance.getElementById(id, options);
 export const updateElement             = (id, patchData, userId) => defaultInstance.updateElement(id, patchData, userId);
 export const deleteElement             = (id, userId)            => defaultInstance.deleteElement(id, userId);
-export const analyzeElement            = (params)         => defaultInstance.analyzeElement(params);
-export const getElementContextForPrompt = (params)        => defaultInstance.getElementContextForPrompt(params);
-export const addImageToElement         = (params)         => defaultInstance.addImageToElement(params);
-export const setElementCover           = (params)         => defaultInstance.setElementCover(params);
-export const setPrimaryMedia           = (params)         => defaultInstance.setPrimaryMedia(params);
+export const analyzeElement            = (params)                => defaultInstance.analyzeElement(params);
+export const getElementContextForPrompt = (params)               => defaultInstance.getElementContextForPrompt(params);
+export const addImageToElement         = (params)                => defaultInstance.addImageToElement(params);
+export const setElementCover           = (params)                => defaultInstance.setElementCover(params);
+export const setPrimaryMedia           = (params)                => defaultInstance.setPrimaryMedia(params);
+export const toggleLike                = (params)                => defaultInstance.toggleLike(params);
 
 export default defaultInstance;

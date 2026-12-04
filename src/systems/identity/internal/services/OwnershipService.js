@@ -94,7 +94,10 @@ export async function assertOwnsAny(resourceTypes, id, userId) {
     try {
       const res = await assertOwns(type, id, userId);
       if (res) return res;
-    } catch {
+    } catch (err) {
+      if (err?.statusCode >= 500) {
+        throw err;
+      }
       // Try next resource type
     }
   }
@@ -122,6 +125,8 @@ export function toMediaIdList(value) {
       const candidate =
         item.workflow_id ||
         item.workflowId ||
+        item.asset_id ||
+        item.assetId ||
         item.id ||
         item.media_id ||
         item.mediaId ||

@@ -7,6 +7,7 @@ import {
     getElementPromptContext,
     validateElementsExist,
     ElementRepository,
+    ElementMediaRepository,
     ElementService,
     ElementMediaService,
     ElementAnalysisService,
@@ -30,6 +31,9 @@ import {
     addImageToElement,
     removeImageFromElement,
     updateElement,
+    toggleElementLike,
+    setElementPrimaryMedia,
+    deleteElement,
 } from "../../../src/systems/elements/internal/controllers/elementController.js";
 
 // ─── Source: elementsSystem.test.js ───
@@ -88,10 +92,10 @@ describe("System 7: Elements (#elements/tools & #elements/api)", () => {
             }
         });
 
-        it("getElementPromptContext returns aggregated traits and reference URLs", async () => {
+        it("getElementPromptContext returns aggregated traits and reference URLs from element_media", async () => {
             const mockRecord1 = {
                 id: "elem-1",
-                workflow_id: "wf-1",
+                workflow_id: null,
                 name: "Cyber Katana",
                 description: "A neon blade emitting high-frequency plasma.",
                 guidelines: "Keep blade blue and hilt carbon fiber.",
@@ -100,17 +104,20 @@ describe("System 7: Elements (#elements/tools & #elements/api)", () => {
             const origResolve = elementRepository.resolveRecord;
             elementRepository.resolveRecord = async (id) => (id === "elem-1" ? mockRecord1 : null);
 
-            const mockWorkflowMediaRepo = {
-                findByWorkflow: async () => [
-                    { id: "m-blade-1", url: "https://cdn.art/blade1.png", status: "success", role: "sheet", is_primary: true },
-                    { id: "m-blade-2", url: "https://cdn.art/blade2.png", status: "success", role: "detail", is_primary: false },
-                ],
+            const mockElementMediaRepo = {
+                findByElement: async (elemId) => {
+                    assert.equal(elemId, "elem-1");
+                    return [
+                        { id: "m-blade-1", url: "https://cdn.art/blade1.png", status: "success", role: "sheet", is_primary: true },
+                        { id: "m-blade-2", url: "https://cdn.art/blade2.png", status: "success", role: "detail", is_primary: false },
+                    ];
+                },
             };
 
             try {
                 const res = await getElementPromptContext({
                     elementIds: ["elem-1"],
-                    workflowMediaRepository: mockWorkflowMediaRepo,
+                    elementMediaRepository: mockElementMediaRepo,
                 });
                 assert.equal(res.elements.length, 1);
                 assert.equal(res.elements[0].name, "Cyber Katana");
@@ -124,19 +131,18 @@ describe("System 7: Elements (#elements/tools & #elements/api)", () => {
             }
         });
 
-        it("getElementPromptContext resolves real visual URLs from workflow_media prioritizing primary cover and filtering non-success rows", async () => {
+        it("getElementPromptContext resolves real visual URLs from element_media prioritizing primary cover and filtering non-success rows", async () => {
             const mockRecord = {
-                id: "elem-wm-1",
-                workflow_id: "wf-elem-wm-1",
+                id: "elem-em-1",
+                workflow_id: null,
                 name: "Obsidian Crown",
                 description: "Volcanic glass crown with gold filigree",
                 guidelines: "Preserve jagged silhouette and warm gold veins",
-                // Legacy dropped columns absent in production Postgres:
             };
 
-            const mockWorkflowMediaRepo = {
-                findByWorkflow: async (wfId) => {
-                    assert.equal(wfId, "wf-elem-wm-1");
+            const mockElementMediaRepo = {
+                findByElement: async (elemId) => {
+                    assert.equal(elemId, "elem-em-1");
                     return [
                         { id: "m-failed", url: "https://cdn.art/crown-failed.png", status: "failed", role: "detail", is_primary: false },
                         { id: "m-saved", url: null, status: "saved", role: "detail", is_primary: false },
@@ -149,16 +155,16 @@ describe("System 7: Elements (#elements/tools & #elements/api)", () => {
             };
 
             const origResolve = elementRepository.resolveRecord;
-            elementRepository.resolveRecord = async (id) => (id === "elem-wm-1" ? mockRecord : null);
+            elementRepository.resolveRecord = async (id) => (id === "elem-em-1" ? mockRecord : null);
 
             try {
                 const res = await getElementPromptContext({
-                    elementIds: ["elem-wm-1"],
-                    workflowMediaRepository: mockWorkflowMediaRepo,
+                    elementIds: ["elem-em-1"],
+                    elementMediaRepository: mockElementMediaRepo,
                 });
                 assert.equal(res.elements.length, 1);
-                assert.equal(res.elements[0].id, "elem-wm-1");
-                assert.equal(res.elements[0].workflowId, "wf-elem-wm-1");
+                assert.equal(res.elements[0].id, "elem-em-1");
+                assert.equal(res.elements[0].workflowId, null);
                 assert.deepEqual(res.elements[0].referenceMediaUrls, [
                     "https://cdn.art/crown-cover.png",
                     "https://cdn.art/crown-detail.png",
@@ -197,6 +203,7 @@ describe("System 7: Elements (#elements/tools & #elements/api)", () => {
             const expectedApiExports = ["elementRoutes"];
             const expectedToolsExports = [
                 "ElementAnalysisService",
+                "ElementMediaRepository",
                 "ElementMediaService",
                 "ElementRepository",
                 "ElementService",
@@ -221,6 +228,8 @@ describe("System 7: Elements (#elements/tools & #elements/api)", () => {
                 "addImageToElement",
                 "removeImageFromElement",
                 "updateElement",
+                "toggleElementLike",
+                "setElementPrimaryMedia",
                 "analyzeElement",
                 "buildPrompt",
                 "createPreUploadElementCapacityGuard",
@@ -232,6 +241,7 @@ describe("System 7: Elements (#elements/tools & #elements/api)", () => {
 
             for (const forbiddenTool of [
                 "elementRepository",
+                "elementMediaRepository",
                 "extractElementTokens",
                 "stripElementTokens",
                 "PromptBuilderProService",
@@ -302,7 +312,11 @@ describe("System 7: Elements (#elements/tools & #elements/api)", () => {
             assert.ok(paths.includes("/build-prompt"));
             assert.ok(paths.includes("/:id/images"));
             assert.ok(paths.includes("/:id/images/:mediaId"));
+            assert.ok(paths.includes("/:id/like"));
+            assert.ok(paths.includes("/:id/primary-media"));
             assert.ok(paths.includes("/:id"));
+            assert.ok(routes.some((r) => r.path === "/:id/like" && r.methods.includes("patch")));
+            assert.ok(routes.some((r) => r.path === "/:id/primary-media" && r.methods.includes("patch")));
         });
     });
 });
@@ -310,41 +324,13 @@ describe("System 7: Elements (#elements/tools & #elements/api)", () => {
 
 // ─── Source: elementPartialUpdateContract.test.js ───
 {
-describe("Element PATCH /api/v2/elements/:id Partial Update Contract", () => {
+describe("Element PATCH /api/v2/elements/:id Partial Update Contract (standalone element_media)", () => {
     function createMockDb() {
-        const workflows = [];
         const elements = [];
         const media = [];
-        const workflowMedia = [];
+        const elementMedia = [];
 
         return {
-            workflows: {
-                findById: async (id) => workflows.find((w) => w.id === id) || { id },
-                createWorkflow: async (payload) => {
-                    const row = { id: `wf-${workflows.length + 1}`, ...payload };
-                    workflows.push(row);
-                    return row;
-                },
-                getPrimaryMediaUrl: async (workflowId) => {
-                    const link = workflowMedia.find((wm) => wm.workflow_id === workflowId && wm.is_primary === true);
-                    if (!link) return null;
-                    const m = media.find((med) => med.id === link.media_id);
-                    return m?.url || null;
-                },
-                updatePrimaryMedia: async (workflowId, mediaId) => {
-                    for (const wm of workflowMedia) {
-                        if (wm.workflow_id === workflowId) {
-                            wm.is_primary = (wm.media_id === mediaId);
-                        }
-                    }
-                    return { workflow_id: workflowId, media_id: mediaId, is_primary: true };
-                },
-                updateFields: async (workflowId, fields) => {
-                    const wf = workflows.find((w) => w.id === workflowId);
-                    if (wf) Object.assign(wf, fields);
-                    return wf || { id: workflowId, ...fields };
-                },
-            },
             elements: {
                 create: async (payload) => {
                     const row = { id: `00000000-0000-0000-0000-00000000000${elements.length + 1}`, ...payload };
@@ -355,6 +341,7 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract", () => {
                     return elements.find((e) => e.id === id || e.workflow_id === id) || null;
                 },
                 findById: async (id) => elements.find((e) => e.id === id) || null,
+                findByProject: async (projectId) => elements.filter((e) => e.project_id === projectId),
                 update: async (id, patch) => {
                     const el = elements.find((e) => e.id === id || e.workflow_id === id);
                     if (!el) return null;
@@ -364,55 +351,64 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract", () => {
             },
             media: {
                 createMedia: async (payload) => {
-                    const row = { id: `media-${media.length + 1}`, ...payload };
+                    const row = { id: `media-${media.length + 1}`, status: "success", ...payload };
                     media.push(row);
                     return row;
                 },
-                findByWorkflow: async (workflowId) => {
-                    const links = workflowMedia.filter((wm) => wm.workflow_id === workflowId);
-                    return links.map((l) => {
-                        const m = media.find((med) => med.id === l.media_id);
-                        return { ...(m || {}), role: l.role, is_primary: l.is_primary };
-                    });
-                },
                 findById: async (id) => media.find((m) => m.id === id) || null,
+                deleteById: async (id) => {
+                    const idx = media.findIndex((m) => m.id === id);
+                    if (idx !== -1) media.splice(idx, 1);
+                },
             },
-            workflowMedia: {
-                linkMedia: async ({ workflowId, mediaId, role, is_primary, isPrimary }) => {
-                    const resolvedPrimary = Boolean(is_primary ?? isPrimary ?? false);
-                    if (resolvedPrimary) {
-                        for (const wm of workflowMedia) {
-                            if (wm.workflow_id === workflowId) wm.is_primary = false;
-                        }
-                    }
-                    const row = { workflow_id: workflowId, media_id: mediaId, role: role || "detail", is_primary: resolvedPrimary };
-                    workflowMedia.push(row);
+            elementMedia: {
+                attachMedia: async ({ elementId, mediaId, role = "detail", autoPrimary = true }) => {
+                    const hasPrimary = elementMedia.some((em) => em.element_id === elementId && em.is_primary === true);
+                    const isPrimary = Boolean(autoPrimary && !hasPrimary);
+                    const row = { element_id: elementId, media_id: mediaId, role, is_primary: isPrimary, is_existing: false };
+                    elementMedia.push(row);
                     return row;
                 },
-                getPrimaryMedia: async (workflowId) => {
-                    return workflowMedia.find((wm) => wm.workflow_id === workflowId && wm.is_primary === true) || null;
+                getPrimaryMedia: async (elementId) => {
+                    const link = elementMedia.find((em) => em.element_id === elementId && em.is_primary === true);
+                    if (!link) return null;
+                    const m = media.find((med) => med.id === link.media_id);
+                    return { ...link, url: m?.url || null };
                 },
-                findByWorkflow: async (workflowId) => {
-                    return workflowMedia.filter((wm) => wm.workflow_id === workflowId);
+                findByElement: async (elementId) => {
+                    return elementMedia
+                        .filter((em) => em.element_id === elementId)
+                        .map((link) => {
+                            const m = media.find((med) => med.id === link.media_id);
+                            return { ...(m || {}), ...link };
+                        });
                 },
-                setPrimaryMedia: async ({ workflowId, mediaId }) => {
-                    for (const wm of workflowMedia) {
-                        if (wm.workflow_id === workflowId) {
-                            wm.is_primary = (wm.media_id === mediaId);
+                findByElementIds: async (elementIds) => {
+                    return elementMedia
+                        .filter((em) => elementIds.includes(em.element_id))
+                        .map((link) => {
+                            const m = media.find((med) => med.id === link.media_id);
+                            return { ...(m || {}), ...link };
+                        });
+                },
+                setPrimaryMedia: async (elementId, mediaId) => {
+                    for (const em of elementMedia) {
+                        if (em.element_id === elementId) {
+                            em.is_primary = (em.media_id === mediaId);
                         }
                     }
-                    return { workflow_id: workflowId, media_id: mediaId, is_primary: true };
+                    return { element_id: elementId, media_id: mediaId, is_primary: true };
                 },
-                clearPrimaryMedia: async ({ workflowId }) => {
-                    for (const wm of workflowMedia) {
-                        if (wm.workflow_id === workflowId) {
-                            wm.is_primary = false;
+                clearPrimaryMedia: async (elementId) => {
+                    for (const em of elementMedia) {
+                        if (em.element_id === elementId) {
+                            em.is_primary = false;
                         }
                     }
-                    return { workflow_id: workflowId, cleared: true };
+                    return { element_id: elementId, cleared: true };
                 },
             },
-            _store: { workflows, elements, media, workflowMedia },
+            _store: { elements, media, elementMedia },
         };
     }
 
@@ -444,42 +440,13 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract", () => {
                 },
                 discard: async () => ({}),
             },
-            workflowMediaService: {
-                attachMediaItems: async ({ workflowId, projectId, userId, role, items }) => {
-                    const attached = [];
-                    for (const item of items) {
-                        let mediaRecord = item.media;
-                        if (!mediaRecord) {
-                            const url = item.uploadedFile?.url || "https://example.com/cover.png";
-                            mediaRecord = await mockDb.media.createMedia({
-                                url,
-                                user_id: userId,
-                                project_id: projectId,
-                            });
-                        }
-                        const existing = await mockDb.workflowMedia.findByWorkflow(workflowId);
-                        const isPrimary = existing.length === 0;
-                        const link = await mockDb.workflowMedia.linkMedia({
-                            workflowId,
-                            mediaId: mediaRecord.id,
-                            role: role || "detail",
-                            is_primary: isPrimary,
-                        });
-                        attached.push({ link, media: mediaRecord, is_primary: isPrimary });
-                    }
-                    return { attached };
-                },
-                rollbackAttachedMedia: async () => ({ complete: true }),
-            },
-            authService: {
-                verifyWorkflowOwnership: async () => true,
-            },
+            assertOwns: async () => true,
         });
     }
 
     const allowAllOwnership = async () => true;
 
-    it("1. Single-field update (name only): changes name and workflow display_name, preserves omitted description and Cover", async () => {
+    it("1. Single-field update (name only): changes name directly on public.element, preserves omitted description and Cover (zero workflow)", async () => {
         const mockDb = createMockDb();
         const mediaService = createTestMediaService(mockDb);
         const elementService = new ElementService({ db: mockDb, mediaService, assertOwns: allowAllOwnership });
@@ -491,23 +458,19 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract", () => {
             userId: "user-1",
         });
 
-        // Add initial image which becomes Cover
+        assert.equal(element.workflow_id, null, "Standalone element must have workflow_id: null");
+
         await mediaService.addReferenceMedia({
             elementId: element.id,
             imageUrl: "https://example.com/cover.png",
             userId: "user-1",
         });
 
-        // PATCH name only
         const updated = await elementService.updateElement(element.id, { name: "Updated Name" }, "user-1");
 
         assert.equal(updated.name, "Updated Name");
         assert.equal(updated.description, "Keep this untouched", "Omitted description must not be overwritten or set to null");
         assert.equal(updated.primary_media_url, "https://example.com/cover.png", "Omitted coverMediaId must preserve existing Cover");
-
-        // Workflow display_name kept in sync
-        const wf = mockDb._store.workflows.find((w) => w.id === element.workflow_id);
-        assert.equal(wf.display_name, "Updated Name");
     });
 
     it("2. Single-field update (description only): changes description, preserves omitted name and Cover", async () => {
@@ -528,7 +491,6 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract", () => {
             userId: "user-1",
         });
 
-        // PATCH description only
         const updated = await elementService.updateElement(element.id, { description: "Brand new description" }, "user-1");
 
         assert.equal(updated.name, "Steady Name", "Omitted name must remain unchanged");
@@ -566,7 +528,7 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract", () => {
         assert.equal(updated.primary_media_url, "https://example.com/cover.png", "Cover preserved");
     });
 
-    it("4. Atomic Cover change via coverMediaId: switches primary media when mediaId belongs to workflow", async () => {
+    it("4. Atomic Cover change via coverMediaId: switches primary media when mediaId belongs to element_media", async () => {
         const mockDb = createMockDb();
         const mediaService = createTestMediaService(mockDb);
         const elementService = new ElementService({ db: mockDb, mediaService, assertOwns: allowAllOwnership });
@@ -578,13 +540,11 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract", () => {
             userId: "user-1",
         });
 
-        // Add 2 reference images
         await mediaService.addReferenceMedia({ elementId: element.id, imageUrl: "https://example.com/front.png", userId: "user-1" });
         await mediaService.addReferenceMedia({ elementId: element.id, imageUrl: "https://example.com/side.png", userId: "user-1" });
 
         const sideMediaId = mockDb._store.media[1].id;
 
-        // PATCH with coverMediaId pointing to side.png
         const updated = await elementService.updateElement(element.id, {
             coverMediaId: sideMediaId,
         }, "user-1");
@@ -592,13 +552,14 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract", () => {
         assert.equal(updated.name, "Vehicle", "Name untouched");
         assert.equal(updated.description, "Cyberpunk Bike", "Description untouched");
         assert.equal(updated.primary_media_url, "https://example.com/side.png", "Primary media URL updated to side image");
+        assert.equal(updated.primary_media_id, sideMediaId);
 
-        const primaryLinks = mockDb._store.workflowMedia.filter((wm) => wm.is_primary === true);
+        const primaryLinks = mockDb._store.elementMedia.filter((em) => em.is_primary === true);
         assert.equal(primaryLinks.length, 1, "Exactly one primary link");
         assert.equal(primaryLinks[0].media_id, sideMediaId);
     });
 
-    it("5. coverMediaId validation: rejects mediaId that does NOT belong to the Element workflow with 400", async () => {
+    it("5. coverMediaId validation: rejects mediaId that does NOT belong to the Element with 400", async () => {
         const mockDb = createMockDb();
         const mediaService = createTestMediaService(mockDb);
         const elementService = new ElementService({ db: mockDb, mediaService, assertOwns: allowAllOwnership });
@@ -615,7 +576,7 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract", () => {
             },
             (err) => {
                 assert.equal(err.statusCode, 400);
-                assert.match(err.message, /does not belong to element workflow/);
+                assert.match(err.message, /does not belong to element/);
                 return true;
             }
         );
@@ -634,14 +595,14 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract", () => {
 
         await mediaService.addReferenceMedia({ elementId: element.id, imageUrl: "https://example.com/relic.png", userId: "user-1" });
 
-        // Explicitly clear cover by passing coverMediaId: null
         const updated = await elementService.updateElement(element.id, {
             coverMediaId: null,
         }, "user-1");
 
         assert.equal(updated.primary_media_url, null, "primary_media_url must be null when coverMediaId is null");
+        assert.equal(updated.primary_media_id, null);
 
-        const primaryLinks = mockDb._store.workflowMedia.filter((wm) => wm.is_primary === true);
+        const primaryLinks = mockDb._store.elementMedia.filter((em) => em.is_primary === true);
         assert.equal(primaryLinks.length, 0, "No media should have is_primary = true after explicit clear");
     });
 
@@ -659,33 +620,22 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract", () => {
 
         await mediaService.addReferenceMedia({ elementId: element.id, imageUrl: "https://example.com/gauntlet.png", userId: "user-1" });
 
-        // Step A: Update description only (coverMediaId is omitted/undefined)
         const resA = await elementService.updateElement(element.id, { description: "Updated glove" }, "user-1");
         assert.equal(resA.primary_media_url, "https://example.com/gauntlet.png", "Omitted coverMediaId MUST preserve the cover");
 
-        // Step B: Explicitly pass coverMediaId: null
         const resB = await elementService.updateElement(element.id, { coverMediaId: null }, "user-1");
         assert.equal(resB.primary_media_url, null, "Explicit coverMediaId: null MUST clear the cover");
 
-        // Step C: Update name with coverMediaId omitted again -> Cover remains cleared (null), not restored
         const resC = await elementService.updateElement(element.id, { name: "Gauntlet V2" }, "user-1");
         assert.equal(resC.primary_media_url, null, "Omitted coverMediaId preserves previous state (null)");
         assert.equal(resC.name, "Gauntlet V2");
     });
 
     it("8. Controller PATCH /api/v2/elements/:id maps req.body with coverMediaId and returns 200 with updated element", async () => {
-        const { elementService, db } = await import("../../../src/container.js");
-
+        const { elementService } = await import("../../../src/container.js");
         const originalUpdate = elementService.updateElement;
-        const origResolve = db.elements?.resolveRecord;
-        const origProjects = db.projects?.findByUser;
 
-        const origGetWf = db.workflows?.getWorkflow;
-        if (db.elements) db.elements.resolveRecord = async (id) => ({ id, workflow_id: "wf-1" });
-        if (db.workflows) db.workflows.getWorkflow = async (id) => ({ id, project_id: "proj-1" });
-        if (db.projects) db.projects.findByUser = async (u, p) => [{ id: p, user_id: u }];
-
-        elementService.updateElement = async (id, patch, userId) => {
+        elementService.updateElement = async (id, patch) => {
             return {
                 id,
                 name: patch.name || "Original",
@@ -700,10 +650,9 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract", () => {
                 body: { name: "Patched Element", coverMediaId: "media-99" },
                 user: { id: "user-1" },
             };
-            let resCode = null;
             let resBody = null;
             const res = {
-                status(c) { resCode = c; return this; },
+                status() { return this; },
                 json(d) { resBody = d; return this; },
             };
 
@@ -713,9 +662,6 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract", () => {
             assert.equal(resBody.element.primary_media_url, "https://example.com/media-99.png");
         } finally {
             elementService.updateElement = originalUpdate;
-            if (db.elements && origResolve) db.elements.resolveRecord = origResolve;
-            if (db.workflows && origGetWf) db.workflows.getWorkflow = origGetWf;
-            if (db.projects && origProjects) db.projects.findByUser = origProjects;
         }
     });
 });
@@ -781,11 +727,10 @@ describe("Ticket 0.2 Unit Test: promptBuilderProService purity and ElementServic
         findByName: async (name) => (name.toLowerCase() === mockElement.name.toLowerCase() ? mockElement : null),
         resolveRecord: async () => mockElement,
       },
-      workflows: {},
-      media: {
-        findByWorkflow: async (wfId) => (wfId === mockElement.workflow_id ? mockMedia : []),
+      elementMedia: {
+        findByElement: async (elemId) => (elemId === mockElement.id ? mockMedia : []),
       },
-      workflowMedia: {},
+      media: {},
     };
 
     const service = new ElementService({
@@ -855,19 +800,18 @@ describe("Phase 2a: Elements Thin Controller & Single-Pass Service Ownership", (
         };
 
         const mockDb = {
-            workflows: {
-                createWorkflow: async (p) => ({ id: "wf-own-1", ...p }),
-                getPrimaryMediaUrl: async () => null,
-                updateFields: async () => ({}),
-            },
             elements: {
                 create: async (p) => ({ id: "00000000-0000-0000-0000-000000000055", ...p }),
-                list: async () => [{ id: "00000000-0000-0000-0000-000000000055", name: "Crown", workflow_id: "wf-own-1" }],
-                resolveRecord: async (id) => ({ id, name: "Crown", workflow_id: "wf-own-1" }),
-                update: async (id, patch) => ({ id, workflow_id: "wf-own-1", ...patch }),
+                findByProject: async () => [{ id: "00000000-0000-0000-0000-000000000055", name: "Crown", workflow_id: null }],
+                resolveRecord: async (id) => ({ id, name: "Crown", workflow_id: null }),
+                update: async (id, patch) => ({ id, workflow_id: null, ...patch }),
             },
-            media: { findByWorkflow: async () => [] },
-            workflowMedia: { findByWorkflowIds: async () => [] },
+            media: {},
+            elementMedia: {
+                findByElementIds: async () => [],
+                findByElement: async () => [],
+                getPrimaryMedia: async () => null,
+            },
         };
 
         let analysisCalls = 0;
@@ -887,7 +831,7 @@ describe("Phase 2a: Elements Thin Controller & Single-Pass Service Ownership", (
         await service.listProjectElements("proj-own", { userId: "owner-1" });
         await service.getElementById("00000000-0000-0000-0000-000000000055", { userId: "owner-1" });
         await service.updateElement("00000000-0000-0000-0000-000000000055", { name: "Gold Crown" }, "owner-1");
-        await service.analyzeElement({ projectId: "proj-own", workflowId: "wf-own-1", imageUrls: ["https://cdn.art/1.png"], userId: "owner-1" });
+        await service.analyzeElement({ projectId: "proj-own", elementId: "00000000-0000-0000-0000-000000000055", imageUrls: ["https://cdn.art/1.png"], userId: "owner-1" });
 
         assert.deepEqual(ownershipCalls, [
             { resourceType: "project", id: "proj-own", userId: "owner-1" },
@@ -895,7 +839,7 @@ describe("Phase 2a: Elements Thin Controller & Single-Pass Service Ownership", (
             { resourceType: "element", id: "00000000-0000-0000-0000-000000000055", userId: "owner-1" },
             { resourceType: "element", id: "00000000-0000-0000-0000-000000000055", userId: "owner-1" },
             { resourceType: "project", id: "proj-own", userId: "owner-1" },
-            { resourceType: "workflow", id: "wf-own-1", userId: "owner-1" },
+            { resourceType: "element", id: "00000000-0000-0000-0000-000000000055", userId: "owner-1" },
         ]);
         assert.equal(analysisCalls, 1);
 
@@ -1032,6 +976,253 @@ describe("Phase 2a: Elements Thin Controller & Single-Pass Service Ownership", (
             elementMediaService.addReferenceMedia = origAdd;
             elementMediaService.removeReferenceMedia = origRemove;
             db.elements.resolveRecord = origResolve;
+        }
+    });
+});
+}
+
+// ─── T2: Standalone ElementRepository.findByProject, Native Like/Primary Routes & 3-Table Safe Delete ───
+{
+describe("T2: Decoupled ElementRepository, Native Endpoints & 3-Table Safe Direct Delete", () => {
+    function createMockRes() {
+        const state = { statusCode: 200, body: null };
+        const res = {
+            status(code) { state.statusCode = code; return this; },
+            json(payload) { state.body = payload; return this; },
+        };
+        return { res, state };
+    }
+
+    it("ElementRepository.findByProject queries element.project_id directly with ZERO .from('workflow') access", async () => {
+        const queriedTables = [];
+        const eqCalls = [];
+        const repo = new ElementRepository();
+        repo.client = () => ({
+            from: (table) => {
+                queriedTables.push(table);
+                assert.notEqual(table, "workflow", "ElementRepository.findByProject must NEVER query public.workflow");
+                return {
+                    select: () => ({
+                        eq: (col, val) => {
+                            eqCalls.push({ col, val });
+                            return {
+                                order: async () => ({
+                                    data: [
+                                        { id: "elem-1", project_id: "proj-t2", user_id: "user-1", name: "Shield", is_favorited: true, primary_media_id: "m-1" },
+                                    ],
+                                    error: null,
+                                }),
+                            };
+                        },
+                    }),
+                };
+            },
+        });
+
+        const rows = await repo.findByProject("proj-t2");
+        assert.deepEqual(queriedTables, ["element"]);
+        assert.deepEqual(eqCalls, [{ col: "project_id", val: "proj-t2" }]);
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0].is_favorited, true);
+        assert.equal(rows[0].primary_media_id, "m-1");
+    });
+
+    it("ElementRepository.resolveRecord supports dual lookup (native id AND legacy workflow_id)", async () => {
+        const repo = new ElementRepository();
+        const nativeUuid = "11111111-1111-4111-8111-111111111111";
+        const legacyElemUuid = "22222222-2222-4222-8222-222222222222";
+        const legacyWfUuid = "33333333-3333-4333-8333-333333333333";
+        const records = [
+            { id: nativeUuid, workflow_id: null, name: "Native" },
+            { id: legacyElemUuid, workflow_id: legacyWfUuid, name: "Legacy" },
+        ];
+        repo.findById = async (id) => records.find((r) => r.id === id) || null;
+        repo.findByWorkflowId = async (wfId) => records.find((r) => r.workflow_id === wfId) || null;
+
+        const nativeRes = await repo.resolveRecord(nativeUuid);
+        assert.equal(nativeRes.id, nativeUuid);
+
+        const legacyRes = await repo.resolveRecord(legacyWfUuid);
+        assert.equal(legacyRes.id, legacyElemUuid);
+    });
+
+    it("PATCH /api/v2/elements/:id/like toggles and sets element.is_favorited directly without workflow", async () => {
+        const store = { id: "elem-like-1", user_id: "user-1", project_id: "proj-1", is_favorited: false };
+        const service = new ElementService({
+            db: {
+                elements: {
+                    resolveRecord: async (id) => (id === store.id ? { ...store } : null),
+                    update: async (id, patch) => {
+                        Object.assign(store, patch);
+                        return { ...store };
+                    },
+                },
+                elementMedia: {},
+                media: {},
+            },
+            mediaService: {},
+            assertOwns: async (resourceType, id, userId) => {
+                assert.equal(resourceType, "element");
+                assert.equal(id, "elem-like-1");
+                assert.equal(userId, "user-1");
+                return store;
+            },
+        });
+
+        const toggled = await service.toggleLike({ elementId: "elem-like-1", userId: "user-1" });
+        assert.equal(toggled.is_favorited, true);
+        assert.equal(store.is_favorited, true);
+
+        const unliked = await service.toggleLike({ elementId: "elem-like-1", favorited: false, userId: "user-1" });
+        assert.equal(unliked.is_favorited, false);
+        assert.equal(store.is_favorited, false);
+
+        // Controller delegation check
+        const { elementService } = await import("../../../src/container.js");
+        const origToggle = elementService.toggleLike;
+        elementService.toggleLike = async (args) => service.toggleLike(args);
+        try {
+            const { res, state } = createMockRes();
+            await toggleElementLike(
+                { params: { id: "elem-like-1" }, body: { is_favorited: true }, user: { id: "user-1" } },
+                res
+            );
+            assert.equal(state.statusCode, 200);
+            assert.equal(state.body.ok, true);
+            assert.equal(state.body.is_favorited, true);
+        } finally {
+            elementService.toggleLike = origToggle;
+        }
+    });
+
+    it("PATCH /api/v2/elements/:id/primary-media switches cover via elementMedia.setPrimaryMedia and clears on null", async () => {
+        const elem = { id: "elem-cov-1", user_id: "user-1", project_id: "proj-1", primary_media_id: "m-1" };
+        const links = [
+            { element_id: "elem-cov-1", media_id: "m-1", url: "https://cdn.art/1.png", is_primary: true },
+            { element_id: "elem-cov-1", media_id: "m-2", url: "https://cdn.art/2.png", is_primary: false },
+        ];
+        const setPrimaryCalls = [];
+        const clearPrimaryCalls = [];
+
+        const mockDb = {
+            elements: {
+                resolveRecord: async () => ({ ...elem }),
+                update: async (_id, patch) => Object.assign(elem, patch),
+            },
+            elementMedia: {
+                findByElement: async () => links,
+                getPrimaryMedia: async () => links.find((l) => l.is_primary) || null,
+                setPrimaryMedia: async (eId, mId) => {
+                    setPrimaryCalls.push({ eId, mId });
+                    links.forEach((l) => { l.is_primary = l.media_id === mId; });
+                    return { element_id: eId, media_id: mId, is_primary: true };
+                },
+                clearPrimaryMedia: async (eId) => {
+                    clearPrimaryCalls.push(eId);
+                    links.forEach((l) => { l.is_primary = false; });
+                },
+            },
+            media: {},
+        };
+
+        const mediaService = new ElementMediaService({
+            db: mockDb,
+            storageService: {},
+            mediaUploadService: { upload: async () => ({ uploaded: [] }) },
+            assertOwns: async () => elem,
+        });
+        const service = new ElementService({ db: mockDb, mediaService, assertOwns: async () => elem });
+
+        const { elementService } = await import("../../../src/container.js");
+        const origSetPrimary = elementService.setPrimaryMedia;
+        elementService.setPrimaryMedia = async (args) => service.setPrimaryMedia(args);
+        try {
+            const r1 = createMockRes();
+            await setElementPrimaryMedia(
+                { params: { id: "elem-cov-1" }, body: { mediaId: "m-2" }, user: { id: "user-1" } },
+                r1.res
+            );
+            assert.equal(r1.state.statusCode, 200);
+            assert.equal(r1.state.body.primary_media_id, "m-2");
+            assert.equal(r1.state.body.primary_media_url, "https://cdn.art/2.png");
+            assert.deepEqual(setPrimaryCalls, [{ eId: "elem-cov-1", mId: "m-2" }]);
+
+            const r2 = createMockRes();
+            await setElementPrimaryMedia(
+                { params: { id: "elem-cov-1" }, body: { mediaId: null }, user: { id: "user-1" } },
+                r2.res
+            );
+            assert.equal(r2.state.statusCode, 200);
+            assert.equal(r2.state.body.primary_media_id, null);
+            assert.equal(r2.state.body.primary_media_url, null);
+            assert.deepEqual(clearPrimaryCalls, ["elem-cov-1"]);
+
+            const r3 = createMockRes();
+            await setElementPrimaryMedia(
+                { params: { id: "elem-cov-1" }, body: { mediaId: "m-unlinked" }, user: { id: "user-1" } },
+                r3.res
+            );
+            assert.equal(r3.state.statusCode, 400);
+        } finally {
+            elementService.setPrimaryMedia = origSetPrimary;
+        }
+    });
+
+    it("ElementService.deleteElement & DELETE /api/v2/elements/:id reap ONLY 3-table orphans and never touch workflows", async () => {
+        const deletedStorageUrls = [];
+        const deletedElementIds = [];
+        const reapCalls = [];
+
+        const service = new ElementService({
+            db: {
+                elements: {
+                    resolveRecord: async (id) => ({ id, workflow_id: null, project_id: "proj-1", user_id: "user-1" }),
+                    deleteById: async (id) => {
+                        deletedElementIds.push(id);
+                        return true;
+                    },
+                },
+                elementMedia: {
+                    findByElement: async () => [
+                        { element_id: "elem-del-1", media_id: "m-orphan" },
+                        { element_id: "elem-del-1", media_id: "m-shared" },
+                    ],
+                    unlinkAndReapOrphan: async (eId, mId, role) => {
+                        reapCalls.push({ eId, mId, role });
+                        if (mId === "m-orphan") {
+                            return { unlinked: true, is_orphan: true, storage_url: "https://cdn.art/orphan.png", remaining_links: 0 };
+                        }
+                        return { unlinked: true, is_orphan: false, storage_url: null, remaining_links: 2 };
+                    },
+                },
+                media: {},
+            },
+            mediaService: {},
+            storageService: {
+                deleteByUrl: async (url) => deletedStorageUrls.push(url),
+            },
+            assertOwns: async (resourceType, id, userId) => {
+                assert.equal(resourceType, "element");
+                assert.equal(userId, "user-1");
+                return { id };
+            },
+        });
+
+        const { elementService } = await import("../../../src/container.js");
+        const origDelete = elementService.deleteElement;
+        elementService.deleteElement = async (id, userId) => service.deleteElement(id, userId);
+        try {
+            const { res, state } = createMockRes();
+            await deleteElement({ params: { id: "elem-del-1" }, user: { id: "user-1" } }, res);
+            assert.equal(state.statusCode, 200);
+            assert.equal(state.body.deleted, true);
+            assert.equal(state.body.unlinkedMediaCount, 2);
+            assert.equal(state.body.deletedOrphanCount, 1);
+            assert.deepEqual(deletedStorageUrls, ["https://cdn.art/orphan.png"]);
+            assert.deepEqual(deletedElementIds, ["elem-del-1"]);
+            assert.equal(reapCalls.length, 2);
+        } finally {
+            elementService.deleteElement = origDelete;
         }
     });
 });

@@ -1,8 +1,8 @@
 /**
  * System 7: Elements — Public HTTP API Gateway (#elements/api)
  *
- * Sealed Express gateway mounting ONLY elementRoutes for Element entity CRUD,
- * AI vision taste analysis, prompt building, and reference image management.
+ * Sealed Express gateway mounting ONLY elementRoutes for standalone Element entity CRUD,
+ * favorite toggling, cover updates, AI vision taste analysis, prompt building, and reference image management.
  *
  * Governed by Rule 13: Express isolated strictly to public/api.js.
  */
@@ -16,6 +16,8 @@ import {
     addImageToElement,
     removeImageFromElement,
     updateElement,
+    toggleElementLike,
+    setElementPrimaryMedia,
     analyzeElement,
     buildPrompt,
 } from "../internal/controllers/elementController.js";
@@ -45,6 +47,12 @@ router.post("/:id/images", preUploadElementCapacityGuard, upload, addImageToElem
 
 // ─── DELETE /api/v2/elements/:id/images/:mediaId ─────────────────────────────
 router.delete("/:id/images/:mediaId", removeImageFromElement);
+
+// ─── PATCH /api/v2/elements/:id/like ─────────────────────────────────────────
+router.patch("/:id/like", toggleElementLike);
+
+// ─── PATCH /api/v2/elements/:id/primary-media ────────────────────────────────
+router.patch("/:id/primary-media", setElementPrimaryMedia);
 
 // ─── GET /api/v2/elements/:id ─────────────────────────────────────────────────
 router.get("/:id", getElementById);

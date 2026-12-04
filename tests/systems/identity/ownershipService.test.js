@@ -4,12 +4,12 @@ import express from "express";
 import http from "node:http";
 import { charactersRouter } from "#characters/api";
 import { elementRoutes } from "#elements/api";
-import { db, characterService, elementService, workflowDispatcher } from "../../../src/container.js";
+import { db, characterService, elementService, workflowDispatcher, createOwnershipResolvers } from "../../../src/container.js";
 import { AppError } from "#shared";
 import { rateLimitRedisConnection, redisConnection, workerRedisConnection } from "#shared/redis";
 import { supabase } from "#shared/db/supabase.js";
 import { imagesRouter, videoRouter } from "#generation/api";
-import { assertOwns, assertOwnsAny } from "#identity/tools";
+import { assertOwns, assertOwnsAny, configureOwnershipResolvers } from "#identity/tools";
 
 // ─── Source: characterAndElementOwnershipBoundary.test.js ───
 {
@@ -508,8 +508,9 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
     assert.strictEqual(res.status, 200, `Expected HTTP 200 for legitimate owner but got ${res.status}`);
     const body = await res.json();
     assert.strictEqual(body.ok, true);
-    assert.strictEqual(workflowCreationCalls.length, 1);
+    assert.strictEqual(workflowCreationCalls.length, 0, "Standalone character creation must NOT create any workflow row");
     assert.strictEqual(characterUpsertCalls.length, 1);
+    assert.strictEqual(characterUpsertCalls[0].workflow_id, null, "Standalone character must set workflow_id: null");
     assert.strictEqual(enqueueCalls.length, 1);
     assert.deepStrictEqual(enqueueCalls[0].references, ["char-user-A"], "String reference must be normalized to array");
   });
@@ -890,6 +891,154 @@ describe("Workflow Ownership with NULL Project User ID (Task F-T2)", () => {
         assert.equal(err.statusCode, 404);
         return true;
       }
+    );
+  });
+});
+}
+
+// ─── T2: Hardened Decoupled Ownership Resolvers (character, element, 3-table media) ───
+{
+describe("T2 Hardened Ownership Resolvers — Zero Workflow Fallback on Entities & 3-Table Media Ownership", () => {
+  afterEach(() => {
+    configureOwnershipResolvers(createOwnershipResolvers(db));
+  });
+
+  it("character resolver rejects unrelated user-owned workflows (no workflow fallback trap)", async () => {
+    const mockDb = {
+      projects: {
+        findByUser: async (userId, projectId) =>
+          userId === "alice" && projectId === "proj-alice" ? [{ id: "proj-alice", user_id: "alice" }] : [],
+      },
+      characters: {
+        findByCharacterId: async (id) => {
+          if (id === "char-alice") return { id: "char-alice", user_id: "alice", project_id: "proj-alice" };
+          if (id === "char-by-proj") return { id: "char-by-proj", user_id: null, project_id: "proj-alice" };
+          return null;
+        },
+      },
+      workflows: {
+        getWorkflow: async (id) =>
+          id === "wf-unrelated-alice" ? { id: "wf-unrelated-alice", user_id: "alice", project_id: "proj-alice" } : null,
+      },
+    };
+    configureOwnershipResolvers(createOwnershipResolvers(mockDb));
+
+    // Owned character by user_id and by project_id both pass
+    const ownedDirect = await assertOwns("character", "char-alice", "alice");
+    assert.equal(ownedDirect.id, "char-alice");
+    const ownedViaProj = await assertOwns("character", "char-by-proj", "alice");
+    assert.equal(ownedViaProj.id, "char-by-proj");
+
+    // Unrelated user-owned workflow MUST NOT satisfy character ownership
+    await assert.rejects(
+      () => assertOwns("character", "wf-unrelated-alice", "alice"),
+      (err) => err.statusCode === 404
+    );
+  });
+
+  it("element resolver checks user_id AND project_id without workflow fallback", async () => {
+    const mockDb = {
+      projects: {
+        findByUser: async (userId, projectId) =>
+          userId === "alice" && projectId === "proj-alice" ? [{ id: "proj-alice", user_id: "alice" }] : [],
+      },
+      elements: {
+        resolveRecord: async (id) => {
+          if (id === "elem-proj-only") return { id: "elem-proj-only", user_id: null, project_id: "proj-alice" };
+          if (id === "elem-wf-only") return { id: "elem-wf-only", user_id: null, project_id: null, workflow_id: "wf-alice" };
+          return null;
+        },
+      },
+      workflows: {
+        getWorkflow: async (id) =>
+          id === "wf-alice" ? { id: "wf-alice", user_id: "alice", project_id: "proj-alice" } : null,
+      },
+    };
+    configureOwnershipResolvers(createOwnershipResolvers(mockDb));
+
+    // Element owned via project_id succeeds for Alice, 404 for Bob
+    const owned = await assertOwns("element", "elem-proj-only", "alice");
+    assert.equal(owned.id, "elem-proj-only");
+    await assert.rejects(
+      () => assertOwns("element", "elem-proj-only", "bob"),
+      (err) => err.statusCode === 404
+    );
+
+    // Element without user_id or project_id MUST NOT fall back to workflows table
+    await assert.rejects(
+      () => assertOwns("element", "elem-wf-only", "alice"),
+      (err) => err.statusCode === 404
+    );
+  });
+
+  it("media resolver checks ALL links across workflow_media, character_media, and element_media (not just links[0])", async () => {
+    const mockDb = {
+      projects: {
+        findByUser: async (userId, projectId) =>
+          userId === "alice" && projectId === "proj-alice" ? [{ id: "proj-alice", user_id: "alice" }] : [],
+      },
+      media: {
+        findById: async (id) => ({ id, user_id: null, project_id: null, url: `https://cdn.test/${id}.png` }),
+      },
+      workflowMedia: {
+        findByMedia: async (id) =>
+          id === "m-wf-second-link"
+            ? [{ workflow_id: "wf-bob", media_id: id }, { workflow_id: "wf-alice", media_id: id }]
+            : [],
+      },
+      workflows: {
+        findById: async (id) => {
+          if (id === "wf-bob") return { id: "wf-bob", user_id: "bob", project_id: "proj-bob" };
+          if (id === "wf-alice") return { id: "wf-alice", user_id: "alice", project_id: "proj-alice" };
+          return null;
+        },
+      },
+      characterMedia: {
+        findByMedia: async (id) =>
+          id === "m-char-only"
+            ? [{ character_id: "char-bob", media_id: id }, { character_id: "char-alice", media_id: id }]
+            : [],
+      },
+      characters: {
+        findByCharacterId: async (id) => {
+          if (id === "char-bob") return { id: "char-bob", user_id: "bob", project_id: "proj-bob" };
+          if (id === "char-alice") return { id: "char-alice", user_id: "alice", project_id: "proj-alice" };
+          return null;
+        },
+      },
+      elementMedia: {
+        findByMedia: async (id) =>
+          id === "m-elem-only"
+            ? [{ element_id: "elem-bob", media_id: id }, { element_id: "elem-alice", media_id: id }]
+            : [],
+      },
+      elements: {
+        resolveRecord: async (id) => {
+          if (id === "elem-bob") return { id: "elem-bob", user_id: "bob", project_id: "proj-bob" };
+          if (id === "elem-alice") return { id: "elem-alice", user_id: null, project_id: "proj-alice" };
+          return null;
+        },
+      },
+    };
+    configureOwnershipResolvers(createOwnershipResolvers(mockDb));
+
+    // 1. Multi-link workflow_media where links[1] belongs to Alice
+    assert.equal((await assertOwns("media", "m-wf-second-link", "alice")).id, "m-wf-second-link");
+    await assert.rejects(() => assertOwns("media", "m-wf-second-link", "charlie"), (e) => e.statusCode === 404);
+
+    // 2. Character-only media (links[1] belongs to Alice)
+    assert.equal((await assertOwns("media", "m-char-only", "alice")).id, "m-char-only");
+    await assert.rejects(() => assertOwns("media", "m-char-only", "charlie"), (e) => e.statusCode === 404);
+
+    // 3. Element-only media (links[1] owned via project_id by Alice)
+    assert.equal((await assertOwns("media", "m-elem-only", "alice")).id, "m-elem-only");
+    await assert.rejects(() => assertOwns("media", "m-elem-only", "charlie"), (e) => e.statusCode === 404);
+  });
+
+  it("assertOwnsAny surfaces 500 for unregistered resource types instead of masking as 404", async () => {
+    await assert.rejects(
+      () => assertOwnsAny(["nonexistent_resource_type"], "id-1", "alice"),
+      (err) => err.statusCode === 500 && /Unsupported resource type/i.test(err.message)
     );
   });
 });

@@ -4,13 +4,15 @@
  * Dedicated Domain Service owning character AI generation orchestration:
  * - WorkflowDispatchService job dispatching for character 3-view turnaround sheet ("character-sheet-v3")
  * - LLM prompt generation for Haute-Couture character concepts
+ * - Direct `character_media` placeholder linking with polymorphic target context (zero `workflow` container)
  */
 
 import { randomUUID } from "node:crypto";
 import { executeLLM } from "#models/tools";
 import { crudOperationLog, CrudServiceError } from "#shared";
-import { createMediaInWorkflow } from "#media/tools";
+import { createPendingMedia, markMediaFailed } from "#media/tools";
 import { toMediaIdList } from "#identity/tools";
+import { characterMediaRepository } from "../db/CharacterMediaRepository.js";
 import { CharactersError } from "../errors.js";
 
 const CHARACTER_GENERATOR_SYSTEM_PROMPT = `
@@ -36,7 +38,7 @@ Do NOT include any markdown code blocks or extra text outside the JSON object.
 export class CharacterGenerationService {
     /**
      * @param {Object} deps
-     * @param {Object} deps.db                   - Repository map (db.workflows, db.characters, db.media)
+     * @param {Object} deps.db                   - Repository map (db.characters, db.characterMedia, db.media)
      * @param {Object} [deps.workflowDispatcher] - WorkflowDispatchService instance for job queueing
      */
     constructor({ db, workflowDispatcher } = {}) {
@@ -44,22 +46,40 @@ export class CharacterGenerationService {
         this.workflowDispatcher = workflowDispatcher || null;
     }
 
+    _getCharMediaRepo() {
+        return this.db?.characterMedia || characterMediaRepository;
+    }
+
+    async _updatePlaceholderStatus(mediaId, { status, errorMessage }) {
+        if (!mediaId) return;
+        if (this.db?.media?.updateMedia) {
+            await this.db.media.updateMedia(mediaId, {
+                status,
+                error_message: errorMessage,
+            }).catch(() => {});
+            return;
+        }
+        if (status === "failed") {
+            await markMediaFailed({ mediaId, errorMessage }).catch(() => {});
+        }
+    }
+
     /**
-     * Prepare input, reserve credits, and dispatch background UseCase job
-     * for generating the 3-view turnaround sheet.
+     * Prepare input, create pending media linked in `character_media`, and dispatch
+     * background UseCase job ("character-sheet-v3") with polymorphic target context.
      */
     async enqueueSheetGeneration({ characterId, workflowId, prompt, references = [], projectId, userId, name }) {
         const traceId = randomUUID();
         const start = Date.now();
-        const resolvedWorkflowId = workflowId || characterId;
+        const targetCharId = characterId || workflowId;
 
-        crudOperationLog({ traceId, operation: "enqueueSheetGeneration", characterId, workflowId: resolvedWorkflowId });
+        crudOperationLog({ traceId, operation: "enqueueSheetGeneration", characterId: targetCharId });
 
         let placeholderMedia = null;
         let placeholderCompensated = false;
         try {
-            if (!characterId && !workflowId) {
-                throw new CrudServiceError("characterId or workflowId is required", {
+            if (!targetCharId) {
+                throw new CrudServiceError("characterId is required", {
                     statusCode: 400,
                     errorCode: "VALIDATION_ERROR",
                     traceId,
@@ -69,35 +89,57 @@ export class CharacterGenerationService {
 
             const charName = name?.trim() || prompt?.slice(0, 40) || "Untitled Character";
             const charPrompt = prompt?.trim() || charName;
+            const charMediaRepo = this._getCharMediaRepo();
 
-            // 1. Create placeholder media record and link to character/workflow upfront so when base.save_media completes the media row, the character sheet is ready automatically
+            // 1. Create pending media record and link directly in `character_media`
             try {
-                placeholderMedia = await this.db.media.createMedia({
-                    project_id: projectId,
-                    step_id: "image_generation",
-                    status: "processing",
-                    url: null,
-                    width: 1344,
-                    height: 768,
-                });
-                const linkResult = await createMediaInWorkflow(this.db, {
-                    workflowId: resolvedWorkflowId,
+                if (this.db?.media?.createMedia) {
+                    placeholderMedia = await this.db.media.createMedia({
+                        project_id: projectId,
+                        step_id: "image_generation",
+                        status: "processing",
+                        url: null,
+                        width: 1344,
+                        height: 768,
+                    });
+                } else {
+                    const pending = await createPendingMedia({
+                        userId: userId || "system",
+                        projectId,
+                        stepId: "image_generation",
+                        width: 1344,
+                        height: 768,
+                    });
+                    placeholderMedia = {
+                        id: pending.mediaId,
+                        project_id: pending.projectId,
+                        step_id: pending.stepId,
+                        status: pending.status,
+                        url: null,
+                        width: pending.width,
+                        height: pending.height,
+                    };
+                }
+
+                const linkResult = await charMediaRepo.attachMedia({
+                    characterId: targetCharId,
                     mediaId: placeholderMedia?.id,
                     role: "sheet",
-                    stepId: "image_generation",
-                    workflowType: "CHARACTER",
-                    is_primary: true,
-                    operation: "enqueueSheetGeneration:linkWorkflowMedia",
+                    autoPrimary: true,
                 });
                 if (!linkResult) {
                     throw new CharactersError(
                         "CHARACTERS_MEDIA_LINK_FAILED",
-                        `Failed to link placeholder media ${placeholderMedia?.id} to workflow ${resolvedWorkflowId}`,
-                        { context: { mediaId: placeholderMedia?.id, workflowId: resolvedWorkflowId } }
+                        `Failed to link placeholder media ${placeholderMedia?.id} to character ${targetCharId}`,
+                        { context: { mediaId: placeholderMedia?.id, characterId: targetCharId } }
                     );
                 }
-                const targetCharId = characterId || resolvedWorkflowId;
-                if (placeholderMedia?.id && targetCharId && this.db?.characters) {
+
+                if (placeholderMedia?.id && typeof charMediaRepo.setPrimaryMedia === "function") {
+                    await charMediaRepo.setPrimaryMedia(targetCharId, placeholderMedia.id);
+                }
+
+                if (placeholderMedia?.id && this.db?.characters) {
                     const charPatch = {
                         primary_media_id: placeholderMedia.id,
                         updated_at: new Date().toISOString(),
@@ -108,25 +150,19 @@ export class CharacterGenerationService {
                         await this.db.characters.updateCharacter(targetCharId, charPatch).catch(() => null);
                     }
                 }
-                if (placeholderMedia?.id && resolvedWorkflowId && this.db?.workflows) {
-                    if (typeof this.db.workflows.updatePrimaryMedia === "function") {
-                        await this.db.workflows.updatePrimaryMedia(resolvedWorkflowId, placeholderMedia.id).catch(() => null);
-                    }
-                }
             } catch (mediaErr) {
-                if (placeholderMedia?.id && this.db?.media) {
+                if (placeholderMedia?.id) {
                     placeholderCompensated = true;
-                    await this.db.media.updateMedia(placeholderMedia.id, {
+                    await this._updatePlaceholderStatus(placeholderMedia.id, {
                         status: "failed",
-                        error_message: mediaErr.message || "Failed to link workflow media",
-                    }).catch(() => {});
+                        errorMessage: mediaErr.message || "Failed to link character media",
+                    });
                 }
                 crudOperationLog({
                     traceId,
                     operation: "enqueueSheetGeneration:placeholderMedia",
                     status: "error",
-                    characterId,
-                    workflowId: resolvedWorkflowId,
+                    characterId: targetCharId,
                     message: mediaErr.message,
                 });
                 throw mediaErr;
@@ -135,12 +171,13 @@ export class CharacterGenerationService {
             const mediaId = placeholderMedia?.id || null;
             const serverMediaIds = mediaId ? [mediaId] : [];
 
-            // 2. Prepare Direct UseCase Runtime Input with verified server-side targets
+            // 2. Prepare Direct UseCase Runtime Input with verified polymorphic target context
             const runtimeInput = {
                 project_id: projectId,
-                workflow_id: resolvedWorkflowId,
+                target_type: "character",
+                target_id: targetCharId,
+                character_id: targetCharId,
                 media_id: mediaId,
-                serverWorkflowId: resolvedWorkflowId,
                 serverMediaIds,
                 serverProjectId: projectId,
                 prompt: charPrompt,
@@ -149,7 +186,7 @@ export class CharacterGenerationService {
                 verify_ownership: false,
             };
 
-            // 3. Dispatch workflow job via WorkflowDispatchService
+            // 3. Dispatch workflow job via WorkflowDispatchService (no container workflow_id needed)
             let taskId = null;
             let hasSufficientCredits = true;
             let creditErrorMsg = null;
@@ -164,8 +201,9 @@ export class CharacterGenerationService {
                         executionId,
                         traceId,
                         serverContext: {
-                            workflowId: resolvedWorkflowId,
-                            characterId,
+                            targetType: "character",
+                            targetId: targetCharId,
+                            characterId: targetCharId,
                             mediaIds: serverMediaIds,
                             projectId,
                         },
@@ -182,26 +220,25 @@ export class CharacterGenerationService {
                             traceId,
                             operation: "enqueueSheetGeneration:credit",
                             status: "warning",
-                            characterId,
+                            characterId: targetCharId,
                             message: serviceErr.message,
                         });
                         hasSufficientCredits = false;
                         creditErrorMsg = serviceErr.message;
-                        if (placeholderMedia?.id && this.db?.media) {
+                        if (placeholderMedia?.id) {
                             placeholderCompensated = true;
-                            await this.db.media.updateMedia(placeholderMedia.id, {
+                            await this._updatePlaceholderStatus(placeholderMedia.id, {
                                 status: "saved",
-                                error_message: creditErrorMsg,
-                            }).catch(() => {});
+                                errorMessage: creditErrorMsg,
+                            });
                         }
                     } else {
-                        // Queue dispatch failure or unexpected dispatch error: fail closed once
-                        if (placeholderMedia?.id && this.db?.media) {
+                        if (placeholderMedia?.id) {
                             placeholderCompensated = true;
-                            await this.db.media.updateMedia(placeholderMedia.id, {
+                            await this._updatePlaceholderStatus(placeholderMedia.id, {
                                 status: "failed",
-                                error_message: serviceErr.message,
-                            }).catch(() => {});
+                                errorMessage: serviceErr.message,
+                            });
                         }
                         throw serviceErr;
                     }
@@ -213,7 +250,7 @@ export class CharacterGenerationService {
                 operation: "enqueueSheetGeneration",
                 status: "ok",
                 durationMs: Date.now() - start,
-                characterId,
+                characterId: targetCharId,
                 taskId,
             });
 
@@ -229,11 +266,11 @@ export class CharacterGenerationService {
                 placeholderMedia,
             };
         } catch (err) {
-            if (!placeholderCompensated && placeholderMedia?.id && this.db?.media) {
-                await this.db.media.updateMedia(placeholderMedia.id, {
+            if (!placeholderCompensated && placeholderMedia?.id) {
+                await this._updatePlaceholderStatus(placeholderMedia.id, {
                     status: "failed",
-                    error_message: err.message || "Failed to prepare character sheet generation",
-                }).catch(() => {});
+                    errorMessage: err.message || "Failed to prepare character sheet generation",
+                });
             }
             crudOperationLog({
                 traceId,

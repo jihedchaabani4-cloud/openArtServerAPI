@@ -39,6 +39,7 @@ import {
 } from "#media/tools";
 import {
     CharacterRepository,
+    CharacterMediaRepository,
     CharacterService,
     CharacterMediaService,
     getCharacterPromptContext,
@@ -46,6 +47,7 @@ import {
 } from "#characters/tools";
 import {
     ElementRepository,
+    ElementMediaRepository,
     ElementService,
     ElementMediaService,
     ElementAnalysisService,
@@ -165,16 +167,18 @@ if (failedOpsService) {
     systemLogger.warn("FailedOpsService disabled: missing Supabase config");
 }
 
-// ─── DB (new 7-table schema) ─────────────────────────────────────────────────
+// ─── DB (decoupled entity & media repository map) ───────────────────────────
 export const db = {
-    projects:      new ProjectRepository(),
-    workflows:     new WorkflowRepository(),
-    media:         new MediaRepository(),
-    workflowMedia: new WorkflowMediaRepository(),
-    characters:    new CharacterRepository(),
-    elements:      new ElementRepository(),
-    folders:       new FolderRepository(),
-    trash:         new TrashRepository(),
+    projects:       new ProjectRepository(),
+    workflows:      new WorkflowRepository(),
+    media:          new MediaRepository(),
+    workflowMedia:  new WorkflowMediaRepository(),
+    characters:     new CharacterRepository(),
+    characterMedia: new CharacterMediaRepository(),
+    elements:       new ElementRepository(),
+    elementMedia:   new ElementMediaRepository(),
+    folders:        new FolderRepository(),
+    trash:          new TrashRepository(),
 };
 /**
  * Builds the inverted per-resource-type ownership resolvers wired at the composition root.
@@ -215,21 +219,6 @@ export function createOwnershipResolvers(targetDb) {
                     const matches = await d.projects.findByUser(userId, projectId).catch(() => []);
                     if (matches?.length) return charRecord;
                 }
-
-                const wfId = charRecord.workflow_id || id;
-                if (d.workflows?.getWorkflow) {
-                    const wf = await d.workflows.getWorkflow(wfId).catch(() => null);
-                    if (wf?.project_id && d.projects?.findByUser) {
-                        const matches = await d.projects.findByUser(userId, wf.project_id).catch(() => []);
-                        if (matches?.length) return charRecord;
-                    }
-                }
-            } else if (d.workflows?.getWorkflow) {
-                const wf = await d.workflows.getWorkflow(id).catch(() => null);
-                if (wf?.project_id && d.projects?.findByUser) {
-                    const matches = await d.projects.findByUser(userId, wf.project_id).catch(() => []);
-                    if (matches?.length) return wf;
-                }
             }
             return null;
         },
@@ -246,21 +235,10 @@ export function createOwnershipResolvers(targetDb) {
             if (elemRecord) {
                 if (elemRecord.user_id && elemRecord.user_id === userId) return elemRecord;
 
-                const wfId = elemRecord.workflow_id || id;
-                let wf = null;
-                if (wfId && d.workflows?.getWorkflow) {
-                    wf = await d.workflows.getWorkflow(wfId).catch(() => null);
-                }
-                if (!wf && wfId && d.workflows?.findById) {
-                    wf = await d.workflows.findById(wfId).catch(() => null);
-                }
-
-                if (wf) {
-                    if (wf.user_id && wf.user_id === userId) return elemRecord;
-                    if (wf.project_id && d.projects?.findByUser) {
-                        const matches = await d.projects.findByUser(userId, wf.project_id).catch(() => []);
-                        if (matches?.length) return elemRecord;
-                    }
+                const projectId = elemRecord.project_id;
+                if (projectId && d.projects?.findByUser) {
+                    const matches = await d.projects.findByUser(userId, projectId).catch(() => []);
+                    if (matches?.length) return elemRecord;
                 }
             }
             return null;
@@ -309,13 +287,58 @@ export function createOwnershipResolvers(targetDb) {
                     const matches = await d.projects.findByUser(userId, mediaRecord.project_id).catch(() => []);
                     if (matches?.length) return mediaRecord;
                 }
-                if (d.workflowMedia?.findByMedia && d.workflows?.findById) {
-                    const links = await d.workflowMedia.findByMedia(mediaRecord.id || id).catch(() => []);
-                    const linkedWfId = links?.[0]?.workflow_id;
-                    if (linkedWfId) {
-                        const parentWf = await d.workflows.findById(linkedWfId).catch(() => null);
-                        if (parentWf?.project_id && d.projects?.findByUser) {
+
+                const targetMediaId = mediaRecord.id || id;
+
+                // 1. Check ALL workflow_media links
+                if (d.workflowMedia?.findByMedia && (d.workflows?.findById || d.workflows?.getWorkflow)) {
+                    const wfLinks = await d.workflowMedia.findByMedia(targetMediaId).catch(() => []);
+                    for (const link of Array.isArray(wfLinks) ? wfLinks : []) {
+                        const linkedWfId = link?.workflow_id || link?.workflowId;
+                        if (!linkedWfId) continue;
+                        const parentWf =
+                            (await d.workflows.findById?.(linkedWfId).catch(() => null)) ||
+                            (await d.workflows.getWorkflow?.(linkedWfId).catch(() => null));
+                        if (!parentWf) continue;
+                        if (parentWf.user_id && parentWf.user_id === userId) return mediaRecord;
+                        if (parentWf.project_id && d.projects?.findByUser) {
                             const matches = await d.projects.findByUser(userId, parentWf.project_id).catch(() => []);
+                            if (matches?.length) return mediaRecord;
+                        }
+                    }
+                }
+
+                // 2. Check ALL character_media links
+                if (d.characterMedia?.findByMedia && (d.characters?.findByCharacterId || d.characters?.findById)) {
+                    const charLinks = await d.characterMedia.findByMedia(targetMediaId).catch(() => []);
+                    for (const link of Array.isArray(charLinks) ? charLinks : []) {
+                        const linkedCharId = link?.character_id || link?.characterId;
+                        if (!linkedCharId) continue;
+                        const parentChar =
+                            (await d.characters.findByCharacterId?.(linkedCharId).catch(() => null)) ||
+                            (await d.characters.findById?.(linkedCharId).catch(() => null));
+                        if (!parentChar) continue;
+                        if (parentChar.user_id && parentChar.user_id === userId) return mediaRecord;
+                        if (parentChar.project_id && d.projects?.findByUser) {
+                            const matches = await d.projects.findByUser(userId, parentChar.project_id).catch(() => []);
+                            if (matches?.length) return mediaRecord;
+                        }
+                    }
+                }
+
+                // 3. Check ALL element_media links
+                if (d.elementMedia?.findByMedia && (d.elements?.resolveRecord || d.elements?.findById)) {
+                    const elemLinks = await d.elementMedia.findByMedia(targetMediaId).catch(() => []);
+                    for (const link of Array.isArray(elemLinks) ? elemLinks : []) {
+                        const linkedElemId = link?.element_id || link?.elementId;
+                        if (!linkedElemId) continue;
+                        const parentElem =
+                            (await d.elements.resolveRecord?.(linkedElemId).catch(() => null)) ||
+                            (await d.elements.findById?.(linkedElemId).catch(() => null));
+                        if (!parentElem) continue;
+                        if (parentElem.user_id && parentElem.user_id === userId) return mediaRecord;
+                        if (parentElem.project_id && d.projects?.findByUser) {
+                            const matches = await d.projects.findByUser(userId, parentElem.project_id).catch(() => []);
                             if (matches?.length) return mediaRecord;
                         }
                     }
@@ -430,13 +453,11 @@ export const characterMediaService = new CharacterMediaService({
     db,
     storageService,
     mediaUploadService,
-    workflowMediaService,
-    authService: workflowService.authService,
 });
 
 export const characterService = new CharacterService({
     db,
-    workflowService,
+    storageService,
     workflowDispatcher,
     mediaService: characterMediaService,
 });
@@ -445,27 +466,19 @@ export const elementMediaService = new ElementMediaService({
     db,
     storageService,
     mediaUploadService,
-    workflowMediaService,
-    authService: workflowService.authService,
 });
 
 export const elementService = new ElementService({
     db,
-    workflowService,
+    storageService,
     mediaService: elementMediaService,
     analysisService: new ElementAnalysisService({
-        workflowSync: {
-            findWorkflow: async (id) => db.workflows.getWorkflow(id).catch(() => null),
-            updateWorkflow: async (id, patch) => db.workflows.updateById(id, patch),
-        },
+        elementRepo: db.elements,
+        elementMediaRepo: db.elementMedia,
+        mediaRepo: db.media,
     }),
 });
 configureElements({ elementService, elementMediaService });
-
-workflowService.setEntitySyncHandlers({
-    syncCharacter: (targetWorkflowId, updates, userId) => characterService.updateCharacter({ characterId: targetWorkflowId, updates, userId }),
-    syncElement: (targetWorkflowId, name) => elementService.updateElement(targetWorkflowId, { name }),
-});
 
 export const trashService = new TrashService({
     db,
@@ -481,7 +494,7 @@ export const projectReadService = new ProjectReadService({ db, folderService });
 export const projectService = new ProjectService({ projectRepo: db.projects, mediaRepo: db.media });
 export const generationService = new GenerationService({ db });
 export const generationRequestService = new GenerationRequestService({ db, workflowDispatcher, folderService });
-configureCharacters({ characterService, characterMediaService, trashService });
+configureCharacters({ characterService, characterMediaService });
 configureMedia({ db, assetUploadService, workflowService, storageService, mediaUploadService, mediaService });
 configureWorkspace({ trashService, projectService, folderService, projectReadService, generationService });
 configureGeneration({

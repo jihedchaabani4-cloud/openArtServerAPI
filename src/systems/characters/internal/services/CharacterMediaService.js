@@ -1,14 +1,15 @@
 /**
  * @owns System 6: Characters
  * CharacterMediaService
- * Dedicated Domain Service owning character media storage and database orchestration.
- * Handles turnaround body sheet uploads, detail reference images, and media cleanup.
+ * Dedicated Domain Service owning standalone character media storage and `character_media` orchestration.
+ * Handles turnaround body sheet uploads, detail reference images, and 3-table safe media cleanup.
  *
- * Architecture Boundary (ADR-0012):
+ * Architecture Boundary:
+ *   - Authorizes exclusively via OwnershipService (`assertOwns("character", ...)` / `assertOwns("media", ...)`).
  *   - Uploads binary files exclusively via MediaUploadService (CHARACTER_SHEET_UPLOAD_POLICY / CHARACTER_DETAIL_UPLOAD_POLICY).
- *   - Attaches and unlinks media exclusively via WorkflowMediaService (atomic RPC attach_workflow_reference_media).
- *   - Enforces CHARACTER_MAX_DETAIL_MEDIA = 5 atomically on new detail attachments.
- *   - Dual-writes legacy workflows.primary_media_id for sheet media only (scheduled for removal in ADR-0007 Ticket 12).
+ *   - Attaches, promotes, and reaps media exclusively via `db.characterMedia` (atomic T1 RPCs).
+ *   - Enforces CHARACTER_MAX_DETAIL_MEDIA = 5 fail-fast and atomically on detail attachments.
+ *   - Zero reads/writes to `public.workflow` or `public.workflow_media`.
  */
 
 import { randomUUID } from "node:crypto";
@@ -17,20 +18,52 @@ import {
     CHARACTER_SHEET_UPLOAD_POLICY,
     CHARACTER_DETAIL_UPLOAD_POLICY,
 } from "#media/tools";
-import { CharactersError } from "../errors.js";
+import { assertOwns as defaultAssertOwns } from "#identity/tools";
+import { characterMediaRepository } from "../db/CharacterMediaRepository.js";
+import { CharactersError, isCharacterMediaQuotaError } from "../errors.js";
 
 export const CHARACTER_MAX_DETAIL_MEDIA = envConfig.characterMaxDetailMedia;
+
+function buildUploadedMediaPayload(uploadedFile, projectId) {
+    return {
+        project_id: projectId || null,
+        url: uploadedFile.url,
+        step_id: "upload",
+        width: uploadedFile.width,
+        height: uploadedFile.height,
+        status: "success",
+        ...(uploadedFile.media_type !== undefined || uploadedFile.mediaType !== undefined
+            ? { media_type: uploadedFile.media_type ?? uploadedFile.mediaType }
+            : {}),
+        ...(uploadedFile.mime_type !== undefined || uploadedFile.mimeType !== undefined
+            ? { mime_type: uploadedFile.mime_type ?? uploadedFile.mimeType }
+            : {}),
+        ...(uploadedFile.file_size !== undefined || uploadedFile.sizeBytes !== undefined || uploadedFile.size !== undefined
+            ? { file_size: uploadedFile.file_size ?? uploadedFile.sizeBytes ?? uploadedFile.size }
+            : {}),
+        ...(uploadedFile.duration_ms !== undefined || uploadedFile.durationMs !== undefined
+            ? { duration_ms: uploadedFile.duration_ms ?? uploadedFile.durationMs }
+            : {}),
+        ...(uploadedFile.fps !== undefined ? { fps: uploadedFile.fps } : {}),
+        ...(uploadedFile.has_audio !== undefined || uploadedFile.hasAudio !== undefined
+            ? { has_audio: uploadedFile.has_audio ?? uploadedFile.hasAudio }
+            : {}),
+        ...(uploadedFile.codec !== undefined ? { codec: uploadedFile.codec } : {}),
+        ...(uploadedFile.thumbnail_url !== undefined || uploadedFile.thumbnailUrl !== undefined
+            ? { thumbnail_url: uploadedFile.thumbnail_url ?? uploadedFile.thumbnailUrl }
+            : {}),
+    };
+}
 
 export class CharacterMediaService {
     /**
      * @param {Object} deps
-     * @param {Object} deps.db                   - Repository map (db.workflows, db.media, db.characters, db.workflowMedia)
-     * @param {Object} deps.storageService       - StorageService instance for cleanup
-     * @param {Object} deps.mediaUploadService   - MediaUploadService instance
-     * @param {Object} deps.workflowMediaService - WorkflowMediaService instance
-     * @param {Object} deps.authService          - AuthService / WorkflowSecurity instance
+     * @param {Object} deps.db                 - Repository map (db.characters, db.characterMedia, db.media)
+     * @param {Object} deps.storageService     - StorageService instance for cleanup
+     * @param {Object} deps.mediaUploadService - MediaUploadService instance (upload, discard)
+     * @param {Function} [deps.assertOwns]     - Ownership assertion function (defaults to #identity/tools assertOwns)
      */
-    constructor({ db, storageService, mediaUploadService, workflowMediaService, authService }) {
+    constructor({ db, storageService, mediaUploadService, assertOwns = defaultAssertOwns } = {}) {
         if (!db) {
             throw new CharactersError("CHARACTERS_CONFIGURATION_ERROR", "CharacterMediaService requires db", {
                 type: "PROGRAMMER",
@@ -56,40 +89,126 @@ export class CharacterMediaService {
                 }
             );
         }
-        if (!workflowMediaService || typeof workflowMediaService.attachMediaItems !== "function") {
-            throw new CharactersError(
-                "CHARACTERS_CONFIGURATION_ERROR",
-                "CharacterMediaService requires workflowMediaService with attachMediaItems method",
-                {
-                    type: "PROGRAMMER",
-                    category: "SERVER_FAULT",
-                    statusCode: 500,
-                }
-            );
-        }
-        if (!authService || typeof authService.verifyWorkflowOwnership !== "function") {
-            throw new CharactersError(
-                "CHARACTERS_CONFIGURATION_ERROR",
-                "CharacterMediaService requires authService with verifyWorkflowOwnership method",
-                {
-                    type: "PROGRAMMER",
-                    category: "SERVER_FAULT",
-                    statusCode: 500,
-                }
-            );
-        }
 
         this.db = db;
         this.storageService = storageService;
         this.mediaUploadService = mediaUploadService;
-        this.workflowMediaService = workflowMediaService;
-        this.authService = authService;
+        this.assertOwns = assertOwns || defaultAssertOwns;
+    }
+
+    _getCharMediaRepo() {
+        return this.db?.characterMedia || characterMediaRepository;
+    }
+
+    async _discardStorageKeys(keys = [], { traceId, characterId } = {}) {
+        const uniqueKeys = [...new Set((keys || []).filter(Boolean))];
+        if (uniqueKeys.length === 0 || typeof this.mediaUploadService?.discard !== "function") return;
+        await this.mediaUploadService.discard(uniqueKeys).catch((err) => {
+            crudOperationLog({
+                traceId,
+                operation: "CharacterMediaService:discardStorage",
+                status: "warning",
+                characterId,
+                storageKeys: uniqueKeys,
+                message: err?.message,
+            });
+        });
+    }
+
+    async _assertOwnedCharacter({ characterId, userId, projectId = null, traceId, operation }) {
+        let ownedChar = null;
+        try {
+            ownedChar = await this.assertOwns("character", characterId, userId);
+        } catch (err) {
+            if (err?.statusCode === 404 || err?.statusCode === 403) {
+                throw new CrudServiceError("Character not found", {
+                    statusCode: 404,
+                    errorCode: "NOT_FOUND",
+                    traceId,
+                    operation,
+                });
+            }
+            throw err;
+        }
+
+        let charRecord = ownedChar && typeof ownedChar === "object" && ownedChar.id ? ownedChar : null;
+        if (!charRecord && this.db.characters?.findByCharacterId) {
+            charRecord = await this.db.characters.findByCharacterId(characterId).catch(() => null);
+        }
+        if (!charRecord && this.db.characters?.findById) {
+            charRecord = await this.db.characters.findById(characterId).catch(() => null);
+        }
+        if (!charRecord) {
+            throw new CrudServiceError("Character not found", {
+                statusCode: 404,
+                errorCode: "NOT_FOUND",
+                traceId,
+                operation,
+            });
+        }
+
+        if (projectId && charRecord.project_id && charRecord.project_id !== projectId) {
+            throw new CrudServiceError("Character not found", {
+                statusCode: 404,
+                errorCode: "NOT_FOUND",
+                traceId,
+                operation,
+            });
+        }
+
+        return charRecord;
+    }
+
+    async _resolveOwnedSourceMedia({ mediaId, userId, projectId = null, traceId, operation }) {
+        let sourceMedia = null;
+        if (this.db.media?.findById) {
+            sourceMedia = await this.db.media.findById(mediaId).catch(() => null);
+        }
+        if (!sourceMedia && this.db.media?.findMediaByIdOrWorkflow) {
+            sourceMedia = await this.db.media.findMediaByIdOrWorkflow(mediaId).catch(() => null);
+        }
+        if (!sourceMedia && this.db.media?.findByWorkflow) {
+            const wfMedia = await this.db.media.findByWorkflow(mediaId).catch(() => []);
+            sourceMedia = wfMedia.find((m) => m?.url && m.status !== "failed") || wfMedia[0] || null;
+        }
+        if (!sourceMedia) {
+            throw new CrudServiceError("Media not found", {
+                statusCode: 404,
+                errorCode: "NOT_FOUND",
+                traceId,
+                operation,
+            });
+        }
+
+        try {
+            await this.assertOwns("media", sourceMedia.id || mediaId, userId);
+        } catch (err) {
+            if (err?.statusCode === 404 || err?.statusCode === 403) {
+                throw new CrudServiceError("Media not found", {
+                    statusCode: 404,
+                    errorCode: "NOT_FOUND",
+                    traceId,
+                    operation,
+                });
+            }
+            throw err;
+        }
+
+        if (projectId && sourceMedia.project_id && sourceMedia.project_id !== projectId) {
+            throw new CrudServiceError("Media not found", {
+                statusCode: 404,
+                errorCode: "NOT_FOUND",
+                traceId,
+                operation,
+            });
+        }
+
+        return sourceMedia;
     }
 
     /**
      * Set or upload the primary 3-view turnaround sheet media for a character.
-     * Uploads via MediaUploadService (CHARACTER_SHEET_UPLOAD_POLICY) and attaches via WorkflowMediaService (role: "sheet").
-     * Preserves legacy workflows.primary_media_id dual-write until Ticket 12 (ADR-0007).
+     * Uploads via MediaUploadService (CHARACTER_SHEET_UPLOAD_POLICY) and attaches via `db.characterMedia` (role: "sheet").
      */
     async uploadSheetMedia({ characterId, mediaId, imageUrl, file, projectId, userId }) {
         const traceId = randomUUID();
@@ -97,17 +216,17 @@ export class CharacterMediaService {
 
         crudOperationLog({ traceId, operation: "uploadSheetMedia", characterId });
 
+        let uploadedStorageKey = null;
+        let createdMediaId = null;
+        let attachedMediaId = null;
+        let linkCreatedInCall = false;
+        let primaryModified = false;
+        let previousPrimaryId = null;
+        let resolvedCharId = characterId;
+
         try {
             if (!characterId) {
                 throw new CrudServiceError("characterId is required", {
-                    statusCode: 400,
-                    errorCode: "VALIDATION_ERROR",
-                    traceId,
-                    operation: "uploadSheetMedia",
-                });
-            }
-            if (!mediaId && !imageUrl && !file) {
-                throw new CrudServiceError("Either file, mediaId, or imageUrl is required", {
                     statusCode: 400,
                     errorCode: "VALIDATION_ERROR",
                     traceId,
@@ -123,58 +242,29 @@ export class CharacterMediaService {
                 });
             }
 
-            let wf = await this.db.workflows.getWorkflow(characterId).catch(() => null);
-            if (!wf) {
-                const charRecord = await this.db.characters?.findByCharacterId?.(characterId).catch(() => null)
-                    || await this.db.characters?.findById?.(characterId).catch(() => null);
-                if (charRecord) {
-                    const targetWfId = charRecord.workflow_id || charRecord.id;
-                    wf = await this.db.workflows.getWorkflow(targetWfId).catch(() => null);
-                    if (!wf && this.db.workflows?.createWorkflow) {
-                        wf = await this.db.workflows.createWorkflow({
-                            id: targetWfId,
-                            project_id: charRecord.project_id || projectId,
-                            user_id: charRecord.user_id || userId,
-                            workflow_type: "CHARACTER_SHEET",
-                            display_name: charRecord.name || charRecord.title || "Character",
-                        }).catch(() => null);
-                        if (wf && !charRecord.workflow_id && this.db.characters?.updateCharacterFields) {
-                            await this.db.characters.updateCharacterFields(charRecord.id, { workflow_id: wf.id }).catch(() => null);
-                        }
-                    }
-                }
-            }
-            if (!wf) {
-                throw new CrudServiceError("Character workflow not found", {
-                    statusCode: 404,
-                    errorCode: "NOT_FOUND",
+            const charRecord = await this._assertOwnedCharacter({
+                characterId,
+                userId,
+                projectId,
+                traceId,
+                operation: "uploadSheetMedia",
+            });
+            if (!mediaId && !imageUrl && !file) {
+                throw new CrudServiceError("Either file, mediaId, or imageUrl is required", {
+                    statusCode: 400,
+                    errorCode: "VALIDATION_ERROR",
                     traceId,
                     operation: "uploadSheetMedia",
                 });
             }
+            resolvedCharId = charRecord.id || characterId;
+            const effectiveProjectId = projectId || charRecord.project_id || null;
+            const charMediaRepo = this._getCharMediaRepo();
 
-            const isAuthorized = await this.authService.verifyWorkflowOwnership(wf.id, userId);
-            if (!isAuthorized) {
-                throw new CrudServiceError("Character workflow not found", {
-                    statusCode: 404,
-                    errorCode: "NOT_FOUND",
-                    traceId,
-                    operation: "uploadSheetMedia",
-                });
-            }
+            const existingPrimary = await charMediaRepo.getPrimaryMedia?.(resolvedCharId).catch(() => null);
+            previousPrimaryId = existingPrimary?.media_id || existingPrimary?.id || charRecord.primary_media_id || null;
 
-            if (projectId && wf.project_id && wf.project_id !== projectId) {
-                throw new CrudServiceError("Character workflow not found", {
-                    statusCode: 404,
-                    errorCode: "NOT_FOUND",
-                    traceId,
-                    operation: "uploadSheetMedia",
-                });
-            }
-
-            const effectiveProjectId = projectId || wf.project_id;
-            let items;
-
+            let targetMedia = null;
             if (file || imageUrl) {
                 const uploadSource = file || imageUrl;
                 const uploadRes = await this.mediaUploadService.upload({
@@ -183,47 +273,51 @@ export class CharacterMediaService {
                     maxFiles: 1,
                     userId,
                 });
-                items = [{
-                    kind: "uploaded",
-                    uploadedFile: uploadRes.uploaded[0],
-                    originalName: file?.originalname || file?.name,
-                }];
-            } else {
-                items = [{ kind: "existing", mediaId }];
-            }
-
-            const attachRes = await this.workflowMediaService.attachMediaItems({
-                workflowId: wf.id,
-                projectId: effectiveProjectId,
-                userId,
-                role: "sheet",
-                maxAllowed: null,
-                setPrimary: true,
-                autoPrimary: true,
-                items,
-            });
-
-            const attachedMedia = attachRes.attached[0].media;
-            const existingPrimary = await this.db.workflowMedia?.getPrimaryMedia?.(wf.id).catch(() => null);
-            const oldPrimary = existingPrimary?.media_id || existingPrimary?.id || wf.primary_media_id || null;
-
-            try {
-                if (this.db.workflows?.updatePrimaryMedia) {
-                    await this.db.workflows.updatePrimaryMedia(wf.id, attachedMedia.id);
-                }
-                if (this.db.characters?.updateCharacterFields) {
-                    await this.db.characters.updateCharacterFields(characterId, {
-                        status: "completed",
+                const uploadedFile = (uploadRes?.uploaded || uploadRes?.files || [])[0];
+                if (!uploadedFile?.url) {
+                    throw new CrudServiceError("Upload failed to produce any file", {
+                        statusCode: 500,
+                        errorCode: "UPLOAD_FAILED",
+                        traceId,
+                        operation: "uploadSheetMedia",
                     });
                 }
-            } catch (postAttachErr) {
-                if (this.db.workflows?.updatePrimaryMedia) {
-                    await this.db.workflows.updatePrimaryMedia(wf.id, oldPrimary).catch(() => null);
-                }
-                if (attachRes?.rollbackHandle) {
-                    await this.workflowMediaService.rollbackAttachedMedia(attachRes.rollbackHandle);
-                }
-                throw postAttachErr;
+                uploadedStorageKey = uploadedFile.storageKey || null;
+
+                targetMedia = await this.db.media.createMedia(
+                    buildUploadedMediaPayload(uploadedFile, effectiveProjectId)
+                );
+                createdMediaId = targetMedia?.id || null;
+            } else {
+                targetMedia = await this._resolveOwnedSourceMedia({
+                    mediaId,
+                    userId,
+                    projectId: effectiveProjectId,
+                    traceId,
+                    operation: "uploadSheetMedia",
+                });
+            }
+
+            attachedMediaId = targetMedia.id;
+            const attachRes = await charMediaRepo.attachMedia({
+                characterId: resolvedCharId,
+                mediaId: targetMedia.id,
+                role: "sheet",
+                maxAllowed: null,
+                autoPrimary: true,
+            });
+            linkCreatedInCall = attachRes?.is_existing !== true;
+
+            if (typeof charMediaRepo.setPrimaryMedia === "function") {
+                await charMediaRepo.setPrimaryMedia(resolvedCharId, targetMedia.id);
+                primaryModified = true;
+            }
+
+            if (this.db.characters?.updateCharacterFields) {
+                await this.db.characters.updateCharacterFields(resolvedCharId, {
+                    status: "completed",
+                    primary_media_id: targetMedia.id,
+                });
             }
 
             crudOperationLog({
@@ -231,23 +325,64 @@ export class CharacterMediaService {
                 operation: "uploadSheetMedia",
                 status: "ok",
                 durationMs: Date.now() - start,
-                characterId,
-                mediaId: attachedMedia.id,
+                characterId: resolvedCharId,
+                mediaId: targetMedia.id,
             });
 
             return {
                 media: {
-                    ...attachedMedia,
-                    workflow_id: wf.id,
-                    workflowId: wf.id,
+                    ...targetMedia,
+                    character_id: resolvedCharId,
+                    characterId: resolvedCharId,
                     role: "sheet",
                     mediaRole: "sheet",
-                    step_id: attachedMedia.step_id || "upload",
+                    is_primary: true,
+                    isPrimary: true,
+                    step_id: targetMedia.step_id || "upload",
                 },
                 ok: true,
-                url: attachedMedia.url,
+                url: targetMedia.url,
             };
         } catch (err) {
+            const charMediaRepo = this._getCharMediaRepo();
+            let mediaConfirmedDeleted = !createdMediaId;
+
+            if (linkCreatedInCall && attachedMediaId && typeof charMediaRepo.unlinkAndReapOrphan === "function") {
+                const unlinkRes = await charMediaRepo
+                    .unlinkAndReapOrphan(resolvedCharId, attachedMediaId, "sheet")
+                    .catch(() => null);
+                if (createdMediaId && unlinkRes?.unlinked === true && unlinkRes?.is_orphan === true) {
+                    mediaConfirmedDeleted = true;
+                }
+            }
+
+            if (primaryModified) {
+                if (previousPrimaryId && typeof charMediaRepo.setPrimaryMedia === "function") {
+                    await charMediaRepo.setPrimaryMedia(resolvedCharId, previousPrimaryId).catch(() => null);
+                } else if (typeof charMediaRepo.clearPrimaryMedia === "function") {
+                    await charMediaRepo.clearPrimaryMedia(resolvedCharId).catch(() => null);
+                }
+                if (this.db.characters?.updateCharacterFields) {
+                    await this.db.characters
+                        .updateCharacterFields(resolvedCharId, { primary_media_id: previousPrimaryId || null })
+                        .catch(() => null);
+                }
+            }
+
+            if (createdMediaId && typeof this.db.media?.deleteById === "function") {
+                const deletedOk = await this.db.media
+                    .deleteById(createdMediaId)
+                    .then(() => true)
+                    .catch(() => false);
+                if (deletedOk === true) {
+                    mediaConfirmedDeleted = true;
+                }
+            }
+
+            if (uploadedStorageKey && mediaConfirmedDeleted === true) {
+                await this._discardStorageKeys([uploadedStorageKey], { traceId, characterId: resolvedCharId });
+            }
+
             crudOperationLog({
                 traceId,
                 operation: "uploadSheetMedia",
@@ -261,9 +396,9 @@ export class CharacterMediaService {
     }
 
     /**
-     * Attach a detail reference image to a character (role: "detail", step_id: "upload").
-     * Enforces CHARACTER_MAX_DETAIL_MEDIA = 5 fail-fast before upload and atomically inside attachMediaItems.
-     * Never writes to workflows.primary_media_id.
+     * Attach a detail reference image to a character (`character_media.role = "detail"`).
+     * Enforces CHARACTER_MAX_DETAIL_MEDIA = 5 fail-fast before upload and atomically inside `attach_character_media`.
+     * Never writes to `characters.primary_media_id`.
      */
     async uploadDetailMedia({ characterId, mediaId, imageUrl, file, projectId, userId }) {
         const traceId = randomUUID();
@@ -271,17 +406,14 @@ export class CharacterMediaService {
 
         crudOperationLog({ traceId, operation: "uploadDetailMedia", characterId });
 
+        let uploadedStorageKey = null;
+        let createdMediaId = null;
+        let linkCreatedInCall = false;
+        let resolvedCharId = characterId;
+
         try {
             if (!characterId) {
                 throw new CrudServiceError("characterId is required", {
-                    statusCode: 400,
-                    errorCode: "VALIDATION_ERROR",
-                    traceId,
-                    operation: "uploadDetailMedia",
-                });
-            }
-            if (!mediaId && !imageUrl && !file) {
-                throw new CrudServiceError("Either file, mediaId, or imageUrl is required", {
                     statusCode: 400,
                     errorCode: "VALIDATION_ERROR",
                     traceId,
@@ -297,59 +429,27 @@ export class CharacterMediaService {
                 });
             }
 
-            let wf = await this.db.workflows.getWorkflow(characterId).catch(() => null);
-            if (!wf) {
-                const charRecord = await this.db.characters?.findByCharacterId?.(characterId).catch(() => null)
-                    || await this.db.characters?.findById?.(characterId).catch(() => null);
-                if (charRecord) {
-                    const targetWfId = charRecord.workflow_id || charRecord.id;
-                    wf = await this.db.workflows.getWorkflow(targetWfId).catch(() => null);
-                    if (!wf && this.db.workflows?.createWorkflow) {
-                        wf = await this.db.workflows.createWorkflow({
-                            id: targetWfId,
-                            project_id: charRecord.project_id || projectId,
-                            user_id: charRecord.user_id || userId,
-                            workflow_type: "CHARACTER_SHEET",
-                            display_name: charRecord.name || charRecord.title || "Character",
-                        }).catch(() => null);
-                        if (wf && !charRecord.workflow_id && this.db.characters?.updateCharacterFields) {
-                            await this.db.characters.updateCharacterFields(charRecord.id, { workflow_id: wf.id }).catch(() => null);
-                        }
-                    }
-                }
-            }
-            if (!wf) {
-                throw new CrudServiceError("Character workflow not found", {
-                    statusCode: 404,
-                    errorCode: "NOT_FOUND",
+            const charRecord = await this._assertOwnedCharacter({
+                characterId,
+                userId,
+                projectId,
+                traceId,
+                operation: "uploadDetailMedia",
+            });
+            if (!mediaId && !imageUrl && !file) {
+                throw new CrudServiceError("Either file, mediaId, or imageUrl is required", {
+                    statusCode: 400,
+                    errorCode: "VALIDATION_ERROR",
                     traceId,
                     operation: "uploadDetailMedia",
                 });
             }
+            resolvedCharId = charRecord.id || characterId;
+            const effectiveProjectId = projectId || charRecord.project_id || null;
+            const charMediaRepo = this._getCharMediaRepo();
 
-            const isAuthorized = await this.authService.verifyWorkflowOwnership(wf.id, userId);
-            if (!isAuthorized) {
-                throw new CrudServiceError("Character workflow not found", {
-                    statusCode: 404,
-                    errorCode: "NOT_FOUND",
-                    traceId,
-                    operation: "uploadDetailMedia",
-                });
-            }
-
-            if (projectId && wf.project_id && wf.project_id !== projectId) {
-                throw new CrudServiceError("Character workflow not found", {
-                    statusCode: 404,
-                    errorCode: "NOT_FOUND",
-                    traceId,
-                    operation: "uploadDetailMedia",
-                });
-            }
-
-            const effectiveProjectId = projectId || wf.project_id;
-
-            // Fail-fast quota remaining check
-            const links = await (this.db.workflowMedia?.findByWorkflow?.(wf.id) || []);
+            // Fail-fast quota remaining check before consuming storage
+            const links = await (charMediaRepo.findByCharacter?.(resolvedCharId) || []);
             const currentDetailCount = Array.isArray(links)
                 ? links.filter((l) => (l.role || l.mediaRole) === "detail").length
                 : 0;
@@ -363,7 +463,7 @@ export class CharacterMediaService {
                 });
             }
 
-            let items;
+            let targetMedia = null;
             if (file || imageUrl) {
                 const uploadSource = file || imageUrl;
                 const uploadRes = await this.mediaUploadService.upload({
@@ -372,49 +472,103 @@ export class CharacterMediaService {
                     maxFiles: remaining,
                     userId,
                 });
-                items = [{
-                    kind: "uploaded",
-                    uploadedFile: uploadRes.uploaded[0],
-                    originalName: file?.originalname || file?.name,
-                }];
+                const uploadedFile = (uploadRes?.uploaded || uploadRes?.files || [])[0];
+                if (!uploadedFile?.url) {
+                    throw new CrudServiceError("Upload failed to produce any file", {
+                        statusCode: 500,
+                        errorCode: "UPLOAD_FAILED",
+                        traceId,
+                        operation: "uploadDetailMedia",
+                    });
+                }
+                uploadedStorageKey = uploadedFile.storageKey || null;
+
+                targetMedia = await this.db.media.createMedia(
+                    buildUploadedMediaPayload(uploadedFile, effectiveProjectId)
+                );
+                createdMediaId = targetMedia?.id || null;
             } else {
-                items = [{ kind: "existing", mediaId }];
+                targetMedia = await this._resolveOwnedSourceMedia({
+                    mediaId,
+                    userId,
+                    projectId: effectiveProjectId,
+                    traceId,
+                    operation: "uploadDetailMedia",
+                });
             }
 
-            const attachRes = await this.workflowMediaService.attachMediaItems({
-                workflowId: wf.id,
-                projectId: effectiveProjectId,
-                userId,
-                role: "detail",
-                maxAllowed: CHARACTER_MAX_DETAIL_MEDIA,
-                autoPrimary: false,
-                items,
-            });
-
-            const attachedMedia = attachRes.attached[0].media;
+            let attachRes;
+            try {
+                attachRes = await charMediaRepo.attachMedia({
+                    characterId: resolvedCharId,
+                    mediaId: targetMedia.id,
+                    role: "detail",
+                    maxAllowed: CHARACTER_MAX_DETAIL_MEDIA,
+                    autoPrimary: false,
+                });
+            } catch (attachErr) {
+                if (isCharacterMediaQuotaError(attachErr)) {
+                    throw new CrudServiceError("Maximum 5 detail images allowed per character", {
+                        statusCode: 400,
+                        errorCode: "LIMIT_EXCEEDED",
+                        traceId,
+                        operation: "uploadDetailMedia",
+                    });
+                }
+                throw attachErr;
+            }
+            linkCreatedInCall = attachRes?.is_existing !== true;
 
             crudOperationLog({
                 traceId,
                 operation: "uploadDetailMedia",
                 status: "ok",
                 durationMs: Date.now() - start,
-                characterId,
-                newMediaId: attachedMedia.id,
+                characterId: resolvedCharId,
+                newMediaId: targetMedia.id,
             });
 
             return {
                 media: {
-                    ...attachedMedia,
-                    workflow_id: wf.id,
-                    workflowId: wf.id,
+                    ...targetMedia,
+                    character_id: resolvedCharId,
+                    characterId: resolvedCharId,
                     role: "detail",
                     mediaRole: "detail",
-                    step_id: attachedMedia.step_id || "upload",
+                    is_primary: Boolean(attachRes?.is_primary === true),
+                    isPrimary: Boolean(attachRes?.is_primary === true),
+                    step_id: targetMedia.step_id || "upload",
                 },
                 ok: true,
-                url: attachedMedia.url,
+                url: targetMedia.url,
             };
         } catch (err) {
+            const charMediaRepo = this._getCharMediaRepo();
+            let mediaConfirmedDeleted = !createdMediaId;
+
+            if (linkCreatedInCall && createdMediaId && typeof charMediaRepo.unlinkAndReapOrphan === "function") {
+                const unlinkRes = await charMediaRepo
+                    .unlinkAndReapOrphan(resolvedCharId, createdMediaId, "detail")
+                    .catch(() => null);
+                if (unlinkRes?.unlinked === true && unlinkRes?.is_orphan === true) {
+                    mediaConfirmedDeleted = true;
+                }
+            }
+
+            if (createdMediaId && !mediaConfirmedDeleted && typeof this.db.media?.deleteById === "function") {
+                const deletedOk = await this.db.media
+                    .deleteById(createdMediaId)
+                    .then(() => true)
+                    .catch(() => false);
+                if (deletedOk === true) {
+                    mediaConfirmedDeleted = true;
+                }
+            }
+
+            if (uploadedStorageKey && mediaConfirmedDeleted === true) {
+                await this._discardStorageKeys([uploadedStorageKey], { traceId, characterId: resolvedCharId });
+            }
+
             crudOperationLog({
                 traceId,
                 operation: "uploadDetailMedia",
@@ -428,7 +582,7 @@ export class CharacterMediaService {
     }
 
     /**
-     * Remove a detail reference image from character
+     * Remove a detail reference image from character using 3-table safe orphan reaping.
      */
     async removeDetailMedia({ characterId, mediaId, userId }) {
         const traceId = randomUUID();
@@ -454,26 +608,22 @@ export class CharacterMediaService {
                 });
             }
 
-            const wf = await this.db.workflows?.getWorkflow?.(characterId).catch(() => null);
-            const resolvedWfId = wf?.id || characterId;
+            const charRecord = await this._assertOwnedCharacter({
+                characterId,
+                userId,
+                traceId,
+                operation: "removeDetailMedia",
+            });
+            const resolvedCharId = charRecord.id || characterId;
+            const charMediaRepo = this._getCharMediaRepo();
 
-            const isAuthorized = await this.authService.verifyWorkflowOwnership(resolvedWfId, userId);
-            if (!isAuthorized) {
-                throw new CrudServiceError(`Character not found: ${characterId}`, {
-                    statusCode: 404,
-                    errorCode: "NOT_FOUND",
-                    traceId,
-                    operation: "removeDetailMedia",
-                });
-            }
-
-            const mediaRec = await this.db.media.findById(mediaId, "id, url, step_id").catch(() => null);
-            const wfLinks = this.db?.workflowMedia?.findByMedia
-                ? await this.db.workflowMedia.findByMedia(mediaId).catch(() => [])
+            const mediaRec = await this.db.media?.findById?.(mediaId, "id, url, step_id").catch(() => null);
+            const charLinks = charMediaRepo.findByMedia
+                ? await charMediaRepo.findByMedia(mediaId).catch(() => [])
                 : [];
-            const wfLink = wfLinks.find((r) => r.workflow_id === resolvedWfId);
-            const mediaRole = wfLink?.role || mediaRec?.mediaRole || mediaRec?.role;
-            if (mediaRec && mediaRole && mediaRole !== "detail") {
+            const charLink = charLinks.find((r) => (r.character_id || r.characterId) === resolvedCharId);
+            const mediaRole = charLink?.role || mediaRec?.mediaRole || mediaRec?.role;
+            if (mediaRole && mediaRole !== "detail") {
                 throw new CrudServiceError("Cannot delete non-detail media with removeDetailMedia", {
                     statusCode: 400,
                     errorCode: "INVALID_OPERATION",
@@ -482,56 +632,20 @@ export class CharacterMediaService {
                 });
             }
 
-            // Check if this media was primary before unlinking
-            let wasPrimary = false;
-            if (resolvedWfId && this.db?.workflowMedia?.getPrimaryMedia) {
-                const currentPrimary = await this.db.workflowMedia.getPrimaryMedia(resolvedWfId).catch(() => null);
-                const currentPrimaryId = currentPrimary?.media_id || currentPrimary?.id;
-                wasPrimary = Boolean(currentPrimaryId && currentPrimaryId === mediaId);
-            }
-
-            // Atomic unlink and orphan reaping protocol
-            if (typeof this.db?.workflowMedia?.unlinkAndReapOrphan === "function") {
-                const reapResult = await this.db.workflowMedia.unlinkAndReapOrphan({
-                    workflowId: resolvedWfId,
-                    mediaId,
-                    role: "detail",
-                });
-                if (reapResult?.unlinked === true && reapResult.is_orphan === true) {
-                    if (this.db.media?.deleteById) {
-                        await this.db.media.deleteById(mediaId).catch(() => null);
-                    }
-                    const storageUrl = reapResult.storage_url || mediaRec?.url;
-                    if (storageUrl && this.storageService?.deleteByUrl) {
-                        await this.storageService.deleteByUrl(storageUrl).catch((err) => {
-                            crudOperationLog({
-                                traceId,
-                                operation: "removeDetailMedia:storageDelete",
-                                status: "warning",
-                                characterId,
-                                mediaId,
-                                message: err.message,
-                            });
+            // Atomic 3-table cross-junction unlink and orphan reaping protocol
+            const reapResult = await charMediaRepo.unlinkAndReapOrphan(resolvedCharId, mediaId, "detail");
+            if (reapResult?.unlinked === true && reapResult.is_orphan === true && reapResult.storage_url) {
+                if (this.storageService?.deleteByUrl) {
+                    await this.storageService.deleteByUrl(reapResult.storage_url).catch((err) => {
+                        crudOperationLog({
+                            traceId,
+                            operation: "removeDetailMedia:storageDelete",
+                            status: "warning",
+                            characterId: resolvedCharId,
+                            mediaId,
+                            message: err.message,
                         });
-                    }
-                }
-            } else if (this.db?.workflowMedia?.unlink) {
-                await this.db.workflowMedia.unlink({
-                    workflowId: resolvedWfId,
-                    mediaId,
-                    role: "detail",
-                });
-                if (wasPrimary) {
-                    await this.db.workflowMedia.clearPrimaryMedia?.({ workflowId: resolvedWfId });
-                }
-                const remaining = await this.db.workflowMedia.countLinksForMedia?.(mediaId);
-                if (remaining === 0) {
-                    if (this.db.media?.deleteById) {
-                        await this.db.media.deleteById(mediaId);
-                    }
-                    if (mediaRec?.url && this.storageService?.deleteByUrl) {
-                        await this.storageService.deleteByUrl(mediaRec.url).catch(() => {});
-                    }
+                    });
                 }
             }
 
@@ -540,7 +654,7 @@ export class CharacterMediaService {
                 operation: "removeDetailMedia",
                 status: "ok",
                 durationMs: Date.now() - start,
-                characterId,
+                characterId: resolvedCharId,
                 mediaId,
             });
 

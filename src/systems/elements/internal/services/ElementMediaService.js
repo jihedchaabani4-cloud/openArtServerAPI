@@ -1,17 +1,14 @@
 /**
  * @owns System 7: Elements
  * ElementMediaService
- * Canonical owner of all Element media lifecycle, storage uploads, and media DB rows.
+ * Canonical owner of standalone Element media lifecycle, storage uploads, and `element_media` rows.
  *
  * Clean Architecture Boundary:
+ *   - Authorizes exclusively via OwnershipService (`assertOwns("element", ...)` / `assertOwns("media", ...)`).
  *   - Coordinates with MediaUploadService for stateless upload & policy validation.
- *   - Coordinates with WorkflowMediaService for atomic attachment and rollback via RPC.
- *   - Follows ADR-0008 decoupled architecture:
- *       - Media relationship roles ('detail', 'reference') are stored in workflow_media.role.
- *       - media.step_id captures technical provenance only ('upload', 'GEN', etc.).
- *   - Never creates or associates session_id (Elements are project-level assets).
- *
- * Feature: 018-element-reference-system
+ *   - Attaches, switches covers, and reaps media exclusively via `db.elementMedia` (atomic T1 RPCs).
+ *   - Enforces ELEMENT_MAX_MEDIA = 6 fail-fast and atomically on `role === "detail"` attachments.
+ *   - Zero reads/writes to `public.workflow` or `public.workflow_media`.
  */
 
 import { randomUUID } from "node:crypto";
@@ -20,7 +17,9 @@ import {
     ELEMENT_REFERENCE_UPLOAD_POLICY,
     ELEMENT_SHEET_UPLOAD_POLICY,
 } from "#media/tools";
-import { ElementsError } from "../errors.js";
+import { assertOwns as defaultAssertOwns } from "#identity/tools";
+import { elementMediaRepository } from "../db/ElementMediaRepository.js";
+import { ElementsError, isElementMediaQuotaError } from "../errors.js";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -28,21 +27,50 @@ export function getElementMaxMedia() {
     return envConfig.elementMaxMedia;
 }
 
+function buildUploadedMediaPayload(uploadedFile, projectId) {
+    return {
+        project_id: projectId || null,
+        url: uploadedFile.url,
+        step_id: "upload",
+        width: uploadedFile.width,
+        height: uploadedFile.height,
+        status: "success",
+        ...(uploadedFile.media_type !== undefined || uploadedFile.mediaType !== undefined
+            ? { media_type: uploadedFile.media_type ?? uploadedFile.mediaType }
+            : {}),
+        ...(uploadedFile.mime_type !== undefined || uploadedFile.mimeType !== undefined
+            ? { mime_type: uploadedFile.mime_type ?? uploadedFile.mimeType }
+            : {}),
+        ...(uploadedFile.file_size !== undefined || uploadedFile.sizeBytes !== undefined || uploadedFile.size !== undefined
+            ? { file_size: uploadedFile.file_size ?? uploadedFile.sizeBytes ?? uploadedFile.size }
+            : {}),
+        ...(uploadedFile.duration_ms !== undefined || uploadedFile.durationMs !== undefined
+            ? { duration_ms: uploadedFile.duration_ms ?? uploadedFile.durationMs }
+            : {}),
+        ...(uploadedFile.fps !== undefined ? { fps: uploadedFile.fps } : {}),
+        ...(uploadedFile.has_audio !== undefined || uploadedFile.hasAudio !== undefined
+            ? { has_audio: uploadedFile.has_audio ?? uploadedFile.hasAudio }
+            : {}),
+        ...(uploadedFile.codec !== undefined ? { codec: uploadedFile.codec } : {}),
+        ...(uploadedFile.thumbnail_url !== undefined || uploadedFile.thumbnailUrl !== undefined
+            ? { thumbnail_url: uploadedFile.thumbnail_url ?? uploadedFile.thumbnailUrl }
+            : {}),
+    };
+}
+
 export class ElementMediaService {
     /**
      * @param {Object} deps
-     * @param {Object} deps.db                   - Repository map (db.elements, db.workflows, db.media, db.workflowMedia)
-     * @param {Object} deps.storageService       - StorageService instance
-     * @param {Object} deps.mediaUploadService   - MediaUploadService instance (upload, discard)
-     * @param {Object} deps.workflowMediaService - WorkflowMediaService instance (attachMediaItems, rollbackAttachedMedia)
-     * @param {Object} deps.authService          - WorkflowAuthorizationService instance (verifyWorkflowOwnership)
+     * @param {Object} deps.db                 - Repository map (db.elements, db.elementMedia, db.media)
+     * @param {Object} [deps.storageService]   - StorageService instance
+     * @param {Object} deps.mediaUploadService - MediaUploadService instance (upload, discard)
+     * @param {Function} [deps.assertOwns]     - Ownership assertion function (defaults to #identity/tools assertOwns)
      */
     constructor({
         db,
-        storageService,
+        storageService = null,
         mediaUploadService,
-        workflowMediaService,
-        authService,
+        assertOwns = defaultAssertOwns,
     } = {}) {
         if (!db) {
             throw new ElementsError("ELEMENTS_CONFIGURATION_ERROR", "ElementMediaService requires db", {
@@ -57,32 +85,130 @@ export class ElementMediaService {
                 { statusCode: 500, category: "SERVER_FAULT" }
             );
         }
-        if (!workflowMediaService || typeof workflowMediaService.attachMediaItems !== "function") {
-            throw new ElementsError(
-                "ELEMENTS_CONFIGURATION_ERROR",
-                "ElementMediaService requires workflowMediaService with an attachMediaItems method",
-                { statusCode: 500, category: "SERVER_FAULT" }
-            );
-        }
-        if (!authService || typeof authService.verifyWorkflowOwnership !== "function") {
-            throw new ElementsError(
-                "ELEMENTS_CONFIGURATION_ERROR",
-                "ElementMediaService requires authService with a verifyWorkflowOwnership method",
-                { statusCode: 500, category: "SERVER_FAULT" }
-            );
-        }
 
         this.db = db;
         this.storageService = storageService;
         this.mediaUploadService = mediaUploadService;
-        this.workflowMediaService = workflowMediaService;
-        this.authService = authService;
+        this.assertOwns = assertOwns || defaultAssertOwns;
     }
 
-    async _determineShouldBePrimary(wfId) {
-        if (!wfId) return false;
+    _getElementMediaRepo() {
+        return this.db?.elementMedia || elementMediaRepository;
+    }
+
+    async _discardStorageKeys(keys = [], { traceId, elementId } = {}) {
+        const uniqueKeys = [...new Set((keys || []).filter(Boolean))];
+        if (uniqueKeys.length === 0 || typeof this.mediaUploadService?.discard !== "function") return;
+        await this.mediaUploadService.discard(uniqueKeys).catch((err) => {
+            crudOperationLog({
+                traceId,
+                operation: "ElementMediaService:discardStorage",
+                status: "warning",
+                elementId,
+                storageKeys: uniqueKeys,
+                message: err?.message,
+            });
+        });
+    }
+
+    async _assertOwnedElement({ elementId, userId, projectId = null, traceId, operation }) {
+        let element = null;
         try {
-            const existingPrimary = await this.db.workflowMedia.getPrimaryMedia(wfId);
+            if (this.db.elements?.resolveRecord) {
+                element = await this.db.elements.resolveRecord(elementId);
+            } else if (this.db.elements?.findById) {
+                element = await this.db.elements.findById(elementId);
+            }
+        } catch {
+            element = null;
+        }
+
+        if (!element) {
+            throw new CrudServiceError(`Element not found: ${elementId}`, {
+                statusCode: 404,
+                errorCode: "NOT_FOUND",
+                traceId,
+                operation,
+            });
+        }
+
+        try {
+            await this.assertOwns("element", element.id || elementId, userId);
+        } catch (err) {
+            if (err?.statusCode === 404 || err?.statusCode === 403) {
+                throw new CrudServiceError(`Element not found: ${elementId}`, {
+                    statusCode: 404,
+                    errorCode: "NOT_FOUND",
+                    traceId,
+                    operation,
+                });
+            }
+            throw err;
+        }
+
+        if (projectId && element.project_id && element.project_id !== projectId) {
+            throw new CrudServiceError(`Element not found: ${elementId}`, {
+                statusCode: 404,
+                errorCode: "NOT_FOUND",
+                traceId,
+                operation,
+            });
+        }
+
+        return element;
+    }
+
+    async _resolveOwnedSourceMedia({ mediaId, userId, projectId = null, traceId, operation }) {
+        let sourceMedia = null;
+        if (this.db.media?.findById) {
+            sourceMedia = await this.db.media.findById(mediaId).catch(() => null);
+        }
+        if (!sourceMedia && this.db.media?.findMediaByIdOrWorkflow) {
+            sourceMedia = await this.db.media.findMediaByIdOrWorkflow(mediaId).catch(() => null);
+        }
+        if (!sourceMedia && this.db.media?.findByWorkflow) {
+            const wfMedia = await this.db.media.findByWorkflow(mediaId).catch(() => []);
+            sourceMedia = wfMedia.find((m) => m?.url && m.status !== "failed") || wfMedia[0] || null;
+        }
+        if (!sourceMedia) {
+            throw new CrudServiceError("Media not found", {
+                statusCode: 404,
+                errorCode: "NOT_FOUND",
+                traceId,
+                operation,
+            });
+        }
+
+        try {
+            await this.assertOwns("media", sourceMedia.id || mediaId, userId);
+        } catch (err) {
+            if (err?.statusCode === 404 || err?.statusCode === 403) {
+                throw new CrudServiceError("Media not found", {
+                    statusCode: 404,
+                    errorCode: "NOT_FOUND",
+                    traceId,
+                    operation,
+                });
+            }
+            throw err;
+        }
+
+        if (projectId && sourceMedia.project_id && sourceMedia.project_id !== projectId) {
+            throw new CrudServiceError("Media not found", {
+                statusCode: 404,
+                errorCode: "NOT_FOUND",
+                traceId,
+                operation,
+            });
+        }
+
+        return sourceMedia;
+    }
+
+    async _determineShouldBePrimary(elementId) {
+        if (!elementId) return false;
+        try {
+            const existingPrimary = await this._getElementMediaRepo().getPrimaryMedia(elementId);
             return !existingPrimary;
         } catch {
             return false;
@@ -90,33 +216,37 @@ export class ElementMediaService {
     }
 
     /**
-     * Atomically set the primary cover media for an element workflow.
+     * Atomically set the primary cover media for an element via `set_element_primary_media`.
      */
-    async setElementCover({ workflowId, mediaId }) {
-        if (!workflowId || !mediaId) return null;
-        return this.db.workflowMedia.setPrimaryMedia({ workflowId, mediaId });
+    async setElementCover({ elementId, workflowId, mediaId }) {
+        const targetId = elementId || workflowId;
+        if (!targetId || !mediaId) return null;
+        return this._getElementMediaRepo().setPrimaryMedia(targetId, mediaId);
     }
 
     /**
-     * Atomically clear the primary cover media for an element workflow.
+     * Atomically clear the primary cover media for an element.
      */
-    async clearElementCover({ workflowId }) {
-        if (!workflowId) return null;
-        return this.db.workflowMedia.clearPrimaryMedia({ workflowId });
+    async clearElementCover({ elementId, workflowId }) {
+        const targetId = elementId || workflowId;
+        if (!targetId) return null;
+        return this._getElementMediaRepo().clearPrimaryMedia(targetId);
     }
 
     /**
-     * Atomically claim cover if no cover exists for this workflow.
+     * Atomically claim cover if no cover exists for this element.
      * Enforces "first successful attachment wins" rule without replacing existing Cover.
      */
-    async setCoverIfNone({ workflowId, mediaId }) {
-        if (!workflowId || !mediaId) return false;
-        if (this.db.workflowMedia?.setPrimaryMediaIfNone) {
-            return this.db.workflowMedia.setPrimaryMediaIfNone({ workflowId, mediaId });
+    async setCoverIfNone({ elementId, workflowId, mediaId }) {
+        const targetId = elementId || workflowId;
+        if (!targetId || !mediaId) return false;
+        const repo = this._getElementMediaRepo();
+        if (typeof repo?.setPrimaryMediaIfNone === "function") {
+            return repo.setPrimaryMediaIfNone(targetId, mediaId);
         }
-        const shouldBePrimary = await this._determineShouldBePrimary(workflowId);
+        const shouldBePrimary = await this._determineShouldBePrimary(targetId);
         if (shouldBePrimary) {
-            await this.setElementCover({ workflowId, mediaId });
+            await this.setElementCover({ elementId: targetId, mediaId });
             return true;
         }
         return false;
@@ -127,11 +257,6 @@ export class ElementMediaService {
      * Returns capacity metrics if upload is allowed.
      * Throws CrudServiceError (400 LIMIT_EXCEEDED) if the element is full.
      * Throws CrudServiceError (404 NOT_FOUND) for cross-tenant access attempts.
-     *
-     * Must be called BEFORE the multipart upload stream is consumed.
-     *
-     * @param {{ elementId: string, userId: string, incomingCount?: number }} params
-     * @returns {Promise<{ allowed: boolean, currentCount: number, maxAllowed: number, remainingSlots: number, workflowId: string }>}
      */
     async assertUploadAllowed({ elementId, userId, incomingCount = 1 } = {}) {
         const traceId = randomUUID();
@@ -153,44 +278,19 @@ export class ElementMediaService {
             });
         }
 
-        let element = null;
-        try {
-            if (this.db.elements?.resolveRecord) {
-                element = await this.db.elements.resolveRecord(elementId);
-            } else if (this.db.elements?.findById) {
-                element = await this.db.elements.findById(elementId);
-            }
-        } catch {
-            element = null;
-        }
+        const element = await this._assertOwnedElement({
+            elementId,
+            userId,
+            traceId,
+            operation: "assertUploadAllowed",
+        });
 
-        if (!element) {
-            throw new CrudServiceError(`Element not found: ${elementId}`, {
-                statusCode: 404,
-                errorCode: "NOT_FOUND",
-                traceId,
-                operation: "assertUploadAllowed",
-            });
-        }
-
-        const wfId = element.workflow_id || elementId;
-
-        // Cross-tenant ownership check - returns 404 (not 403) to prevent enumeration
-        const isAuthorized = await this.authService.verifyWorkflowOwnership(wfId, userId);
-        if (!isAuthorized) {
-            throw new CrudServiceError(`Element not found: ${elementId}`, {
-                statusCode: 404,
-                errorCode: "NOT_FOUND",
-                traceId,
-                operation: "assertUploadAllowed",
-            });
-        }
-
+        const resolvedElementId = element.id || elementId;
         const maxAllowed = getElementMaxMedia();
-        const existingLinks = await (this.db.workflowMedia?.findByWorkflow?.(wfId)
-            || this.db.media?.findByWorkflow?.(wfId)
-            || []);
-        const currentCount = existingLinks.filter((m) => m.role === "detail").length;
+        const existingLinks = await (this._getElementMediaRepo().findByElement?.(resolvedElementId) || []);
+        const currentCount = Array.isArray(existingLinks)
+            ? existingLinks.filter((m) => m.role === "detail").length
+            : 0;
         const remainingSlots = Math.max(0, maxAllowed - currentCount);
 
         if (currentCount >= maxAllowed) {
@@ -203,18 +303,28 @@ export class ElementMediaService {
             });
         }
 
-        return { allowed: true, currentCount, maxAllowed, remainingSlots, workflowId: wfId };
+        return {
+            allowed: true,
+            currentCount,
+            maxAllowed,
+            remainingSlots,
+            elementId: resolvedElementId,
+        };
     }
 
     /**
-     * Add a single reference image to an existing element.
-     * Sets workflow_media.role = "detail" and preserves technical step_id ("upload").
+     * Add a single reference image to an existing standalone element (`element_media.role = "detail"`).
      */
     async addReferenceMedia({ elementId, source, imageUrl, file, mediaId, projectId, userId }) {
         const traceId = randomUUID();
         const start = Date.now();
 
         crudOperationLog({ traceId, operation: "addReferenceMedia", elementId });
+
+        let uploadedStorageKey = null;
+        let createdMediaId = null;
+        let linkCreatedInCall = false;
+        let resolvedElementId = elementId;
 
         try {
             if (!userId || userId === "anonymous") {
@@ -245,43 +355,22 @@ export class ElementMediaService {
                 });
             }
 
-            const element = await this.db.elements.resolveRecord(elementId);
-            if (!element) {
-                throw new CrudServiceError(`Element not found: ${elementId}`, {
-                    statusCode: 404,
-                    errorCode: "NOT_FOUND",
-                    traceId,
-                    operation: "addReferenceMedia",
-                });
-            }
-
-            const wfId = element.workflow_id || elementId;
+            const element = await this._assertOwnedElement({
+                elementId,
+                userId,
+                projectId,
+                traceId,
+                operation: "addReferenceMedia",
+            });
+            resolvedElementId = element.id || elementId;
             const effectiveProjectId = projectId || element.project_id || null;
-
-            const isAuthorized = await this.authService.verifyWorkflowOwnership(wfId, userId);
-            if (!isAuthorized) {
-                throw new CrudServiceError(`Element not found: ${elementId}`, {
-                    statusCode: 404,
-                    errorCode: "NOT_FOUND",
-                    traceId,
-                    operation: "addReferenceMedia",
-                });
-            }
-
-            if (projectId && element.project_id && element.project_id !== projectId) {
-                throw new CrudServiceError(`Element not found: ${elementId}`, {
-                    statusCode: 404,
-                    errorCode: "NOT_FOUND",
-                    traceId,
-                    operation: "addReferenceMedia",
-                });
-            }
+            const elemMediaRepo = this._getElementMediaRepo();
 
             const maxAllowed = getElementMaxMedia();
-            const existingLinks = await (this.db.workflowMedia?.findByWorkflow?.(wfId)
-                || this.db.media?.findByWorkflow?.(wfId)
-                || []);
-            const detailCount = existingLinks.filter((m) => m.role === "detail").length;
+            const existingLinks = await (elemMediaRepo.findByElement?.(resolvedElementId) || []);
+            const detailCount = Array.isArray(existingLinks)
+                ? existingLinks.filter((m) => m.role === "detail").length
+                : 0;
             const remaining = maxAllowed - detailCount;
 
             if (remaining <= 0) {
@@ -294,103 +383,124 @@ export class ElementMediaService {
                 });
             }
 
+            let targetMedia = null;
             if (mediaId) {
-                const attachResult = await this.workflowMediaService.attachMediaItems({
-                    workflowId: wfId,
-                    projectId: effectiveProjectId,
+                targetMedia = await this._resolveOwnedSourceMedia({
+                    mediaId,
                     userId,
+                    projectId: effectiveProjectId,
+                    traceId,
+                    operation: "addReferenceMedia",
+                });
+            } else {
+                // New upload source: strictly enforce policy folder, ignoring any client folder parameter
+                const uploadResult = await this.mediaUploadService.upload({
+                    files: [inputSource],
+                    policy: ELEMENT_REFERENCE_UPLOAD_POLICY,
+                    maxFiles: remaining,
+                    userId,
+                });
+
+                const uploadedFile = (uploadResult?.uploaded || uploadResult?.files || [])[0];
+                if (!uploadedFile?.url) {
+                    throw new CrudServiceError("Upload failed to produce any file", {
+                        statusCode: 500,
+                        errorCode: "UPLOAD_FAILED",
+                        traceId,
+                        operation: "addReferenceMedia",
+                    });
+                }
+                uploadedStorageKey = uploadedFile.storageKey || null;
+
+                targetMedia = await this.db.media.createMedia(
+                    buildUploadedMediaPayload(uploadedFile, effectiveProjectId)
+                );
+                createdMediaId = targetMedia?.id || null;
+            }
+
+            let attachRes;
+            try {
+                attachRes = await elemMediaRepo.attachMedia({
+                    elementId: resolvedElementId,
+                    mediaId: targetMedia.id,
                     role: "detail",
                     maxAllowed,
-                    items: [{ kind: "existing", mediaId }],
+                    autoPrimary: true,
                 });
-
-                const attachedEntry = attachResult.attached?.[0];
-                const isPrimary = attachedEntry?.is_primary ?? false;
-
-                crudOperationLog({
-                    traceId,
-                    operation: "addReferenceMedia",
-                    status: "ok",
-                    durationMs: Date.now() - start,
-                    elementId,
-                    mediaId,
-                });
-
-                return {
-                    ok: true,
-                    media: {
-                        ...(attachedEntry?.media || {}),
-                        workflow_id: wfId,
-                        workflowId: wfId,
-                        role: "detail",
-                        mediaRole: "detail",
-                        step_id: attachedEntry?.media?.step_id || "upload",
-                        is_primary: isPrimary,
-                        isPrimary: isPrimary,
-                    },
-                };
+            } catch (attachErr) {
+                if (isElementMediaQuotaError(attachErr)) {
+                    throw new CrudServiceError(`Maximum ${maxAllowed} reference images allowed per element`, {
+                        statusCode: 400,
+                        errorCode: "LIMIT_EXCEEDED",
+                        traceId,
+                        operation: "addReferenceMedia",
+                    });
+                }
+                throw attachErr;
             }
+            linkCreatedInCall = attachRes?.is_existing !== true;
 
-            // New upload source: strictly enforce policy folder, ignoring any client folder parameter
-            const uploadResult = await this.mediaUploadService.upload({
-                files: [inputSource],
-                policy: ELEMENT_REFERENCE_UPLOAD_POLICY,
-                maxFiles: remaining,
-                userId,
-            });
-
-            const uploadedFile = (uploadResult.uploaded || uploadResult.files || [])[0];
-            if (!uploadedFile) {
-                throw new CrudServiceError("Upload failed to produce any file", {
-                    statusCode: 500,
-                    errorCode: "UPLOAD_FAILED",
-                    traceId,
-                    operation: "addReferenceMedia",
-                });
+            const isPrimary = Boolean(attachRes?.is_primary === true);
+            if (isPrimary && this.db.elements?.update) {
+                await this.db.elements.update(resolvedElementId, { primary_media_id: targetMedia.id }).catch(() => null);
             }
-
-            const attachResult = await this.workflowMediaService.attachMediaItems({
-                workflowId: wfId,
-                projectId: effectiveProjectId,
-                userId,
-                role: "detail",
-                maxAllowed,
-                items: [{ kind: "uploaded", uploadedFile, stepId: "upload" }],
-            });
-
-            const attachedEntry = attachResult.attached?.[0];
-            const isPrimary = attachedEntry?.is_primary ?? false;
 
             crudOperationLog({
                 traceId,
                 operation: "addReferenceMedia",
                 status: "ok",
                 durationMs: Date.now() - start,
-                elementId,
-                mediaId: attachedEntry?.media?.id,
+                elementId: resolvedElementId,
+                mediaId: targetMedia.id,
             });
 
             return {
                 ok: true,
                 media: {
-                    ...(attachedEntry?.media || {}),
-                    workflow_id: wfId,
-                    workflowId: wfId,
+                    ...targetMedia,
+                    element_id: resolvedElementId,
+                    elementId: resolvedElementId,
                     role: "detail",
                     mediaRole: "detail",
-                    step_id: attachedEntry?.media?.step_id || "upload",
+                    step_id: targetMedia.step_id || "upload",
                     is_primary: isPrimary,
-                    isPrimary: isPrimary,
+                    isPrimary,
                 },
-                url: attachedEntry?.media?.url || uploadedFile.url,
+                url: targetMedia.url,
             };
         } catch (err) {
+            const elemMediaRepo = this._getElementMediaRepo();
+            let mediaConfirmedDeleted = !createdMediaId;
+
+            if (linkCreatedInCall && createdMediaId && typeof elemMediaRepo.unlinkAndReapOrphan === "function") {
+                const unlinkRes = await elemMediaRepo
+                    .unlinkAndReapOrphan(resolvedElementId, createdMediaId, "detail")
+                    .catch(() => null);
+                if (unlinkRes?.unlinked === true && unlinkRes?.is_orphan === true) {
+                    mediaConfirmedDeleted = true;
+                }
+            }
+
+            if (createdMediaId && typeof this.db.media?.deleteById === "function") {
+                const deletedOk = await this.db.media
+                    .deleteById(createdMediaId)
+                    .then(() => true)
+                    .catch(() => false);
+                if (deletedOk === true) {
+                    mediaConfirmedDeleted = true;
+                }
+            }
+
+            if (uploadedStorageKey && mediaConfirmedDeleted === true) {
+                await this._discardStorageKeys([uploadedStorageKey], { traceId, elementId: resolvedElementId });
+            }
+
             crudOperationLog({
                 traceId,
                 operation: "addReferenceMedia",
                 status: "error",
                 durationMs: Date.now() - start,
-                errorCode: err.errorCode || 500,
+                errorCode: err.errorCode || err.statusCode || 500,
                 message: err.message,
             });
             throw err;
@@ -398,7 +508,7 @@ export class ElementMediaService {
     }
 
     /**
-     * Remove a reference image from an element.
+     * Remove a reference image from an element using 3-table safe orphan reaping.
      */
     async removeReferenceMedia({ elementId, mediaId, userId }) {
         const traceId = randomUUID();
@@ -425,69 +535,32 @@ export class ElementMediaService {
                 });
             }
 
-            const element = elementId && this.db.elements
-                ? await this.db.elements.resolveRecord(elementId).catch(() => null)
-                : null;
-            if (elementId && this.db.elements && !element) {
-                throw new CrudServiceError(`Element not found: ${elementId}`, {
-                    statusCode: 404,
-                    errorCode: "NOT_FOUND",
-                    traceId,
-                    operation: "removeReferenceMedia",
-                });
-            }
-            const wfId = element?.workflow_id || elementId || null;
-            if (!wfId) {
-                throw new CrudServiceError("workflowId could not be resolved for element", {
-                    statusCode: 404,
-                    errorCode: "NOT_FOUND",
-                    traceId,
-                    operation: "removeReferenceMedia",
-                });
-            }
+            const element = await this._assertOwnedElement({
+                elementId,
+                userId,
+                traceId,
+                operation: "removeReferenceMedia",
+            });
+            const resolvedElementId = element.id || elementId;
+            const elemMediaRepo = this._getElementMediaRepo();
 
-            const isAuthorized = await this.authService.verifyWorkflowOwnership(wfId, userId);
-            if (!isAuthorized) {
-                throw new CrudServiceError(`Element not found: ${elementId}`, {
-                    statusCode: 404,
-                    errorCode: "NOT_FOUND",
-                    traceId,
-                    operation: "removeReferenceMedia",
-                });
+            // Atomic 3-table cross-junction unlink and orphan reaping protocol
+            const reapResult = await elemMediaRepo.unlinkAndReapOrphan(resolvedElementId, mediaId, null);
+            if (reapResult?.was_primary === true && this.db.elements?.update) {
+                await this.db.elements.update(resolvedElementId, { primary_media_id: null }).catch(() => null);
             }
-
-            // Check if this media was primary before unlinking
-            let wasPrimary = false;
-            if (wfId && this.db?.workflowMedia?.getPrimaryMedia) {
-                const currentPrimary = await this.db.workflowMedia.getPrimaryMedia(wfId).catch(() => null);
-                const currentPrimaryId = currentPrimary?.media_id || currentPrimary?.id;
-                wasPrimary = Boolean(currentPrimaryId && currentPrimaryId === mediaId);
-            }
-
-            // Atomic unlink and orphan reaping protocol
-            if (typeof this.db?.workflowMedia?.unlinkAndReapOrphan === "function") {
-                const reapResult = await this.db.workflowMedia.unlinkAndReapOrphan({
-                    workflowId: wfId,
-                    mediaId,
-                });
-                if (reapResult?.unlinked && reapResult.is_orphan) {
-                    if (this.db.media?.deleteById) {
-                        await this.db.media.deleteById(mediaId).catch(() => null);
-                    }
-                    const mediaRec = await this.db.media?.findById?.(mediaId).catch(() => null);
-                    const storageUrl = reapResult.storage_url || mediaRec?.url;
-                    if (storageUrl && this.storageService?.deleteByUrl) {
-                        await this.storageService.deleteByUrl(storageUrl).catch((err) => {
-                            crudOperationLog({
-                                traceId,
-                                operation: "removeReferenceMedia:storageDelete",
-                                status: "warning",
-                                elementId,
-                                mediaId,
-                                message: err.message,
-                            });
+            if (reapResult?.unlinked === true && reapResult.is_orphan === true && reapResult.storage_url) {
+                if (this.storageService?.deleteByUrl) {
+                    await this.storageService.deleteByUrl(reapResult.storage_url).catch((err) => {
+                        crudOperationLog({
+                            traceId,
+                            operation: "removeReferenceMedia:storageDelete",
+                            status: "warning",
+                            elementId: resolvedElementId,
+                            mediaId,
+                            message: err.message,
                         });
-                    }
+                    });
                 }
             }
 
@@ -496,7 +569,7 @@ export class ElementMediaService {
                 operation: "removeReferenceMedia",
                 status: "ok",
                 durationMs: Date.now() - start,
-                elementId,
+                elementId: resolvedElementId,
                 mediaId,
             });
 
@@ -507,7 +580,7 @@ export class ElementMediaService {
                 operation: "removeReferenceMedia",
                 status: "error",
                 durationMs: Date.now() - start,
-                errorCode: err.errorCode || 500,
+                errorCode: err.errorCode || err.statusCode || 500,
                 message: err.message,
             });
             throw err;
@@ -515,14 +588,22 @@ export class ElementMediaService {
     }
 
     /**
-     * Set or replace the primary sheet media for an element.
-     * Sets workflow_media.role = "detail" and preserves technical step_id ("upload").
+     * Attach a sheet media item to an element (`element_media.role = "sheet"`, `autoPrimary: false`).
+     * Preserves keep-old quota isolation (sheet rows never consume the 6 detail slots).
      */
     async setSheetMedia({ elementId, source, imageUrl, file, mediaId, projectId, userId }) {
         const traceId = randomUUID();
         const start = Date.now();
 
         crudOperationLog({ traceId, operation: "setSheetMedia", elementId });
+
+        let uploadedStorageKey = null;
+        let createdMediaId = null;
+        let attachedMediaId = null;
+        let linkCreatedInCall = false;
+        let primaryModified = false;
+        let oldPrimary = null;
+        let resolvedElementId = elementId;
 
         try {
             if (!userId || userId === "anonymous") {
@@ -544,137 +625,67 @@ export class ElementMediaService {
                 });
             }
 
-            const element = await this.db.elements.resolveRecord(elementId);
-            if (!element) {
-                throw new CrudServiceError(`Element not found: ${elementId}`, {
-                    statusCode: 404,
-                    errorCode: "NOT_FOUND",
-                    traceId,
-                    operation: "setSheetMedia",
-                });
-            }
-
-            const wfId = element.workflow_id || elementId;
-            const effectiveProjectId = projectId || element.project_id || null;
-
-            const isAuthorized = await this.authService.verifyWorkflowOwnership(wfId, userId);
-            if (!isAuthorized) {
-                throw new CrudServiceError(`Element not found: ${elementId}`, {
-                    statusCode: 404,
-                    errorCode: "NOT_FOUND",
-                    traceId,
-                    operation: "setSheetMedia",
-                });
-            }
-
-            if (projectId && element.project_id && element.project_id !== projectId) {
-                throw new CrudServiceError(`Element not found: ${elementId}`, {
-                    statusCode: 404,
-                    errorCode: "NOT_FOUND",
-                    traceId,
-                    operation: "setSheetMedia",
-                });
-            }
-
-            const existingPrimary = await this.db.workflowMedia?.getPrimaryMedia?.(wfId).catch(() => null);
-            const oldPrimary = existingPrimary?.media_id || existingPrimary?.id || null;
-
-            if (mediaId) {
-                const attachResult = await this.workflowMediaService.attachMediaItems({
-                    workflowId: wfId,
-                    projectId: effectiveProjectId,
-                    userId,
-                    role: "sheet",
-                    maxAllowed: null,
-                    autoPrimary: false,
-                    workflowType: "ELEMENT_SHEET",
-                    items: [{ kind: "existing", mediaId }],
-                });
-                const attachedEntry = attachResult.attached?.[0];
-
-                try {
-                    if (this.db.workflows?.updatePrimaryMedia && attachedEntry?.media?.id) {
-                        await this.db.workflows.updatePrimaryMedia(wfId, attachedEntry.media.id);
-                    }
-                    if (this.db.elements?.updateElementFields) {
-                        await this.db.elements.updateElementFields(elementId, { status: "completed" });
-                    }
-                } catch (postAttachErr) {
-                    if (this.db.workflows?.updatePrimaryMedia) {
-                        await this.db.workflows.updatePrimaryMedia(wfId, oldPrimary).catch(() => null);
-                    }
-                    if (attachResult?.rollbackHandle) {
-                        await this.workflowMediaService.rollbackAttachedMedia(attachResult.rollbackHandle);
-                    }
-                    throw postAttachErr;
-                }
-
-                crudOperationLog({
-                    traceId,
-                    operation: "setSheetMedia",
-                    status: "ok",
-                    durationMs: Date.now() - start,
-                    elementId,
-                    mediaId,
-                });
-
-                return {
-                    ok: true,
-                    media: {
-                        ...(attachedEntry?.media || {}),
-                        url: attachedEntry?.media?.url,
-                    },
-                    url: attachedEntry?.media?.url,
-                };
-            }
-
-            // New upload source: strictly enforce policy folder, ignoring any client folder parameter
-            const uploadResult = await this.mediaUploadService.upload({
-                files: [inputSource],
-                policy: ELEMENT_SHEET_UPLOAD_POLICY,
-                maxFiles: 1,
+            const element = await this._assertOwnedElement({
+                elementId,
                 userId,
+                projectId,
+                traceId,
+                operation: "setSheetMedia",
             });
+            resolvedElementId = element.id || elementId;
+            const effectiveProjectId = projectId || element.project_id || null;
+            const elemMediaRepo = this._getElementMediaRepo();
 
-            const uploadedFile = (uploadResult.uploaded || uploadResult.files || [])[0];
-            if (!uploadedFile) {
-                throw new CrudServiceError("Upload failed to produce any file", {
-                    statusCode: 500,
-                    errorCode: "UPLOAD_FAILED",
+            const existingPrimary = await elemMediaRepo.getPrimaryMedia?.(resolvedElementId).catch(() => null);
+            oldPrimary = existingPrimary?.media_id || existingPrimary?.id || element.primary_media_id || null;
+
+            let targetMedia = null;
+            if (mediaId) {
+                targetMedia = await this._resolveOwnedSourceMedia({
+                    mediaId,
+                    userId,
+                    projectId: effectiveProjectId,
                     traceId,
                     operation: "setSheetMedia",
                 });
+            } else {
+                const uploadResult = await this.mediaUploadService.upload({
+                    files: [inputSource],
+                    policy: ELEMENT_SHEET_UPLOAD_POLICY,
+                    maxFiles: 1,
+                    userId,
+                });
+
+                const uploadedFile = (uploadResult?.uploaded || uploadResult?.files || [])[0];
+                if (!uploadedFile?.url) {
+                    throw new CrudServiceError("Upload failed to produce any file", {
+                        statusCode: 500,
+                        errorCode: "UPLOAD_FAILED",
+                        traceId,
+                        operation: "setSheetMedia",
+                    });
+                }
+                uploadedStorageKey = uploadedFile.storageKey || null;
+
+                targetMedia = await this.db.media.createMedia(
+                    buildUploadedMediaPayload(uploadedFile, effectiveProjectId)
+                );
+                createdMediaId = targetMedia?.id || null;
             }
 
-            const attachResult = await this.workflowMediaService.attachMediaItems({
-                workflowId: wfId,
-                projectId: effectiveProjectId,
-                userId,
+            attachedMediaId = targetMedia.id;
+            const attachRes = await elemMediaRepo.attachMedia({
+                elementId: resolvedElementId,
+                mediaId: targetMedia.id,
                 role: "sheet",
                 maxAllowed: null,
                 autoPrimary: false,
-                workflowType: "ELEMENT_SHEET",
-                items: [{ kind: "uploaded", uploadedFile, stepId: "upload" }],
             });
+            linkCreatedInCall = attachRes?.is_existing !== true;
 
-            const attachedEntry = attachResult.attached?.[0];
-            const resolvedUrl = attachedEntry?.media?.url || uploadedFile.url;
-
-            try {
-                if (this.db.workflows?.updatePrimaryMedia && attachedEntry?.media?.id) {
-                    await this.db.workflows.updatePrimaryMedia(wfId, attachedEntry.media.id);
-                }
-                if (this.db.elements?.updateElementFields) {
-                    await this.db.elements.updateElementFields(elementId, { status: "completed" });
-                }
-            } catch (postAttachErr) {
-                if (this.db.workflows?.updatePrimaryMedia) {
-                    await this.db.workflows.updatePrimaryMedia(wfId, oldPrimary).catch(() => null);
-                }
-                if (attachResult?.rollbackHandle) {
-                    await this.workflowMediaService.rollbackAttachedMedia(attachResult.rollbackHandle);
-                }
-                throw postAttachErr;
+            if (this.db.elements?.update && targetMedia?.id) {
+                await this.db.elements.update(resolvedElementId, { primary_media_id: targetMedia.id });
+                primaryModified = true;
             }
 
             crudOperationLog({
@@ -682,25 +693,59 @@ export class ElementMediaService {
                 operation: "setSheetMedia",
                 status: "ok",
                 durationMs: Date.now() - start,
-                elementId,
-                mediaId: attachedEntry?.media?.id,
+                elementId: resolvedElementId,
+                mediaId: targetMedia.id,
             });
 
             return {
                 ok: true,
                 media: {
-                    ...(attachedEntry?.media || {}),
-                    url: resolvedUrl,
+                    ...targetMedia,
+                    element_id: resolvedElementId,
+                    elementId: resolvedElementId,
+                    role: "sheet",
+                    mediaRole: "sheet",
+                    url: targetMedia.url,
                 },
-                url: resolvedUrl,
+                url: targetMedia.url,
             };
         } catch (err) {
+            const elemMediaRepo = this._getElementMediaRepo();
+            let mediaConfirmedDeleted = !createdMediaId;
+
+            if (linkCreatedInCall && attachedMediaId && typeof elemMediaRepo.unlinkAndReapOrphan === "function") {
+                const unlinkRes = await elemMediaRepo
+                    .unlinkAndReapOrphan(resolvedElementId, attachedMediaId, "sheet")
+                    .catch(() => null);
+                if (createdMediaId && unlinkRes?.unlinked === true && unlinkRes?.is_orphan === true) {
+                    mediaConfirmedDeleted = true;
+                }
+            }
+
+            if (primaryModified && this.db.elements?.update) {
+                await this.db.elements.update(resolvedElementId, { primary_media_id: oldPrimary || null }).catch(() => null);
+            }
+
+            if (createdMediaId && typeof this.db.media?.deleteById === "function") {
+                const deletedOk = await this.db.media
+                    .deleteById(createdMediaId)
+                    .then(() => true)
+                    .catch(() => false);
+                if (deletedOk === true) {
+                    mediaConfirmedDeleted = true;
+                }
+            }
+
+            if (uploadedStorageKey && mediaConfirmedDeleted === true) {
+                await this._discardStorageKeys([uploadedStorageKey], { traceId, elementId: resolvedElementId });
+            }
+
             crudOperationLog({
                 traceId,
                 operation: "setSheetMedia",
                 status: "error",
                 durationMs: Date.now() - start,
-                errorCode: err.errorCode || 500,
+                errorCode: err.errorCode || err.statusCode || 500,
                 message: err.message,
             });
             throw err;
@@ -709,4 +754,3 @@ export class ElementMediaService {
 }
 
 export default ElementMediaService;
-

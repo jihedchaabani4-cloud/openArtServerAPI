@@ -591,6 +591,7 @@ describe("F2.5-c — Controller Error-Path Boundary Tests (Image, Video, Charact
   let origDbWorkflows;
   let origDbProjects;
   let origDbCharacters;
+  let origDbCharacterMedia;
   let origWalletService;
   let origJobQueueService;
 
@@ -602,6 +603,7 @@ describe("F2.5-c — Controller Error-Path Boundary Tests (Image, Video, Charact
     origDbWorkflows = db.workflows;
     origDbProjects = db.projects;
     origDbCharacters = db.characters;
+    origDbCharacterMedia = db.characterMedia;
         origJobQueueService = workflowDispatcher.queue;
 
     db.media = {
@@ -653,6 +655,20 @@ describe("F2.5-c — Controller Error-Path Boundary Tests (Image, Video, Charact
         return updated;
       },
     };
+
+    db.characterMedia = {
+      attachMedia: async ({ characterId, mediaId, role }) => ({
+        character_id: characterId,
+        media_id: mediaId,
+        role: role || "sheet",
+        is_primary: true,
+      }),
+      setPrimaryMedia: async (characterId, mediaId) => ({
+        character_id: characterId,
+        media_id: mediaId,
+        is_primary: true,
+      }),
+    };
   });
 
   afterEach(() => {
@@ -660,6 +676,7 @@ describe("F2.5-c — Controller Error-Path Boundary Tests (Image, Video, Charact
     db.workflows = origDbWorkflows;
     db.projects = origDbProjects;
     db.characters = origDbCharacters;
+    db.characterMedia = origDbCharacterMedia;
         workflowDispatcher.queue = origJobQueueService;
   });
 

@@ -103,19 +103,14 @@ describe("F1 — Element Analysis & LLMService Billing Context Boundary Tests", 
     const originalMediaService = elementService.mediaService;
 
     elementService.db = {
-      workflows: {
-        createWorkflow: async ({ project_id, display_name }) => ({
-          id: "wf-elem-test-1",
-          project_id,
-          display_name,
-        }),
-      },
       elements: {
         create: async (data) => ({
           id: "elem-test-1",
           ...data,
         }),
       },
+      elementMedia: {},
+      media: {},
     };
 
     elementService.mediaService = {
@@ -308,32 +303,45 @@ describe("F1 — Element Analysis & LLMService Billing Context Boundary Tests", 
     );
   });
 
-  // ── TEST 9: Regression for code-review bugs (authClient.getUserById, workflowSync.updateById, positional getWorkflowVisualMedia) ──
-  it("TEST 9: authClient exposes getUserById for checkout and ElementAnalysisService delegates workflowSync + positional visual media", async () => {
+  // ── TEST 9: authClient.getUserById and decoupled ElementAnalysisService (elementRepo + elementMediaRepo, zero workflowSync) ──
+  it("TEST 9: authClient exposes getUserById for checkout and ElementAnalysisService reads element_media and persists directly on element", async () => {
     const { authClient } = await import("../../../src/systems/identity/internal/db/authClient.js");
     assert.strictEqual(typeof authClient.getUserById, "function", "authClient.getUserById must exist for checkout flow");
 
     const updatedCalls = [];
     const analysis = new ElementAnalysisService({
-      workflowSync: {
-        findWorkflow: async (id) => ({ id, metadata: { existing: true }, element_type: "style" }),
-        updateWorkflow: async (id, patch) => {
+      elementRepo: {
+        resolveRecord: async (id) => ({ id: "elem-sync-1", workflow_id: "wf-legacy-alias", element_type: "style" }),
+        update: async (id, patch) => {
           updatedCalls.push({ id, patch });
           return { id, ...patch };
         },
       },
+      elementMediaRepo: {
+        findByElement: async (elemId) => {
+          assert.strictEqual(elemId, "elem-sync-1");
+          return [
+            { media_id: "m-2", url: "https://cdn.example.com/detail.png", status: "success", is_primary: false },
+            { media_id: "m-1", url: "https://cdn.example.com/cover.png", status: "success", is_primary: true },
+            { media_id: "m-bad", url: "https://cdn.example.com/failed.png", status: "failed", is_primary: false },
+          ];
+        },
+      },
     });
 
-    await analysis.persistElementMetadata("wf-elem-sync-1", { description: "Warm cinema tone" });
+    await analysis.persistElementMetadata("elem-sync-1", { description: "Warm cinema tone" });
     assert.strictEqual(updatedCalls.length, 1);
-    assert.strictEqual(updatedCalls[0].id, "wf-elem-sync-1");
-    assert.deepStrictEqual(updatedCalls[0].patch, {
-      metadata: { existing: true, description: "Warm cinema tone" },
-    });
+    assert.strictEqual(updatedCalls[0].id, "elem-sync-1");
+    assert.deepStrictEqual(updatedCalls[0].patch, { description: "Warm cinema tone" });
 
-    const ctx = await analysis.fetchWorkflowContext("proj-1", "wf-elem-sync-1");
+    // Supports both native elementId and legacy workflowId alias
+    const ctx = await analysis.fetchElementContext("wf-legacy-alias");
+    assert.strictEqual(ctx.elementId, "elem-sync-1");
     assert.strictEqual(ctx.elementType, "style");
-    assert.ok(Array.isArray(ctx.urls));
+    assert.deepStrictEqual(ctx.urls, [
+      "https://cdn.example.com/cover.png",
+      "https://cdn.example.com/detail.png",
+    ]);
   });
 });
 }

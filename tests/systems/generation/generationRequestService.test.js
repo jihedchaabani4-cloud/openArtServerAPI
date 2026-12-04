@@ -1028,15 +1028,15 @@ describe("F2.2-b — Entry Point Wiring & Target Media Propagation Tests", () =>
     }
   });
 
-  it("TEST 5: CharacterGenerationService.enqueueSheetGeneration creates placeholder and propagates its mediaId", async () => {
+  it("TEST 5: CharacterGenerationService.enqueueSheetGeneration creates placeholder, links character_media, and propagates polymorphic serverContext", async () => {
     let capturedMediaCreate = null;
-    let capturedWorkflowMediaLink = null;
+    let capturedCharMediaLink = null;
     let capturedPrepare = null;
 
     const fakeMedia = {
       id: "media-char-placeholder-777",
       project_id: "proj-111",
-      step_id: "character_sheet",
+      step_id: "image_generation",
       status: "processing",
     };
 
@@ -1047,11 +1047,12 @@ describe("F2.2-b — Entry Point Wiring & Target Media Propagation Tests", () =>
           return fakeMedia;
         },
       },
-      workflowMedia: {
-        linkMedia: async (payload) => {
-          capturedWorkflowMediaLink = payload;
-          return payload;
+      characterMedia: {
+        attachMedia: async (payload) => {
+          capturedCharMediaLink = payload;
+          return { character_id: payload.characterId, media_id: payload.mediaId, role: payload.role, is_primary: true };
         },
+        setPrimaryMedia: async (characterId, mediaId) => ({ character_id: characterId, media_id: mediaId, is_primary: true }),
       },
     };
 
@@ -1082,16 +1083,20 @@ describe("F2.2-b — Entry Point Wiring & Target Media Propagation Tests", () =>
     assert.ok(res);
     assert.ok(capturedMediaCreate, "Placeholder media must be created in DB");
     assert.strictEqual(capturedMediaCreate.workflow_id, undefined, "workflow_id must NOT be written to media");
-    assert.strictEqual(capturedWorkflowMediaLink?.workflowId, "char-wf-888", "workflow_media relation must be created");
+    assert.strictEqual(capturedCharMediaLink?.characterId, "char-wf-888", "character_media relation must be created");
+    assert.strictEqual(capturedCharMediaLink?.mediaId, "media-char-placeholder-777");
+    assert.strictEqual(capturedCharMediaLink?.role, "sheet");
 
     assert.ok(capturedPrepare, "executionEngine.launch must be called");
     assert.notStrictEqual(capturedPrepare.executionId, "char-wf-888", "H9: executionId must be a fresh UUID, never characterId");
     assert.strictEqual(capturedPrepare.input.media_id, "media-char-placeholder-777", "media_id must match placeholder media ID");
     assert.deepStrictEqual(capturedPrepare.input.serverMediaIds, ["media-char-placeholder-777"], "serverMediaIds must include placeholder media ID");
-    assert.strictEqual(capturedPrepare.input.serverWorkflowId, "char-wf-888", "serverWorkflowId must be set");
+    assert.strictEqual(capturedPrepare.input.character_id, "char-wf-888", "character_id must be set");
+    assert.strictEqual(capturedPrepare.input.target_type, "character", "target_type must be character");
     assert.strictEqual(capturedPrepare.input.serverProjectId, "proj-111", "serverProjectId must be set");
     assert.strictEqual(capturedPrepare.input.verify_ownership, false, "verified character sheet dispatch must set verify_ownership: false");
-    assert.strictEqual(capturedPrepare.serverContext?.workflowId, "char-wf-888", "serverContext.workflowId must be set");
+    assert.strictEqual(capturedPrepare.serverContext?.targetType, "character");
+    assert.strictEqual(capturedPrepare.serverContext?.characterId, "char-wf-888");
     assert.deepStrictEqual(capturedPrepare.serverContext?.mediaIds, ["media-char-placeholder-777"], "serverContext.mediaIds must include placeholder media");
   });
 
@@ -1258,6 +1263,11 @@ describe("F2.2-b — Entry Point Wiring & Target Media Propagation Tests", () =>
     };
 
     let prelinkedCharacterMediaId = null;
+    const origCharMedia = db.characterMedia;
+    db.characterMedia = {
+      attachMedia: async ({ characterId, mediaId, role }) => ({ character_id: characterId, media_id: mediaId, role, is_primary: true }),
+      setPrimaryMedia: async (characterId, mediaId) => ({ character_id: characterId, media_id: mediaId, is_primary: true }),
+    };
     db.characters = {
       upsert: async () => ({ id: "char-wf-e2e-999" }),
       updateCharacter: async (_id, patch) => {
@@ -1268,6 +1278,7 @@ describe("F2.2-b — Entry Point Wiring & Target Media Propagation Tests", () =>
       findByCharacterId: async (id) => ({ id, user_id: "11111111-1111-4111-8111-111111111111" }),
     };
 
+    try {
     let enqueuedJobData = null;
     const mockQueue = {
       add: async (_name, jobData, opts) => {
@@ -1340,6 +1351,9 @@ describe("F2.2-b — Entry Point Wiring & Target Media Propagation Tests", () =>
     // Assert target placeholder media is now completed with the generated URL!
     assert.strictEqual(mediaRecord.status, "success");
     assert.strictEqual(mediaRecord.url, "https://storage.openart.ai/character-sheets/turnaround-char-999.png");
+    } finally {
+      db.characterMedia = origCharMedia;
+    }
   });
 });
 }

@@ -173,8 +173,8 @@ describe("T1: TrashRepository and TrashService", () => {
             ["wf-char-1", { id: "wf-char-1", project_id: "proj-u1", user_id: "user-1", workflow_type: "CHARACTER" }],
         ]);
         const mockElements = new Map([
-            ["elem-1", { id: "elem-1", workflow_id: "wf-elem-1", name: "Ancient Relic" }],
-            ["elem-orphan", { id: "elem-orphan", workflow_id: null, user_id: "user-1", name: "Orphan Relic" }],
+            ["elem-1", { id: "elem-1", workflow_id: "wf-elem-1", user_id: "user-1", project_id: "proj-u1", name: "Ancient Relic" }],
+            ["elem-orphan", { id: "elem-orphan", workflow_id: null, user_id: "user-1", project_id: "proj-u1", name: "Orphan Relic" }],
         ]);
         const mockCharacters = new Map([
             ["wf-char-1", { id: "wf-char-1", workflow_id: "wf-char-1", user_id: "user-1", project_id: "proj-u1", name: "Aria" }],
@@ -613,7 +613,7 @@ describe("T1: TrashRepository and TrashService", () => {
             ["wf-batch-2", { id: "wf-batch-2", project_id: "proj-u1", user_id: "user-1", workflow_type: "GENERATION" }],
         ]);
         const mockElements = new Map([
-            ["elem-direct", { id: "elem-direct", workflow_id: "wf-elem-direct", name: "Direct Relic" }],
+            ["elem-direct", { id: "elem-direct", workflow_id: "wf-elem-direct", user_id: "user-1", project_id: "proj-u1", name: "Direct Relic" }],
         ]);
         const mockCharacters = new Map([
             ["wf-char-direct", { id: "wf-char-direct", workflow_id: "wf-char-direct", user_id: "user-1", project_id: "proj-u1", name: "Direct Hero" }],
@@ -1002,36 +1002,23 @@ describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID
         }
     });
 
-    it("2. ElementRepository readers (list and findByName) exclude elements whose container workflow is in trash", async () => {
+    it("2. ElementRepository readers (list/findByProject and findByName) query element.project_id directly without workflow or trash tables", async () => {
         const mockClient = createTableClient({
-            workflow: [
-                { id: "wf-elem-active", project_id: "proj-1", workflow_type: "ELEMENT_SHEET" },
-                { id: "wf-elem-trashed", project_id: "proj-1", workflow_type: "ELEMENT_SHEET" },
-                { id: "wf-elem-only-trashed", project_id: "proj-1", workflow_type: "ELEMENT_SHEET" },
-            ],
             element: [
                 {
-                    id: "elem-trashed",
-                    workflow_id: "wf-elem-trashed",
-                    name: "DragonSword",
-                    create_time: "2026-10-25T13:00:00.000Z",
-                },
-                {
-                    id: "elem-active",
-                    workflow_id: "wf-elem-active",
+                    id: "elem-1",
+                    project_id: "proj-1",
+                    workflow_id: null,
                     name: "DragonSword",
                     create_time: "2026-10-25T14:00:00.000Z",
                 },
                 {
-                    id: "elem-only-trashed",
-                    workflow_id: "wf-elem-only-trashed",
-                    name: "DeletedShield",
+                    id: "elem-other-proj",
+                    project_id: "proj-2",
+                    workflow_id: null,
+                    name: "OtherShield",
                     create_time: "2026-10-25T15:00:00.000Z",
                 },
-            ],
-            trash: [
-                { id: "t-1", workflow_id: "wf-elem-trashed", user_id: "user-1" },
-                { id: "t-2", workflow_id: "wf-elem-only-trashed", user_id: "user-1" },
             ],
         });
 
@@ -1046,49 +1033,38 @@ describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID
             const listed = await repo.list({ projectId: "proj-1" });
             assert.deepEqual(
                 listed.map((e) => e.id),
-                ["elem-active"],
-                "ElementRepository.list must exclude elements whose workflow_id is in trash"
+                ["elem-1"],
+                "ElementRepository.list must query element.project_id directly"
             );
 
             const foundSameName = await repo.findByName("dragonsword", "proj-1");
-            assert.equal(
-                foundSameName?.id,
-                "elem-active",
-                "ElementRepository.findByName must ignore trashed element with the same name and return active element"
-            );
+            assert.equal(foundSameName?.id, "elem-1");
 
-            const foundOnlyTrashed = await repo.findByName("deletedshield", "proj-1");
-            assert.equal(
-                foundOnlyTrashed,
-                null,
-                "ElementRepository.findByName must return null when only a trashed element matches the name"
-            );
+            const foundOtherProj = await repo.findByName("othershield", "proj-1");
+            assert.equal(foundOtherProj, null);
         } finally {
             supabase.from = origSupabaseFrom;
             supabaseAdmin.from = origAdminFrom;
         }
     });
 
-    it("3. CharacterRepository.findByProjectOrWorkflowIds excludes characters whose workflow is in trash even when matched by project_id", async () => {
+    it("3. CharacterRepository.findByProject and findByProjectOrWorkflowIds load standalone characters directly without trash table coupling", async () => {
         const mockClient = createTableClient({
             characters: [
                 {
-                    id: "wf-char-active",
-                    workflow_id: "wf-char-active",
+                    id: "char-1",
+                    workflow_id: null,
                     project_id: "proj-1",
                     user_id: "user-1",
-                    name: "Active Hero",
+                    name: "Hero 1",
                 },
                 {
-                    id: "wf-char-trashed",
-                    workflow_id: "wf-char-trashed",
-                    project_id: "proj-1",
+                    id: "char-2",
+                    workflow_id: null,
+                    project_id: "proj-2",
                     user_id: "user-1",
-                    name: "Trashed Hero",
+                    name: "Hero 2",
                 },
-            ],
-            trash: [
-                { id: "t-char", workflow_id: "wf-char-trashed", user_id: "user-1" },
             ],
         });
 
@@ -1100,24 +1076,11 @@ describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID
         try {
             const repo = new CharacterRepository();
 
-            const withWorkflowIds = await repo.findByProjectOrWorkflowIds({
-                projectId: "proj-1",
-                workflowIds: ["wf-char-active"],
-            });
-            assert.deepEqual(
-                withWorkflowIds.map((c) => c.id),
-                ["wf-char-active"],
-                "findByProjectOrWorkflowIds({ projectId, workflowIds }) must exclude trashed character matched by project_id"
-            );
+            const byProject = await repo.findByProject("proj-1");
+            assert.deepEqual(byProject.map((c) => c.id), ["char-1"]);
 
-            const byProjectOnly = await repo.findByProjectOrWorkflowIds({
-                projectId: "proj-1",
-            });
-            assert.deepEqual(
-                byProjectOnly.map((c) => c.id),
-                ["wf-char-active"],
-                "findByProjectOrWorkflowIds({ projectId }) must exclude trashed character"
-            );
+            const byProjectOrWorkflow = await repo.findByProjectOrWorkflowIds({ projectId: "proj-1" });
+            assert.deepEqual(byProjectOrWorkflow.map((c) => c.id), ["char-1"]);
         } finally {
             supabase.from = origSupabaseFrom;
             supabaseAdmin.from = origAdminFrom;
@@ -1286,6 +1249,8 @@ describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID
                 {
                     id: "00000000-0000-4000-8000-000000000002",
                     workflow_id: "00000000-0000-4000-8000-000000000001",
+                    project_id: "proj-1",
+                    user_id: "user-1",
                     name: "TrashedElem",
                 },
             ],
@@ -1376,7 +1341,9 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
     let originalDbProjects;
     let originalDbWorkflows;
     let originalDbElements;
+    let originalDbElementMedia;
     let originalDbCharacters;
+    let originalDbCharacterMedia;
     let originalDbTrash;
 
     let workflowDeleteCount;
@@ -1496,7 +1463,9 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
         originalDbProjects = { ...db.projects };
         originalDbWorkflows = { ...db.workflows };
         originalDbElements = { ...db.elements };
+        originalDbElementMedia = { ...db.elementMedia };
         originalDbCharacters = { ...db.characters };
+        originalDbCharacterMedia = { ...db.characterMedia };
         originalDbTrash = { ...db.trash };
 
         db.projects.findByUser = async (userId, projectId = null) =>
@@ -1630,7 +1599,9 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
         Object.assign(db.projects, originalDbProjects);
         Object.assign(db.workflows, originalDbWorkflows);
         Object.assign(db.elements, originalDbElements);
+        Object.assign(db.elementMedia, originalDbElementMedia);
         Object.assign(db.characters, originalDbCharacters);
+        Object.assign(db.characterMedia, originalDbCharacterMedia);
         Object.assign(db.trash, originalDbTrash);
     });
 
@@ -1806,7 +1777,9 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
     let originalDbProjects;
     let originalDbWorkflows;
     let originalDbElements;
+    let originalDbElementMedia;
     let originalDbCharacters;
+    let originalDbCharacterMedia;
     let originalDbTrash;
     let originalReleaseWorkflowMedia;
 
@@ -1909,7 +1882,9 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
         originalDbProjects = { ...db.projects };
         originalDbWorkflows = { ...db.workflows };
         originalDbElements = { ...db.elements };
+        originalDbElementMedia = { ...db.elementMedia };
         originalDbCharacters = { ...db.characters };
+        originalDbCharacterMedia = { ...db.characterMedia };
         originalDbTrash = { ...db.trash };
         originalReleaseWorkflowMedia = workflowService.mediaService.releaseWorkflowMedia;
 
@@ -1975,6 +1950,8 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
             if (idx !== -1) mockElements.splice(idx, 1);
             return true;
         };
+        db.elementMedia.findByElement = async () => [];
+        db.elementMedia.unlinkAndReapOrphan = async () => ({ unlinked: false, is_orphan: false, storage_url: null });
 
         db.characters.findByCharacterId = async (id) =>
             mockCharacters.find((c) => c.id === id || (c.workflow_id && c.workflow_id === id)) || null;
@@ -1985,6 +1962,8 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
             if (idx !== -1) mockCharacters.splice(idx, 1);
             return true;
         };
+        db.characterMedia.findByCharacter = async () => [];
+        db.characterMedia.unlinkAndReapOrphan = async () => ({ unlinked: false, is_orphan: false, storage_url: null });
 
         db.trash.insertIfAbsent = async ({ workflowId, userId, deletedBy = userId }) => {
             const existing = mockTrash.find((t) => t.workflow_id === workflowId);
@@ -2017,7 +1996,9 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
         Object.assign(db.projects, originalDbProjects);
         Object.assign(db.workflows, originalDbWorkflows);
         Object.assign(db.elements, originalDbElements);
+        Object.assign(db.elementMedia, originalDbElementMedia);
         Object.assign(db.characters, originalDbCharacters);
+        Object.assign(db.characterMedia, originalDbCharacterMedia);
         Object.assign(db.trash, originalDbTrash);
         workflowService.mediaService.releaseWorkflowMedia = originalReleaseWorkflowMedia;
     });
@@ -2091,11 +2072,9 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
         });
         assert.equal(res1.status, 200);
         const body1 = await res1.json();
-        assert.deepEqual(body1, {
-            status: "success",
-            deleted: true,
-            id: "elem-user-A",
-        });
+        assert.equal(body1.status, "success");
+        assert.equal(body1.deleted, true);
+        assert.equal(body1.id, "elem-user-A");
         assert.equal("trashed" in body1, false, "Element delete must never move to public.trash");
         assert.equal(mockTrash.length, 0, "Element delete must never insert into public.trash");
         assert.equal(mockElements.some((e) => e.id === "elem-user-A"), false);
@@ -2227,11 +2206,9 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
         });
         assert.equal(elemRes.status, 200);
         const elemBody = await elemRes.json();
-        assert.deepEqual(elemBody, {
-            status: "success",
-            deleted: true,
-            id: "elem-orphan-A",
-        });
+        assert.equal(elemBody.status, "success");
+        assert.equal(elemBody.deleted, true);
+        assert.equal(elemBody.id, "elem-orphan-A");
         assert.equal("trashed" in elemBody, false);
         assert.equal(mockElements.some((e) => e.id === "elem-orphan-A"), false);
 
@@ -2244,6 +2221,7 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
         const charBody = await charRes.json();
         assert.deepEqual(charBody, {
             ok: true,
+            characterId: "char-orphan-A",
             workflowId: "char-orphan-A",
             unlinkedMediaCount: 0,
             deletedOrphanCount: 0,
@@ -2296,15 +2274,12 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
         });
         assert.equal(elemRes.status, 200);
         const elemBody = await elemRes.json();
-        assert.deepEqual(elemBody, {
-            status: "success",
-            deleted: true,
-            id: "elem-user-A",
-        });
+        assert.equal(elemBody.status, "success");
+        assert.equal(elemBody.deleted, true);
+        assert.equal(elemBody.id, "elem-user-A");
         assert.equal("trashed" in elemBody, false);
         assert.equal(mockTrash.length, 0);
         assert.equal(mockElements.some((e) => e.id === "elem-user-A"), false);
-        assert.equal(mockWorkflows.some((w) => w.id === "wf-elem-A"), false);
 
         // 3. Character delete on 1st call with body { trash: false } -> direct permanent delete
         const charRes = await fetch(`${baseUrl}/api/characters/wf-char-A`, {
@@ -2319,10 +2294,8 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
         const charBody = await charRes.json();
         assert.equal(charBody.ok, true);
         assert.equal("trashed" in charBody, false);
-        assert.equal(charBody.deletedMediaCount, 1);
         assert.equal(mockTrash.length, 0);
         assert.equal(mockCharacters.some((c) => c.id === "wf-char-A"), false);
-        assert.equal(mockWorkflows.some((w) => w.id === "wf-char-A"), false);
 
         // 4. Bulk workflow delete on 1st call with body { workflow_ids: ["wf-std-A-2"], trash: false } -> direct permanent delete
         const bulkRes = await fetch(`${baseUrl}/api/workflows/workflows`, {

@@ -5,8 +5,8 @@ import { db, workflowService, projectReadService } from "../../src/container.js"
 import { WorkflowService, WorkflowDispatchService } from "#generation/tools";
 import { WorkflowMediaService } from "../../src/systems/generation/internal/services/WorkflowMediaService.js";
 import { MediaUploadService, MediaService, MediaWorkflowLifecycleService } from "#media/tools";
-import { ElementService, ElementMediaService } from "#elements/tools";
-import { CharacterService, CharacterMediaService } from "#characters/tools";
+import { ElementService, ElementMediaService, ElementMediaRepository } from "#elements/tools";
+import { CharacterService, CharacterMediaService, CharacterMediaRepository } from "#characters/tools";
 import { TrashRepository, TrashService } from "#workspace/tools";
 import fs from "node:fs";
 import path from "node:path";
@@ -83,7 +83,8 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
             "assetUploadService.workflowMediaService must hold root mediaUploadService"
         );
 
-        // 5. ElementMediaService: direct wiring to root upload, attach seam, and auth services
+        // 5. ElementMediaService: standalone wiring (decoupled from workflowMediaService & workflow authService)
+        assert.ok(container.db.elementMedia instanceof ElementMediaRepository, "container.db.elementMedia must be ElementMediaRepository");
         assert.ok(container.elementMediaService, "container.elementMediaService must be instantiated");
         assert.equal(
             container.elementMediaService.mediaUploadService,
@@ -92,13 +93,13 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
         );
         assert.equal(
             container.elementMediaService.workflowMediaService,
-            container.workflowMediaService,
-            "elementMediaService.workflowMediaService must hold container workflowMediaService"
+            undefined,
+            "elementMediaService must be decoupled from workflowMediaService"
         );
         assert.equal(
             container.elementMediaService.authService,
-            container.workflowService.authService,
-            "elementMediaService.authService must hold container authService"
+            undefined,
+            "elementMediaService must be decoupled from workflow authService"
         );
         assert.equal(
             container.elementMediaService.mediaIngestionService,
@@ -111,13 +112,18 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
             "elementMediaService.workflowService must be removed"
         );
 
-        // 6. CharacterService -> workflowService -> mediaService
+        // 6. CharacterService & CharacterMediaService: standalone wiring (decoupled from workflowService)
+        assert.ok(container.db.characterMedia instanceof CharacterMediaRepository, "container.db.characterMedia must be CharacterMediaRepository");
         assert.ok(container.characterService, "container.characterService must be instantiated");
-        assert.ok(container.characterService.workflowService, "characterService must receive workflowService");
         assert.equal(
-            container.characterService.workflowService.mediaService.mediaUploadService,
+            container.characterService.workflowService,
+            undefined,
+            "characterService must be decoupled from workflowService"
+        );
+        assert.equal(
+            container.characterMediaService.mediaUploadService,
             rootUploadService,
-            "characterService.workflowService.mediaService must hold root mediaUploadService"
+            "characterMediaService.mediaUploadService must hold root mediaUploadService"
         );
     });
 
@@ -204,7 +210,7 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
         }
     });
 
-    it("ElementService wiring: elementMediaService is REQUIRED and holds container.elementMediaService instance", () => {
+    it("ElementService wiring: elementMediaService is REQUIRED and decoupled from workflowService", () => {
         assert.ok(container.elementService, "container.elementService must exist");
         assert.equal(
             container.elementService.mediaService,
@@ -213,8 +219,8 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
         );
         assert.equal(
             container.elementService.workflowService,
-            container.workflowService,
-            "container.elementService.workflowService must hold container.workflowService"
+            undefined,
+            "container.elementService must not depend on workflowService"
         );
         assert.throws(
             () => new ElementService({ db: {} }),
@@ -230,15 +236,13 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
             () => new ElementMediaService({
                 storageService: {},
                 mediaUploadService: { upload: () => {} },
-                workflowMediaService: { attachMediaItems: () => {} },
-                authService: { verifyWorkflowOwnership: () => {} },
             }),
             (err) => err.message.includes("ElementMediaService requires db"),
             "ElementMediaService constructor must throw if db is missing"
         );
     });
 
-    it("CharacterService & CharacterMediaService wiring: characterMediaService is REQUIRED and holds container singletons", () => {
+    it("CharacterService & CharacterMediaService wiring: characterMediaService is REQUIRED and decoupled from workflowService", () => {
         assert.ok(container.characterMediaService, "container.characterMediaService must exist");
         assert.ok(
             container.characterMediaService instanceof CharacterMediaService,
@@ -251,13 +255,13 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
         );
         assert.equal(
             container.characterMediaService.workflowMediaService,
-            container.workflowMediaService,
-            "characterMediaService.workflowMediaService must hold container workflowMediaService"
+            undefined,
+            "characterMediaService must not depend on workflowMediaService"
         );
         assert.equal(
             container.characterMediaService.authService,
-            container.workflowService.authService,
-            "characterMediaService.authService must hold container authService"
+            undefined,
+            "characterMediaService must not depend on workflow authService"
         );
 
         assert.ok(container.characterService, "container.characterService must exist");
@@ -268,8 +272,8 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
         );
         assert.equal(
             container.characterService.workflowService,
-            container.workflowService,
-            "container.characterService.workflowService must hold container.workflowService"
+            undefined,
+            "container.characterService must not depend on workflowService"
         );
         assert.throws(
             () => new CharacterService({ db: {} }),
@@ -1002,6 +1006,22 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     assert.equal(bodyProj.ok, false);
   });
 
+  it("TEST R4-51: PATCH /api/v2/elements/:id/like for foreign element returns 404", async () => {
+    const res = await reqAlice("/api/v2/elements/elem-foreign/like", {
+      method: "PATCH",
+      body: JSON.stringify({ is_favorited: true }),
+    });
+    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
+  });
+
+  it("TEST R4-52: PATCH /api/v2/elements/:id/primary-media for foreign element returns 404", async () => {
+    const res = await reqAlice("/api/v2/elements/elem-foreign/primary-media", {
+      method: "PATCH",
+      body: JSON.stringify({ mediaId: FOREIGN_MEDIA_ID }),
+    });
+    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
+  });
+
   // ── PART 2: Generic Automated Test — Walks Dumped Route Table & Asserts 100% Foreign Refusal Coverage ──
 
   it("TEST R4-GENERIC: Every authenticated route touching a resource ID has an explicit foreign-refusal test asserting 404/403", () => {
@@ -1026,6 +1046,8 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       "DELETE /api/v2/elements/:id",
       "GET /api/v2/elements/:id",
       "PATCH /api/v2/elements/:id",
+      "PATCH /api/v2/elements/:id/like",
+      "PATCH /api/v2/elements/:id/primary-media",
       "POST /api/v2/elements/:id/images",
       "DELETE /api/v2/elements/:id/images/:mediaId",
       "GET /api/v2/elements/project/:projectId",

@@ -1,5 +1,5 @@
 import { createLogger, safePublicRouteError } from "#shared";
-import { getCharacterService, getTrashService } from "../services/serviceAccessor.js";
+import { getCharacterService } from "../services/serviceAccessor.js";
 
 const controllerLogger = createLogger("controller");
 
@@ -130,15 +130,14 @@ export async function updateCharacter(req, res) {
 
 /**
  * DELETE /api/characters/:characterId
- * Permanently removes character workflow, character entity, and associated media.
+ * Directly removes standalone character entity and safely reaps unreferenced media.
  */
 export async function deleteCharacter(req, res) {
     try {
         const { characterId } = req.params;
         const userId = req.user.id;
-        const trash = req.query?.trash ?? req.body?.trash;
-        const trashService = getTrashService();
-        const result = await trashService.requestDelete({ kind: "character", id: characterId, userId, trash, req });
+        const characterService = getCharacterService();
+        const result = await characterService.deleteCharacter({ characterId, userId });
         return res.json({ ok: true, ...result });
     } catch (err) {
         controllerLogger.error({ characterId: req.params?.characterId, err }, `deleteCharacter error: ${err.message}`);

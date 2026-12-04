@@ -6,8 +6,8 @@ import { supabase } from "#shared/db/supabase.js";
 import { WorkflowRepository, GenerationService } from "#generation/tools";
 import { WorkflowMediaService } from "../../../src/systems/generation/internal/services/WorkflowMediaService.js";
 import { ProjectReadService } from "#workspace/tools";
-import { CharacterMediaService } from "#characters/tools";
-import { ElementMediaService, ElementService } from "#elements/tools";
+import { CharacterMediaService, CharacterMediaRepository } from "#characters/tools";
+import { ElementMediaService, ElementService, ElementMediaRepository } from "#elements/tools";
 import { db, createOwnershipResolvers } from "../../../src/container.js";
 import { CrudServiceError } from "#shared";
 import { assertOwns, configureOwnershipResolvers } from "#identity/tools";
@@ -627,112 +627,75 @@ describe("workflow_media role-based domain resolution", () => {
     db.media = originals.media;
   });
 
-  it("CharacterMediaService.uploadSheetMedia reuses existing sheet rows identified by role", async () => {
-    let updated = null;
-    let created = false;
+  it("CharacterMediaService.uploadSheetMedia attaches sheet media in character_media and sets primary", async () => {
+    let attached = null;
+    let primarySet = null;
     const service = new CharacterMediaService({
       mediaUploadService: {
         upload: async ({ files }) => ({
-          uploaded: [{ id: "existing-sheet", url: files[0], step_id: "image_generation" }],
+          uploaded: [{ url: files[0], width: 1344, height: 768, storageKey: "user-1/character-sheets/new.png" }],
         }),
         discard: async () => ({}),
       },
-      workflowMediaService: {
-        attachMediaItems: async ({ workflowId, role, items }) => {
-          updated = { id: "existing-sheet", fields: { step_id: "image_generation" } };
-          return {
-            attached: [{
-              media: { id: "existing-sheet", step_id: "image_generation", url: items[0]?.uploadedFile?.url },
-              is_primary: true,
-            }],
-          };
-        },
-      },
-      authService: { verifyWorkflowOwnership: async () => true },
+      assertOwns: async () => ({ id: "char-1", project_id: "proj-1", user_id: "user-1" }),
       db: {
-        workflows: {
-          getWorkflow: async () => ({ id: "char-wf-1", project_id: "proj-1", user_id: "user-1" }),
-          updatePrimaryMedia: async () => ({}),
-        },
         media: {
-          findByWorkflow: async () => [
-            {
-              id: "existing-sheet",
-              workflow_id: "char-wf-1",
-              step_id: "image_generation",
-              mediaRole: "sheet",
-              status: "success",
-              url: "https://cdn.example.com/old.png",
-            },
-          ],
-          updateFields: async (id, fields) => {
-            updated = { id, fields };
-            return { id, ...fields };
-          },
-          createMedia: async () => {
-            created = true;
-            return { id: "new-media" };
-          },
-          deleteByIdAndWorkflow: async () => ({}),
+          createMedia: async (payload) => ({ id: "sheet-media-1", ...payload }),
+          deleteById: async () => true,
         },
         characters: {
+          findByCharacterId: async () => ({ id: "char-1", project_id: "proj-1", user_id: "user-1" }),
           updateCharacterFields: async () => ({}),
         },
-        workflowMedia: {
-          linkMedia: async () => ({}),
+        characterMedia: {
+          getPrimaryMedia: async () => null,
+          attachMedia: async (payload) => {
+            attached = payload;
+            return { ...payload, is_primary: true, is_existing: false };
+          },
+          setPrimaryMedia: async (charId, mediaId) => {
+            primarySet = { charId, mediaId };
+            return { character_id: charId, media_id: mediaId, is_primary: true };
+          },
         },
       },
       storageService: {},
-      mediaIngestionService: {
-        ingest: async () => ({
-          url: "https://cdn.example.com/new.png",
-          width: 1344,
-          height: 768,
-        }),
-      },
     });
 
-    await service.uploadSheetMedia({
-      characterId: "char-wf-1",
+    const res = await service.uploadSheetMedia({
+      characterId: "char-1",
       imageUrl: "https://source.example.com/new.png",
       userId: "user-1",
     });
 
-    assert.equal(created, false);
-    assert.equal(updated.id, "existing-sheet");
-    assert.equal(updated.fields.step_id, "image_generation");
+    assert.equal(res.ok, true);
+    assert.equal(attached.characterId, "char-1");
+    assert.equal(attached.role, "sheet");
+    assert.deepEqual(primarySet, { charId: "char-1", mediaId: "sheet-media-1" });
   });
 
   it("CharacterMediaService.removeDetailMedia accepts detail rows identified by role", async () => {
-    let deleted = false;
+    let reaped = false;
     const service = new CharacterMediaService({
       mediaUploadService: { upload: async () => ({}) },
-      workflowMediaService: { attachMediaItems: async () => ({}) },
-      authService: { verifyWorkflowOwnership: async () => true },
+      assertOwns: async () => ({ id: "char-1", user_id: "user-1" }),
       db: {
-        workflows: {
-          getWorkflow: async () => ({ id: "char-wf-1", user_id: "user-1" }),
+        characters: {
+          findByCharacterId: async () => ({ id: "char-1", user_id: "user-1" }),
         },
         media: {
           findById: async () => ({
             id: "detail-media",
-            workflow_id: "char-wf-1",
             step_id: "image_generation",
             mediaRole: "detail",
             url: null,
           }),
-          deleteById: async () => {
-            deleted = true;
-          },
         },
-        workflowMedia: {
-          findByMedia: async () => [{ workflow_id: "char-wf-1", media_id: "detail-media", role: "detail" }],
+        characterMedia: {
+          findByMedia: async () => [{ character_id: "char-1", media_id: "detail-media", role: "detail" }],
           unlinkAndReapOrphan: async () => {
-            deleted = true;
-            return { unlinked: true, is_orphan: true };
-          },
-          unlink: async () => {
-            deleted = true;
+            reaped = true;
+            return { unlinked: true, is_orphan: true, storage_url: null };
           },
         },
       },
@@ -740,13 +703,13 @@ describe("workflow_media role-based domain resolution", () => {
     });
 
     const result = await service.removeDetailMedia({
-      characterId: "char-wf-1",
+      characterId: "char-1",
       mediaId: "detail-media",
       userId: "user-1",
     });
 
     assert.equal(result.ok, true);
-    assert.equal(deleted, true);
+    assert.equal(reaped, true);
   });
 });
 }
@@ -759,6 +722,7 @@ describe("Generic Workflow Primary Media — Centralize and Reuse Canonical Cont
         const elements = [];
         const media = [];
         const workflowMedia = [];
+        const elementMedia = [];
         let writtenWorkflowPrimaryMediaId = false;
 
         return {
@@ -888,7 +852,48 @@ describe("Generic Workflow Primary Media — Centralize and Reuse Canonical Cont
                     return { unlinked: idx !== -1 };
                 },
             },
-            _store: { workflows, elements, media, workflowMedia },
+            elementMedia: {
+                attachMedia: async ({ elementId, mediaId, role = "detail", autoPrimary = true }) => {
+                    const hasPrimary = elementMedia.some((em) => em.element_id === elementId && em.is_primary === true);
+                    const isPrimary = Boolean(autoPrimary && !hasPrimary);
+                    const row = { element_id: elementId, media_id: mediaId, role, is_primary: isPrimary, is_existing: false };
+                    elementMedia.push(row);
+                    return row;
+                },
+                getPrimaryMedia: async (elementId) => {
+                    const link = elementMedia.find((em) => em.element_id === elementId && em.is_primary === true);
+                    if (!link) return null;
+                    const m = media.find((med) => med.id === link.media_id);
+                    return { ...link, url: m?.url || null };
+                },
+                findByElement: async (elementId) => {
+                    return elementMedia
+                        .filter((em) => em.element_id === elementId)
+                        .map((link) => {
+                            const m = media.find((med) => med.id === link.media_id);
+                            return { ...(m || {}), ...link };
+                        });
+                },
+                setPrimaryMedia: async (elementId, mediaId) => {
+                    for (const em of elementMedia) {
+                        if (em.element_id === elementId) em.is_primary = em.media_id === mediaId;
+                    }
+                    return { element_id: elementId, media_id: mediaId, is_primary: true };
+                },
+                clearPrimaryMedia: async (elementId) => {
+                    for (const em of elementMedia) {
+                        if (em.element_id === elementId) em.is_primary = false;
+                    }
+                },
+                unlinkAndReapOrphan: async (elementId, mediaId) => {
+                    const idx = elementMedia.findIndex((em) => em.element_id === elementId && em.media_id === mediaId);
+                    if (idx === -1) return { unlinked: false, is_orphan: false, storage_url: null, was_primary: false };
+                    const [removed] = elementMedia.splice(idx, 1);
+                    const remaining = elementMedia.filter((em) => em.media_id === mediaId).length;
+                    return { unlinked: true, is_orphan: remaining === 0, storage_url: null, was_primary: Boolean(removed.is_primary) };
+                },
+            },
+            _store: { workflows, elements, media, workflowMedia, elementMedia },
         };
     }
 
@@ -1057,7 +1062,7 @@ describe("Generic Workflow Primary Media — Centralize and Reuse Canonical Cont
         assert.equal(updated.primaryMediaId, img2.media.id);
         assert.equal(updated.primary_media_url, "https://example.com/detail2.png");
 
-        const primaryRelations = mockDb._store.workflowMedia.filter((wm) => wm.is_primary === true);
+        const primaryRelations = mockDb._store.elementMedia.filter((em) => em.is_primary === true);
         assert.equal(primaryRelations.length, 1, "Exactly one primary relation allowed");
         assert.equal(primaryRelations[0].media_id, img2.media.id);
     });
@@ -1118,7 +1123,7 @@ describe("Generic Workflow Primary Media — Centralize and Reuse Canonical Cont
         assert.equal(cleared.primary_media_url, null);
         assert.equal(cleared.primaryMediaId, null);
 
-        const primaries = mockDb._store.workflowMedia.filter((wm) => wm.is_primary === true);
+        const primaries = mockDb._store.elementMedia.filter((em) => em.is_primary === true);
         assert.equal(primaries.length, 0, "No primary media after explicit null");
     });
 
@@ -1149,7 +1154,7 @@ describe("Generic Workflow Primary Media — Centralize and Reuse Canonical Cont
         });
         assert.equal(second.media.is_primary, false, "Subsequent upload must not become primary");
 
-        const primaryLinks = mockDb._store.workflowMedia.filter((wm) => wm.is_primary === true);
+        const primaryLinks = mockDb._store.elementMedia.filter((em) => em.is_primary === true);
         assert.equal(primaryLinks.length, 1);
         assert.equal(primaryLinks[0].media_id, first.media.id);
     });
@@ -1186,7 +1191,7 @@ describe("Generic Workflow Primary Media — Centralize and Reuse Canonical Cont
         const refreshed = await elementService.getElementById(element.id);
         assert.equal(refreshed.primary_media_url, null, "Deleting Cover must leave primary_media_url: null");
 
-        const primaryLinks = mockDb._store.workflowMedia.filter((wm) => wm.is_primary === true);
+        const primaryLinks = mockDb._store.elementMedia.filter((em) => em.is_primary === true);
         assert.equal(primaryLinks.length, 0, "Zero auto-promotion; no media is marked primary");
     });
 
@@ -1231,42 +1236,16 @@ function createTestElementMediaService(mockDb) {
         upload: async ({ files }) => ({
             uploaded: files.map((f, idx) => {
                 const url = typeof f === "string" ? f : (f?.url || "https://example.com/uploaded.png");
-                return { id: "media-upload-" + Date.now() + "-" + (idx + 1), url, step_id: "upload" };
+                return { storageKey: `key-${idx + 1}`, url };
             }),
         }),
         discard: async () => ({}),
-    };
-    const mockWorkflowMediaService = {
-        attachMediaItems: async ({ workflowId, items, role = "detail", autoPrimary = true }) => {
-            const attached = [];
-            for (const item of items) {
-                const existing = await mockDb.workflowMedia.findByWorkflow(workflowId);
-                const isFirst = existing.length === 0;
-                const isPrimary = isFirst && autoPrimary;
-                const m = await mockDb.media.createMedia({
-                    url: item.uploadedFile?.url || "https://example.com/m.png",
-                    step_id: "upload",
-                });
-                const link = await mockDb.workflowMedia.linkMedia({
-                    workflowId,
-                    mediaId: m.id,
-                    role,
-                    is_primary: isPrimary,
-                });
-                attached.push({ media: m, link, is_primary: isPrimary });
-            }
-            return { attached };
-        },
-    };
-    const mockAuthService = {
-        verifyWorkflowOwnership: async () => true,
     };
     return new ElementMediaService({
         db: mockDb,
         storageService: {},
         mediaUploadService: mockUploadService,
-        workflowMediaService: mockWorkflowMediaService,
-        authService: mockAuthService,
+        assertOwns: async () => true,
     });
 }
 }
@@ -1902,230 +1881,169 @@ describe("Shared-Media Lifecycle Regression & Hardening", () => {
 
     // ─── Real WorkflowMediaRepository Integration ─────────────────────────────
 
-    it("Real WorkflowMediaRepository: Media linked to workflows A and B; unlinking from A leaves B and media intact", async () => {
-        const repo = new WorkflowMediaRepository();
-        const deletedMediaIds = [];
-        const storageDeletes = [];
+    it("Real ElementMediaRepository: Media linked to elements A and B; unlinking from A leaves B and storage intact until last link removed", async () => {
+        ElementMediaRepository.enableTestMemoryFallback();
+        ElementMediaRepository.clearMemory();
+        try {
+            const repo = new ElementMediaRepository();
+            const storageDeletes = [];
 
-        const mediaId = "11111111-2222-3333-4444-555555555555";
-        const wfA = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
-        const wfB = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+            const mediaId = "11111111-2222-3333-4444-555555555555";
+            const elemA = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+            const elemB = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
 
-        // Link mediaId to both workflow A (primary) and workflow B (non-primary)
-        await repo.linkMedia({ workflowId: wfA, mediaId, role: "detail", is_primary: true });
-        await repo.linkMedia({ workflowId: wfB, mediaId, role: "detail", is_primary: false });
+            await repo.attachMedia({ elementId: elemA, mediaId, role: "detail", autoPrimary: true });
+            await repo.attachMedia({ elementId: elemB, mediaId, role: "detail", autoPrimary: false });
 
-        assert.equal(await repo.countLinksForMedia(mediaId), 2);
-        assert.equal((await repo.getPrimaryMedia(wfA))?.media_id, mediaId);
+            assert.equal(await repo.countLinksForMedia(mediaId), 2);
+            assert.equal((await repo.getPrimaryMedia(elemA))?.media_id, mediaId);
 
-        const mockDb = {
-            elements: {
-                resolveRecord: async (id) => (id === "elem-A" ? { id: "elem-A", workflow_id: wfA } : null),
-            },
-            workflows: {
-                findById: async (id) => ({ id }),
-            },
-            media: {
-                findById: async (id) => ({ id, url: `https://storage.cdn/${id}.png` }),
-                deleteById: async (id) => { deletedMediaIds.push(id); },
-            },
-            workflowMedia: repo,
-        };
+            // Wrap unlinkAndReapOrphan so memory mode reports storage_url when orphaned (matching T1 Postgres RPC)
+            const origUnlink = repo.unlinkAndReapOrphan.bind(repo);
+            repo.unlinkAndReapOrphan = async (eId, mId, role) => {
+                const res = await origUnlink(eId, mId, role);
+                return { ...res, storage_url: res.is_orphan ? `https://storage.cdn/${mId}.png` : null };
+            };
 
-        const storageService = {
-            deleteByUrl: async (url) => { storageDeletes.push(url); },
-        };
+            const mockDb = {
+                elements: {
+                    resolveRecord: async (id) => ({ id, workflow_id: null, user_id: "user-1" }),
+                    update: async () => ({}),
+                },
+                media: {
+                    findById: async (id) => ({ id, url: `https://storage.cdn/${id}.png` }),
+                },
+                elementMedia: repo,
+            };
 
-        const elementMediaService = new ElementMediaService({
-            db: mockDb,
-            storageService,
-            mediaUploadService: { upload: async () => ({ files: [], uploaded: [] }), discard: async () => ({}) },
-            workflowMediaService: { attachMediaItems: async () => ({ attached: [] }) },
-            authService: { verifyWorkflowOwnership: async () => true },
-        });
+            const elementMediaService = new ElementMediaService({
+                db: mockDb,
+                storageService: { deleteByUrl: async (url) => { storageDeletes.push(url); } },
+                mediaUploadService: { upload: async () => ({ files: [], uploaded: [] }), discard: async () => ({}) },
+                assertOwns: async () => true,
+            });
 
-        // Unlink from Element A
-        const result = await elementMediaService.removeReferenceMedia({
-            elementId: "elem-A",
-            mediaId,
-            userId: "user-1",
-        });
+            const result = await elementMediaService.removeReferenceMedia({ elementId: elemA, mediaId, userId: "user-1" });
+            assert.equal(result.ok, true);
+            assert.equal((await repo.findByElement(elemA)).length, 0);
+            assert.equal(await repo.getPrimaryMedia(elemA), null);
+            assert.equal((await repo.findByElement(elemB)).length, 1);
+            assert.equal(await repo.countLinksForMedia(mediaId), 1);
+            assert.deepEqual(storageDeletes, [], "Storage file must remain intact while linked to element B");
 
-        assert.equal(result.ok, true);
-
-        // Workflow A should no longer have the relation or primary
-        assert.equal(await repo.isMediaLinkedToWorkflow({ workflowId: wfA, mediaId }), false);
-        assert.equal(await repo.getPrimaryMedia(wfA), null);
-
-        // Workflow B MUST still have the relation!
-        assert.equal(await repo.isMediaLinkedToWorkflow({ workflowId: wfB, mediaId }), true);
-        assert.equal(await repo.countLinksForMedia(mediaId), 1);
-
-        // Media row and storage MUST NOT be deleted
-        assert.deepEqual(deletedMediaIds, [], "Media row must remain intact while linked to workflow B");
-        assert.deepEqual(storageDeletes, [], "Storage file must remain intact while linked to workflow B");
-
-        // Now unlink from workflow B (last remaining link)
-        mockDb.elements.resolveRecord = async (id) => (id === "elem-B" ? { id: "elem-B", workflow_id: wfB } : null);
-
-        const result2 = await elementMediaService.removeReferenceMedia({
-            elementId: "elem-B",
-            mediaId,
-            userId: "user-1",
-        });
-
-        assert.equal(result2.ok, true);
-        assert.equal(await repo.countLinksForMedia(mediaId), 0);
-
-        // Media row and storage MUST now be deleted
-        assert.deepEqual(deletedMediaIds, [mediaId], "Media row must be deleted when count is 0");
-        assert.deepEqual(storageDeletes, [`https://storage.cdn/${mediaId}.png`], "Storage file must be deleted when count is 0");
+            const result2 = await elementMediaService.removeReferenceMedia({ elementId: elemB, mediaId, userId: "user-1" });
+            assert.equal(result2.ok, true);
+            assert.equal(await repo.countLinksForMedia(mediaId), 0);
+            assert.deepEqual(storageDeletes, [`https://storage.cdn/${mediaId}.png`], "Storage file must be deleted when count is 0");
+        } finally {
+            ElementMediaRepository.disableTestMemoryFallback();
+        }
     });
 
-    it("Real WorkflowMediaRepository: Removing primary from workflow A preserves workflow B primary state", async () => {
-        const repo = new WorkflowMediaRepository();
-        const mediaA = "11111111-0000-0000-0000-000000000001";
-        const mediaB = "22222222-0000-0000-0000-000000000002";
-        const wfA = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
-        const wfB = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    it("Real ElementMediaRepository: Removing primary from element A preserves element B primary state", async () => {
+        ElementMediaRepository.enableTestMemoryFallback();
+        ElementMediaRepository.clearMemory();
+        try {
+            const repo = new ElementMediaRepository();
+            const mediaA = "11111111-0000-0000-0000-000000000001";
+            const mediaB = "22222222-0000-0000-0000-000000000002";
+            const elemA = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+            const elemB = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
 
-        // wfA has mediaA as primary
-        await repo.linkMedia({ workflowId: wfA, mediaId: mediaA, role: "detail", is_primary: true });
-        // wfB has mediaB as primary
-        await repo.linkMedia({ workflowId: wfB, mediaId: mediaB, role: "detail", is_primary: true });
+            await repo.attachMedia({ elementId: elemA, mediaId: mediaA, role: "detail", autoPrimary: true });
+            await repo.attachMedia({ elementId: elemB, mediaId: mediaB, role: "detail", autoPrimary: true });
 
-        const mockDb = {
-            elements: {
-                resolveRecord: async (id) => (id === "elem-A" ? { id: "elem-A", workflow_id: wfA } : null),
-            },
-            workflows: {
-                findById: async (id) => ({ id }),
-            },
-            media: {
-                findById: async (id) => ({ id, url: `https://storage.cdn/${id}.png` }),
-                deleteById: async () => {},
-            },
-            workflowMedia: repo,
-        };
+            const mockDb = {
+                elements: {
+                    resolveRecord: async (id) => ({ id, workflow_id: null, user_id: "user-1" }),
+                    update: async () => ({}),
+                },
+                media: {
+                    findById: async (id) => ({ id, url: `https://storage.cdn/${id}.png` }),
+                },
+                elementMedia: repo,
+            };
 
-        const elementMediaService = new ElementMediaService({ db: mockDb, storageService: { deleteByUrl: async () => {} }, mediaUploadService: { upload: async () => ({ files: [], uploaded: [] }), discard: async () => ({}) }, workflowMediaService: { attachMediaItems: async () => ({ attached: [] }) }, authService: { verifyWorkflowOwnership: async () => true } });
+            const elementMediaService = new ElementMediaService({
+                db: mockDb,
+                storageService: { deleteByUrl: async () => {} },
+                mediaUploadService: { upload: async () => ({ files: [], uploaded: [] }), discard: async () => ({}) },
+                assertOwns: async () => true,
+            });
 
-        await elementMediaService.removeReferenceMedia({
-            elementId: "elem-A",
-            mediaId: mediaA,
-            userId: "user-1",
-        });
+            await elementMediaService.removeReferenceMedia({ elementId: elemA, mediaId: mediaA, userId: "user-1" });
 
-        // wfA primary is cleared
-        assert.equal(await repo.getPrimaryMedia(wfA), null);
-
-        // wfB primary is COMPLETELY UNTOUCHED
-        const primaryB = await repo.getPrimaryMedia(wfB);
-        assert.equal(primaryB?.media_id, mediaB, "Workflow B primary must not be modified when unlinking from workflow A");
+            assert.equal(await repo.getPrimaryMedia(elemA), null);
+            const primaryB = await repo.getPrimaryMedia(elemB);
+            assert.equal(primaryB?.media_id, mediaB, "Element B primary must not be modified when unlinking from element A");
+        } finally {
+            ElementMediaRepository.disableTestMemoryFallback();
+        }
     });
 
     // ─── CharacterMediaService Primary Preservation ───────────────────────────
 
-    it("CharacterMediaService.removeDetailMedia: does NOT clear primary when removed media is non-primary", async () => {
-        const clearCalls = [];
+    it("CharacterMediaService.removeDetailMedia: unlinks detail media via character_media RPC and keeps primary untouched", async () => {
+        const unlinkCalls = [];
         const service = new CharacterMediaService({
             mediaUploadService: { upload: async () => ({}) },
-            workflowMediaService: { attachMediaItems: async () => ({}) },
-            authService: { verifyWorkflowOwnership: async () => true },
+            assertOwns: async () => ({ id: "char-1", user_id: "u1" }),
             db: {
-                workflows: {
-                    getWorkflow: async (id) => ({ id, user_id: "u1" }),
-                },
-                media: {
-                    findById: async (id) => ({ id, url: "https://cdn/img.png", role: "detail", mediaRole: "detail" }),
-                    deleteById: async () => {},
-                },
-                workflowMedia: {
-                    findByMedia: async () => [{ workflow_id: "wf-1", media_id: "m-detail", role: "detail" }],
-                    unlink: async () => {},
-                    countLinksForMedia: async () => 0,
-                    getPrimaryMedia: async () => ({ media_id: "m-OTHER-PRIMARY" }),
-                    clearPrimaryMedia: async (args) => { clearCalls.push(args); },
+                characters: { findByCharacterId: async (id) => ({ id, user_id: "u1" }) },
+                media: { findById: async (id) => ({ id, url: "https://cdn/img.png", role: "detail" }) },
+                characterMedia: {
+                    findByMedia: async () => [{ character_id: "char-1", media_id: "m-detail", role: "detail" }],
+                    unlinkAndReapOrphan: async (charId, mediaId, role) => {
+                        unlinkCalls.push({ charId, mediaId, role });
+                        return { unlinked: true, is_orphan: true, storage_url: "https://cdn/img.png", was_primary: false };
+                    },
                 },
             },
             storageService: { deleteByUrl: async () => {} },
         });
 
-        await service.removeDetailMedia({
-            characterId: "wf-1",
-            mediaId: "m-detail",
-            userId: "u1",
-        });
-
-        assert.equal(clearCalls.length, 0, "clearPrimaryMedia must NOT be called for non-primary media");
+        await service.removeDetailMedia({ characterId: "char-1", mediaId: "m-detail", userId: "u1" });
+        assert.deepEqual(unlinkCalls, [{ charId: "char-1", mediaId: "m-detail", role: "detail" }]);
     });
 
-    it("CharacterMediaService.removeDetailMedia: clears primary only when removed media IS primary", async () => {
-        const clearCalls = [];
+    it("CharacterMediaService.removeDetailMedia: rejects removing non-detail (sheet) media with 400", async () => {
         const service = new CharacterMediaService({
             mediaUploadService: { upload: async () => ({}) },
-            workflowMediaService: { attachMediaItems: async () => ({}) },
-            authService: { verifyWorkflowOwnership: async () => true },
+            assertOwns: async () => ({ id: "char-1", user_id: "u1" }),
             db: {
-                workflows: {
-                    getWorkflow: async (id) => ({ id, user_id: "u1" }),
-                },
-                media: {
-                    findById: async (id) => ({ id, url: "https://cdn/img.png", role: "detail", mediaRole: "detail" }),
-                    deleteById: async () => {},
-                },
-                workflowMedia: {
-                    findByMedia: async () => [{ workflow_id: "wf-1", media_id: "m-primary", role: "detail" }],
-                    unlink: async () => {},
-                    countLinksForMedia: async () => 0,
-                    getPrimaryMedia: async () => ({ media_id: "m-primary" }),
-                    clearPrimaryMedia: async (args) => { clearCalls.push(args); },
+                characters: { findByCharacterId: async (id) => ({ id, user_id: "u1" }) },
+                media: { findById: async (id) => ({ id, url: "https://cdn/sheet.png" }) },
+                characterMedia: {
+                    findByMedia: async () => [{ character_id: "char-1", media_id: "m-sheet", role: "sheet" }],
                 },
             },
             storageService: { deleteByUrl: async () => {} },
         });
 
-        await service.removeDetailMedia({
-            characterId: "wf-1",
-            mediaId: "m-primary",
-            userId: "u1",
-        });
-
-        assert.equal(clearCalls.length, 1, "clearPrimaryMedia must be called when removed media is primary");
-        assert.deepEqual(clearCalls[0], { workflowId: "wf-1" });
+        await assert.rejects(
+            () => service.removeDetailMedia({ characterId: "char-1", mediaId: "m-sheet", userId: "u1" }),
+            (err) => err.statusCode === 400 && err.errorCode === "INVALID_OPERATION"
+        );
     });
 
     // ─── Database Error Handling & No Swallowing ──────────────────────────────
 
-    it("ElementMediaService.removeReferenceMedia: DB error in unlink propagates and does NOT delete media", async () => {
-        let mediaDeleted = false;
+    it("ElementMediaService.removeReferenceMedia: DB error in unlink propagates and does NOT delete storage", async () => {
         let storageDeleted = false;
 
         const service = new ElementMediaService({
             mediaUploadService: { upload: async () => ({ files: [], uploaded: [] }), discard: async () => ({}) },
-            workflowMediaService: { attachMediaItems: async () => ({ attached: [] }) },
-            authService: { verifyWorkflowOwnership: async () => true },
-            storageService: {},
+            assertOwns: async () => ({ id: "elem-1", user_id: "u1" }),
             db: {
-                elements: {
-                    resolveRecord: async () => ({ id: "elem-1", workflow_id: "wf-1" }),
-                },
-                workflows: {
-                    findById: async () => ({ id: "wf-1" }),
-                },
-                media: {
-                    findById: async () => ({ id: "m-1", url: "https://cdn/1.png" }),
-                    deleteById: async () => { mediaDeleted = true; },
-                },
-                workflowMedia: {
+                elements: { resolveRecord: async () => ({ id: "elem-1", workflow_id: null, user_id: "u1" }) },
+                media: { findById: async () => ({ id: "m-1", url: "https://cdn/1.png" }) },
+                elementMedia: {
                     unlinkAndReapOrphan: async () => {
                         throw new Error("PostgreSQL connection terminated unexpectedly");
                     },
                 },
             },
-            storageService: {
-                deleteByUrl: async () => { storageDeleted = true; },
-            },
+            storageService: { deleteByUrl: async () => { storageDeleted = true; } },
         });
 
         await assert.rejects(
@@ -2134,49 +2052,34 @@ describe("Shared-Media Lifecycle Regression & Hardening", () => {
             "Database error in unlink must propagate to caller"
         );
 
-        assert.equal(mediaDeleted, false, "Media must NOT be deleted if unlink throws");
         assert.equal(storageDeleted, false, "Storage must NOT be deleted if unlink throws");
     });
 
-    it("ElementMediaService.removeReferenceMedia: DB error in unlinkAndReapOrphan propagates and does NOT delete media", async () => {
-        let mediaDeleted = false;
+    it("ElementMediaService.removeReferenceMedia: DB error in unlinkAndReapOrphan propagates and does NOT delete storage", async () => {
         let storageDeleted = false;
 
         const service = new ElementMediaService({
             mediaUploadService: { upload: async () => ({ files: [], uploaded: [] }), discard: async () => ({}) },
-            workflowMediaService: { attachMediaItems: async () => ({ attached: [] }) },
-            authService: { verifyWorkflowOwnership: async () => true },
-            storageService: {},
+            assertOwns: async () => ({ id: "elem-1", user_id: "u1" }),
             db: {
-                elements: {
-                    resolveRecord: async () => ({ id: "elem-1", workflow_id: "wf-1" }),
-                },
-                workflows: {
-                    findById: async () => ({ id: "wf-1" }),
-                },
-                media: {
-                    findById: async () => ({ id: "m-1", url: "https://cdn/1.png" }),
-                    deleteById: async () => { mediaDeleted = true; },
-                },
-                workflowMedia: {
+                elements: { resolveRecord: async () => ({ id: "elem-1", workflow_id: null, user_id: "u1" }) },
+                media: { findById: async () => ({ id: "m-1", url: "https://cdn/1.png" }) },
+                elementMedia: {
                     unlinkAndReapOrphan: async () => {
-                        throw new Error("Database timeout executing unlink_and_reap_orphan");
+                        throw new Error("Database timeout executing unlink_element_media_and_reap_orphan");
                     },
                 },
             },
-            storageService: {
-                deleteByUrl: async () => { storageDeleted = true; },
-            },
+            storageService: { deleteByUrl: async () => { storageDeleted = true; } },
         });
 
         await assert.rejects(
             () => service.removeReferenceMedia({ elementId: "elem-1", mediaId: "m-1", userId: "u1" }),
-            (err) => err.message.includes("Database timeout executing unlink_and_reap_orphan"),
+            (err) => err.message.includes("Database timeout executing unlink_element_media_and_reap_orphan"),
             "Database error in unlinkAndReapOrphan must propagate to caller"
         );
 
-        assert.equal(mediaDeleted, false, "Media must NOT be deleted if link count query fails");
-        assert.equal(storageDeleted, false, "Storage must NOT be deleted if link count query fails");
+        assert.equal(storageDeleted, false, "Storage must NOT be deleted if unlink fails");
     });
 
     // ─── Scope & Tenant Isolation ─────────────────────────────────────────────
@@ -2186,16 +2089,11 @@ describe("Shared-Media Lifecycle Regression & Hardening", () => {
 
         const service = new ElementMediaService({
             mediaUploadService: { upload: async () => ({ files: [], uploaded: [] }), discard: async () => ({}) },
-            workflowMediaService: { attachMediaItems: async () => ({ attached: [] }) },
-            authService: { verifyWorkflowOwnership: async () => true },
+            assertOwns: async () => true,
             storageService: {},
             db: {
-                elements: {
-                    resolveRecord: async () => null,
-                },
-                workflowMedia: {
-                    unlink: async () => { unlinkCalled = true; },
-                },
+                elements: { resolveRecord: async () => null },
+                elementMedia: { unlinkAndReapOrphan: async () => { unlinkCalled = true; } },
             },
         });
 
@@ -2271,27 +2169,21 @@ describe("Shared-Media Lifecycle Regression & Hardening", () => {
 
     // ─── assertOwns('element') Hardening ─────────────────────────────────────
 
-    it("assertOwns('element'): resolves ownership when db.workflows only provides findById and user_id matches", async () => {
+    it("assertOwns('element'): resolves ownership via element.project_id (zero workflow fallback)", async () => {
         const mockDb = {
             elements: {
-                resolveRecord: async (id) => (id === "elem-123" ? { id: "elem-123", workflow_id: "wf-123" } : null),
-            },
-            workflows: {
-                // ONLY findById is defined, NOT getWorkflow — ensures our new fallback works
-                findById: async (id) => (id === "wf-123" ? { id: "wf-123", user_id: "owner-user" } : null),
+                resolveRecord: async (id) => (id === "elem-123" ? { id: "elem-123", project_id: "proj-123", workflow_id: null } : null),
             },
             projects: {
-                findByUser: async () => [],
+                findByUser: async (userId, projectId) => (userId === "owner-user" && projectId === "proj-123" ? [{ id: "proj-123", user_id: "owner-user" }] : []),
             },
         };
 
-        // Inject mock db into the ownership module so the test stays hermetic
         setDb(mockDb);
         try {
             const resource = await assertOwns("element", "elem-123", "owner-user");
             assert.equal(resource.id, "elem-123");
         } finally {
-            // Always restore so other tests are unaffected
             setDb(null);
         }
     });
@@ -2365,19 +2257,17 @@ describe("Unified Shared-Media Orphan Reaping & Attach Protocol", () => {
     assert.deepEqual(deletedStorage, ["https://storage.local/exclusive.png"], "Shared storage must NOT be deleted");
   });
 
-  it("ORPHAN-2: ElementMediaService.removeReferenceMedia uses unlinkAndReapOrphan and preserves shared storage", async () => {
+  it("ORPHAN-2: ElementMediaService.removeReferenceMedia uses elementMedia.unlinkAndReapOrphan and preserves shared storage", async () => {
     let unlinkReapCalled = null;
     const deletedStorage = [];
 
     const mockDb = {
       elements: {
-        resolveRecord: async () => ({ id: "elem-1", workflow_id: "wf-elem-1" }),
+        resolveRecord: async () => ({ id: "elem-1", workflow_id: null, user_id: "user-1" }),
       },
-      workflowMedia: {
-        getPrimaryMedia: async () => null,
-        unlinkAndReapOrphan: async (params) => {
-          unlinkReapCalled = params;
-          // Simulate shared asset: remaining_links = 1
+      elementMedia: {
+        unlinkAndReapOrphan: async (elementId, mediaId, role) => {
+          unlinkReapCalled = { elementId, mediaId, role };
           return { unlinked: true, is_orphan: false, storage_url: null, remaining_links: 1 };
         },
       },
@@ -2386,18 +2276,11 @@ describe("Unified Shared-Media Orphan Reaping & Attach Protocol", () => {
       },
     };
 
-    const mockStorage = {
-      deleteByUrl: async (url) => {
-        deletedStorage.push(url);
-      },
-    };
-
     const service = new ElementMediaService({
       db: mockDb,
-      storageService: mockStorage,
+      storageService: { deleteByUrl: async (url) => { deletedStorage.push(url); } },
       mediaUploadService: { upload: async () => ({ files: [] }), discard: async () => ({}) },
-      workflowMediaService: { attachMediaItems: async () => ({}) },
-      authService: { verifyWorkflowOwnership: async () => true },
+      assertOwns: async () => ({ id: "elem-1", user_id: "user-1" }),
     });
 
     const res = await service.removeReferenceMedia({
@@ -2407,26 +2290,24 @@ describe("Unified Shared-Media Orphan Reaping & Attach Protocol", () => {
     });
 
     assert.ok(unlinkReapCalled, "unlinkAndReapOrphan must be invoked");
-    assert.equal(unlinkReapCalled.workflowId, "wf-elem-1");
+    assert.equal(unlinkReapCalled.elementId, "elem-1");
     assert.equal(unlinkReapCalled.mediaId, "media-shared-elem");
     assert.equal(deletedStorage.length, 0, "Storage must NOT be deleted for shared asset");
     assert.equal(res.ok, true);
   });
 
-  it("ORPHAN-3: CharacterMediaService.removeDetailMedia uses unlinkAndReapOrphan and deletes storage only on true orphan", async () => {
+  it("ORPHAN-3: CharacterMediaService.removeDetailMedia uses characterMedia.unlinkAndReapOrphan and deletes storage only on true orphan", async () => {
     let unlinkReapCalled = null;
     const deletedStorage = [];
 
     const mockDb = {
-      workflows: {
-        getWorkflow: async () => ({ id: "char-wf-1" }),
+      characters: {
+        findByCharacterId: async () => ({ id: "char-1", user_id: "user-1" }),
       },
-      workflowMedia: {
-        findByMedia: async () => [{ workflow_id: "char-wf-1", role: "detail" }],
-        getPrimaryMedia: async () => null,
-        unlinkAndReapOrphan: async (params) => {
-          unlinkReapCalled = params;
-          // True orphan: remaining_links = 0
+      characterMedia: {
+        findByMedia: async () => [{ character_id: "char-1", media_id: "m-char-1", role: "detail" }],
+        unlinkAndReapOrphan: async (characterId, mediaId, role) => {
+          unlinkReapCalled = { characterId, mediaId, role };
           return { unlinked: true, is_orphan: true, storage_url: "https://storage.local/char-detail.png", remaining_links: 0 };
         },
       },
@@ -2435,53 +2316,43 @@ describe("Unified Shared-Media Orphan Reaping & Attach Protocol", () => {
       },
     };
 
-    const mockStorage = {
-      deleteByUrl: async (url) => {
-        deletedStorage.push(url);
-      },
-    };
-
     const service = new CharacterMediaService({
       db: mockDb,
-      storageService: mockStorage,
+      storageService: { deleteByUrl: async (url) => { deletedStorage.push(url); } },
       mediaUploadService: { upload: async () => ({}), discard: async () => ({}) },
-      workflowMediaService: { attachMediaItems: async () => ({}) },
-      authService: { verifyWorkflowOwnership: async () => true },
+      assertOwns: async () => ({ id: "char-1", user_id: "user-1" }),
     });
 
     const res = await service.removeDetailMedia({
-      characterId: "char-wf-1",
+      characterId: "char-1",
       mediaId: "m-char-1",
       userId: "user-1",
     });
 
     assert.ok(unlinkReapCalled, "unlinkAndReapOrphan must be invoked");
-    assert.equal(unlinkReapCalled.workflowId, "char-wf-1");
+    assert.equal(unlinkReapCalled.characterId, "char-1");
     assert.equal(unlinkReapCalled.mediaId, "m-char-1");
     assert.equal(unlinkReapCalled.role, "detail");
     assert.deepEqual(deletedStorage, ["https://storage.local/char-detail.png"], "Storage must be deleted for true orphan");
     assert.equal(res.ok, true);
   });
 
-  it("ATTACH-GENERIC-1: Character existing-media attach uses attachMediaItems with CHARACTER_MAX_DETAIL_MEDIA quota", async () => {
+  it("ATTACH-GENERIC-1: Character existing-media attach uses characterMedia.attachMedia with CHARACTER_MAX_DETAIL_MEDIA quota", async () => {
     let attachCalled = null;
 
-    const mockWorkflowMediaService = {
-      attachMediaItems: async (params) => {
-        attachCalled = params;
-        return { attached: [{ media: { id: "m-source-1" } }] };
-      },
-    };
-
     const mockDb = {
-      workflows: {
-        getWorkflow: async () => ({ id: "char-wf-attach", project_id: "p-1", user_id: "u-1" }),
+      characters: {
+        findByCharacterId: async () => ({ id: "char-attach", project_id: "p-1", user_id: "u-1" }),
       },
-      workflowMedia: {
-        findByWorkflow: async () => [],
+      characterMedia: {
+        findByCharacter: async () => [],
+        attachMedia: async (params) => {
+          attachCalled = params;
+          return { character_id: params.characterId, media_id: params.mediaId, role: params.role, is_primary: false, is_existing: false };
+        },
       },
       media: {
-        findById: async () => ({ id: "m-source-1", url: "https://storage.local/m1.png", step_id: "upload" }),
+        findById: async () => ({ id: "m-source-1", project_id: "p-1", url: "https://storage.local/m1.png", step_id: "upload" }),
       },
     };
 
@@ -2489,21 +2360,19 @@ describe("Unified Shared-Media Orphan Reaping & Attach Protocol", () => {
       db: mockDb,
       storageService: {},
       mediaUploadService: { upload: async () => ({}) },
-      workflowMediaService: mockWorkflowMediaService,
-      authService: { verifyWorkflowOwnership: async () => true },
+      assertOwns: async (type) => (type === "character" ? { id: "char-attach", project_id: "p-1", user_id: "u-1" } : { id: "m-source-1" }),
     });
 
     const res = await service.uploadDetailMedia({
-      characterId: "char-wf-attach",
+      characterId: "char-attach",
       mediaId: "m-source-1",
       userId: "u-1",
       projectId: "p-1",
     });
 
-    assert.ok(attachCalled, "attachMediaItems must be invoked for existing media");
-    assert.equal(attachCalled.workflowId, "char-wf-attach");
-    assert.equal(attachCalled.items[0].kind, "existing");
-    assert.equal(attachCalled.items[0].mediaId, "m-source-1");
+    assert.ok(attachCalled, "characterMedia.attachMedia must be invoked for existing media");
+    assert.equal(attachCalled.characterId, "char-attach");
+    assert.equal(attachCalled.mediaId, "m-source-1");
     assert.equal(attachCalled.role, "detail");
     assert.equal(attachCalled.maxAllowed, 5, "Character attach must pass CHARACTER_MAX_DETAIL_MEDIA quota");
     assert.equal(res.ok, true);
@@ -2787,49 +2656,31 @@ describe("attachReferenceMedia — fail-closed when RPC unavailable", () => {
     });
 });
 
-describe("ElementMediaService.addReferenceMedia — uses attachReferenceMedia for existing-media attach", () => {
-    /**
-     * When addReferenceMedia is called with a `mediaId` (attach-existing path),
-     * it must route through attachReferenceMedia, not createMediaInWorkflow/linkMedia.
-     * This ensures the FOR KEY SHARE lock is acquired on the media row.
-     */
-
-    it("ATTACH-WIRE-1: attach-existing path calls attachReferenceMedia, not linkMedia", async () => {
+describe("ElementMediaService.addReferenceMedia — uses elementMedia.attachMedia for existing-media attach", () => {
+    it("ATTACH-WIRE-1: attach-existing path calls elementMedia.attachMedia and never creates duplicate media", async () => {
         const { ElementMediaService } = await import("#elements/tools");
 
         const attachCalled = [];
-        const linkCalled = [];
-
-        const wfId = "wf-element-wire-1";
         const mediaId = "existing-media-1";
         const elementId = "00000000-0000-0000-0000-000000000099";
 
-        const mockWorkflowMedia = {
-            findByWorkflow: async () => [],
-            attachReferenceMedia: async (params) => {
+        const mockElementMedia = {
+            findByElement: async () => [],
+            attachMedia: async (params) => {
                 attachCalled.push(params);
-                return { workflow_id: wfId, media_id: mediaId, role: "detail", is_primary: true };
+                return { element_id: elementId, media_id: mediaId, role: "detail", is_primary: true, is_existing: false };
             },
-            linkMedia: async (params) => {
-                linkCalled.push(params);
-                return { workflow_id: wfId, media_id: mediaId, role: "detail" };
-            },
-            setPrimaryMediaIfNone: async () => true,
-            countLinksForMedia: async () => 1,
         };
 
         const mockDb = {
             elements: {
-                resolveRecord: async () => ({ id: elementId, workflow_id: wfId, project_id: "proj-1" }),
+                resolveRecord: async () => ({ id: elementId, workflow_id: null, project_id: "proj-1", user_id: "user-1" }),
+                update: async () => ({}),
             },
-            workflowMedia: mockWorkflowMedia,
+            elementMedia: mockElementMedia,
             media: {
-                findById: async () => ({ id: mediaId, url: "https://storage.local/m.png", step_id: "upload" }),
+                findById: async () => ({ id: mediaId, project_id: "proj-1", url: "https://storage.local/m.png", step_id: "upload" }),
                 createMedia: async () => { throw new Error("createMedia must not be called for existing mediaId attach"); },
-            },
-            workflows: {
-                findById: async () => ({ id: wfId, project_id: "proj-1" }),
-                updatePrimaryMedia: async () => {},
             },
         };
 
@@ -2837,82 +2688,44 @@ describe("ElementMediaService.addReferenceMedia — uses attachReferenceMedia fo
             db: mockDb,
             storageService: {},
             mediaUploadService: { upload: async () => ({ files: [], uploaded: [] }), discard: async () => ({}) },
-            workflowMediaService: {
-                attachMediaItems: async ({ workflowId, items, role, maxAllowed }) => {
-                    for (const item of items) {
-                        await mockWorkflowMedia.attachReferenceMedia({
-                            workflowId,
-                            mediaId: item.mediaId,
-                            role,
-                            maxAllowed,
-                        });
-                    }
-                    return { attached: items.map(it => ({ media: { id: it.mediaId }, is_primary: false })) };
-                },
-            },
-            authService: { verifyWorkflowOwnership: async () => true },
+            assertOwns: async () => true,
         });
-        // _resolveSourceMedia must return the source media
-        service._resolveSourceMedia = async () => ({ id: mediaId, url: "https://storage.local/m.png", step_id: "upload" });
-        service._determineShouldBePrimary = async () => false;
-        service.setCoverIfNone = async () => false;
 
         await service.addReferenceMedia({ elementId, mediaId, userId: "user-1", projectId: "proj-1" });
 
-        assert.ok(attachCalled.length > 0, "attachReferenceMedia must be called for the existing-media attach path");
-        assert.equal(linkCalled.length, 0, "linkMedia must NOT be called directly by addReferenceMedia");
+        assert.equal(attachCalled.length, 1, "elementMedia.attachMedia must be called for existing-media attach");
         assert.equal(attachCalled[0].mediaId, mediaId);
-        assert.equal(attachCalled[0].workflowId, wfId);
+        assert.equal(attachCalled[0].elementId, elementId);
     });
 
-    it("ATTACH-WIRE-2: attach-existing path with RPC unavailable fails with 503, not a silent link", async () => {
+    it("ATTACH-WIRE-2: attach-existing path with RPC unavailable fails closed with 503", async () => {
         const { ElementMediaService } = await import("#elements/tools");
 
-        const wfId = "wf-element-wire-2";
         const mediaId = "existing-media-2";
         const elementId = "00000000-0000-0000-0000-000000000098";
 
-        const mockWorkflowMedia = {
-            findByWorkflow: async () => [],
-            attachReferenceMedia: async () => {
-                const err = new Error("Atomic attach RPC unavailable");
-                err.code = "ATTACH_RPC_UNAVAILABLE";
-                err.statusCode = 503;
-                throw err;
-            },
-            linkMedia: async () => {
-                throw new Error("linkMedia must NOT be called when attachReferenceMedia fails closed");
-            },
-        };
-
         const mockDb = {
             elements: {
-                resolveRecord: async () => ({ id: elementId, workflow_id: wfId, project_id: "proj-1" }),
+                resolveRecord: async () => ({ id: elementId, workflow_id: null, project_id: "proj-1", user_id: "user-1" }),
             },
-            workflowMedia: mockWorkflowMedia,
-            media: { findById: async () => ({ id: mediaId, url: "https://storage.local/m.png", step_id: "upload" }) },
-            workflows: { findById: async () => ({ id: wfId }), updatePrimaryMedia: async () => {} },
+            elementMedia: {
+                findByElement: async () => [],
+                attachMedia: async () => {
+                    const err = new Error("Atomic attach RPC unavailable");
+                    err.code = "ATTACH_RPC_UNAVAILABLE";
+                    err.statusCode = 503;
+                    throw err;
+                },
+            },
+            media: { findById: async () => ({ id: mediaId, project_id: "proj-1", url: "https://storage.local/m.png", step_id: "upload" }) },
         };
 
         const service = new ElementMediaService({
             db: mockDb,
             storageService: {},
             mediaUploadService: { upload: async () => ({ files: [], uploaded: [] }), discard: async () => ({}) },
-            workflowMediaService: {
-                attachMediaItems: async ({ workflowId, items, role, maxAllowed }) => {
-                    return await mockWorkflowMedia.attachReferenceMedia({
-                        workflowId,
-                        mediaId: items[0].mediaId,
-                        role,
-                        maxAllowed,
-                    });
-                },
-            },
-            authService: { verifyWorkflowOwnership: async () => true },
+            assertOwns: async () => true,
         });
-        service._resolveSourceMedia = async () => ({ id: mediaId, url: "https://storage.local/m.png", step_id: "upload" });
-        service._determineShouldBePrimary = async () => false;
-        service.setCoverIfNone = async () => false;
 
         await assert.rejects(
             () => service.addReferenceMedia({ elementId, mediaId, userId: "user-1", projectId: "proj-1" }),

@@ -1,35 +1,49 @@
 /**
  * @owns System 6: Characters
  * CharacterService
- * Canonical owner of all Character entity operations, lifecycle, and domain orchestration.
+ * Canonical owner of all standalone Character entity operations, lifecycle, and domain orchestration.
  *
  * Clean Architecture Boundary:
- *   - CharacterMediaService handles storage uploads, Supabase buckets, and media rows.
+ *   - CharacterMediaService handles storage uploads, Supabase buckets, and `character_media` rows.
  *   - CharacterGenerationService handles AI WorkflowDispatchService job dispatching and LLM descriptions.
- *   - WorkflowService handles workflow lifecycle and low-level workflow deletion.
- *   - CharacterRepository (db.characters) & WorkflowRepository (db.workflows) handle data persistence.
+ *   - CharacterRepository (db.characters) & CharacterMediaRepository (db.characterMedia) handle persistence.
+ *   - Zero reads/writes to `public.workflow` or `public.workflow_media`.
  */
 
 import { randomUUID } from "node:crypto";
 import { crudOperationLog, CrudServiceError, createLogger } from "#shared";
 import { CharacterGenerationService } from "./CharacterGenerationService.js";
+import { characterMediaRepository } from "../db/CharacterMediaRepository.js";
 import { CharactersError } from "../errors.js";
-import { assertOwns, assertOwnsAny, toMediaIdList } from "#identity/tools";
+import {
+    assertOwns as defaultAssertOwns,
+    assertOwnsAny as defaultAssertOwnsAny,
+    toMediaIdList,
+} from "#identity/tools";
 
 const logger = createLogger("character-service");
 
 export class CharacterService {
     /**
      * @param {Object} deps
-     * @param {Object} deps.db                   - Repository map (db.characters, db.workflows, db.media, db.projects)
-     * @param {Object} deps.workflowService      - WorkflowLifecycleService instance
+     * @param {Object} deps.db                   - Repository map (db.characters, db.characterMedia, db.media, db.projects)
      * @param {Object} [deps.workflowDispatcher] - WorkflowDispatchService instance
-     * @param {Object} [deps.mediaService]       - Optional pre-configured CharacterMediaService
+     * @param {Object} deps.mediaService         - Pre-configured CharacterMediaService (required)
      * @param {Object} [deps.generationService]  - Optional pre-configured CharacterGenerationService
+     * @param {Object} [deps.storageService]     - Optional StorageService (falls back to mediaService.storageService)
+     * @param {Function} [deps.assertOwns]       - Ownership assertion function
+     * @param {Function} [deps.assertOwnsAny]    - Multi-type ownership assertion function
      */
-    constructor({ db, workflowService, workflowDispatcher, mediaService, generationService } = {}) {
+    constructor({
+        db,
+        workflowDispatcher,
+        mediaService,
+        generationService,
+        storageService = null,
+        assertOwns = defaultAssertOwns,
+        assertOwnsAny = defaultAssertOwnsAny,
+    } = {}) {
         this.db = db;
-        this.workflowService = workflowService;
 
         if (!mediaService) {
             throw new CharactersError(
@@ -43,23 +57,29 @@ export class CharacterService {
             );
         }
         this.mediaService = mediaService;
+        this.storageService = storageService || mediaService.storageService || null;
+        this.assertOwns = assertOwns || defaultAssertOwns;
+        this.assertOwnsAny = assertOwnsAny || defaultAssertOwnsAny;
         this.generationService = generationService || new CharacterGenerationService({
             db,
             workflowDispatcher: workflowDispatcher || null,
         });
     }
 
+    _getCharMediaRepo() {
+        return this.db?.characterMedia || characterMediaRepository;
+    }
+
     // ── createCharacter ──────────────────────────────────────────────────────
 
     /**
-     * Creates a new Character workflow container and character DB row.
+     * Creates a standalone Character entity in `public.characters` (no workflow container).
      * If an uploaded file or imageUrl is provided, stores the sheet media directly without AI generation.
      * Otherwise, enqueues the AI turnaround sheet generation job via Redis.
      */
     async createCharacter({
         projectId,
         userId,
-        workflowId,
         name,
         prompt = "",
         description = "",
@@ -91,40 +111,24 @@ export class CharacterService {
                 });
             }
 
-            await assertOwns("project", projectId, userId);
+            await this.assertOwns("project", projectId, userId);
 
             // Enforce ownership across all references before creating any DB records
             const sanitizedReferences = toMediaIdList(references);
             for (const refId of sanitizedReferences) {
                 if (!refId.startsWith("http")) {
-                    await assertOwnsAny(["character", "media", "element", "workflow"], refId.trim(), userId);
+                    await this.assertOwnsAny(["character", "media", "element", "workflow"], refId.trim(), userId);
                 }
             }
 
-            const characterId = workflowId || randomUUID();
+            const characterId = randomUUID();
             const charName = name?.trim() || prompt?.slice(0, 40) || "Untitled Character";
             const charPrompt = (prompt || description)?.trim() || charName;
 
-            // 1. Create workflow container row FIRST to satisfy Foreign Key constraint
-            await this.db.workflows.createWorkflow({
-                id: characterId,
-                project_id: projectId,
-                user_id: userId,
-                workflow_type: "CHARACTER_SHEET",
-                display_name: charName,
-            }).catch(async (wfErr) => {
-                logger.warn({ wfErr: wfErr.message }, `[CharacterService] createWorkflow container notice: ${wfErr.message}`);
-                await this.db.workflows.updateFields(characterId, {
-                    display_name: charName,
-                    project_id: projectId,
-                    workflow_type: "CHARACTER_SHEET",
-                }).catch(() => null);
-            });
-
-            // 2. Upsert character row in characters table
+            // 1. Persist standalone character row (no CHARACTER_SHEET workflow row!)
             const upsertPayload = {
                 id: characterId,
-                workflow_id: characterId,
+                workflow_id: null,
                 project_id: projectId,
                 user_id: userId,
                 name: charName,
@@ -134,12 +138,9 @@ export class CharacterService {
                 updated_at: new Date().toISOString(),
             };
 
-            const char = await this.db.characters.upsert(upsertPayload).catch(async (err) => {
-                logger.error({ err: err.message }, `[CharacterService] createCharacter upsert error: ${err.message}`);
-                return null;
-            });
+            const char = await this.db.characters.upsert(upsertPayload);
 
-            // 3. Case A: User uploaded an image directly (file or imageUrl)
+            // 2. Case A: User uploaded an image directly (file or imageUrl)
             if (file || imageUrl) {
                 const sheetRes = await this.mediaService.uploadSheetMedia({
                     characterId,
@@ -160,17 +161,19 @@ export class CharacterService {
 
                 return {
                     characterId,
-                    workflowId: characterId,
                     status: "completed",
                     message: "Character created with uploaded image.",
                     project_id: projectId,
-                    character: char || upsertPayload,
-                    workflow: { id: characterId, workflow_type: "CHARACTER_SHEET", status: "completed" },
+                    character: {
+                        ...(char || upsertPayload),
+                        primary_media_id: sheetRes.media?.id || null,
+                        status: "completed",
+                    },
                     media: sheetRes.media,
                 };
             }
 
-            // 4. Case B: AI Visual Sheet Generation
+            // 3. Case B: AI Visual Sheet Generation
             const genResult = await this.generationService.enqueueSheetGeneration({
                 characterId,
                 prompt: charPrompt,
@@ -191,14 +194,15 @@ export class CharacterService {
 
             return {
                 characterId,
-                workflowId: characterId,
                 taskId: genResult.taskId,
                 status: genResult.status,
                 needsCredits: genResult.needsCredits,
                 message: genResult.message,
                 project_id: projectId,
-                character: char || upsertPayload,
-                workflow: { id: characterId, workflow_type: "CHARACTER_SHEET" },
+                character: {
+                    ...(char || upsertPayload),
+                    primary_media_id: genResult.placeholderMedia?.id || null,
+                },
                 media: genResult.placeholderMedia,
             };
         } catch (err) {
@@ -217,8 +221,7 @@ export class CharacterService {
     // ── updateCharacter ──────────────────────────────────────────────────────
 
     /**
-     * Updates character attributes (name, title, description, character_info, traits, etc.)
-     * and synchronizes workflow display_name.
+     * Updates standalone character attributes (name, title, description, traits, is_favorited, etc.).
      */
     async updateCharacter({ characterId, updates = {}, userId }) {
         const traceId = randomUUID();
@@ -237,11 +240,10 @@ export class CharacterService {
             }
 
             if (userId) {
-                await assertOwns("character", characterId, userId);
+                await this.assertOwns("character", characterId, userId);
             }
 
             const charUpdates = { updated_at: new Date().toISOString() };
-            const wfUpdates = {};
 
             const nameVal = updates.name || updates.title || updates.display_name;
             if (nameVal !== undefined) {
@@ -249,13 +251,11 @@ export class CharacterService {
                 if (cleanName.length > 0) {
                     charUpdates.name = cleanName;
                     charUpdates.title = cleanName;
-                    wfUpdates.display_name = cleanName;
                 } else {
                     const existingChar = await this.db.characters.findByCharacterId(characterId).catch(() => null);
                     const fallbackName = existingChar?.name || existingChar?.title || "Untitled Character";
                     charUpdates.name = fallbackName;
                     charUpdates.title = fallbackName;
-                    wfUpdates.display_name = fallbackName;
                 }
             }
 
@@ -279,30 +279,18 @@ export class CharacterService {
             if (updates.is_favorited !== undefined) charUpdates.is_favorited = Boolean(updates.is_favorited);
             if (updates.favorited !== undefined) charUpdates.is_favorited = Boolean(updates.favorited);
 
-            let updatedChar = await this.db.characters.updateCharacterFields(characterId, charUpdates).catch((err) => {
+            const updatedChar = await this.db.characters.updateCharacterFields(characterId, charUpdates).catch((err) => {
                 logger.warn({ err: err.message }, "[CharacterService] updateCharacter notice");
                 return null;
             });
 
             if (!updatedChar) {
-                const wfRow = await this.db.workflows.getWorkflow(characterId).catch(() => null);
-                const insertPayload = {
-                    id: characterId,
-                    workflow_id: characterId,
-                    project_id: wfRow?.project_id || null,
-                    user_id: userId || wfRow?.user_id || null,
-                    name: charUpdates.name || "Untitled Character",
-                    title: charUpdates.title || "Untitled Character",
-                    description: charUpdates.description || "",
-                    character_info: charUpdates.character_info || "",
-                    ...charUpdates,
-                };
-                updatedChar = await this.db.characters.upsert(insertPayload).catch(() => null);
-            }
-
-            let updatedWf = null;
-            if (Object.keys(wfUpdates).length > 0) {
-                updatedWf = await this.db.workflows.updateFields(characterId, wfUpdates).catch(() => null);
+                throw new CrudServiceError("Character not found", {
+                    statusCode: 404,
+                    errorCode: "NOT_FOUND",
+                    traceId,
+                    operation: "updateCharacter",
+                });
             }
 
             crudOperationLog({
@@ -314,8 +302,7 @@ export class CharacterService {
             });
 
             return {
-                character: updatedChar || { id: characterId, ...charUpdates },
-                workflow: updatedWf,
+                character: updatedChar,
             };
         } catch (err) {
             crudOperationLog({
@@ -333,9 +320,11 @@ export class CharacterService {
     // ── deleteCharacter ──────────────────────────────────────────────────────
 
     /**
-     * Deletes a character, including workflows, characters table entry, and associated media.
+     * Directly deletes a standalone character and unlinks all `character_media` rows
+     * via the 3-table cross-junction safe `unlink_character_media_and_reap_orphan` RPC,
+     * cleaning cloud storage ONLY when `reapResult.is_orphan === true && reapResult.storage_url`.
      */
-    async deleteCharacter({ characterId, userId, req = null }) {
+    async deleteCharacter({ characterId, userId }) {
         const traceId = randomUUID();
         const start = Date.now();
 
@@ -352,44 +341,78 @@ export class CharacterService {
             }
 
             if (userId) {
-                await assertOwns("character", characterId, userId);
+                await this.assertOwns("character", characterId, userId);
             }
 
             const charRecord = await this.db.characters.findByCharacterId(characterId);
-            const targetWorkflowId = charRecord ? charRecord.workflow_id : characterId;
-
-            let result = null;
-            if (targetWorkflowId) {
-                if (!this.workflowService) {
-                    throw new CharactersError(
-                        "CHARACTERS_CONFIGURATION_ERROR",
-                        "CharacterService.deleteCharacter requires workflowService",
-                        {
-                            type: "PROGRAMMER",
-                            category: "SERVER_FAULT",
-                            statusCode: 500,
-                        }
-                    );
-                }
-                result = await this.workflowService.deleteWorkflow({ workflowId: targetWorkflowId, userId, req });
+            if (!charRecord) {
+                throw new CrudServiceError("Character not found", {
+                    statusCode: 404,
+                    errorCode: "NOT_FOUND",
+                    traceId,
+                    operation: "deleteCharacter",
+                });
             }
 
-            await this.db.characters.deleteById(charRecord?.id || characterId);
+            const resolvedCharId = charRecord.id;
+            const charMediaRepo = this._getCharMediaRepo();
+            const links = typeof charMediaRepo?.findByCharacter === "function"
+                ? (await charMediaRepo.findByCharacter(resolvedCharId)) || []
+                : [];
+
+            const uniqueMediaIds = [...new Set(links.map((l) => l.media_id || l.id).filter(Boolean))];
+            let unlinkedMediaCount = 0;
+            let deletedOrphanCount = 0;
+            const storageFailures = [];
+
+            for (const mediaId of uniqueMediaIds) {
+                const reapResult = await charMediaRepo.unlinkAndReapOrphan(resolvedCharId, mediaId, null);
+                if (reapResult?.unlinked === true) {
+                    unlinkedMediaCount += 1;
+                }
+                if (reapResult?.unlinked === true && reapResult.is_orphan === true) {
+                    deletedOrphanCount += 1;
+                    if (reapResult.storage_url && this.storageService?.deleteByUrl) {
+                        try {
+                            await this.storageService.deleteByUrl(reapResult.storage_url);
+                        } catch (storageErr) {
+                            storageFailures.push({
+                                mediaId,
+                                url: reapResult.storage_url,
+                                message: storageErr?.message || String(storageErr),
+                            });
+                            crudOperationLog({
+                                traceId,
+                                operation: "deleteCharacter:storageDelete",
+                                status: "warning",
+                                characterId: resolvedCharId,
+                                mediaId,
+                                message: storageErr?.message,
+                            });
+                        }
+                    }
+                }
+            }
+
+            await this.db.characters.deleteById(resolvedCharId);
 
             crudOperationLog({
                 traceId,
                 operation: "deleteCharacter",
                 status: "ok",
                 durationMs: Date.now() - start,
-                characterId,
+                characterId: resolvedCharId,
+                unlinkedMediaCount,
+                deletedOrphanCount,
             });
 
-            return result || {
-                workflowId: charRecord?.id || characterId,
-                unlinkedMediaCount: 0,
-                deletedOrphanCount: 0,
-                deletedMediaCount: 0,
-                storageFailures: [],
+            return {
+                characterId: resolvedCharId,
+                workflowId: charRecord.workflow_id || resolvedCharId,
+                unlinkedMediaCount,
+                deletedOrphanCount,
+                deletedMediaCount: deletedOrphanCount,
+                storageFailures,
             };
         } catch (err) {
             crudOperationLog({
@@ -406,40 +429,22 @@ export class CharacterService {
 
     // ── Media Delegations ────────────────────────────────────────────────────
 
-    /**
-     * Set or upload turnaround body sheet media
-     */
     async setCharacterSheetMedia(params) {
-        if (params?.userId && params?.characterId) {
-            await assertOwns("character", params.characterId, params.userId);
-        }
         return await this.mediaService.uploadSheetMedia(params);
     }
 
-    /**
-     * Add a detail reference image to character
-     */
     async addMediaToCharacter(params) {
-        if (params?.userId && params?.characterId) {
-            await assertOwns("character", params.characterId, params.userId);
-        }
         return await this.mediaService.uploadDetailMedia(params);
     }
 
-    /**
-     * Remove a detail reference image from character
-     */
     async removeMediaFromCharacter(params) {
-        if (params?.userId && params?.characterId) {
-            await assertOwns("character", params.characterId, params.userId);
-        }
         return await this.mediaService.removeDetailMedia(params);
     }
 
     // ── AI Generation Delegations ────────────────────────────────────────────
 
     /**
-     * Generate or regenerate turnaround sheet
+     * Generate or regenerate turnaround sheet directly on the standalone character.
      */
     async generateCharacterSheet({ characterId, prompt, references, projectId, userId }) {
         if (!userId) {
@@ -449,39 +454,39 @@ export class CharacterService {
             });
         }
 
-        await assertOwns("character", characterId, userId);
+        await this.assertOwns("character", characterId, userId);
         if (projectId) {
-            await assertOwns("project", projectId, userId);
+            await this.assertOwns("project", projectId, userId);
         }
 
         const sanitizedReferences = toMediaIdList(references);
         for (const refId of sanitizedReferences) {
             if (!refId.startsWith("http")) {
-                await assertOwnsAny(["character", "media", "element", "workflow"], refId.trim(), userId);
+                await this.assertOwnsAny(["character", "media", "element", "workflow"], refId.trim(), userId);
             }
         }
 
-        const wf = await this.db.workflows.getWorkflow(characterId).catch(() => null);
         const existingChar = await this.db.characters.findByCharacterId(characterId).catch(() => null);
-
-        const targetProjectId = projectId || wf?.project_id || existingChar?.project_id;
-        const charName = existingChar?.name || wf?.display_name || "Untitled Character";
-        const effectivePrompt = (prompt && prompt.trim()) || existingChar?.description || existingChar?.character_info || charName;
+        const resolvedCharId = existingChar?.id || characterId;
+        const targetProjectId = projectId || existingChar?.project_id;
+        const charName = existingChar?.name || existingChar?.title || "Untitled Character";
+        const effectivePrompt =
+            (prompt && prompt.trim()) ||
+            existingChar?.description ||
+            existingChar?.character_info ||
+            charName;
 
         // If prompt was updated, synchronize character entity
         if (prompt && prompt.trim() && prompt.trim() !== existingChar?.description) {
             await this.updateCharacter({
-                characterId,
+                characterId: resolvedCharId,
                 updates: { description: prompt.trim(), character_info: prompt.trim() },
                 userId,
             }).catch(() => null);
         }
 
-        const targetWfId = wf?.id || existingChar?.workflow_id || characterId;
-
         return await this.generationService.enqueueSheetGeneration({
-            characterId,
-            workflowId: targetWfId,
+            characterId: resolvedCharId,
             prompt: effectivePrompt,
             references: sanitizedReferences,
             projectId: targetProjectId,

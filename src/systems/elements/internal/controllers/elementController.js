@@ -1,14 +1,11 @@
 /**
  * elementController
- * HTTP adapter for the Element Reference System.
+ * HTTP adapter for the standalone Element Reference System.
  * All business logic lives in ElementService / ElementMediaService.
- *
- * Feature: 018-element-reference-system
  */
 
 import { randomUUID } from "node:crypto";
 import { getElementService, getElementMediaService } from "../services/serviceAccessor.js";
-import { moveItemToTrash } from "#workspace/tools";
 import { createLogger, safePublicRouteError } from "#shared";
 
 const elementLogger = createLogger("elements:controller");
@@ -67,7 +64,7 @@ function sendElementError(res, traceId, operation, start, err) {
 
 // ─── POST /api/v2/elements ────────────────────────────────────────────────────
 
-/** Create a new Element. Body: { name, description?, projectId, tags? } */
+/** Create a new standalone Element. Body: { name, description?, projectId, tags? } */
 export async function createElement(req, res) {
     const traceId = randomUUID();
     const start   = Date.now();
@@ -147,7 +144,7 @@ export async function getElementById(req, res) {
 
 // ─── PATCH /api/v2/elements/:id ───────────────────────────────────────────────
 
-/** Partial update — only provided fields are written. element_type is immutable. */
+/** Partial update — only provided fields are written. */
 export async function updateElement(req, res) {
     const traceId = randomUUID();
     const start   = Date.now();
@@ -165,29 +162,101 @@ export async function updateElement(req, res) {
     }
 }
 
-// ─── DELETE /api/v2/elements/:id ─────────────────────────────────────────────
+// ─── PATCH /api/v2/elements/:id/like ─────────────────────────────────────────
 
-/** Delete an Element and its associated workflow & storage files. */
-export async function deleteElement(req, res) {
+/** Standalone Element favorite toggle writing directly to `element.is_favorited`. */
+export async function toggleElementLike(req, res) {
     const traceId = randomUUID();
     const start   = Date.now();
-    const op      = "DELETE /api/v2/elements/:id";
-    const trash   = req.query?.trash ?? req.body?.trash;
+    const op      = "PATCH /api/v2/elements/:id/like";
 
     try {
-        const result = await moveItemToTrash({
-            itemType: "element",
-            itemId: req.params.id,
-            userId: req.user?.id,
-            trash,
+        const body = req.body || {};
+        const favorited = body.is_favorited !== undefined
+            ? body.is_favorited
+            : body.favorited;
+        const userId = req.user?.id;
+        const elementService = getElementService();
+        const updated = await elementService.toggleLike({
+            elementId: req.params.id,
+            favorited,
+            userId,
         });
 
         logOk(traceId, op, start);
         return res.json({
             status: "success",
+            ok: true,
+            id: updated.id,
+            is_favorited: Boolean(updated.is_favorited),
+            favorited: Boolean(updated.is_favorited),
+            element: updated,
+        });
+    } catch (err) {
+        return sendElementError(res, traceId, op, start, err);
+    }
+}
+
+// ─── PATCH /api/v2/elements/:id/primary-media ────────────────────────────────
+
+/** Standalone Element cover update calling `elementMedia.setPrimaryMedia` (or clearing when null). */
+export async function setElementPrimaryMedia(req, res) {
+    const traceId = randomUUID();
+    const start   = Date.now();
+    const op      = "PATCH /api/v2/elements/:id/primary-media";
+
+    try {
+        const body = req.body || {};
+        const mediaId =
+            body.mediaId !== undefined
+                ? body.mediaId
+                : body.media_id !== undefined
+                    ? body.media_id
+                    : body.primaryMediaId !== undefined
+                        ? body.primaryMediaId
+                        : body.primary_media_id !== undefined
+                            ? body.primary_media_id
+                            : body.coverMediaId;
+        const userId = req.user?.id;
+        const elementService = getElementService();
+        const updated = await elementService.setPrimaryMedia({
+            elementId: req.params.id,
+            mediaId,
+            userId,
+        });
+
+        logOk(traceId, op, start);
+        return res.json({
+            status: "success",
+            ok: true,
+            element: updated,
+            primary_media_id: updated.primary_media_id ?? null,
+            primary_media_url: updated.primary_media_url ?? null,
+        });
+    } catch (err) {
+        return sendElementError(res, traceId, op, start, err);
+    }
+}
+
+// ─── DELETE /api/v2/elements/:id ─────────────────────────────────────────────
+
+/** Directly delete a standalone Element and safely reap unreferenced media. */
+export async function deleteElement(req, res) {
+    const traceId = randomUUID();
+    const start   = Date.now();
+    const op      = "DELETE /api/v2/elements/:id";
+
+    try {
+        const elementService = getElementService();
+        const result = await elementService.deleteElement(req.params.id, req.user?.id);
+
+        logOk(traceId, op, start);
+        return res.json({
+            status: "success",
             deleted: true,
-            id: req.params.id,
-            ...(result?.trashed ? { trashed: true } : {}),
+            id: result?.elementId || req.params.id,
+            unlinkedMediaCount: result?.unlinkedMediaCount ?? 0,
+            deletedOrphanCount: result?.deletedOrphanCount ?? 0,
         });
     } catch (err) {
         return sendElementError(res, traceId, op, start, err);
@@ -246,20 +315,23 @@ export async function removeImageFromElement(req, res) {
 
 // ─── POST /api/v2/elements/analyze ───────────────────────────────────────────
 
-/** Trigger Vision AI analysis for an element. */
+/** Trigger Vision AI analysis for an element (accepts `elementId` or legacy `workflowId`). */
 export async function analyzeElement(req, res) {
     const traceId = randomUUID();
     const start   = Date.now();
     const op      = "POST /api/v2/elements/analyze";
 
     try {
-        const { projectId, workflowId, imageUrls = [], elementName, elementType } = req.body || {};
+        const body = req.body || {};
+        const { projectId, workflowId, workflow_id, elementId, element_id, imageUrls = [], elementName, elementType } = body;
+        const resolvedElementId = elementId || element_id || workflowId || workflow_id || null;
         const userId = req.user?.id;
 
         const elementService = getElementService();
         const result = await elementService.analyzeElement({
-            projectId,
-            workflowId,
+            projectId: projectId || body.project_id,
+            elementId: resolvedElementId,
+            workflowId: workflowId || workflow_id,
             imageUrls,
             elementName,
             elementType,

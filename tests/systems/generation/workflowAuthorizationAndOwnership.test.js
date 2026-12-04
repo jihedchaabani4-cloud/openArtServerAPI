@@ -979,8 +979,9 @@ describe("Workflow user_id Persistence, updateFolderId Hardening, and UUID Valid
   });
 
   describe("1. Workflow user_id population on creation", () => {
-    it("ElementService.createElement sets user_id on created workflow row", async () => {
+    it("ElementService.createElement sets user_id directly on standalone element row (zero workflow row)", async () => {
       let createdWf = null;
+      let createdElem = null;
       const origCreate = db.workflows.createWorkflow;
       db.workflows.createWorkflow = async (data) => {
         createdWf = data;
@@ -995,7 +996,10 @@ describe("Workflow user_id Persistence, updateFolderId Hardening, and UUID Valid
       const origAnalysis = elementService.analysisService;
       elementService.analysisService = null;
       const origElCreate = db.elements.create;
-      db.elements.create = async (d) => d;
+      db.elements.create = async (d) => {
+        createdElem = { id: "elem-standalone-1", ...d };
+        return createdElem;
+      };
 
       try {
         await elementService.createElement({
@@ -1005,8 +1009,10 @@ describe("Workflow user_id Persistence, updateFolderId Hardening, and UUID Valid
           userId: "00000000-0000-0000-0000-000000000001",
         });
 
-        assert.ok(createdWf, "createWorkflow was called");
-        assert.equal(createdWf.user_id, "00000000-0000-0000-0000-000000000001", "user_id must be populated from authenticated user");
+        assert.equal(createdWf, null, "Standalone element creation must NOT create a workflow row");
+        assert.ok(createdElem, "elements.create was called");
+        assert.equal(createdElem.user_id, "00000000-0000-0000-0000-000000000001", "user_id must be populated from authenticated user");
+        assert.equal(createdElem.workflow_id, null);
       } finally {
         db.workflows.createWorkflow = origCreate;
         elementService.mediaService.addReferenceMedia = origAddRef;

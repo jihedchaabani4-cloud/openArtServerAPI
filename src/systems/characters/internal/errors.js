@@ -93,10 +93,21 @@ export class CharactersUnauthorizedError extends CharactersError {
     }
 }
 
+export function isCharacterMediaQuotaError(err) {
+    if (!err) return false;
+    if (err.errorCode === "LIMIT_EXCEEDED" || err.code === "LIMIT_EXCEEDED") return true;
+    if (err.hint === "character_media_quota_exceeded") return true;
+    const msg = String(err.message || "");
+    if (msg.includes("character_media_quota_exceeded")) return true;
+    if (msg.includes("character_media_role_check")) return false;
+    return err.code === "23514" && /Maximum\s+\d+\s+(?:reference|detail)\s+images\s+allowed/i.test(msg);
+}
+
 export default {
     CharactersError,
     CharactersValidationError,
     CharactersNotFoundError,
     CharactersConflictError,
     CharactersUnauthorizedError,
+    isCharacterMediaQuotaError,
 };

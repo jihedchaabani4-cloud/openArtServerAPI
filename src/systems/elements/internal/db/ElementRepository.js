@@ -1,15 +1,13 @@
 /**
  * ElementRepository
- * Low-level Supabase persistence for the `element` table.
+ * Low-level Supabase persistence for the standalone `element` table.
  *
  * buildPatch() — strict whitelist: only explicitly provided fields are included.
- * Reads by element.id OR element.workflow_id via resolveRecord().
- *
- * Feature: 018-element-reference-system
+ * Reads by element.id OR legacy element.workflow_id via resolveRecord().
+ * Direct project queries via `element.project_id` (ZERO `.from("workflow")` queries!).
  */
 
 import { supabase, supabaseAdmin } from "./elementClient.js";
-import { trashRepository } from "#workspace/tools";
 import { createLogger } from "#shared";
 import { ElementsNotFoundError } from "../errors.js";
 
@@ -25,7 +23,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  */
 function normalizeGuidelines(value) {
     if (value === undefined) return undefined;
-    if (value === null)      return "";
+    if (value === null) return "";
     if (Array.isArray(value)) {
         return value.map((g) => String(g).trim()).filter(Boolean).join("\n");
     }
@@ -34,7 +32,8 @@ function normalizeGuidelines(value) {
 
 /**
  * Build a strict partial-update patch — only fields present in `updates` are included.
- * Allowed writable fields: name, description, guidelines, workflow_id, element_type.
+ * Allowed writable fields: name, description, guidelines, element_type, user_id, project_id,
+ * is_favorited, primary_media_id, workflow_id (legacy transition column).
  */
 function buildPatch(updates = {}) {
     const patch = {};
@@ -52,6 +51,18 @@ function buildPatch(updates = {}) {
     }
     if (updates.element_type !== undefined) {
         patch.element_type = updates.element_type;
+    }
+    if (updates.user_id !== undefined) {
+        patch.user_id = updates.user_id;
+    }
+    if (updates.project_id !== undefined) {
+        patch.project_id = updates.project_id;
+    }
+    if (updates.is_favorited !== undefined) {
+        patch.is_favorited = Boolean(updates.is_favorited);
+    }
+    if (updates.primary_media_id !== undefined) {
+        patch.primary_media_id = updates.primary_media_id;
     }
     if (updates.workflow_id !== undefined) {
         patch.workflow_id = updates.workflow_id;
@@ -94,52 +105,35 @@ export class ElementRepository {
         return data || null;
     }
 
-    async #getActiveProjectWorkflowIds(projectId) {
+    /**
+     * Lists all elements belonging to a project directly via `element.project_id`.
+     * @param {string} projectId
+     */
+    async findByProject(projectId) {
         if (!projectId) return [];
-
-        const { data: workflows, error: wfErr } = await this.client()
-            .from("workflow")
-            .select("id")
-            .eq("project_id", projectId);
-        if (wfErr) throw wfErr;
-
-        const candidateIds = (workflows || []).map((w) => w.id).filter(Boolean);
-        if (!candidateIds.length) return [];
-
-        const trashedSet = await trashRepository.getTrashedWorkflowIdSet({
-            workflowIds: candidateIds,
-            client: this.client(),
-        });
-        return trashedSet.size > 0
-            ? candidateIds.filter((id) => !trashedSet.has(id))
-            : candidateIds;
-    }
-
-    async findByName(name, projectId) {
-        const workflowIds = await this.#getActiveProjectWorkflowIds(projectId);
-        if (!workflowIds.length) return null;
-
         const { data, error } = await this.client()
             .from("element")
             .select("*")
-            .in("workflow_id", workflowIds)
+            .eq("project_id", projectId)
+            .order("create_time", { ascending: false });
+        if (error) throw error;
+        return data || [];
+    }
+
+    async findByName(name, projectId) {
+        if (!name || !projectId) return null;
+        const { data, error } = await this.client()
+            .from("element")
+            .select("*")
+            .eq("project_id", projectId)
             .ilike("name", name)
             .maybeSingle();
         if (error) throw error;
         return data || null;
     }
 
-    async list({ projectId }) {
-        const workflowIds = await this.#getActiveProjectWorkflowIds(projectId);
-        if (!workflowIds.length) return [];
-
-        const { data, error } = await this.client()
-            .from("element")
-            .select("*")
-            .in("workflow_id", workflowIds)
-            .order("create_time", { ascending: false });
-        if (error) throw error;
-        return data || [];
+    async list({ projectId } = {}) {
+        return this.findByProject(projectId);
     }
 
     async findByWorkflowIds(workflowIds = []) {
@@ -154,7 +148,7 @@ export class ElementRepository {
     }
 
     /**
-     * Resolve by element.id or workflow_id — tries both if the value is a UUID.
+     * Resolve by element.id or legacy workflow_id — tries both if the value is a UUID.
      */
     async resolveRecord(idOrWorkflowId) {
         if (!idOrWorkflowId) return null;
@@ -169,11 +163,11 @@ export class ElementRepository {
 
     // ── Writes ─────────────────────────────────────────────────────────────────
 
-    async create(payload) {
+    async create(payload = {}) {
         const insertPayload = {
-            guidelines:    "",
+            guidelines: "",
+            is_favorited: false,
             ...buildPatch(payload),
-            // Pass through fields not covered by buildPatch whitelist
             ...(payload.element_type ? { element_type: payload.element_type } : {}),
         };
 

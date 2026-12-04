@@ -7,6 +7,7 @@ import {
     getCharacterPromptContext,
     validateCharacterExists,
     CharacterRepository,
+    CharacterMediaRepository,
     CharacterService,
     CharacterMediaService,
     CharactersError,
@@ -30,10 +31,9 @@ import {
     setCharacterSheetMedia,
     uploadCharacterMedia,
 } from "../../../src/systems/characters/internal/controllers/characterController.js";
-import { characterService, trashService } from "../../../src/container.js";
+import { characterService } from "../../../src/container.js";
 import { safePublicRouteError } from "#shared";
 import { randomUUID } from "node:crypto";
-import { WorkflowMediaService } from "../../../src/systems/generation/internal/services/WorkflowMediaService.js";
 
 // ─── Source: charactersSystem.test.js ───
 {
@@ -64,8 +64,9 @@ describe("System 6: Characters (#characters/tools & #characters/api)", () => {
             }
         });
 
-        it("seals #characters/tools to the exact 11 canonical production exports (zero leaked internals or default export)", () => {
+        it("seals #characters/tools to the exact 12 canonical production exports (zero leaked internals or default export)", () => {
             const expectedToolsExports = [
+                "CharacterMediaRepository",
                 "CharacterMediaService",
                 "CharacterRepository",
                 "CharacterService",
@@ -85,6 +86,7 @@ describe("System 6: Characters (#characters/tools & #characters/api)", () => {
                 "CharacterGenerationService",
                 "CHARACTER_MAX_DETAIL_MEDIA",
                 "characterRepository",
+                "characterMediaRepository",
                 "extractValidHttpUrls",
                 "default",
             ];
@@ -154,7 +156,7 @@ describe("System 6: Characters (#characters/tools & #characters/api)", () => {
         it("getCharacterPromptContext returns formatted context when character exists", async () => {
             const mockChar = {
                 id: "char-uuid-001",
-                workflow_id: "wf-uuid-001",
+                workflow_id: null,
                 name: "Aria Thorne",
                 description: "An ethereal sorceress with silver hair and amethyst eyes.",
                 traits: { hair: "silver", eyes: "amethyst", archetype: "sorceress" },
@@ -163,17 +165,20 @@ describe("System 6: Characters (#characters/tools & #characters/api)", () => {
             const origFind = characterRepository.findByCharacterId;
             characterRepository.findByCharacterId = async () => mockChar;
 
-            const mockWorkflowMediaRepo = {
-                findByWorkflow: async () => [
-                    { id: "m-1", url: "https://storage.cdn/aria-1.png", status: "success", role: "sheet", is_primary: true },
-                    { id: "m-2", url: "https://storage.cdn/aria-2.png", status: "success", role: "detail", is_primary: false },
-                ],
+            const mockCharMediaRepo = {
+                findByCharacter: async (charId) => {
+                    assert.equal(charId, "char-uuid-001");
+                    return [
+                        { id: "m-1", url: "https://storage.cdn/aria-1.png", status: "success", role: "sheet", is_primary: true },
+                        { id: "m-2", url: "https://storage.cdn/aria-2.png", status: "success", role: "detail", is_primary: false },
+                    ];
+                },
             };
 
             try {
                 const context = await getCharacterPromptContext({
                     characterId: "char-uuid-001",
-                    workflowMediaRepository: mockWorkflowMediaRepo,
+                    characterMediaRepository: mockCharMediaRepo,
                 });
                 assert.equal(context.name, "Aria Thorne");
                 assert.equal(context.description, "An ethereal sorceress with silver hair and amethyst eyes.");
@@ -187,19 +192,18 @@ describe("System 6: Characters (#characters/tools & #characters/api)", () => {
             }
         });
 
-        it("getCharacterPromptContext resolves real visual URLs from workflow_media prioritizing primary/sheet over detail and filtering non-success rows", async () => {
+        it("getCharacterPromptContext resolves real visual URLs from character_media prioritizing primary/sheet over detail and filtering non-success rows", async () => {
             const mockChar = {
-                id: "char-wm-001",
-                workflow_id: "wf-char-wm-001",
+                id: "char-cm-001",
+                workflow_id: null,
                 name: "Kaelen",
                 description: "Armored desert ranger",
                 traits: { cloak: "sandstone" },
-                // Legacy dropped column absent in production Postgres:
             };
 
-            const mockWorkflowMediaRepo = {
-                findByWorkflow: async (wfId) => {
-                    assert.equal(wfId, "wf-char-wm-001");
+            const mockCharMediaRepo = {
+                findByCharacter: async (charId) => {
+                    assert.equal(charId, "char-cm-001");
                     return [
                         { id: "m-failed", url: "https://cdn.art/failed.png", status: "failed", role: "sheet", is_primary: false },
                         { id: "m-proc", url: null, status: "processing", role: "detail", is_primary: false },
@@ -217,11 +221,12 @@ describe("System 6: Characters (#characters/tools & #characters/api)", () => {
 
             try {
                 const context = await getCharacterPromptContext({
-                    characterId: "char-wm-001",
-                    workflowMediaRepository: mockWorkflowMediaRepo,
+                    characterId: "char-cm-001",
+                    characterMediaRepository: mockCharMediaRepo,
                 });
-                assert.equal(context.id, "char-wm-001");
-                assert.equal(context.workflowId, "wf-char-wm-001");
+                assert.equal(context.id, "char-cm-001");
+                assert.equal(context.characterId, "char-cm-001");
+                assert.equal(context.workflowId, null);
                 assert.equal(context.name, "Kaelen");
                 assert.deepEqual(context.referenceMediaUrls, [
                     "https://cdn.art/kaelen-sheet.png",
@@ -364,7 +369,7 @@ describe("Controller 5xx masking boundary (character controller)", () => {
         { name: "createCharacter", method: "createCharacter", handler: createCharacter, req: { body: { project_id: "proj-1", name: "Character" } } },
         { name: "generateCharacterSheet", method: "generateCharacterSheet", handler: generateCharacterSheet, req: { params: { characterId: "char-1" } } },
         { name: "updateCharacter", method: "updateCharacter", handler: updateCharacter, req: { params: { characterId: "char-1" } } },
-        { name: "deleteCharacter", service: trashService, method: "requestDelete", handler: deleteCharacter, req: { params: { characterId: "char-1" } } },
+        { name: "deleteCharacter", method: "deleteCharacter", handler: deleteCharacter, req: { params: { characterId: "char-1" } } },
         { name: "addMediaToCharacter", method: "addMediaToCharacter", handler: addMediaToCharacter, req: { params: { characterId: "char-1" }, body: { mediaId: "media-1" } } },
         { name: "removeMediaFromCharacter", method: "removeMediaFromCharacter", handler: removeMediaFromCharacter, req: { params: { characterId: "char-1", mediaId: "media-1" } } },
         { name: "setCharacterSheetMedia", method: "setCharacterSheetMedia", handler: setCharacterSheetMedia, req: { params: { characterId: "char-1" }, body: { mediaId: "media-1" } } },
@@ -399,7 +404,7 @@ describe("Controller 5xx masking boundary (character controller)", () => {
             statusCode: 404,
             errorCode: "CHARACTER_NOT_FOUND",
         });
-        const restore = makeStubThrow(trashService, "requestDelete", err);
+        const restore = makeStubThrow(characterService, "deleteCharacter", err);
         try {
             const res = fakeRes();
             await deleteCharacter(fakeReq({ params: { characterId: "char-1" } }), res);
@@ -491,25 +496,17 @@ function setupBugHarness() {
     const workflows = new Map();
     const media = new Map();
     const workflowMedia = [];
+    const characterMedia = [];
     const characters = new Map();
 
     const db = {
-        workflows: {
-            getWorkflow: async (id) => workflows.get(id) || null,
-            findById: async (id) => workflows.get(id) || null,
-            updatePrimaryMedia: async (wfId, mediaId) => {
-                const wf = workflows.get(wfId);
-                if (wf) wf.primary_media_id = mediaId;
-                return wf;
-            },
-            updateFields: async (wfId, fields) => {
-                const wf = workflows.get(wfId);
-                if (wf) Object.assign(wf, fields);
-                return wf;
-            },
-        },
         characters: {
-            findByCharacterId: async (id) => characters.get(id) || null,
+            findByCharacterId: async (id) => {
+                for (const c of characters.values()) {
+                    if (c.id === id || c.workflow_id === id) return c;
+                }
+                return null;
+            },
             findById: async (id) => characters.get(id) || null,
             updateCharacterFields: async (id, fields) => {
                 const c = characters.get(id);
@@ -522,7 +519,6 @@ function setupBugHarness() {
             findMediaByIdOrWorkflow: async (id) => {
                 const m = media.get(id);
                 if (m) return m;
-                // find latest by workflow
                 const rels = workflowMedia.filter((wm) => wm.workflow_id === id);
                 if (rels.length > 0) {
                     return media.get(rels[rels.length - 1].media_id) || null;
@@ -540,41 +536,54 @@ function setupBugHarness() {
                 return record;
             },
         },
-        workflowMedia: {
-            findByWorkflow: async (wfId) => workflowMedia.filter((wm) => wm.workflow_id === wfId),
-            findByMedia: async (mediaId) => workflowMedia.filter((wm) => wm.media_id === mediaId),
-            getPrimaryMedia: async (wfId) => workflowMedia.find((wm) => wm.workflow_id === wfId && wm.is_primary === true) || null,
-            attachReferenceMedia: async ({ workflowId, mediaId, role = "sheet", maxAllowed = null, autoPrimary = true }) => {
-                const currentRelations = workflowMedia.filter((wm) => wm.workflow_id === workflowId && wm.role === role);
-                const existing = currentRelations.find((wm) => wm.media_id === mediaId);
+        characterMedia: {
+            findByCharacter: async (charId) => characterMedia.filter((cm) => cm.character_id === charId),
+            findByMedia: async (mediaId) => characterMedia.filter((cm) => cm.media_id === mediaId),
+            getPrimaryMedia: async (charId) => characterMedia.find((cm) => cm.character_id === charId && cm.is_primary === true) || null,
+            attachMedia: async ({ characterId, mediaId, role = "sheet", autoPrimary = true }) => {
+                const existing = characterMedia.find((cm) => cm.character_id === characterId && cm.media_id === mediaId);
                 if (existing) {
-                    return { workflow_id: workflowId, media_id: mediaId, role, is_primary: Boolean(existing.is_primary), is_existing: true };
+                    return { character_id: characterId, media_id: mediaId, role: existing.role, is_primary: Boolean(existing.is_primary), is_existing: true };
                 }
-                const is_primary = autoPrimary ? !workflowMedia.some((wm) => wm.workflow_id === workflowId && wm.is_primary === true) : false;
-                const link = { workflow_id: workflowId, media_id: mediaId, role, is_primary, created_at: new Date().toISOString() };
-                workflowMedia.push(link);
-                return { workflow_id: workflowId, media_id: mediaId, role, is_primary, is_existing: false };
+                const is_primary = autoPrimary ? !characterMedia.some((cm) => cm.character_id === characterId && cm.is_primary === true) : false;
+                const link = { character_id: characterId, media_id: mediaId, role, is_primary, created_at: new Date().toISOString() };
+                characterMedia.push(link);
+                return { character_id: characterId, media_id: mediaId, role, is_primary, is_existing: false };
             },
-            setPrimaryMedia: async ({ workflowId, mediaId }) => {
-                for (const wm of workflowMedia) {
-                    if (wm.workflow_id === workflowId) {
-                        wm.is_primary = wm.media_id === mediaId;
+            setPrimaryMedia: async (characterId, mediaId) => {
+                for (const cm of characterMedia) {
+                    if (cm.character_id === characterId) {
+                        cm.is_primary = cm.media_id === mediaId;
                     }
                 }
-                return { workflow_id: workflowId, media_id: mediaId, is_primary: true };
+                return { character_id: characterId, media_id: mediaId, is_primary: true };
             },
         },
     };
 
-    const authService = {
-        verifyWorkflowOwnership: async (wfId, userId) => {
-            const wf = workflows.get(wfId);
-            return wf ? wf.user_id === userId : false;
-        },
-        verifyMediaOwnership: async (mediaId, userId) => {
-            const m = media.get(mediaId);
-            return m ? m.user_id === userId : false;
-        },
+    const assertOwns = async (resourceType, id, userId) => {
+        if (resourceType === "character") {
+            const c = await db.characters.findByCharacterId(id);
+            if (c && c.user_id === userId) return c;
+            const err = new Error("Character not found");
+            err.statusCode = 404;
+            throw err;
+        }
+        if (resourceType === "media") {
+            const m = await db.media.findById(id);
+            if (m) {
+                if (m.user_id === userId) return m;
+                const wfLink = workflowMedia.find((wm) => wm.media_id === m.id);
+                const wf = wfLink ? workflows.get(wfLink.workflow_id) : null;
+                if (wf && wf.user_id === userId) return m;
+            }
+            const err = new Error("Media not found");
+            err.statusCode = 404;
+            throw err;
+        }
+        const err = new Error("Not found");
+        err.statusCode = 404;
+        throw err;
     };
 
     const mediaUploadService = {
@@ -582,28 +591,20 @@ function setupBugHarness() {
         discard: async () => ({}),
     };
 
-    const workflowMediaService = new WorkflowMediaService({
-        db,
-        storageService: {},
-        authService,
-        mediaUploadService,
-    });
-
     const characterMediaService = new CharacterMediaService({
         db,
         storageService: {},
         mediaUploadService,
-        workflowMediaService,
-        authService,
+        assertOwns,
     });
 
     return {
         workflows,
         media,
         workflowMedia,
+        characterMedia,
         characters,
         characterMediaService,
-        workflowMediaService,
     };
 }
 
@@ -779,6 +780,86 @@ describe("Character Sheet from Project Assets Reproduction", () => {
 
         assert.equal(res.ok, true);
         assert.equal(res.media.id, MEDIA_ID);
+    });
+});
+
+describe("T2 Standalone CharacterService — Zero Workflow Coupling & 3-Table Safe Delete", () => {
+    it("creates, updates, and directly deletes a standalone character without touching public.workflow, cleaning storage ONLY for true orphans", async () => {
+        const characters = new Map();
+        const characterMediaLinks = [
+            { character_id: "char-del-1", media_id: "m-orphan", role: "sheet", is_primary: true },
+            { character_id: "char-del-1", media_id: "m-shared", role: "detail", is_primary: false },
+        ];
+        const deletedStorageUrls = [];
+        const unlinkedCalls = [];
+
+        characters.set("char-del-1", {
+            id: "char-del-1",
+            user_id: "user-1",
+            project_id: "proj-1",
+            workflow_id: null,
+            name: "Nova",
+            is_favorited: false,
+        });
+
+        const mockDb = {
+            characters: {
+                upsert: async (row) => {
+                    characters.set(row.id, { ...row });
+                    return row;
+                },
+                findByCharacterId: async (id) => characters.get(id) || null,
+                updateCharacterFields: async (id, patch) => {
+                    const row = characters.get(id);
+                    if (!row) return null;
+                    Object.assign(row, patch);
+                    return row;
+                },
+                deleteById: async (id) => {
+                    characters.delete(id);
+                },
+            },
+            characterMedia: {
+                findByCharacter: async (cid) => characterMediaLinks.filter((l) => l.character_id === cid),
+                unlinkAndReapOrphan: async (cid, mid, role) => {
+                    unlinkedCalls.push({ cid, mid, role });
+                    if (mid === "m-orphan") {
+                        return { unlinked: true, is_orphan: true, storage_url: "https://storage.test/orphan.png", remaining_links: 0, was_primary: true };
+                    }
+                    return { unlinked: true, is_orphan: false, storage_url: null, remaining_links: 1, was_primary: false };
+                },
+            },
+        };
+
+        const storageService = {
+            deleteByUrl: async (url) => { deletedStorageUrls.push(url); },
+        };
+
+        const service = new CharacterService({
+            db: mockDb,
+            storageService,
+            mediaService: { storageService, uploadSheetMedia: async () => ({ media: { id: "m-new" } }) },
+            assertOwns: async () => ({ id: "char-del-1" }),
+            assertOwnsAny: async () => ({ id: "ref-1" }),
+        });
+
+        // Update standalone character (favoriting & renaming)
+        const updated = await service.updateCharacter({
+            characterId: "char-del-1",
+            updates: { name: "Nova Prime", is_favorited: true },
+            userId: "user-1",
+        });
+        assert.equal(updated.character.name, "Nova Prime");
+        assert.equal(updated.character.is_favorited, true);
+
+        // Delete standalone character
+        const delRes = await service.deleteCharacter({ characterId: "char-del-1", userId: "user-1" });
+        assert.equal(delRes.characterId, "char-del-1");
+        assert.equal(delRes.unlinkedMediaCount, 2);
+        assert.equal(delRes.deletedOrphanCount, 1);
+        assert.deepEqual(deletedStorageUrls, ["https://storage.test/orphan.png"], "Only orphan media storage URL must be deleted; shared media must be preserved");
+        assert.equal(characters.has("char-del-1"), false, "Character row must be deleted");
+        assert.equal(unlinkedCalls.length, 2);
     });
 });
 }

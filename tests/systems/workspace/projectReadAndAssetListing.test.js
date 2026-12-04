@@ -335,6 +335,185 @@ describe("ProjectReadService - Primary Media Fallback & Items Attachment", () =>
         assert.equal(editDto.image.generatedImage.sourceMediaId, originalMediaId);
         assert.deepEqual(editDto.mediaMetadata.requestData.imageGenerationRequestData, {});
     });
+
+    it("returns standalone characters and elements with embedded media even when project has zero workflows, without leaking entity-only media into formattedMedia", async () => {
+        const projectId = "11111111-1111-4111-8111-111111111111";
+        const userId = "22222222-2222-4222-8222-222222222222";
+        const charId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        const elemId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+        const charSheetMediaId = "m-char-sheet-1";
+        const charDetailMediaId = "m-char-detail-1";
+        const elemRefMediaId = "m-elem-ref-1";
+
+        const service = new ProjectReadService({
+            db: {
+                projects: { findById: async () => ({ id: projectId, user_id: userId, project_name: "Standalone Entities Project" }) },
+                workflows: {
+                    findByProject: async () => ({ active: [], trashed: [] }),
+                },
+                media: {
+                    findByProjectAll: async () => [
+                        {
+                            id: charSheetMediaId,
+                            project_id: projectId,
+                            status: "success",
+                            url: "https://cdn.example.com/char-sheet.png",
+                            width: 1024,
+                            height: 1024,
+                            step_id: "character_sheet",
+                            create_time: "2026-12-04T10:00:00Z",
+                        },
+                        {
+                            id: charDetailMediaId,
+                            project_id: projectId,
+                            status: "success",
+                            url: "https://cdn.example.com/char-detail.png",
+                            width: 800,
+                            height: 800,
+                            step_id: "upload",
+                            create_time: "2026-12-04T10:01:00Z",
+                        },
+                        {
+                            id: elemRefMediaId,
+                            project_id: projectId,
+                            status: "success",
+                            url: "https://cdn.example.com/elem-ref.png",
+                            width: 640,
+                            height: 640,
+                            step_id: "upload",
+                            create_time: "2026-12-04T10:02:00Z",
+                        },
+                    ],
+                },
+                workflowMedia: {
+                    findRelationsByWorkflowIds: async () => [],
+                },
+                characters: {
+                    findByProject: async (pid) => pid === projectId
+                        ? [{ id: charId, project_id: projectId, user_id: userId, name: "Aria", primary_media_id: charSheetMediaId }]
+                        : [],
+                },
+                elements: {
+                    findByProject: async (pid) => pid === projectId
+                        ? [{ id: elemId, project_id: projectId, user_id: userId, name: "Relic Sword", is_favorited: true, primary_media_id: elemRefMediaId }]
+                        : [],
+                },
+                characterMedia: {
+                    findByCharacterIds: async (ids) => ids.includes(charId)
+                        ? [
+                            { id: "cm-link-1", character_id: charId, media_id: charSheetMediaId, role: "sheet", is_primary: true, created_at: "2026-12-04T10:00:00Z" },
+                            { id: "cm-link-2", character_id: charId, media_id: charDetailMediaId, role: "detail", is_primary: false, created_at: "2026-12-04T10:01:00Z" },
+                        ]
+                        : [],
+                },
+                elementMedia: {
+                    findByElementIds: async (ids) => ids.includes(elemId)
+                        ? [
+                            { id: "em-link-1", element_id: elemId, media_id: elemRefMediaId, role: "detail", is_primary: true, created_at: "2026-12-04T10:02:00Z" },
+                        ]
+                        : [],
+                },
+            },
+        });
+
+        const data = await service.getProjectData({ projectId, userId });
+
+        assert.deepEqual(data.workflows, []);
+        assert.deepEqual(data.media, [], "character-only and element-only media must NOT leak into project media list");
+
+        assert.equal(data.characters.length, 1);
+        assert.equal(data.characters[0].id, charId);
+        assert.equal(data.characters[0].primary_media_id, charSheetMediaId);
+        assert.equal(data.characters[0].primary_media_url, "https://cdn.example.com/char-sheet.png");
+        assert.equal(data.characters[0].media.length, 2);
+        assert.deepEqual(data.characters[0].media.map((m) => m.id), [charSheetMediaId, charDetailMediaId]);
+        assert.equal(data.characters[0].media[0].role, "sheet");
+        assert.equal(data.characters[0].media[0].is_primary, true);
+
+        assert.equal(data.elements.length, 1);
+        assert.equal(data.elements[0].id, elemId);
+        assert.equal(data.elements[0].is_favorited, true);
+        assert.equal(data.elements[0].primary_media_id, elemRefMediaId);
+        assert.equal(data.elements[0].primary_media_url, "https://cdn.example.com/elem-ref.png");
+        assert.equal(data.elements[0].media.length, 1);
+        assert.equal(data.elements[0].media[0].id, elemRefMediaId);
+        assert.equal(data.elements[0].media[0].url, "https://cdn.example.com/elem-ref.png");
+    });
+
+    it("keeps shared media visible on active workflows while embedding on characters/elements, stops overlaying entity names onto workflow display_name, and filters leftover sheet workflows", async () => {
+        const projectId = "11111111-1111-4111-8111-111111111111";
+        const userId = "22222222-2222-4222-8222-222222222222";
+        const uploadWfId = "wf-upload-1";
+        const legacySheetWfId = "wf-legacy-char-sheet";
+        const legacyElemSheetWfId = "wf-legacy-elem-sheet";
+        const sharedMediaId = "m-shared-1";
+        const charOnlyMediaId = "m-char-only-1";
+
+        const service = new ProjectReadService({
+            db: {
+                projects: { findById: async () => ({ id: projectId, user_id: userId, project_name: "Shared Media Project" }) },
+                workflows: {
+                    findByProject: async () => ({
+                        active: [
+                            { id: uploadWfId, project_id: projectId, display_name: "Original Upload Title", workflow_type: "UPLOAD", create_time: "2026-12-04T10:00:00Z" },
+                            { id: legacySheetWfId, project_id: projectId, display_name: "Legacy Char Sheet", workflow_type: "CHARACTER_SHEET", create_time: "2026-12-04T09:00:00Z" },
+                            { id: legacyElemSheetWfId, project_id: projectId, display_name: "Legacy Elem Sheet", workflow_type: "ELEMENT_SHEET", create_time: "2026-12-04T08:00:00Z" },
+                        ],
+                        trashed: [
+                            { id: "wf-trashed-sheet", project_id: projectId, display_name: "Trashed Sheet", workflow_type: "CHARACTER_SHEET", create_time: "2026-12-04T07:00:00Z", deleted_at: "2026-12-04T07:30:00Z" },
+                        ],
+                    }),
+                },
+                media: {
+                    findByProjectAll: async () => [
+                        { id: sharedMediaId, project_id: projectId, status: "success", url: "https://cdn.example.com/shared.png", width: 1024, height: 1024, step_id: "upload", create_time: "2026-12-04T10:00:00Z" },
+                        { id: charOnlyMediaId, project_id: projectId, status: "success", url: "https://cdn.example.com/char-only.png", width: 1024, height: 1024, step_id: "upload", create_time: "2026-12-04T10:01:00Z" },
+                    ],
+                },
+                workflowMedia: {
+                    findRelationsByWorkflowIds: async (wfIds) => [
+                        { workflow_id: uploadWfId, media_id: sharedMediaId, role: "original", is_primary: true },
+                        { workflow_id: legacySheetWfId, media_id: charOnlyMediaId, role: "sheet", is_primary: true },
+                    ].filter((r) => wfIds.includes(r.workflow_id)),
+                },
+                characters: {
+                    findByProject: async () => [
+                        // Even if a character shares an id with a workflow in legacy data, it must NOT overwrite workflow display_name
+                        { id: uploadWfId, project_id: projectId, user_id: userId, name: "Character Name Should Not Overlay", primary_media_id: sharedMediaId },
+                    ],
+                },
+                elements: {
+                    findByProject: async () => [],
+                },
+                characterMedia: {
+                    findByCharacterIds: async () => [
+                        { id: "cm-1", character_id: uploadWfId, media_id: sharedMediaId, role: "sheet", is_primary: true },
+                        { id: "cm-2", character_id: uploadWfId, media_id: charOnlyMediaId, role: "detail", is_primary: false },
+                    ],
+                },
+                elementMedia: {
+                    findByElementIds: async () => [],
+                },
+            },
+        });
+
+        const data = await service.getProjectData({ projectId, userId });
+
+        // Leftover CHARACTER_SHEET & ELEMENT_SHEET workflows excluded from active and trashed
+        assert.deepEqual(data.workflows.map((w) => w.id), [uploadWfId]);
+        assert.deepEqual(data.trashedWorkflows, []);
+
+        // Workflow display_name is NOT overlaid by character name
+        assert.equal(data.workflows[0].display_name, "Original Upload Title");
+        assert.equal(data.workflows[0].metadata.displayName, "Original Upload Title");
+
+        // Shared media appears BOTH in general workflow media AND on the character; charOnlyMediaId does NOT leak into data.media
+        assert.deepEqual(data.media.map((m) => m.id), [sharedMediaId]);
+        assert.deepEqual(data.workflows[0].media.map((m) => m.id), [sharedMediaId]);
+        assert.deepEqual(data.characters[0].media.map((m) => m.id), [sharedMediaId, charOnlyMediaId]);
+        assert.equal(data.characters[0].primary_media_id, sharedMediaId);
+        assert.equal(data.characters[0].primary_media_url, "https://cdn.example.com/shared.png");
+    });
 });
 }
 

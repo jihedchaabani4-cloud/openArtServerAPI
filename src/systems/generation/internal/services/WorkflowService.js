@@ -56,12 +56,10 @@ export class WorkflowService {
             authService: this.authService,
             mediaUploadService,
         });
-        this._entitySyncHandlers = null;
     }
 
-    setEntitySyncHandlers(handlers) {
-        this._entitySyncHandlers = handlers;
-    }
+    /** @deprecated No-op retained until container.js removes legacy entity sync wiring. */
+    setEntitySyncHandlers() {}
 
     // ── Backwards-compatible Auth Delegates ───────────────────────────────────
 
@@ -650,7 +648,7 @@ export class WorkflowService {
             }
         }
 
-        const { display_name, name, primary_media_id, favorited, description, character_info } = body;
+        const { display_name, name, primary_media_id, favorited } = body;
         const updates = {};
         const targetName = display_name !== undefined ? display_name : name;
         if (targetName !== undefined) updates.display_name = targetName;
@@ -663,20 +661,6 @@ export class WorkflowService {
             userId,
             req,
         });
-
-        // Sync with character and element entities if handlers are registered
-        if (this._entitySyncHandlers) {
-            const descVal = description !== undefined ? description : character_info;
-            if (this._entitySyncHandlers.syncCharacter && (descVal !== undefined || targetName !== undefined)) {
-                await this._entitySyncHandlers.syncCharacter(targetWorkflowId, {
-                    ...(descVal !== undefined ? { description: descVal, character_info: descVal } : {}),
-                    ...(targetName !== undefined ? { name: targetName } : {}),
-                }, userId).catch(() => {});
-            }
-            if (this._entitySyncHandlers.syncElement && targetName !== undefined) {
-                await this._entitySyncHandlers.syncElement(targetWorkflowId, targetName).catch(() => {});
-            }
-        }
 
         return { workflow: result.workflow, displayName: targetName };
     }

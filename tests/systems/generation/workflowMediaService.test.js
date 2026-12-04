@@ -2047,9 +2047,10 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
     assert.equal(order[1], "deleteById");
   });
 
-  it("Test 1 (B4a): deleting the last media unlinks without deleting workflow container when character or element sidecar is attached", async () => {
+  it("Test 1 (B4a): deleting the last media of any workflow container deletes the empty container directly without sidecar lookups", async () => {
     const deletedWorkflowIds = [];
-    const updatedPrimaryCalls = [];
+    let characterLookupCalls = 0;
+    let elementLookupCalls = 0;
 
     const db = {
       media: {
@@ -2061,43 +2062,40 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
         }),
       },
       workflows: {
-        findById: async (wfId) => {
-          if (wfId === "wf-char-1") return { id: "wf-char-1", primary_media_id: "m-char-last", workflow_type: "IMAGE" };
-          if (wfId === "wf-elem-1") return { id: "wf-elem-1", primary_media_id: "m-elem-last", workflow_type: "IMAGE" };
-          return { id: wfId, primary_media_id: null, workflow_type: "IMAGE" };
-        },
+        findById: async (wfId) => ({ id: wfId, primary_media_id: null, workflow_type: "GENERATION" }),
         deleteById: async (wfId) => {
           deletedWorkflowIds.push(wfId);
           return {};
         },
-        updatePrimaryMedia: async (wfId, mediaId) => {
-          updatedPrimaryCalls.push({ wfId, mediaId });
-          return {};
-        },
+        updatePrimaryMedia: async () => ({}),
       },
       characters: {
-        findByCharacterId: async (wfId) => (wfId === "wf-char-1" ? { id: "char-1", workflow_id: "wf-char-1" } : null),
+        findByCharacterId: async () => {
+          characterLookupCalls += 1;
+          return { id: "char-1", workflow_id: "wf-1" };
+        },
       },
       elements: {
-        findByWorkflowId: async (wfId) => (wfId === "wf-elem-1" ? { id: "elem-1", workflow_id: "wf-elem-1" } : null),
+        findByWorkflowId: async () => {
+          elementLookupCalls += 1;
+          return { id: "elem-1", workflow_id: "wf-2" };
+        },
       },
       workflowMedia: {
         findByMedia: async (mediaId) => {
-          if (mediaId === "m-char-last") return [{ workflow_id: "wf-char-1", media_id: "m-char-last" }];
-          if (mediaId === "m-elem-last") return [{ workflow_id: "wf-elem-1", media_id: "m-elem-last" }];
+          if (mediaId === "m-last-1") return [{ workflow_id: "wf-1", media_id: "m-last-1" }];
+          if (mediaId === "m-last-2") return [{ workflow_id: "wf-2", media_id: "m-last-2" }];
           return [{ workflow_id: "wf-plain-1", media_id: mediaId }];
         },
         unlink: async () => {},
         countLinksForMedia: async () => 0,
-        unlinkAndReapOrphan: async ({ workflowId, mediaId } = {}) => {
-          return {
-            unlinked: true,
-            is_orphan: true,
-            storage_url: `https://cdn.example.com/${mediaId}.png`,
-            remaining_links: 0,
-            was_primary: true,
-          };
-        },
+        unlinkAndReapOrphan: async ({ mediaId } = {}) => ({
+          unlinked: true,
+          is_orphan: true,
+          storage_url: `https://cdn.example.com/${mediaId}.png`,
+          remaining_links: 0,
+          was_primary: true,
+        }),
       },
     };
 
@@ -2108,25 +2106,23 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
       mediaUploadService: { discard: async () => ({}) },
     });
 
-    // 1. Delete last media of character workflow -> container MUST NOT be deleted
-    const charRes = await service.deleteMedia({ mediaId: "m-char-last", workflowId: "wf-char-1", userId: "user-1" });
-    assert.equal(charRes.deleted, true);
-    assert.equal(charRes.workflow_deleted, false, "Character workflow container must NOT be deleted when last media is removed");
-    assert.equal(deletedWorkflowIds.includes("wf-char-1"), false);
-    assert.deepEqual(updatedPrimaryCalls[0], { wfId: "wf-char-1", mediaId: null });
+    const res1 = await service.deleteMedia({ mediaId: "m-last-1", workflowId: "wf-1", userId: "user-1" });
+    assert.equal(res1.deleted, true);
+    assert.equal(res1.workflow_deleted, true);
+    assert.equal(deletedWorkflowIds.includes("wf-1"), true);
 
-    // 2. Delete last media of element workflow -> container MUST NOT be deleted
-    const elemRes = await service.deleteMedia({ mediaId: "m-elem-last", workflowId: "wf-elem-1", userId: "user-1" });
-    assert.equal(elemRes.deleted, true);
-    assert.equal(elemRes.workflow_deleted, false, "Element workflow container must NOT be deleted when last media is removed");
-    assert.equal(deletedWorkflowIds.includes("wf-elem-1"), false);
-    assert.deepEqual(updatedPrimaryCalls[1], { wfId: "wf-elem-1", mediaId: null });
+    const res2 = await service.deleteMedia({ mediaId: "m-last-2", workflowId: "wf-2", userId: "user-1" });
+    assert.equal(res2.deleted, true);
+    assert.equal(res2.workflow_deleted, true);
+    assert.equal(deletedWorkflowIds.includes("wf-2"), true);
 
-    // 3. Delete last media of plain non-sidecar workflow -> container IS deleted
     const plainRes = await service.deleteMedia({ mediaId: "m-plain-last", workflowId: "wf-plain-1", userId: "user-1" });
     assert.equal(plainRes.deleted, true);
     assert.equal(plainRes.workflow_deleted, true);
     assert.equal(deletedWorkflowIds.includes("wf-plain-1"), true);
+
+    assert.equal(characterLookupCalls, 0, "deleteMedia must not consult db.characters sidecar lookups");
+    assert.equal(elementLookupCalls, 0, "deleteMedia must not consult db.elements sidecar lookups");
   });
 
   it("Test 2 (B4a): explicit user DELETE of element or character deletes the sidecar entity and releases its workflow container", async () => {
@@ -3664,6 +3660,313 @@ describe("Media Status Deletion Guard in WorkflowMediaService & WorkflowService"
     await hEmpty.mediaService.assertWorkflowMediaNotInFlight("wf-empty-1");
     await hEmpty.wfService._assertWorkflowsMediaNotInFlight(["wf-empty-1", "wf-empty-2"]);
     assert.equal(emptyFallbackCalls, 0, "Empty batch lookup must not fall back to N+1 db.media.findByWorkflow");
+  });
+});
+
+describe("Decoupled 3-Table Shared Media Safety & Sheet Coupling Removal (T3)", () => {
+  it("WorkflowService.patchWorkflow updates workflow metadata without running any reverse entity sync handlers", async () => {
+    let charSyncCalled = false;
+    let elemSyncCalled = false;
+    const updatedWorkflows = [];
+
+    const wfService = new WorkflowService({
+      db: {
+        workflows: {
+          findById: async (id) => ({ id, display_name: "Old", project_id: "proj-1" }),
+          updateFields: async (id, fields) => {
+            updatedWorkflows.push({ id, fields });
+            return { id, ...fields };
+          },
+        },
+        workflowMedia: {
+          findByMedia: async () => [],
+        },
+      },
+      storageService: { deleteByUrl: async () => {} },
+      authService: { verifyWorkflowOwnership: async () => true, verifyMediaOwnership: async () => true },
+      mediaUploadService: { discard: async () => ({}) },
+    });
+
+    // Even if legacy wiring invokes setEntitySyncHandlers, patchWorkflow must NOT reverse-sync entities
+    if (typeof wfService.setEntitySyncHandlers === "function") {
+      wfService.setEntitySyncHandlers({
+        syncCharacter: async () => { charSyncCalled = true; },
+        syncElement: async () => { elemSyncCalled = true; },
+      });
+    }
+
+    const res = await wfService.patchWorkflow({
+      id: "wf-container-1",
+      body: { display_name: "Renamed Asset", description: "Ignored entity desc", favorited: true },
+      userId: "user-1",
+    });
+
+    assert.equal(res.displayName, "Renamed Asset");
+    assert.equal(updatedWorkflows.length, 1);
+    assert.deepEqual(updatedWorkflows[0], {
+      id: "wf-container-1",
+      fields: { display_name: "Renamed Asset", favorited: true },
+    });
+    assert.equal(charSyncCalled, false, "WorkflowService must not reverse-sync characters");
+    assert.equal(elemSyncCalled, false, "WorkflowService must not reverse-sync elements");
+  });
+
+  it("WorkflowMediaService.resolveOwnedSourceMedia allows media linked only in character_media or element_media while remaining fail-closed", async () => {
+    const mediaRows = {
+      "m-char-only": { id: "m-char-only", project_id: "proj-1", url: "https://cdn.example.com/char.png", status: "completed" },
+      "m-elem-only": { id: "m-elem-only", project_id: null, url: "https://cdn.example.com/elem.png", status: "completed" },
+      "m-foreign-char": { id: "m-foreign-char", project_id: "proj-other", url: "https://cdn.example.com/foreign.png", status: "completed" },
+      "m-truly-unlinked": { id: "m-truly-unlinked", project_id: "proj-1", url: "https://cdn.example.com/orphan.png", status: "completed" },
+    };
+
+    const db = {
+      media: {
+        findById: async (id) => mediaRows[id] || null,
+      },
+      workflowMedia: {
+        findByMedia: async () => [], // 0 workflow_media links for all of these
+      },
+      characterMedia: {
+        findByMedia: async (mediaId) => {
+          if (mediaId === "m-char-only") return [{ character_id: "char-1", media_id: "m-char-only", role: "sheet" }];
+          if (mediaId === "m-foreign-char") return [{ character_id: "char-other", media_id: "m-foreign-char", role: "sheet" }];
+          return [];
+        },
+      },
+      elementMedia: {
+        findByMedia: async (mediaId) => {
+          if (mediaId === "m-elem-only") return [{ element_id: "elem-1", media_id: "m-elem-only", role: "reference" }];
+          return [];
+        },
+      },
+      characters: {
+        findById: async (id) => {
+          if (id === "char-1") return { id: "char-1", project_id: "proj-1", user_id: "user-1" };
+          if (id === "char-other") return { id: "char-other", project_id: "proj-other", user_id: "user-2" };
+          return null;
+        },
+      },
+      elements: {
+        findById: async (id) => {
+          if (id === "elem-1") return { id: "elem-1", project_id: "proj-1", user_id: "user-1" };
+          return null;
+        },
+      },
+      workflows: {
+        getWorkflow: async () => null,
+      },
+    };
+
+    const service = new WorkflowMediaService({
+      db,
+      storageService: {},
+      mediaUploadService: { discard: async () => ({}) },
+      authService: {
+        verifyWorkflowOwnership: async () => false,
+        verifyMediaOwnership: async (mediaId, userId) => {
+          if (userId !== "user-1") return false;
+          return mediaId === "m-char-only";
+        },
+      },
+    });
+
+    // 1. Character-only media owned by user-1 in proj-1 succeeds
+    const charMedia = await service.resolveOwnedSourceMedia({
+      mediaId: "m-char-only",
+      projectId: "proj-1",
+      userId: "user-1",
+    });
+    assert.equal(charMedia.id, "m-char-only");
+
+    // 2. Element-only media with null media.project_id resolves ownership & project via linked element
+    const elemMedia = await service.resolveOwnedSourceMedia({
+      mediaId: "m-elem-only",
+      projectId: "proj-1",
+      userId: "user-1",
+    });
+    assert.equal(elemMedia.id, "m-elem-only");
+
+    // 3. Project mismatch fails closed with 404
+    await assert.rejects(
+      () => service.resolveOwnedSourceMedia({ mediaId: "m-elem-only", projectId: "proj-wrong", userId: "user-1" }),
+      (err) => err instanceof CrudServiceError && err.statusCode === 404
+    );
+
+    // 4. Foreign-owned character-only media fails closed with 404
+    await assert.rejects(
+      () => service.resolveOwnedSourceMedia({ mediaId: "m-foreign-char", projectId: "proj-other", userId: "user-1" }),
+      (err) => err instanceof CrudServiceError && err.statusCode === 404
+    );
+
+    // 5. Truly unlinked media (0 links across all 3 tables) fails closed with 404
+    await assert.rejects(
+      () => service.resolveOwnedSourceMedia({ mediaId: "m-truly-unlinked", projectId: "proj-1", userId: "user-1" }),
+      (err) => err instanceof CrudServiceError && err.statusCode === 404
+    );
+
+    // 6. Explicit workflowId mismatch still rejects character-only media with 404
+    await assert.rejects(
+      () => service.resolveOwnedSourceMedia({ mediaId: "m-char-only", workflowId: "wf-unrelated", userId: "user-1" }),
+      (err) => err instanceof CrudServiceError && err.statusCode === 404
+    );
+  });
+
+  it("WorkflowMediaService.releaseWorkflowMedia preserves media & storage when still linked in character_media or element_media (both RPC and sequential paths)", async () => {
+    const deletedMediaIds = [];
+    const deletedStorageUrls = [];
+
+    const makeMedia = (id) => ({ id, url: `https://cdn.example.com/${id}.png`, status: "completed" });
+    const sharedWithChar = makeMedia("m-shared-char");
+    const sharedWithElem = makeMedia("m-shared-elem");
+    const trueOrphan = makeMedia("m-true-orphan");
+
+    // Path A: unlinkAndReapOrphan path (even if mock RPC only inspected workflow_media and returned is_orphan: true)
+    const serviceRpc = new WorkflowMediaService({
+      db: {
+        media: {
+          findByWorkflow: async () => [sharedWithChar, sharedWithElem, trueOrphan],
+          deleteById: async (id) => { deletedMediaIds.push(id); },
+        },
+        workflows: { updatePrimaryMedia: async () => ({}) },
+        workflowMedia: {
+          findByMedia: async () => [],
+          findMediaStatusesByWorkflowIds: async () => new Map([["wf-rel-1", [sharedWithChar, sharedWithElem, trueOrphan]]]),
+          unlinkAndReapOrphan: async ({ mediaId }) => ({
+            unlinked: true,
+            is_orphan: true, // simulates workflow-only check
+            storage_url: `https://cdn.example.com/${mediaId}.png`,
+            remaining_links: 0,
+          }),
+          unlinkByWorkflow: async () => {},
+        },
+        characterMedia: {
+          countLinksForMedia: async (mediaId) => (mediaId === "m-shared-char" ? 1 : 0),
+        },
+        elementMedia: {
+          countLinksForMedia: async (mediaId) => (mediaId === "m-shared-elem" ? 1 : 0),
+        },
+      },
+      storageService: { deleteByUrl: async (url) => { deletedStorageUrls.push(url); } },
+      authService: { verifyWorkflowOwnership: async () => true, verifyMediaOwnership: async () => true },
+      mediaUploadService: { discard: async () => ({}) },
+    });
+
+    const rpcRes = await serviceRpc.releaseWorkflowMedia({ workflowId: "wf-rel-1" });
+    assert.deepEqual(rpcRes.deletedOrphanIds, ["m-true-orphan"]);
+    assert.deepEqual(deletedMediaIds, ["m-true-orphan"]);
+    assert.deepEqual(deletedStorageUrls, ["https://cdn.example.com/m-true-orphan.png"]);
+
+    // Path B: Sequential fallback path (no unlinkAndReapOrphan)
+    deletedMediaIds.length = 0;
+    deletedStorageUrls.length = 0;
+    const serviceSeq = new WorkflowMediaService({
+      db: {
+        media: {
+          findByWorkflow: async () => [sharedWithChar, sharedWithElem, trueOrphan],
+          deleteById: async (id) => { deletedMediaIds.push(id); },
+        },
+        workflows: { updatePrimaryMedia: async () => ({}) },
+        workflowMedia: {
+          findByMedia: async () => [],
+          findMediaStatusesByWorkflowIds: async () => new Map([["wf-rel-2", [sharedWithChar, sharedWithElem, trueOrphan]]]),
+          unlinkByWorkflow: async () => {},
+          countLinksForMedia: async () => 0, // 0 workflow_media links remaining
+        },
+        characterMedia: {
+          countLinksForMedia: async (mediaId) => (mediaId === "m-shared-char" ? 1 : 0),
+        },
+        elementMedia: {
+          findByMedia: async (mediaId) => (mediaId === "m-shared-elem" ? [{ element_id: "e-1", media_id: mediaId }] : []),
+        },
+      },
+      storageService: { deleteByUrl: async (url) => { deletedStorageUrls.push(url); } },
+      authService: { verifyWorkflowOwnership: async () => true, verifyMediaOwnership: async () => true },
+      mediaUploadService: { discard: async () => ({}) },
+    });
+
+    const seqRes = await serviceSeq.releaseWorkflowMedia({ workflowId: "wf-rel-2" });
+    assert.deepEqual(seqRes.deletedOrphanIds, ["m-true-orphan"]);
+    assert.deepEqual(deletedMediaIds, ["m-true-orphan"]);
+    assert.deepEqual(deletedStorageUrls, ["https://cdn.example.com/m-true-orphan.png"]);
+  });
+
+  it("WorkflowMediaService.deleteMedia preserves media & storage when linked in character_media/element_media while deleting empty container workflow", async () => {
+    const deletedMediaIds = [];
+    const deletedStorageUrls = [];
+    const deletedWorkflowIds = [];
+
+    const service = new WorkflowMediaService({
+      db: {
+        media: {
+          findById: async (id) => ({ id, url: `https://cdn.example.com/${id}.png`, status: "completed" }),
+          deleteById: async (id) => { deletedMediaIds.push(id); return { id }; },
+          findByWorkflow: async () => [],
+        },
+        workflows: {
+          findById: async (id) => ({ id, workflow_type: "GENERATION" }),
+          deleteById: async (id) => { deletedWorkflowIds.push(id); },
+          updatePrimaryMedia: async () => ({}),
+        },
+        workflowMedia: {
+          findByMedia: async () => [{ workflow_id: "wf-shared-1", media_id: "m-shared-1" }],
+          findByWorkflow: async () => [],
+          unlinkAndReapOrphan: async ({ mediaId }) => ({
+            unlinked: true,
+            is_orphan: true, // simulates stale/mock workflow-only result
+            storage_url: `https://cdn.example.com/${mediaId}.png`,
+            remaining_links: 0,
+            was_primary: true,
+          }),
+        },
+        characterMedia: {
+          countLinksForMedia: async (mediaId) => (mediaId === "m-shared-1" ? 1 : 0),
+        },
+      },
+      storageService: { deleteByUrl: async (url) => { deletedStorageUrls.push(url); } },
+      authService: { verifyMediaOwnership: async () => true, verifyWorkflowOwnership: async () => true },
+      mediaUploadService: { discard: async () => ({}) },
+    });
+
+    const res = await service.deleteMedia({ mediaId: "m-shared-1", workflowId: "wf-shared-1", userId: "user-1" });
+    assert.equal(res.deleted, false, "Shared media must NOT be marked deleted when linked in character_media");
+    assert.equal(res.workflow_deleted, true, "Empty container workflow is still deleted");
+    assert.deepEqual(deletedMediaIds, [], "Must NOT delete public.media row while character_media link exists");
+    assert.deepEqual(deletedStorageUrls, [], "Must NOT delete storage object while character_media link exists");
+    assert.deepEqual(deletedWorkflowIds, ["wf-shared-1"]);
+  });
+
+  it("WorkflowMediaService.scanOrphanMediaDryRun excludes media linked in character_media or element_media", async () => {
+    const candidates = [
+      { id: "m-wf-linked", url: "https://cdn.example.com/wf.png?token=abc", project_id: "proj-1" },
+      { id: "m-char-linked", url: "https://cdn.example.com/char.png?token=def", project_id: "proj-1" },
+      { id: "m-elem-linked", url: "https://cdn.example.com/elem.png?token=ghi", project_id: "proj-1" },
+      { id: "m-true-orphan", url: "https://cdn.example.com/orphan.png?token=jkl", project_id: "proj-1" },
+    ];
+
+    const service = new WorkflowMediaService({
+      db: {
+        media: { listAll: async () => candidates },
+        workflowMedia: {
+          findByMedia: async () => [],
+          countLinksForMedia: async (mediaId) => (mediaId === "m-wf-linked" ? 1 : 0),
+        },
+        characterMedia: {
+          countLinksForMedia: async (mediaId) => (mediaId === "m-char-linked" ? 1 : 0),
+        },
+        elementMedia: {
+          findByMedia: async (mediaId) => (mediaId === "m-elem-linked" ? [{ element_id: "e-1", media_id: mediaId }] : []),
+        },
+      },
+      storageService: { deleteByUrl: async () => {} },
+      authService: { verifyMediaOwnership: async () => true, verifyWorkflowOwnership: async () => true },
+      mediaUploadService: { discard: async () => ({}) },
+    });
+
+    const report = await service.scanOrphanMediaDryRun({ projectId: "proj-1" });
+    assert.equal(report.dryRun, true);
+    assert.equal(report.count, 1);
+    assert.deepEqual(report.orphanMediaIds, ["m-true-orphan"]);
+    assert.deepEqual(report.orphanStoragePaths, ["/orphan.png"]);
   });
 });
 }

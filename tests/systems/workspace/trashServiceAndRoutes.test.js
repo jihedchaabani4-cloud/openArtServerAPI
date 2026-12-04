@@ -350,28 +350,21 @@ describe("T1: TrashRepository and TrashService", () => {
         assert.equal(trashRows.has("wf-gen-1"), false);
         assert.deepEqual(permanentCalls[0], { service: "workflow", workflowId: "wf-gen-1", userId: "user-1" });
 
-        // 5. Element 1st delete -> moves container workflow wf-elem-1 to trash; 2nd delete via workflow endpoint still dispatches to elementService.deleteElement!
-        const elemFirst = await trashService.requestDelete({ kind: "element", id: "elem-1", userId: "user-1" });
-        assert.equal(elemFirst.trashed, true);
-        assert.equal(elemFirst.workflowId, "wf-elem-1");
-        assert.equal(trashRows.has("wf-elem-1"), true);
-
-        const elemSecondViaWf = await trashService.requestDelete({ kind: "workflow", id: "wf-elem-1", userId: "user-1" });
-        assert.equal("trashed" in elemSecondViaWf, false);
-        assert.equal(elemSecondViaWf.deletedMediaCount, 2);
+        // 5. Standalone Element deletes directly via elementService.deleteElement without touching public.trash
+        const elemRes = await trashService.requestDelete({ kind: "element", id: "elem-1", userId: "user-1" });
+        assert.equal("trashed" in elemRes, false);
+        assert.equal(elemRes.deletedMediaCount, 2);
+        assert.equal(trashRows.size, 0, "Element delete must never insert into public.trash");
         assert.deepEqual(permanentCalls[1], { service: "element", id: "elem-1", userId: "user-1" });
 
-        // 6. Character 1st delete -> moves wf-char-1 to trash; 2nd delete dispatches to characterService.deleteCharacter
-        const charFirst = await trashService.requestDelete({ kind: "character", id: "wf-char-1", userId: "user-1" });
-        assert.equal(charFirst.trashed, true);
-        assert.equal(charFirst.workflowId, "wf-char-1");
-
-        const charSecond = await trashService.requestDelete({ kind: "character", id: "wf-char-1", userId: "user-1" });
-        assert.equal("trashed" in charSecond, false);
-        assert.equal(charSecond.deletedMediaCount, 3);
+        // 6. Standalone Character deletes directly via characterService.deleteCharacter without touching public.trash
+        const charRes = await trashService.requestDelete({ kind: "character", id: "wf-char-1", userId: "user-1" });
+        assert.equal("trashed" in charRes, false);
+        assert.equal(charRes.deletedMediaCount, 3);
+        assert.equal(trashRows.size, 0, "Character delete must never insert into public.trash");
         assert.deepEqual(permanentCalls[2], { service: "character", characterId: "wf-char-1", userId: "user-1" });
 
-        // 7. Orphan element (workflow_id = null) and orphan character (workflow_id = null) -> permanent delete immediately without touching trash
+        // 7. Standalone element (workflow_id = null) and character (workflow_id = null) also delete directly without touching trash
         const orphanElemRes = await trashService.requestDelete({ kind: "element", id: "elem-orphan", userId: "user-1" });
         assert.deepEqual(orphanElemRes, {
             workflowId: "elem-orphan",
@@ -393,6 +386,15 @@ describe("T1: TrashRepository and TrashService", () => {
         });
         assert.equal("trashed" in orphanCharRes, false);
         assert.equal(trashRows.size, 0);
+
+        // 8. permanentlyDeleteByWorkflowOwner delegates directly to workflowService.deleteWorkflow (no sidecar element/character lookups)
+        permanentCalls.length = 0;
+        const directWfOwnerRes = await trashService.permanentlyDeleteByWorkflowOwner({
+            workflowId: "wf-elem-1",
+            userId: "user-1",
+        });
+        assert.equal(directWfOwnerRes.workflowId, "wf-elem-1");
+        assert.deepEqual(permanentCalls[0], { service: "workflow", workflowId: "wf-elem-1", userId: "user-1" });
         } finally {
             setDb(db);
         }
@@ -1174,50 +1176,47 @@ describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID
         }
     });
 
-    it("5. ProjectReadService.getProjectData excludes trashed workflows, elements, and characters across all 3 locations (both when active workflows remain and when all workflows are trashed)", async () => {
+    it("5. ProjectReadService.getProjectData excludes trashed container workflows & legacy sheet workflows while still returning standalone characters and elements even when all workflows are trashed", async () => {
         const tables = {
             project: [{ id: "proj-1", project_name: "Studio Project", user_id: "user-1" }],
             workflow: [
                 {
-                    id: "wf-active-elem",
+                    id: "wf-active-gen",
                     project_id: "proj-1",
-                    display_name: "Active Element WF",
-                    workflow_type: "ELEMENT_SHEET",
+                    display_name: "Active Generation WF",
+                    workflow_type: "GENERATION",
                     create_time: "2026-10-25T10:00:00.000Z",
                 },
                 {
-                    id: "wf-trashed-elem",
+                    id: "wf-trashed-gen",
                     project_id: "proj-1",
-                    display_name: "Trashed Element WF",
-                    workflow_type: "ELEMENT_SHEET",
+                    display_name: "Trashed Generation WF",
+                    workflow_type: "GENERATION",
                     create_time: "2026-10-25T11:00:00.000Z",
                 },
                 {
-                    id: "wf-trashed-char",
+                    id: "wf-legacy-sheet",
                     project_id: "proj-1",
-                    display_name: "Trashed Character WF",
-                    workflow_type: "CHARACTER",
+                    display_name: "Legacy Sheet WF",
+                    workflow_type: "ELEMENT_SHEET",
                     create_time: "2026-10-25T12:00:00.000Z",
                 },
             ],
             element: [
-                { id: "el-active", workflow_id: "wf-active-elem", name: "ActiveElem" },
-                { id: "el-trashed", workflow_id: "wf-trashed-elem", name: "TrashedElem" },
+                { id: "el-standalone", project_id: "proj-1", user_id: "user-1", name: "StandaloneElem", is_favorited: false },
             ],
             characters: [
                 {
-                    id: "wf-trashed-char",
-                    workflow_id: "wf-trashed-char",
+                    id: "char-standalone",
                     project_id: "proj-1",
                     user_id: "user-1",
-                    name: "TrashedChar",
+                    name: "StandaloneChar",
                 },
             ],
             media: [],
             workflow_media: [],
             trash: [
-                { id: "t-el", workflow_id: "wf-trashed-elem", user_id: "user-1" },
-                { id: "t-ch", workflow_id: "wf-trashed-char", user_id: "user-1" },
+                { id: "t-gen", workflow_id: "wf-trashed-gen", user_id: "user-1" },
             ],
         };
 
@@ -1231,41 +1230,39 @@ describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID
             const db = {
                 projects: { findById: async (id) => tables.project.find((p) => p.id === id) || null },
                 workflows: new WorkflowRepository(),
-                elements: new ElementRepository(),
-                characters: new CharacterRepository(),
+                elements: {
+                    findByProject: async (pid) => tables.element.filter((e) => e.project_id === pid),
+                },
+                characters: {
+                    findByProject: async (pid) => tables.characters.filter((c) => c.project_id === pid),
+                },
+                characterMedia: { findByCharacterIds: async () => [] },
+                elementMedia: { findByElementIds: async () => [] },
                 media: { findByProjectAll: async () => [] },
                 workflowMedia: { findRelationsByWorkflowIds: async () => [] },
             };
             const service = new ProjectReadService({ db });
 
-            // Case A: Some active workflows remain (workflowIds.length > 0 -> locations 1 & 2)
+            // Case A: Active container workflow remains; trashed container and legacy sheet workflows excluded
             const partialResult = await service.getProjectData({ projectId: "proj-1", userId: "user-1" });
             assert.deepEqual(
                 partialResult.workflows.map((w) => w.id),
-                ["wf-active-elem"],
-                "getProjectData must exclude trashed workflows"
+                ["wf-active-gen"],
+                "getProjectData must exclude trashed workflows and leftover sheet workflows"
             );
             assert.deepEqual(
-                partialResult.elements.map((e) => e.id),
-                ["el-active"],
-                "getProjectData must exclude trashed elements"
+                partialResult.trashedWorkflows.map((w) => w.id),
+                ["wf-trashed-gen"]
             );
-            assert.deepEqual(
-                partialResult.characters.map((c) => c.id),
-                [],
-                "getProjectData (workflowIds.length > 0) must exclude trashed characters"
-            );
+            assert.deepEqual(partialResult.elements.map((e) => e.id), ["el-standalone"]);
+            assert.deepEqual(partialResult.characters.map((c) => c.id), ["char-standalone"]);
 
-            // Case B: All workflows in project are trashed (workflowIds.length === 0 -> location 3)
-            tables.trash.push({ id: "t-el-active", workflow_id: "wf-active-elem", user_id: "user-1" });
+            // Case B: All container workflows trashed -> standalone characters and elements still load natively
+            tables.trash.push({ id: "t-gen-active", workflow_id: "wf-active-gen", user_id: "user-1" });
             const allTrashedResult = await service.getProjectData({ projectId: "proj-1", userId: "user-1" });
             assert.deepEqual(allTrashedResult.workflows, []);
-            assert.deepEqual(allTrashedResult.elements, []);
-            assert.deepEqual(
-                allTrashedResult.characters,
-                [],
-                "getProjectData (workflowIds.length === 0) must also exclude trashed characters fetched by project_id"
-            );
+            assert.deepEqual(allTrashedResult.elements.map((e) => e.id), ["el-standalone"]);
+            assert.deepEqual(allTrashedResult.characters.map((c) => c.id), ["char-standalone"]);
         } finally {
             supabase.from = origSupabaseFrom;
             supabaseAdmin.from = origAdminFrom;
@@ -1644,11 +1641,11 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
         assert.equal(restoreRes.status, 401);
     });
 
-    it("2. End-to-end Trash -> Restore -> Reader visibility lifecycle without deleting or recreating public.workflow", async () => {
-        const originalWfRef = mockWorkflows.find((w) => w.id === "wf-elem-A");
+    it("2. End-to-end Trash -> Restore -> Reader visibility lifecycle for container workflows without deleting or recreating public.workflow", async () => {
+        const originalWfRef = mockWorkflows.find((w) => w.id === "wf-A-1");
 
-        // 1. Delete element via DELETE /api/v2/elements/elem-A -> moves wf-elem-A to Trash
-        const delRes = await fetch(`${baseUrl}/api/v2/elements/elem-A`, {
+        // 1. Delete container workflows via DELETE /api/workflows/:id -> moves wf-A-1 and wf-A-2 to Trash
+        const delRes = await fetch(`${baseUrl}/api/workflows/wf-A-1`, {
             method: "DELETE",
             headers: { Authorization: "Bearer token-user-A" },
         });
@@ -1656,27 +1653,19 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
         const delBody = await delRes.json();
         assert.equal(delBody.trashed, true);
 
-        // Also delete character via DELETE /api/characters/wf-char-A -> moves wf-char-A to Trash
-        const delCharRes = await fetch(`${baseUrl}/api/characters/wf-char-A`, {
+        const delRes2 = await fetch(`${baseUrl}/api/workflows/wf-A-2`, {
             method: "DELETE",
             headers: { Authorization: "Bearer token-user-A" },
         });
-        assert.equal(delCharRes.status, 200);
+        assert.equal(delRes2.status, 200);
 
         // 2. Workflows are hidden from active readers
         const activeWfsWhileTrashed = await db.workflows.findByProject("proj-A");
-        assert.equal(activeWfsWhileTrashed.some((w) => w.id === "wf-elem-A"), false);
-        assert.equal(activeWfsWhileTrashed.some((w) => w.id === "wf-char-A"), false);
-        const activeElemsWhileTrashed = await db.elements.list({ projectId: "proj-A" });
-        assert.equal(activeElemsWhileTrashed.some((e) => e.id === "elem-A"), false);
-        const activeCharsWhileTrashed = await db.characters.findByProjectOrWorkflowIds({
-            projectId: "proj-A",
-            workflowIds: ["wf-char-A"],
-        });
-        assert.equal(activeCharsWhileTrashed.some((c) => c.id === "wf-char-A"), false);
+        assert.equal(activeWfsWhileTrashed.some((w) => w.id === "wf-A-1"), false);
+        assert.equal(activeWfsWhileTrashed.some((w) => w.id === "wf-A-2"), false);
 
         // 3. Restore both via POST /api/trash/:workflowId/restore
-        const restoreRes = await fetch(`${baseUrl}/api/trash/wf-elem-A/restore`, {
+        const restoreRes = await fetch(`${baseUrl}/api/trash/wf-A-1/restore`, {
             method: "POST",
             headers: { Authorization: "Bearer token-user-A" },
         });
@@ -1684,32 +1673,25 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
         const restoreBody = await restoreRes.json();
         assert.deepEqual(restoreBody, {
             ok: true,
-            workflow_id: "wf-elem-A",
+            workflow_id: "wf-A-1",
             restored: true,
         });
 
-        const restoreCharRes = await fetch(`${baseUrl}/api/trash/wf-char-A/restore`, {
+        const restoreRes2 = await fetch(`${baseUrl}/api/trash/wf-A-2/restore`, {
             method: "POST",
             headers: { Authorization: "Bearer token-user-A" },
         });
-        assert.equal(restoreCharRes.status, 200);
+        assert.equal(restoreRes2.status, 200);
 
         // 4. Verify public.workflow row was never deleted or recreated (exact same object reference)
         assert.equal(workflowDeleteCount, 0, "restore must never delete public.workflow");
         assert.equal(workflowCreateCount, 0, "restore must never recreate public.workflow");
-        assert.equal(mockWorkflows.find((w) => w.id === "wf-elem-A"), originalWfRef);
+        assert.equal(mockWorkflows.find((w) => w.id === "wf-A-1"), originalWfRef);
 
         // 5. Reappears in active readers
         const activeWfsAfterRestore = await db.workflows.findByProject("proj-A");
-        assert.equal(activeWfsAfterRestore.some((w) => w.id === "wf-elem-A"), true);
-        assert.equal(activeWfsAfterRestore.some((w) => w.id === "wf-char-A"), true);
-        const activeElemsAfterRestore = await db.elements.list({ projectId: "proj-A" });
-        assert.equal(activeElemsAfterRestore.some((e) => e.id === "elem-A"), true);
-        const activeCharsAfterRestore = await db.characters.findByProjectOrWorkflowIds({
-            projectId: "proj-A",
-            workflowIds: ["wf-char-A"],
-        });
-        assert.equal(activeCharsAfterRestore.some((c) => c.id === "wf-char-A"), true);
+        assert.equal(activeWfsAfterRestore.some((w) => w.id === "wf-A-1"), true);
+        assert.equal(activeWfsAfterRestore.some((w) => w.id === "wf-A-2"), true);
     });
 
     it("3. POST /api/trash/:workflowId/restore returns 404 when workflow is not in Trash, when called a second time after restore, or for a non-existent workflowId", async () => {
@@ -2101,8 +2083,8 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
         assert.match(body3.message, /Workflow not found/i);
     });
 
-    it("1 & 2 & 3. DELETE /api/v2/elements/:id moves container workflow to Trash on 1st call, permanently deletes workflow then element row on 2nd call, and returns 404 on 3rd call", async () => {
-        // 1st call -> move container workflow wf-elem-A to Trash
+    it("1 & 2. DELETE /api/v2/elements/:id deletes standalone element directly on 1st call without inserting into public.trash, and returns 404 on 2nd call", async () => {
+        callOrder = [];
         const res1 = await fetch(`${baseUrl}/api/v2/elements/elem-user-A`, {
             method: "DELETE",
             headers: { Authorization: "Bearer token-user-A" },
@@ -2113,98 +2095,38 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
             status: "success",
             deleted: true,
             id: "elem-user-A",
-            trashed: true,
         });
-        assert.equal(mockTrash.some((t) => t.workflow_id === "wf-elem-A"), true);
-        assert.equal(mockElements.some((e) => e.id === "elem-user-A"), true, "element row must remain untouched on 1st delete");
-        assert.equal(mockWorkflows.some((w) => w.id === "wf-elem-A"), true, "workflow row must remain untouched on 1st delete");
-        assert.equal(releaseWorkflowMediaCalls.length, 0);
+        assert.equal("trashed" in body1, false, "Element delete must never move to public.trash");
+        assert.equal(mockTrash.length, 0, "Element delete must never insert into public.trash");
+        assert.equal(mockElements.some((e) => e.id === "elem-user-A"), false);
 
-        // 2nd call -> permanent delete via elementService.deleteElement (workflow first, then element row)
-        callOrder = [];
+        // 2nd call -> 404
         const res2 = await fetch(`${baseUrl}/api/v2/elements/elem-user-A`, {
             method: "DELETE",
             headers: { Authorization: "Bearer token-user-A" },
         });
-        assert.equal(res2.status, 200);
-        const body2 = await res2.json();
-        assert.deepEqual(body2, {
-            status: "success",
-            deleted: true,
-            id: "elem-user-A",
-        });
-        assert.equal("trashed" in body2, false);
-        assert.equal(mockWorkflows.some((w) => w.id === "wf-elem-A"), false);
-        assert.equal(mockElements.some((e) => e.id === "elem-user-A"), false);
-        assert.equal(mockTrash.some((t) => t.workflow_id === "wf-elem-A"), false);
-        assert.deepEqual(callOrder, [
-            "releaseWorkflowMedia:wf-elem-A",
-            "deleteWorkflowRow:wf-elem-A",
-            "deleteElementRow:elem-user-A",
-        ]);
-
-        // 3rd call -> 404
-        const res3 = await fetch(`${baseUrl}/api/v2/elements/elem-user-A`, {
-            method: "DELETE",
-            headers: { Authorization: "Bearer token-user-A" },
-        });
-        assert.equal(res3.status, 404);
+        assert.equal(res2.status, 404);
     });
 
-    it("1 & 2 & 3. DELETE /api/characters/:characterId moves character workflow to Trash on 1st call, permanently deletes workflow then character row on 2nd call, and returns 404 on 3rd call", async () => {
-        // 1st call -> move wf-char-A to Trash
+    it("1 & 2. DELETE /api/characters/:characterId deletes standalone character directly on 1st call without inserting into public.trash, and returns 404 on 2nd call", async () => {
+        callOrder = [];
         const res1 = await fetch(`${baseUrl}/api/characters/wf-char-A`, {
             method: "DELETE",
             headers: { Authorization: "Bearer token-user-A" },
         });
         assert.equal(res1.status, 200);
         const body1 = await res1.json();
-        assert.deepEqual(body1, {
-            ok: true,
-            workflowId: "wf-char-A",
-            unlinkedMediaCount: 0,
-            deletedOrphanCount: 0,
-            deletedMediaCount: 0,
-            storageFailures: [],
-            trashed: true,
-        });
-        assert.equal(mockTrash.some((t) => t.workflow_id === "wf-char-A"), true);
-        assert.equal(mockCharacters.some((c) => c.id === "wf-char-A"), true, "character row must remain untouched on 1st delete");
-        assert.equal(mockWorkflows.some((w) => w.id === "wf-char-A"), true, "workflow row must remain untouched on 1st delete");
-        assert.equal(releaseWorkflowMediaCalls.length, 0);
+        assert.equal(body1.ok, true);
+        assert.equal("trashed" in body1, false, "Character delete must never move to public.trash");
+        assert.equal(mockTrash.length, 0, "Character delete must never insert into public.trash");
+        assert.equal(mockCharacters.some((c) => c.id === "wf-char-A"), false);
 
-        // 2nd call -> permanent delete via characterService.deleteCharacter (workflow first, then character row)
-        callOrder = [];
+        // 2nd call -> 404
         const res2 = await fetch(`${baseUrl}/api/characters/wf-char-A`, {
             method: "DELETE",
             headers: { Authorization: "Bearer token-user-A" },
         });
-        assert.equal(res2.status, 200);
-        const body2 = await res2.json();
-        assert.deepEqual(body2, {
-            ok: true,
-            workflowId: "wf-char-A",
-            unlinkedMediaCount: 1,
-            deletedOrphanCount: 1,
-            deletedMediaCount: 1,
-            storageFailures: [],
-        });
-        assert.equal("trashed" in body2, false);
-        assert.equal(mockWorkflows.some((w) => w.id === "wf-char-A"), false);
-        assert.equal(mockCharacters.some((c) => c.id === "wf-char-A"), false);
-        assert.equal(mockTrash.some((t) => t.workflow_id === "wf-char-A"), false);
-        assert.deepEqual(callOrder, [
-            "releaseWorkflowMedia:wf-char-A",
-            "deleteWorkflowRow:wf-char-A",
-            "deleteCharacterRow:wf-char-A",
-        ]);
-
-        // 3rd call -> 404
-        const res3 = await fetch(`${baseUrl}/api/characters/wf-char-A`, {
-            method: "DELETE",
-            headers: { Authorization: "Bearer token-user-A" },
-        });
-        assert.equal(res3.status, 404);
+        assert.equal(res2.status, 404);
     });
 
     it("4. Cross-tenant delete returns 404 (never 403) across all 4 delete endpoints for both active and already-trashed items without mutating state", async () => {
@@ -3089,15 +3011,15 @@ describe("ADR-0002: Explicit-Intent Bulk Delete (POST /api/workspace/bulk-delete
                 body: JSON.stringify(body),
             });
 
-        it("POST /api/workspace/bulk-delete handles mixed folders (nested + overlapping + cross-project), workflows, characters, elements, already-trashed preservation, and orphan direct deletion", async () => {
+        it("POST /api/workspace/bulk-delete handles mixed folders (nested + overlapping + cross-project), container workflows, already-trashed preservation, and direct standalone character/element deletion without touching public.trash", async () => {
             const res = await postAsA("/api/workspace/bulk-delete", {
                 // Overlapping parent + child folder AND a folder from a second project
                 folder_ids: ["f-root", "f-child", "f-p2"],
                 // Explicit workflow + duplicate of nested workflow + already-trashed workflow
                 workflow_ids: ["workflows/wf-explicit", "wf-in-root", "wf-explicit-already-trashed"],
-                // Workflow-backed character + orphan character
+                // Standalone characters (deleted directly without inserting into public.trash)
                 character_ids: ["char-backed-1", "char-orphan-1"],
-                // Workflow-backed element + orphan element
+                // Standalone elements (deleted directly without inserting into public.trash)
                 element_ids: ["elem-backed-1", "elem-orphan-1"],
             });
 
@@ -3107,7 +3029,11 @@ describe("ADR-0002: Explicit-Intent Bulk Delete (POST /api/workspace/bulk-delete
             assert.equal(body.ok, true);
             // Request must NEVER call TrashService.requestDelete (no implicit toggle!)
             assert.equal(state.getRequestDeleteCalls(), 0);
-            assert.equal(state.permanentlyDeletedWorkflows.length, 0, "Workspace bulk delete must never permanently delete workflows");
+            assert.equal(
+                state.permanentlyDeletedWorkflows.filter((x) => x.owner === "workflow").length,
+                0,
+                "Workspace bulk delete must never permanently delete container workflows"
+            );
 
             // Folders deleted deepest-first per project (f-grand -> f-child -> f-root, plus f-p2); sibling untouched
             assert.deepEqual(body.deleted_folder_ids, ["f-grand", "f-child", "f-root", "f-p2"]);
@@ -3116,10 +3042,8 @@ describe("ADR-0002: Explicit-Intent Bulk Delete (POST /api/workspace/bulk-delete
             // listByProject called once per project (proj-A1 and proj-A2), not twice for overlapping folders
             assert.deepEqual(state.listByProjectCalls.sort(), ["proj-A1", "proj-A2"]);
 
-            // Newly trashed vs already trashed accurately distinguished and deduplicated
+            // Only container workflows enter trash (characters & elements NEVER enter public.trash)
             assert.deepEqual(body.trashed_workflow_ids.slice().sort(), [
-                "wf-char-backed",
-                "wf-elem-backed",
                 "wf-explicit",
                 "wf-in-grand",
                 "wf-in-p2-folder",
@@ -3146,13 +3070,17 @@ describe("ADR-0002: Explicit-Intent Bulk Delete (POST /api/workspace/bulk-delete
             }
             assert.equal(state.workflows.find((w) => w.id === "wf-untouched").folder_id, "f-sibling");
 
-            // Orphan character & orphan element deleted directly; workflow-backed ones remain (in trash via workflow)
-            assert.deepEqual(body.deleted_orphan_character_ids, ["char-orphan-1"]);
-            assert.deepEqual(body.deleted_orphan_element_ids, ["elem-orphan-1"]);
-            assert.deepEqual(state.deletedOrphanCharacters, ["char-orphan-1"]);
-            assert.deepEqual(state.deletedOrphanElements, ["elem-orphan-1"]);
-            assert.equal(state.characters.some((c) => c.id === "char-backed-1"), true);
-            assert.equal(state.elements.some((e) => e.id === "elem-backed-1"), true);
+            // All standalone characters & elements deleted directly without inserting into public.trash
+            assert.deepEqual(body.deleted_character_ids.slice().sort(), ["char-backed-1", "char-orphan-1"]);
+            assert.deepEqual(body.deleted_element_ids.slice().sort(), ["elem-backed-1", "elem-orphan-1"]);
+            assert.deepEqual(body.deleted_orphan_character_ids.slice().sort(), ["char-backed-1", "char-orphan-1"]);
+            assert.deepEqual(body.deleted_orphan_element_ids.slice().sort(), ["elem-backed-1", "elem-orphan-1"]);
+            assert.equal(state.characters.some((c) => c.id === "char-backed-1"), false);
+            assert.equal(state.characters.some((c) => c.id === "char-orphan-1"), false);
+            assert.equal(state.elements.some((e) => e.id === "elem-backed-1"), false);
+            assert.equal(state.elements.some((e) => e.id === "elem-orphan-1"), false);
+            assert.equal(state.trash.some((t) => t.workflow_id === "wf-char-backed"), false);
+            assert.equal(state.trash.some((t) => t.workflow_id === "wf-elem-backed"), false);
         });
 
         it("POST /api/workspace/bulk-delete accepts camelCase payload aliases", async () => {
@@ -3224,20 +3152,19 @@ describe("ADR-0002: Explicit-Intent Bulk Delete (POST /api/workspace/bulk-delete
             assert.equal(state.deletedOrphanElements.length, 0, "No orphan elements may be deleted on 404");
         });
 
-        it("POST /api/trash/delete permanently deletes selected trashed workflows, dispatches to canonical owners, and aggregates media + storage failures", async () => {
-            // Put char-backed and elem-backed into trash first via workspace bulk-delete
+        it("POST /api/trash/delete permanently deletes selected trashed container workflows directly via workflowService.deleteWorkflow and aggregates media + storage failures", async () => {
+            // Put container workflow wf-explicit into trash first via workspace bulk-delete
             const prep = await postAsA("/api/workspace/bulk-delete", {
-                character_ids: ["char-backed-1"],
-                element_ids: ["elem-backed-1"],
+                workflow_ids: ["wf-explicit"],
             });
             assert.equal(prep.status, 200);
 
             const res = await postAsA("/api/trash/delete", {
                 workflow_ids: [
                     "workflows/wf-explicit-already-trashed",
-                    "wf-char-backed",
-                    "wf-elem-backed",
-                    "wf-char-backed", // duplicate deduplicated
+                    "wf-explicit",
+                    "wf-p2-trashed",
+                    "wf-explicit", // duplicate deduplicated
                 ],
             });
             assert.equal(res.status, 200);
@@ -3247,18 +3174,18 @@ describe("ADR-0002: Explicit-Intent Bulk Delete (POST /api/workspace/bulk-delete
             assert.equal(body.count, 3);
             assert.deepEqual(body.deleted_workflow_ids, [
                 "wf-explicit-already-trashed",
-                "wf-char-backed",
-                "wf-elem-backed",
+                "wf-explicit",
+                "wf-p2-trashed",
             ]);
-            // 2 (workflow) + 4 (character) + 3 (element) = 9
-            assert.equal(body.deleted_media_count, 9);
+            // 2 + 2 + 2 = 6
+            assert.equal(body.deleted_media_count, 6);
             assert.deepEqual(body.storage_failures, ["user/a/fail.png"]);
             assert.deepEqual(
                 state.permanentlyDeletedWorkflows.map((x) => `${x.owner}:${x.workflowId}`).sort(),
                 [
-                    "character:wf-char-backed",
-                    "element:wf-elem-backed",
+                    "workflow:wf-explicit",
                     "workflow:wf-explicit-already-trashed",
+                    "workflow:wf-p2-trashed",
                 ]
             );
             // Foreign trash untouched

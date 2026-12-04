@@ -62,11 +62,10 @@ const RELEASE_LOCK_LUA = `
     return 0
   end
 `;
-const UNEDITABLE_SHEET_WORKFLOW_TYPES = new Set([
-    "CHARACTER",
-    "CHARACTER_SHEET",
-    "ELEMENT",
-    "ELEMENT_SHEET",
+const EDITABLE_CONTAINER_WORKFLOW_TYPES = new Set([
+    "GENERATION",
+    "UPLOAD",
+    "IMAGE",
 ]);
 
 const GENERATION_MEDIA_DEFAULTS = Object.freeze({
@@ -942,7 +941,7 @@ export class GenerationRequestService {
         }
 
         const workflowType = String(workflow.workflow_type || workflow.workflowType || "").trim().toUpperCase();
-        if (UNEDITABLE_SHEET_WORKFLOW_TYPES.has(workflowType)) {
+        if (workflowType && !EDITABLE_CONTAINER_WORKFLOW_TYPES.has(workflowType)) {
             throw new AppError(
                 `In-place image edits are not supported on "${workflowType}" workflows. Edit generated or uploaded image workflows instead.`,
                 400,

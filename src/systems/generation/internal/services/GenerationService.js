@@ -89,7 +89,7 @@ export class GenerationService {
 
     /**
      * Given a list of workflows, fetches candidate media from workflow_media (capped at 8,
-     * ordered stably by created_at ASC, always preserving pinned primary_media_id and sheet role)
+     * ordered stably by created_at ASC, always preserving pinned primary_media_id)
      * alongside the legacy primary_media compatibility shim and generation configs.
      */
     async #buildLibraryPayload(workflows = []) {
@@ -158,12 +158,7 @@ export class GenerationService {
 
             if (deduped.length <= maxItems) return deduped;
 
-            const isMandatory = (m) =>
-                (pinnedId && m.id === pinnedId) ||
-                m.role === "sheet" ||
-                m.mediaRole === "sheet" ||
-                m.step_id === "character_sheet" ||
-                m.step_id === "element_sheet";
+            const isMandatory = (m) => Boolean(pinnedId && m.id === pinnedId);
 
             const selectedIds = new Set();
             for (const m of deduped) {

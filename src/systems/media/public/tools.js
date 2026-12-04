@@ -1029,7 +1029,15 @@ export async function deleteMedia({ mediaId, workflowId = null } = {}) {
             });
         }
     }
-    await repo.deleteByIdAndWorkflow(mediaId, workflowId);
+    const result = await repo.deleteByIdAndWorkflow(mediaId, workflowId);
+    if (result && typeof result === "object" && result.deleted === false) {
+        return {
+            deleted: false,
+            preserved: true,
+            mediaId,
+            remainingLinks: Number(result.remainingLinks ?? result.remaining_links ?? 0),
+        };
+    }
 
     return { deleted: true, mediaId };
 }

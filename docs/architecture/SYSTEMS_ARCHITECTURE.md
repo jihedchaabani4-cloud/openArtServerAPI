@@ -147,12 +147,12 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 - **Role:** Organizes user projects, cycle-safe hierarchical folder trees, and two-stage soft-delete trash/restore lifecycle.
 - **Directory Structure & Internal Services:**
   - `public/api.js`: Sealed gateway exporting ONLY the 4 mounted routers: `projectsRouter` (`/api/projects/*`), `foldersRouter` (`/api/folders/*`), `trashRouter` (`/api/trash/*`), and `workspaceBulkRouter` (`/api/workspace/*`).
-  - `public/tools.js`: Sealed surface exposing `ProjectService`, `ProjectReadService`, `FolderService`, `TrashService`, `ProjectRepository`, `FolderRepository`, `TrashRepository`, `trashRepository`, `configureWorkspace`, `assertProjectAccess`, `moveItemToTrash`, `FolderError`, and canonical `Workspace*Error` classes (`WorkspaceError`, `WorkspaceValidationError`, `WorkspaceNotFoundError`, `WorkspaceConflictError`, `WorkspaceUnauthorizedError`).
+  - `public/tools.js`: Sealed surface exposing `ProjectService`, `ProjectReadService`, `FolderService`, `TrashService`, `ProjectRepository`, `FolderRepository`, `configureWorkspace`, `assertProjectAccess`, `moveItemToTrash`, `FolderError`, and canonical `Workspace*Error` classes (`WorkspaceError`, `WorkspaceValidationError`, `WorkspaceNotFoundError`, `WorkspaceConflictError`, `WorkspaceUnauthorizedError`).
   - `internal/controllers/`: `projectsController.js`, `foldersController.js`, `trashController.js`.
   - `internal/services/`: `ProjectService.js`, `ProjectReadService.js`, `FolderService.js`, `folderTree.js`, `TrashService.js`, `serviceAccessor.js`.
-  - `internal/db/`: `workspaceClient.js`, `ProjectRepository.js`, `FolderRepository.js`, `TrashRepository.js`.
+  - `internal/db/`: `workspaceClient.js`, `ProjectRepository.js`, `FolderRepository.js`.
   - `internal/errors.js`: `WorkspaceError`, `WorkspaceValidationError`, `WorkspaceNotFoundError`, `WorkspaceConflictError`, `WorkspaceUnauthorizedError`, `FolderError`.
-- **Owned Database Tables:** `projects`, `folders`, `trash_items`.
+- **Owned Database Tables:** `project`, `folders` (Asset soft-delete state lives directly on `public.assets.deleted_at`).
 
 ---
 

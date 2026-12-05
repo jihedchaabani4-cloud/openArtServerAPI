@@ -786,10 +786,21 @@ export class GenerationRequestService {
     }
 
     /**
-     * Checks whether a workflow is currently in the trash repository.
-     * Supports canonical TrashRepository methods as well as test double shapes.
+     * Checks whether an asset is currently soft-deleted (deleted_at IS NOT NULL).
+     * Prefers canonical `assets.deleted_at` via WorkflowRepository, with legacy mock `db.trash` fallback.
      */
     async _isWorkflowTrashed(workflowId, userId) {
+        const assetRepo = this.db?.assets || this.db?.workflows;
+        if (assetRepo && typeof assetRepo.findTrashedAssetIds === "function") {
+            const trashedIds = await assetRepo.findTrashedAssetIds({ assetIds: [workflowId] });
+            if (Array.isArray(trashedIds) && trashedIds.includes(workflowId)) {
+                return true;
+            }
+        } else if (assetRepo && typeof assetRepo.findById === "function") {
+            const row = await assetRepo.findById(workflowId).catch(() => null);
+            if (row?.deleted_at) return true;
+        }
+
         const trashRepo = this.db?.trash;
         if (!trashRepo) return false;
 

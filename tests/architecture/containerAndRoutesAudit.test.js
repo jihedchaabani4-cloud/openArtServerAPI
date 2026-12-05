@@ -7,7 +7,7 @@ import { WorkflowMediaService } from "../../src/systems/generation/internal/serv
 import { MediaUploadService, MediaService, MediaWorkflowLifecycleService } from "#media/tools";
 import { ElementService, ElementMediaService, ElementMediaRepository } from "#elements/tools";
 import { CharacterService, CharacterMediaService, CharacterMediaRepository } from "#characters/tools";
-import { TrashRepository, TrashService } from "#workspace/tools";
+import { TrashService } from "#workspace/tools";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -287,8 +287,8 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
         );
     });
 
-    it("TrashService & TrashRepository wiring: container exposes db.trash and trashService with shared domain services and zero circular references", () => {
-        assert.ok(container.db.trash instanceof TrashRepository, "container.db.trash must be instance of TrashRepository");
+    it("TrashService & WorkflowRepository wiring: container exposes db.assets and trashService with shared domain services and zero circular references", () => {
+        assert.equal(container.db.trash, undefined, "container.db.trash must be removed (soft-delete lives on assets.deleted_at)");
         assert.ok(container.trashService instanceof TrashService, "container.trashService must be instance of TrashService");
         assert.equal(container.trashService.db, container.db, "trashService.db must hold container.db");
         assert.equal(
@@ -309,7 +309,7 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
         assert.equal(container.workflowService.trashService, undefined, "workflowService must not depend on trashService");
         assert.equal(container.elementService.trashService, undefined, "elementService must not depend on trashService");
         assert.equal(container.characterService.trashService, undefined, "characterService must not depend on trashService");
-        assert.equal(container.folderService.trashRepo, container.db.trash, "folderService.trashRepo must hold container.db.trash");
+        assert.equal(container.folderService.assetRepo, container.db.assets, "folderService.assetRepo must hold container.db.assets");
         assert.equal(container.folderService.workflowService, container.workflowService, "folderService.workflowService must hold container.workflowService");
     });
 
@@ -561,9 +561,9 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       db.folders.listByProject = async () => [];
     }
 
-    if (db?.trash) {
-      origDbTrashDeleteByWorkflowAndUser = db.trash.deleteByWorkflowAndUser;
-      db.trash.deleteByWorkflowAndUser = async () => null;
+    if (db?.workflows) {
+      origDbTrashDeleteByWorkflowAndUser = db.workflows.restoreAsset;
+      db.workflows.restoreAsset = async () => null;
     }
   });
 
@@ -597,8 +597,8 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       if (origDbFoldersFindOwned) db.folders.findOwned = origDbFoldersFindOwned;
       if (origDbFoldersListByProject) db.folders.listByProject = origDbFoldersListByProject;
     }
-    if (db?.trash && origDbTrashDeleteByWorkflowAndUser) {
-      db.trash.deleteByWorkflowAndUser = origDbTrashDeleteByWorkflowAndUser;
+    if (db?.workflows && origDbTrashDeleteByWorkflowAndUser) {
+      db.workflows.restoreAsset = origDbTrashDeleteByWorkflowAndUser;
     }
     if (origSupabaseFrom) {
       supabase.from = origSupabaseFrom;

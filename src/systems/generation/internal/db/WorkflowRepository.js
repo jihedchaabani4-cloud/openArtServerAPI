@@ -1,5 +1,4 @@
 import { BaseRepository } from "./BaseRepository.js";
-import { trashRepository } from "#workspace/tools";
 import { GenerationValidationError, GenerationNotFoundError } from "../errors.js";
 
 const SAFE_ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})$/i;
@@ -216,43 +215,25 @@ export class WorkflowRepository extends BaseRepository {
         let query = this.client().from(this.tableName).select(select);
         if (order) query = query.order(order.column, { ascending: order.ascending });
         query = query.eq("project_id", project_id);
+        if (!partitioned) {
+            query = query.is("deleted_at", null);
+        }
         const { data, error } = await query;
         if (error) throw error;
         const rows = (data || []).map(normalizeAssetRow);
-        if (!rows.length) {
-            return partitioned ? { active: [], trashed: [] } : rows;
+        if (!partitioned) {
+            return rows;
         }
-        const candidateIds = rows.map((row) => row.id).filter(Boolean);
-        let trashedDetailsMap = new Map();
-        try {
-            trashedDetailsMap = await trashRepository.getTrashedDetailsMap({
-                assetIds: candidateIds,
-                workflowIds: candidateIds,
-            });
-        } catch (_err) {
-            // Graceful resilience: if trash table query fails (e.g. migration not applied),
-            // candidate workflows remain active rather than zeroing out the user's project.
-            trashedDetailsMap = new Map();
-        }
-
-        if (partitioned) {
-            const active = [];
-            const trashed = [];
-            for (const row of rows) {
-                const trashInfo = trashedDetailsMap.get(row.id);
-                if (trashInfo) {
-                    trashed.push({
-                        ...row,
-                        deleted_at: trashInfo.deleted_at || null,
-                    });
-                } else {
-                    active.push(row);
-                }
+        const active = [];
+        const trashed = [];
+        for (const row of rows) {
+            if (row.deleted_at) {
+                trashed.push(row);
+            } else {
+                active.push(row);
             }
-            return { active, trashed };
         }
-
-        return trashedDetailsMap.size > 0 ? rows.filter((row) => !trashedDetailsMap.has(row.id)) : rows;
+        return { active, trashed };
     }
 
     /**
@@ -327,68 +308,37 @@ export class WorkflowRepository extends BaseRepository {
         return null;
     }
 
-    async #getProjectTrashedWorkflowIdSet(projectIds) {
-        const cleanProjectIds = Array.isArray(projectIds) ? projectIds.filter(Boolean) : [];
-        if (!cleanProjectIds.length) return new Set();
-
-        const { data, error } = await this.client()
-            .from(this.tableName)
-            .select("id")
-            .in("project_id", cleanProjectIds);
-        if (error) throw error;
-
-        const candidateIds = (data || []).map((row) => row.id).filter(Boolean);
-        if (!candidateIds.length) return new Set();
-
-        return trashRepository.getTrashedWorkflowIdSet({
-            assetIds: candidateIds,
-            workflowIds: candidateIds,
-            client: this.client(),
-        });
-    }
-
     /**
-     * Paginated workflow query scoped to multiple project IDs.
+     * Paginated active asset query scoped to multiple project IDs.
      * Returns { workflows, total } for library listing.
      * Used by GenerationService.getUserLibrary.
      */
     async findByProjectsPaginated(projectIds, { limit = 30, offset = 0 } = {}) {
         if (!projectIds || projectIds.length === 0) return { workflows: [], total: 0 };
 
-        const trashedSet = await this.#getProjectTrashedWorkflowIdSet(projectIds);
-        const safeTrashedIds = [...trashedSet].map(String).filter((id) => SAFE_ID_RE.test(id));
-        const trashedExpr = safeTrashedIds.length > 0 ? `(${safeTrashedIds.join(",")})` : null;
-
-        // Total count
-        let countQ = this.client()
+        // Total count (active assets only)
+        const { count: total, error: countErr } = await this.client()
             .from(this.tableName)
             .select("id", { count: "exact", head: true })
-            .in("project_id", projectIds);
-        if (trashedExpr) {
-            countQ = countQ.not("id", "in", trashedExpr);
-        }
-        const { count: total, error: countErr } = await countQ;
+            .in("project_id", projectIds)
+            .is("deleted_at", null);
         if (countErr) throw countErr;
 
-        // Data page
-        let dataQ = this.client()
+        // Data page (active assets only)
+        const { data: workflows, error: dataErr } = await this.client()
             .from(this.tableName)
             .select("id, project_id, display_name, favorited, source_type, source_asset_id, metadata, create_time")
-            .in("project_id", projectIds);
-        if (trashedExpr) {
-            dataQ = dataQ.not("id", "in", trashedExpr);
-        }
-        dataQ = dataQ
+            .in("project_id", projectIds)
+            .is("deleted_at", null)
             .order("create_time", { ascending: false })
             .range(Number(offset), Number(offset) + Number(limit) - 1);
-        const { data: workflows, error: dataErr } = await dataQ;
         if (dataErr) throw dataErr;
 
         return { workflows: (workflows || []).map(normalizeAssetRow), total: total || 0 };
     }
 
     /**
-     * Finds a single asset by ID, enforcing that it belongs to one of the given projectIds.
+     * Finds a single active asset by ID, enforcing that it belongs to one of the given projectIds.
      * Ownership-safe single asset lookup.
      * Used by GenerationService.getWorkflowDetail.
      */
@@ -399,15 +349,10 @@ export class WorkflowRepository extends BaseRepository {
             .select("id, project_id, display_name, favorited, source_type, source_asset_id, metadata, create_time")
             .eq("id", assetId)
             .in("project_id", projectIds)
+            .is("deleted_at", null)
             .maybeSingle();
         if (error) throw error;
         if (!data) return null;
-        const trashedSet = await trashRepository.getTrashedWorkflowIdSet({
-            assetIds: [data.id || assetId],
-            workflowIds: [data.id || assetId],
-            client: this.client(),
-        });
-        if (trashedSet.has(data.id || assetId)) return null;
         return normalizeAssetRow(data);
     }
 
@@ -529,16 +474,11 @@ export class WorkflowRepository extends BaseRepository {
     }
 
     async listProjectAssets(projectId, { folderIds = null, folderIdNull = false, limit = 50, cursor = null } = {}) {
-        const trashedSet = await this.#getProjectTrashedWorkflowIdSet([projectId]);
         let query = this.client()
             .from(this.tableName)
             .select("*")
-            .eq("project_id", projectId);
-
-        const safeTrashedIds = [...trashedSet].map(String).filter((id) => SAFE_ID_RE.test(id));
-        if (safeTrashedIds.length > 0) {
-            query = query.not("id", "in", `(${safeTrashedIds.join(",")})`);
-        }
+            .eq("project_id", projectId)
+            .is("deleted_at", null);
 
         if (folderIdNull) {
             query = query.is("folder_id", null);
@@ -572,6 +512,123 @@ export class WorkflowRepository extends BaseRepository {
         const { data, error } = await query;
         if (error) throw error;
         return (data || []).map(normalizeAssetRow);
+    }
+
+    // ── Soft-Delete Lifecycle (public.assets.deleted_at) ───────────────────────
+
+    /**
+     * Idempotently marks assets as trashed (sets deleted_at ONLY where deleted_at IS NULL).
+     * Returns the newly soft-deleted rows; already-trashed rows keep their original deleted_at.
+     */
+    async softDeleteAssets({ assetIds = null, workflowIds = null, userId = null } = {}) {
+        const rawIds = Array.isArray(assetIds)
+            ? assetIds
+            : (Array.isArray(workflowIds) ? workflowIds : []);
+        const cleanIds = [...new Set(rawIds.map((id) => (typeof id === "string" ? id.trim() : "")).filter(Boolean))];
+        if (!cleanIds.length) return [];
+
+        let query = this.client()
+            .from(this.tableName)
+            .update({ deleted_at: new Date().toISOString() })
+            .in("id", cleanIds)
+            .is("deleted_at", null);
+
+        if (userId) {
+            query = query.eq("user_id", userId);
+        }
+
+        const { data, error } = await query.select("id, deleted_at, project_id, user_id");
+        if (error) throw error;
+        return (data || []).map((row) => ({
+            ...row,
+            asset_id: row.id,
+            workflow_id: row.id,
+        }));
+    }
+
+    /**
+     * Idempotently marks a single asset as trashed. Returns the updated row if newly trashed,
+     * or null if it was already trashed (so callers can distinguish first-delete vs second-delete).
+     */
+    async softDeleteAsset({ assetId = null, workflowId = null, userId = null } = {}) {
+        const targetId = typeof (assetId || workflowId) === "string" ? (assetId || workflowId).trim() : "";
+        if (!targetId) return null;
+        const rows = await this.softDeleteAssets({ assetIds: [targetId], userId });
+        return rows[0] || null;
+    }
+
+    /**
+     * Restores a single trashed asset owned by userId (clears deleted_at = NULL).
+     * Returns the restored row or null if not found / not trashed / not owned by userId.
+     */
+    async restoreAsset({ assetId = null, workflowId = null, userId } = {}) {
+        const targetId = typeof (assetId || workflowId) === "string" ? (assetId || workflowId).trim() : "";
+        if (!targetId || !userId) return null;
+
+        const { data, error } = await this.client()
+            .from(this.tableName)
+            .update({ deleted_at: null })
+            .eq("id", targetId)
+            .eq("user_id", userId)
+            .not("deleted_at", "is", null)
+            .select("id")
+            .maybeSingle();
+        if (error) throw error;
+        return data ? { ...data, asset_id: data.id, workflow_id: data.id } : null;
+    }
+
+    /**
+     * Restores multiple (or all) trashed assets owned by userId.
+     * Returns array of restored asset IDs.
+     */
+    async restoreAssets({ assetIds = null, workflowIds = null, userId } = {}) {
+        if (!userId) return [];
+        const rawIds = Array.isArray(assetIds)
+            ? assetIds
+            : (Array.isArray(workflowIds) ? workflowIds : null);
+
+        let query = this.client()
+            .from(this.tableName)
+            .update({ deleted_at: null })
+            .eq("user_id", userId)
+            .not("deleted_at", "is", null);
+
+        if (Array.isArray(rawIds)) {
+            const cleanIds = [...new Set(rawIds.map((id) => (typeof id === "string" ? id.trim() : "")).filter(Boolean))];
+            if (!cleanIds.length) return [];
+            query = query.in("id", cleanIds);
+        }
+
+        const { data, error } = await query.select("id");
+        if (error) throw error;
+        return (data || []).map((row) => row.id).filter(Boolean);
+    }
+
+    /**
+     * Lists IDs of trashed assets (deleted_at IS NOT NULL), optionally scoped by userId and/or candidate IDs.
+     */
+    async findTrashedAssetIds({ assetIds = null, workflowIds = null, userId = null } = {}) {
+        const rawIds = Array.isArray(assetIds)
+            ? assetIds
+            : (Array.isArray(workflowIds) ? workflowIds : null);
+
+        let query = this.client()
+            .from(this.tableName)
+            .select("id")
+            .not("deleted_at", "is", null);
+
+        if (userId) {
+            query = query.eq("user_id", userId);
+        }
+        if (Array.isArray(rawIds)) {
+            const cleanIds = [...new Set(rawIds.map((id) => (typeof id === "string" ? id.trim() : "")).filter(Boolean))];
+            if (!cleanIds.length) return [];
+            query = query.in("id", cleanIds);
+        }
+
+        const { data, error } = await query;
+        if (error) throw error;
+        return (data || []).map((row) => row.id).filter(Boolean);
     }
 }
 export const workflowRepository = new WorkflowRepository();

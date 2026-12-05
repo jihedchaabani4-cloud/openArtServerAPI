@@ -78,7 +78,7 @@ export class ElementRepository {
 
     async findById(id) {
         const { data, error } = await this.client()
-            .from("element")
+            .from("elements")
             .select("*")
             .eq("id", id)
             .maybeSingle();
@@ -93,7 +93,7 @@ export class ElementRepository {
     async findByProject(projectId) {
         if (!projectId) return [];
         const { data, error } = await this.client()
-            .from("element")
+            .from("elements")
             .select("*")
             .eq("project_id", projectId)
             .order("create_time", { ascending: false });
@@ -104,7 +104,7 @@ export class ElementRepository {
     async findByName(name, projectId) {
         if (!name || !projectId) return null;
         const { data, error } = await this.client()
-            .from("element")
+            .from("elements")
             .select("*")
             .eq("project_id", projectId)
             .ilike("name", name)
@@ -136,7 +136,7 @@ export class ElementRepository {
         };
 
         const { data, error } = await this.client()
-            .from("element")
+            .from("elements")
             .insert(insertPayload)
             .select()
             .single();
@@ -152,7 +152,7 @@ export class ElementRepository {
         }
 
         const { data, error } = await this.client()
-            .from("element")
+            .from("elements")
             .update(patch)
             .eq("id", id)
             .select();
@@ -166,7 +166,7 @@ export class ElementRepository {
     async deleteById(id) {
         if (!id || !UUID_RE.test(String(id))) return null;
         const { data, error } = await this.client()
-            .from("element")
+            .from("elements")
             .delete()
             .eq("id", id)
             .select();

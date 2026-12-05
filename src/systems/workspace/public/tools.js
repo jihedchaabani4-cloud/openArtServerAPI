@@ -8,7 +8,6 @@
 
 import { ProjectRepository, projectRepository } from "../internal/db/ProjectRepository.js";
 import { FolderRepository } from "../internal/db/FolderRepository.js";
-import { TrashRepository, trashRepository } from "../internal/db/TrashRepository.js";
 import { ProjectService } from "../internal/services/ProjectService.js";
 import { ProjectReadService } from "../internal/services/ProjectReadService.js";
 import { FolderService } from "../internal/services/FolderService.js";
@@ -95,28 +94,9 @@ export async function moveItemToTrash({ userId, itemType = "workflow", itemId, t
         });
     }
 
-    if (itemType === "character" || itemType === "element") {
-        throw new WorkspaceValidationError(
-            `TrashService must be configured to delete standalone ${itemType} items (entities do not use public.trash)`
-        );
-    }
-
-    // Fallback: direct trash persistence (container assets only)
-    const inserted = await trashRepository.insertIfAbsent({
-        assetId: itemId,
-        workflowId: itemId,
-        userId,
-        deletedBy: userId,
-    });
-    return {
-        assetId: itemId,
-        workflowId: itemId,
-        trashed: Boolean(inserted),
-        unlinkedMediaCount: 0,
-        deletedOrphanCount: 0,
-        deletedMediaCount: 0,
-        storageFailures: [],
-    };
+    throw new WorkspaceValidationError(
+        `TrashService must be configured to move ${itemType} items to trash (soft-delete lives on assets.deleted_at)`
+    );
 }
 
 // ── Sealed Public Surface Exports ──────────────────────────────────
@@ -127,8 +107,6 @@ export {
     TrashService,
     ProjectRepository,
     FolderRepository,
-    TrashRepository,
-    trashRepository,
     WorkspaceError,
     WorkspaceValidationError,
     WorkspaceNotFoundError,

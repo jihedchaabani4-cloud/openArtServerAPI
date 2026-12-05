@@ -5,7 +5,6 @@
  * Strictly scoped by user_id and project_id on all operations.
  */
 import { getWorkspaceDbClient } from "./workspaceClient.js";
-import { trashRepository } from "./TrashRepository.js";
 import { WorkspaceValidationError, WorkspaceUnauthorizedError } from "../errors.js";
 
 export class FolderRepository {
@@ -172,35 +171,22 @@ export class FolderRepository {
   }
 
   /**
-   * Returns a map of folderId -> direct asset count for all folders in a project.
+   * Returns a map of folderId -> direct active asset count for all folders in a project.
    */
-  async countAssetsByFolder(projectId, userId) {
+  async countAssetsByFolder(projectId) {
     if (!projectId) return {};
 
     const { data, error } = await this.client()
       .from("assets")
       .select("id, folder_id")
       .eq("project_id", projectId)
-      .not("folder_id", "is", null);
+      .not("folder_id", "is", null)
+      .is("deleted_at", null);
 
     if (error) throw error;
 
-    const rows = data || [];
-    if (!rows.length) return {};
-
-    const candidateAssetIds = rows.map((row) => row.id).filter(Boolean);
-    const trashedSet = candidateAssetIds.length
-      ? await trashRepository.getTrashedWorkflowIdSet({
-          assetIds: candidateAssetIds,
-          workflowIds: candidateAssetIds,
-          userId,
-          client: this.client(),
-        })
-      : new Set();
-
     const counts = {};
-    for (const row of rows) {
-      if (row.id && trashedSet.has(row.id)) continue;
+    for (const row of data || []) {
       if (row.folder_id) {
         counts[row.folder_id] = (counts[row.folder_id] || 0) + 1;
       }

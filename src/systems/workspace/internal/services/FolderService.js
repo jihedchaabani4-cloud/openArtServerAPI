@@ -31,6 +31,7 @@ export class FolderService {
   constructor({
     folderRepo,
     projectRepo = null,
+    assetRepo = null,
     trashRepo = null,
     workflowService = null,
     mediaRepo = null,
@@ -41,6 +42,7 @@ export class FolderService {
   } = {}) {
     this.folderRepo = folderRepo;
     this.projectRepo = projectRepo;
+    this.assetRepo = assetRepo;
     this.trashRepo = trashRepo;
     this.workflowService = workflowService;
     this.mediaRepo = mediaRepo;
@@ -449,10 +451,12 @@ export class FolderService {
               ? (params) => this.workflowService.deleteWorkflow(params)
               : null;
 
+        const softDeleteStore = this.assetRepo || this.trashRepo;
+
         if (trashableWorkflowIds.length > 0) {
-          if (!this.trashRepo) {
+          if (!softDeleteStore) {
             throw new FolderError(
-              "Trash repository is required to delete non-empty folders",
+              "Asset soft-delete repository is required to delete non-empty folders",
               500,
               "TRASH_REPO_UNAVAILABLE"
             );
@@ -475,18 +479,24 @@ export class FolderService {
         }
 
         if (trashableWorkflowIds.length > 0) {
-          // 2. Idempotently move non-failed workflows in treeIds into public.trash (ON CONFLICT DO NOTHING).
-          //    Already-trashed workflows stay in Trash with their original deleted_at preserved.
-          if (typeof this.trashRepo.insertManyIfAbsent === "function") {
-            await this.trashRepo.insertManyIfAbsent({
+          // 2. Idempotently soft-delete non-failed assets in treeIds (sets deleted_at WHERE deleted_at IS NULL).
+          //    Already-trashed assets stay in Trash with their original deleted_at preserved.
+          if (typeof softDeleteStore.softDeleteAssets === "function") {
+            await softDeleteStore.softDeleteAssets({
+              assetIds: trashableWorkflowIds,
+              workflowIds: trashableWorkflowIds,
+              userId,
+            });
+          } else if (typeof softDeleteStore.insertManyIfAbsent === "function") {
+            await softDeleteStore.insertManyIfAbsent({
               assetIds: trashableWorkflowIds,
               workflowIds: trashableWorkflowIds,
               userId,
               deletedBy: userId,
             });
-          } else {
+          } else if (typeof softDeleteStore.insertIfAbsent === "function") {
             for (const workflowId of trashableWorkflowIds) {
-              await this.trashRepo.insertIfAbsent({
+              await softDeleteStore.insertIfAbsent({
                 assetId: workflowId,
                 workflowId,
                 userId,

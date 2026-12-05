@@ -11,7 +11,7 @@ import { redisConnection } from "#shared/redis";
 const systemLogger = createLogger("system");
 
 // ─── Repositories ───────────────────────────────────────────────────────────
-import { ProjectRepository, FolderRepository, TrashRepository, ProjectService, ProjectReadService, FolderService, TrashService, configureWorkspace } from "#workspace/tools";
+import { ProjectRepository, FolderRepository, ProjectService, ProjectReadService, FolderService, TrashService, configureWorkspace } from "#workspace/tools";
 import {
     WorkflowRepository,
     GenerationService,
@@ -182,7 +182,6 @@ export const db = {
     elements:       new ElementRepository(),
     elementMedia:   new ElementMediaRepository(),
     folders:        new FolderRepository(),
-    trash:          new TrashRepository(),
 };
 Object.defineProperties(db, {
     assets: {
@@ -471,7 +470,7 @@ export const mediaUploadService = new MediaUploadService({ storageService });
 export const folderService = new FolderService({
     folderRepo: db.folders,
     projectRepo: db.projects,
-    trashRepo: db.trash,
+    assetRepo: db.assets,
     mediaRepo: db.media,
     workflowMediaRepo: db.workflowMedia,
 });

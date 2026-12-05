@@ -1,6 +1,6 @@
 import { describe, it, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { TrashRepository, TrashService, FolderRepository, FolderService, ProjectReadService, configureWorkspace } from "#workspace/tools";
+import { TrashService, FolderRepository, FolderService, ProjectReadService, configureWorkspace } from "#workspace/tools";
 import { MediaConflictError } from "#media/tools";
 import { assertOwns, configureOwnershipResolvers } from "#identity/tools";
 import { resetLimitersForTest } from "../../../src/systems/identity/internal/middleware/rateLimit.js";
@@ -21,135 +21,103 @@ import { charactersRouter } from "#characters/api";
 
 // ─── Source: trashMigrationAndService.test.js ───
 {
-describe("T1: TrashRepository and TrashService", () => {
-    it("TrashRepository scopes all operations by asset_id/user_id and does not expose unscoped findById or deleteById", async () => {
-        const repo = new TrashRepository();
-        assert.equal(repo.findById, undefined, "TrashRepository must not expose unscoped findById");
-        assert.equal(repo.deleteById, undefined, "TrashRepository must not expose unscoped deleteById");
-        assert.equal(repo.delete, undefined, "TrashRepository must not expose unscoped delete");
-
-        const calls = [];
-        let simulatedUpsertRows = [
-            {
-                id: "trash-row-1",
-                asset_id: "wf-1",
-                user_id: "user-1",
-                deleted_at: "2026-10-25T18:00:00.000Z",
-                deleted_by: "user-1",
-            },
+describe("T1: WorkflowRepository Soft-Delete (assets.deleted_at) and TrashService", () => {
+    it("WorkflowRepository soft-delete lifecycle scopes operations on public.assets.deleted_at idempotently", async () => {
+        const repo = new WorkflowRepository();
+        const assetsTable = [
+            { id: "wf-1", user_id: "user-1", project_id: "proj-1", display_name: "Sunset", deleted_at: null },
+            { id: "wf-2", user_id: "user-1", project_id: "proj-1", display_name: "Dawn", deleted_at: null },
+            { id: "wf-3", user_id: "user-2", project_id: "proj-2", display_name: "Other", deleted_at: null },
         ];
-        let simulatedListRows = [
-            {
-                asset_id: "wf-1",
-                deleted_at: "2026-10-25T18:00:00.000Z",
-                asset: { display_name: "Sunset", source_type: "generation" },
-            },
-        ];
-        let simulatedDeleteRows = [{ id: "trash-row-1" }];
 
         repo.client = () => ({
             from: (table) => {
-                calls.push({ op: "from", table });
+                assert.equal(table, "assets");
                 return {
-                    upsert: (payload, opts) => {
-                        calls.push({ op: "upsert", payload, opts });
-                        return {
-                            select: async () => ({ data: simulatedUpsertRows, error: null }),
-                        };
-                    },
-                    select: (cols) => {
-                        calls.push({ op: "select", cols });
+                    update: (patch) => {
+                        const filters = [];
                         const chain = {
-                            eq: (col, val) => {
-                                calls.push({ op: "eq", col, val });
+                            eq: (col, val) => { filters.push((r) => r[col] === val); return chain; },
+                            in: (col, vals) => { filters.push((r) => vals.includes(r[col])); return chain; },
+                            is: (col, val) => { filters.push((r) => (r[col] ?? null) === val); return chain; },
+                            not: (col, op, val) => {
+                                if (op === "is" && val === null) filters.push((r) => r[col] !== null && r[col] !== undefined);
                                 return chain;
                             },
-                            in: (col, vals) => {
-                                calls.push({ op: "in", col, vals });
-                                return chain;
+                            select: () => {
+                                const updated = [];
+                                for (const row of assetsTable) {
+                                    if (filters.every((fn) => fn(row))) {
+                                        Object.assign(row, patch);
+                                        updated.push({ ...row });
+                                    }
+                                }
+                                return {
+                                    maybeSingle: async () => ({ data: updated[0] || null, error: null }),
+                                    then: (resolve) => resolve({ data: updated, error: null }),
+                                };
                             },
-                            order: async (col, opts) => {
-                                calls.push({ op: "order", col, opts });
-                                return { data: simulatedListRows, error: null };
+                        };
+                        return chain;
+                    },
+                    select: () => {
+                        const filters = [];
+                        const chain = {
+                            eq: (col, val) => { filters.push((r) => r[col] === val); return chain; },
+                            in: (col, vals) => { filters.push((r) => vals.includes(r[col])); return chain; },
+                            not: (col, op, val) => {
+                                if (op === "is" && val === null) filters.push((r) => r[col] !== null && r[col] !== undefined);
+                                return chain;
                             },
                             then: (resolve) => resolve({
-                                data: simulatedListRows.map((r) => ({
-                                    asset_id: r.asset_id,
-                                    deleted_at: r.deleted_at,
-                                    deleted_by: "user-1",
-                                })),
+                                data: assetsTable.filter((r) => filters.every((fn) => fn(r))),
                                 error: null,
                             }),
                         };
                         return chain;
                     },
-                    delete: () => {
-                        calls.push({ op: "delete" });
-                        const delChain = {
-                            eq: (col, val) => {
-                                calls.push({ op: "eq", col, val });
-                                return delChain;
-                            },
-                            select: async (cols) => {
-                                calls.push({ op: "deleteSelect", cols });
-                                return { data: simulatedDeleteRows, error: null };
-                            },
-                        };
-                        return delChain;
-                    },
                 };
             },
         });
 
-        const inserted = await repo.insertIfAbsent({ assetId: "wf-1", userId: "user-1" });
-        assert.equal(inserted?.asset_id, "wf-1");
-        assert.equal(inserted?.workflow_id, "wf-1");
-        assert.deepEqual(calls[1], {
-            op: "upsert",
-            payload: { asset_id: "wf-1", user_id: "user-1", deleted_by: "user-1" },
-            opts: { onConflict: "asset_id", ignoreDuplicates: true },
-        });
+        // 1st softDeleteAsset marks deleted_at and returns row
+        const trashed = await repo.softDeleteAsset({ assetId: "wf-1", userId: "user-1" });
+        assert.equal(trashed?.asset_id, "wf-1");
+        assert.equal(trashed?.workflow_id, "wf-1");
+        assert.ok(trashed?.deleted_at);
 
-        // Conflict returns empty array -> insertIfAbsent returns null
-        simulatedUpsertRows = [];
-        const conflict = await repo.insertIfAbsent({ workflowId: "wf-1", userId: "user-1" });
-        assert.equal(conflict, null);
+        // 2nd softDeleteAsset on already-trashed asset returns null (idempotent, preserves deleted_at)
+        const already = await repo.softDeleteAsset({ workflowId: "wf-1", userId: "user-1" });
+        assert.equal(already, null);
 
-        // getTrashedDetailsMap returns candidate asset details (with workflow_id compat)
-        const detailsMap = await repo.getTrashedDetailsMap({ assetIds: ["wf-1", "wf-2"] });
-        assert.equal(detailsMap.size, 1);
-        assert.deepEqual(detailsMap.get("wf-1"), {
-            asset_id: "wf-1",
-            workflow_id: "wf-1",
-            deleted_at: "2026-10-25T18:00:00.000Z",
-            deleted_by: "user-1",
-        });
-
-        // deleteByWorkflowAndUser returns true when row deleted, false when 0 rows deleted
-        const delOk = await repo.deleteByWorkflowAndUser({ workflowId: "wf-1", userId: "user-1" });
-        assert.equal(delOk, true);
-        simulatedDeleteRows = [];
-        const delMissing = await repo.deleteByWorkflowAndUser({ assetId: "wf-1", userId: "user-1" });
-        assert.equal(delMissing, false);
-
-        // listWorkflowIds returns array of asset_id strings
-        const ids = await repo.listWorkflowIds({ assetIds: ["wf-1", "wf-2"], userId: "user-1" });
+        // findTrashedAssetIds scopes by userId
+        const ids = await repo.findTrashedAssetIds({ assetIds: ["wf-1", "wf-2"], userId: "user-1" });
         assert.deepEqual(ids, ["wf-1"]);
+
+        // Cross-tenant restore returns null
+        const crossRestore = await repo.restoreAsset({ assetId: "wf-1", userId: "user-2" });
+        assert.equal(crossRestore, null);
+
+        // Owner restore clears deleted_at and returns row; 2nd restore returns null
+        const okRestore = await repo.restoreAsset({ workflowId: "wf-1", userId: "user-1" });
+        assert.equal(okRestore?.asset_id, "wf-1");
+        const missingRestore = await repo.restoreAsset({ assetId: "wf-1", userId: "user-1" });
+        assert.equal(missingRestore, null);
     });
 
     it("TrashService constructor throws when any required dependency is missing", () => {
-        const fakeDb = { trash: {} };
+        const fakeDb = { assets: {} };
         const fakeWf = { authService: {} };
         const fakeEl = {};
         const fakeCh = {};
 
         assert.throws(
             () => new TrashService({ workflowService: fakeWf, elementService: fakeEl, characterService: fakeCh }),
-            /TrashService requires db\.trash/
+            /TrashService requires db\.assets/
         );
         assert.throws(
             () => new TrashService({ db: {}, workflowService: fakeWf, elementService: fakeEl, characterService: fakeCh }),
-            /TrashService requires db\.trash/
+            /TrashService requires db\.assets/
         );
         assert.throws(
             () => new TrashService({ db: fakeDb, elementService: fakeEl, characterService: fakeCh }),
@@ -786,6 +754,7 @@ function createTableClient(tables) {
                 tables[tableName] ||
                 (tableName === "assets" ? tables.workflow : null) ||
                 (tableName === "asset_media" ? tables.workflow_media : null) ||
+                (tableName === "elements" ? tables.element : null) ||
                 [];
             const filters = [];
             const orders = [];
@@ -956,6 +925,7 @@ describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID
                     favorited: true,
                     workflow_type: "GENERATION",
                     create_time: "2026-10-25T13:00:00.000Z",
+                    deleted_at: "2026-10-25T14:00:00.000Z",
                 },
             ],
             trash: [
@@ -1096,9 +1066,9 @@ describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID
 
     it("4. FolderRepository.countAssetsByFolder queries assets & excludes trashed assets while listIdsByFolderIds and countAssetsIn still include trashed assets", async () => {
         const assetRows = [
-            { id: "wf-f1-active", project_id: "proj-1", folder_id: "folder-1", user_id: "user-1" },
-            { id: "wf-f1-trashed", project_id: "proj-1", folder_id: "folder-1", user_id: "user-1" },
-            { id: "wf-f2-trashed", project_id: "proj-1", folder_id: "folder-2", user_id: "user-1" },
+            { id: "wf-f1-active", project_id: "proj-1", folder_id: "folder-1", user_id: "user-1", deleted_at: null },
+            { id: "wf-f1-trashed", project_id: "proj-1", folder_id: "folder-1", user_id: "user-1", deleted_at: "2026-10-25T14:00:00.000Z" },
+            { id: "wf-f2-trashed", project_id: "proj-1", folder_id: "folder-2", user_id: "user-1", deleted_at: "2026-10-25T14:00:00.000Z" },
         ];
         const mockClient = createTableClient({
             assets: assetRows,
@@ -1165,6 +1135,7 @@ describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID
                     display_name: "Trashed Generation WF",
                     workflow_type: "GENERATION",
                     create_time: "2026-10-25T11:00:00.000Z",
+                    deleted_at: "2026-10-25T14:00:00.000Z",
                 },
                 {
                     id: "wf-legacy-sheet",
@@ -1230,7 +1201,7 @@ describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID
             assert.deepEqual(partialResult.characters.map((c) => c.id), ["char-standalone"]);
 
             // Case B: All container workflows trashed -> standalone characters and elements still load natively
-            tables.trash.push({ id: "t-gen-active", asset_id: "wf-active-gen", user_id: "user-1" });
+            tables.workflow[0].deleted_at = "2026-10-25T15:00:00.000Z";
             const allTrashedResult = await service.getProjectData({ projectId: "proj-1", userId: "user-1" });
             assert.deepEqual(allTrashedResult.workflows, []);
             assert.deepEqual(allTrashedResult.elements.map((e) => e.id), ["el-standalone"]);
@@ -1474,7 +1445,7 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
         originalDbElementMedia = { ...db.elementMedia };
         originalDbCharacters = { ...db.characters };
         originalDbCharacterMedia = { ...db.characterMedia };
-        originalDbTrash = { ...db.trash };
+        originalDbTrash = null;
 
         db.projects.findByUser = async (userId, projectId = null) =>
             mockProjects.filter((p) => p.user_id === userId && (!projectId || p.id === projectId));
@@ -1552,48 +1523,36 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
             );
         };
 
-        db.trash.insertIfAbsent = async ({ workflowId, userId, deletedBy = userId }) => {
-            const existing = mockTrash.find((t) => t.workflow_id === workflowId);
+        db.workflows.softDeleteAsset = async ({ assetId, workflowId, userId }) => {
+            const targetId = assetId || workflowId;
+            const existing = mockTrash.find((t) => t.workflow_id === targetId);
             if (existing) return null;
             const row = {
-                id: `trash-${mockTrash.length + 1}`,
-                workflow_id: workflowId,
+                id: targetId,
+                asset_id: targetId,
+                workflow_id: targetId,
                 user_id: userId,
                 deleted_at: new Date().toISOString(),
-                deleted_by: deletedBy ?? userId,
             };
             mockTrash.push(row);
             return row;
         };
 
-        db.trash.listByUser = async (userId) => {
-            return mockTrash
-                .filter((t) => t.user_id === userId)
-                .sort((a, b) => b.deleted_at.localeCompare(a.deleted_at))
-                .map((t) => {
-                    const wf = mockWorkflows.find((w) => w.id === t.workflow_id);
-                    return {
-                        workflow_id: t.workflow_id,
-                        display_name: wf?.display_name ?? null,
-                        workflow_type: wf?.workflow_type ?? null,
-                        deleted_at: t.deleted_at,
-                    };
-                });
-        };
-
-        db.trash.deleteByWorkflowAndUser = async ({ workflowId, userId }) => {
-            const idx = mockTrash.findIndex((t) => t.workflow_id === workflowId && t.user_id === userId);
+        db.workflows.restoreAsset = async ({ assetId, workflowId, userId }) => {
+            const targetId = assetId || workflowId;
+            const idx = mockTrash.findIndex((t) => t.workflow_id === targetId && t.user_id === userId);
             if (idx === -1) return null;
             const [removed] = mockTrash.splice(idx, 1);
             return removed;
         };
 
-        db.trash.deleteManyByUser = async ({ userId, workflowIds = null }) => {
+        db.workflows.restoreAssets = async ({ userId, assetIds = null, workflowIds = null }) => {
+            const targetIds = Array.isArray(assetIds) ? assetIds : workflowIds;
             const removedIds = [];
             for (let i = mockTrash.length - 1; i >= 0; i--) {
                 const item = mockTrash[i];
                 if (item.user_id === userId) {
-                    if (!workflowIds || workflowIds.includes(item.workflow_id)) {
+                    if (!targetIds || targetIds.includes(item.workflow_id)) {
                         removedIds.push(item.workflow_id);
                         mockTrash.splice(i, 1);
                     }
@@ -1610,7 +1569,6 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
         Object.assign(db.elementMedia, originalDbElementMedia);
         Object.assign(db.characters, originalDbCharacters);
         Object.assign(db.characterMedia, originalDbCharacterMedia);
-        Object.assign(db.trash, originalDbTrash);
     });
 
     it("1. Authentication guard: unauthenticated POST /api/trash/:workflowId/restore returns 401", async () => {
@@ -1687,7 +1645,7 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
         assert.match(bodyNotTrashed.message, /Workflow not found in trash/i);
 
         // Move wf-A-1 to Trash, restore once (200), then restore a second time (404)
-        await db.trash.insertIfAbsent({ workflowId: "wf-A-1", userId: "user-A" });
+        await db.workflows.softDeleteAsset({ workflowId: "wf-A-1", userId: "user-A" });
         const resFirstRestore = await fetch(`${baseUrl}/api/trash/wf-A-1/restore`, {
             method: "POST",
             headers: { Authorization: "Bearer token-user-A" },
@@ -1714,8 +1672,8 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
         assert.equal(bodyMissing.errorCode, "NOT_FOUND");
     });
 
-    it("5. Cross-tenant restore returns 404 (never 403) and leaves owner's public.trash row intact", async () => {
-        await db.trash.insertIfAbsent({ workflowId: "wf-A-1", userId: "user-A" });
+    it("5. Cross-tenant restore returns 404 (never 403) and leaves owner's trashed asset intact", async () => {
+        await db.workflows.softDeleteAsset({ workflowId: "wf-A-1", userId: "user-A" });
 
         const crossRes = await fetch(`${baseUrl}/api/trash/wf-A-1/restore`, {
             method: "POST",
@@ -1732,9 +1690,9 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
 
     it("6. POST /api/trash/restore-all restores all trashed workflows for authenticated user and returns count", async () => {
         // Setup: add 2 items for user-A and 1 item for user-B to trash
-        await db.trash.insertIfAbsent({ workflowId: "wf-A-1", userId: "user-A" });
-        await db.trash.insertIfAbsent({ workflowId: "wf-elem-A", userId: "user-A" });
-        await db.trash.insertIfAbsent({ workflowId: "wf-B-1", userId: "user-B" });
+        await db.workflows.softDeleteAsset({ workflowId: "wf-A-1", userId: "user-A" });
+        await db.workflows.softDeleteAsset({ workflowId: "wf-elem-A", userId: "user-A" });
+        await db.workflows.softDeleteAsset({ workflowId: "wf-B-1", userId: "user-B" });
 
         // Unauthenticated -> 401
         const unauthRes = await fetch(`${baseUrl}/api/trash/restore-all`, {
@@ -1894,7 +1852,7 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
         originalDbElementMedia = { ...db.elementMedia };
         originalDbCharacters = { ...db.characters };
         originalDbCharacterMedia = { ...db.characterMedia };
-        originalDbTrash = { ...db.trash };
+        originalDbTrash = null;
         originalReleaseWorkflowMedia = workflowService.mediaService.releaseWorkflowMedia;
 
         db.projects.findByUser = async (userId, projectId = null) =>
@@ -1974,20 +1932,21 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
         db.characterMedia.findByCharacter = async () => [];
         db.characterMedia.unlinkAndReapOrphan = async () => ({ unlinked: false, is_orphan: false, storage_url: null });
 
-        db.trash.insertIfAbsent = async ({ workflowId, userId, deletedBy = userId }) => {
-            const existing = mockTrash.find((t) => t.workflow_id === workflowId);
+        db.workflows.softDeleteAsset = async ({ assetId, workflowId, userId }) => {
+            const targetId = assetId || workflowId;
+            const existing = mockTrash.find((t) => t.workflow_id === targetId);
             if (existing) {
                 return null;
             }
             const row = {
-                id: `trash-${mockTrash.length + 1}`,
-                workflow_id: workflowId,
+                id: targetId,
+                asset_id: targetId,
+                workflow_id: targetId,
                 user_id: userId,
                 deleted_at: new Date().toISOString(),
-                deleted_by: deletedBy ?? userId,
             };
             mockTrash.push(row);
-            callOrder.push(`insertTrash:${workflowId}`);
+            callOrder.push(`insertTrash:${targetId}`);
             return row;
         };
 
@@ -2008,7 +1967,6 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
         Object.assign(db.elementMedia, originalDbElementMedia);
         Object.assign(db.characters, originalDbCharacters);
         Object.assign(db.characterMedia, originalDbCharacterMedia);
-        Object.assign(db.trash, originalDbTrash);
         workflowService.mediaService.releaseWorkflowMedia = originalReleaseWorkflowMedia;
     });
 
@@ -2031,7 +1989,7 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
         assert.equal(mockTrash.length, 1);
         assert.equal(mockTrash[0].workflow_id, "wf-std-A");
         assert.equal(mockTrash[0].user_id, "user-A");
-        assert.equal(mockTrash[0].deleted_by, "user-A");
+        assert.ok(mockTrash[0].deleted_at);
         assert.equal(mockWorkflows.some((w) => w.id === "wf-std-A"), true, "workflow row must stay untouched on 1st delete");
         assert.equal(releaseWorkflowMediaCalls.length, 0, "media must not be unlinked or reaped on 1st delete");
 
@@ -2121,7 +2079,7 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
 
     it("4. Cross-tenant delete returns 404 (never 403) across all 4 delete endpoints for both active and already-trashed items without mutating state", async () => {
         // Pre-trash wf-std-A-2 as user-A
-        await db.trash.insertIfAbsent({ workflowId: "wf-std-A-2", userId: "user-A" });
+        await db.workflows.softDeleteAsset({ workflowId: "wf-std-A-2", userId: "user-A" });
         callOrder = [];
 
         // User B on User A's active workflow
@@ -2158,7 +2116,7 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
 
     it("5. Bulk delete (DELETE /api/workflows/workflows) handles mixed [notTrashed, alreadyTrashed] states and rejects mixed-owner batches upfront with 404", async () => {
         // Pre-trash wf-std-A-2 so batch has [wf-std-A (not trashed), wf-std-A-2 (already trashed)]
-        await db.trash.insertIfAbsent({ workflowId: "wf-std-A-2", userId: "user-A" });
+        await db.workflows.softDeleteAsset({ workflowId: "wf-std-A-2", userId: "user-A" });
 
         // Mixed-owner batch [wf-std-A, wf-std-B] -> fails upfront with 404 and touches nothing
         const crossRes = await fetch(`${baseUrl}/api/workflows/workflows`, {
@@ -2331,66 +2289,62 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
 
 // ─── Folder Deletion -> Trash & Restore-at-Root Integration ───
 {
-describe("Folder Deletion -> Idempotent Trash, Unlink, and Restore at Project Root", () => {
-    it("TrashRepository.insertManyIfAbsent bulk-upserts with ignoreDuplicates on asset_id and preserves existing deleted_at", async () => {
-        const repo = new TrashRepository();
-        const existingRow = {
-            id: "t-old",
-            asset_id: "wf-already-trashed",
-            user_id: "user-1",
-            deleted_by: "user-1",
-            deleted_at: "2026-10-01T00:00:00.000Z",
-        };
-        const tableRows = [existingRow];
-        const recordedOpts = [];
+describe("Folder Deletion -> Idempotent Trash (assets.deleted_at), Unlink, and Restore at Project Root", () => {
+    it("WorkflowRepository.softDeleteAssets bulk-updates deleted_at ONLY where deleted_at IS NULL and preserves existing deleted_at", async () => {
+        const repo = new WorkflowRepository();
+        const tableRows = [
+            { id: "wf-already-trashed", user_id: "user-1", deleted_at: "2026-10-01T00:00:00.000Z" },
+            { id: "wf-new-1", user_id: "user-1", deleted_at: null },
+        ];
+        const recordedUpdates = [];
 
         repo.client = () => ({
             from: (table) => {
-                assert.equal(table, "trash");
+                assert.equal(table, "assets");
                 return {
-                    upsert: (rows, opts) => {
-                        recordedOpts.push(opts);
-                        const inserted = [];
-                        for (const row of rows) {
-                            if (!tableRows.some((r) => r.asset_id === row.asset_id)) {
-                                const created = {
-                                    id: `t-${row.asset_id}`,
-                                    ...row,
-                                    deleted_at: "2026-11-21T01:00:00.000Z",
-                                };
-                                tableRows.push(created);
-                                inserted.push(created);
-                            }
-                        }
-                        return {
-                            select: async () => ({ data: inserted, error: null }),
+                    update: (patch) => {
+                        recordedUpdates.push(patch);
+                        const filters = [];
+                        const chain = {
+                            in: (col, vals) => { filters.push((r) => vals.includes(r[col])); return chain; },
+                            is: (col, val) => { filters.push((r) => (r[col] ?? null) === val); return chain; },
+                            eq: (col, val) => { filters.push((r) => r[col] === val); return chain; },
+                            select: async () => {
+                                const updated = [];
+                                for (const row of tableRows) {
+                                    if (filters.every((fn) => fn(row))) {
+                                        Object.assign(row, patch);
+                                        updated.push({ ...row });
+                                    }
+                                }
+                                return { data: updated, error: null };
+                            },
                         };
+                        return chain;
                     },
                 };
             },
         });
 
-        const empty = await repo.insertManyIfAbsent({ assetIds: [], userId: "user-1" });
+        const empty = await repo.softDeleteAssets({ assetIds: [], userId: "user-1" });
         assert.deepEqual(empty, []);
-        assert.equal(recordedOpts.length, 0);
+        assert.equal(recordedUpdates.length, 0);
 
-        const inserted = await repo.insertManyIfAbsent({
+        const inserted = await repo.softDeleteAssets({
             assetIds: ["wf-already-trashed", "wf-new-1", "wf-new-1"],
             userId: "user-1",
         });
 
-        assert.deepEqual(recordedOpts, [{ onConflict: "asset_id", ignoreDuplicates: true }]);
         assert.equal(inserted.length, 1);
         assert.equal(inserted[0].asset_id, "wf-new-1");
         assert.equal(inserted[0].workflow_id, "wf-new-1");
-        assert.equal(tableRows.length, 2);
         assert.equal(
-            tableRows.find((r) => r.asset_id === "wf-already-trashed").deleted_at,
+            tableRows.find((r) => r.id === "wf-already-trashed").deleted_at,
             "2026-10-01T00:00:00.000Z"
         );
     });
 
-    it("Deleting a folder tree moves active media/character/element workflows to Trash, preserves already-trashed workflows, unlinks folder_id, deletes folders deepest-first, and restores cleanly to project root", async () => {
+    it("Deleting a folder tree soft-deletes active assets, preserves already-trashed deleted_at, unlinks folder_id, deletes folders deepest-first, and restores cleanly to project root", async () => {
         const earlierDeletedAt = "2026-10-15T09:30:00.000Z";
         const foldersTable = [
             { id: "f-A", project_id: "proj-1", user_id: "user-1", parent_id: null, name: "Root A", position: 0 },
@@ -2399,75 +2353,17 @@ describe("Folder Deletion -> Idempotent Trash, Unlink, and Restore at Project Ro
             { id: "f-keep", project_id: "proj-1", user_id: "user-1", parent_id: null, name: "Keep", position: 1 },
         ];
         const workflowsTable = [
-            { id: "wf-media-A", project_id: "proj-1", folder_id: "f-A", user_id: "user-1", workflow_type: "GENERATION" },
-            { id: "wf-char-B", project_id: "proj-1", folder_id: "f-B", user_id: "user-1", workflow_type: "CHARACTER" },
-            { id: "wf-elem-C", project_id: "proj-1", folder_id: "f-C", user_id: "user-1", workflow_type: "ELEMENT_SHEET" },
-            { id: "wf-already-trashed", project_id: "proj-1", folder_id: "f-B", user_id: "user-1", workflow_type: "UPLOAD" },
-            { id: "wf-untouched", project_id: "proj-1", folder_id: "f-keep", user_id: "user-1", workflow_type: "GENERATION" },
+            { id: "wf-media-A", project_id: "proj-1", folder_id: "f-A", user_id: "user-1", workflow_type: "GENERATION", deleted_at: null },
+            { id: "wf-char-B", project_id: "proj-1", folder_id: "f-B", user_id: "user-1", workflow_type: "CHARACTER", deleted_at: null },
+            { id: "wf-elem-C", project_id: "proj-1", folder_id: "f-C", user_id: "user-1", workflow_type: "ELEMENT_SHEET", deleted_at: null },
+            { id: "wf-already-trashed", project_id: "proj-1", folder_id: "f-B", user_id: "user-1", workflow_type: "UPLOAD", deleted_at: earlierDeletedAt },
+            { id: "wf-untouched", project_id: "proj-1", folder_id: "f-keep", user_id: "user-1", workflow_type: "GENERATION", deleted_at: null },
         ];
         const mediaTable = [
             { id: "m-1", project_id: "proj-1", url: "https://cdn.example/1.png" },
             { id: "m-2", project_id: "proj-1", url: "https://cdn.example/2.png" },
         ];
-        const trashTable = [
-            {
-                id: "t-existing",
-                asset_id: "wf-already-trashed",
-                user_id: "user-1",
-                deleted_by: "user-1",
-                deleted_at: earlierDeletedAt,
-            },
-        ];
         const deletedFoldersOrder = [];
-
-        const trashRepo = new TrashRepository();
-        trashRepo.client = () => ({
-            from: (table) => {
-                assert.equal(table, "trash");
-                return {
-                    upsert: (rows, opts) => {
-                        assert.equal(opts.onConflict, "asset_id");
-                        assert.equal(opts.ignoreDuplicates, true);
-                        const list = Array.isArray(rows) ? rows : [rows];
-                        const inserted = [];
-                        for (const row of list) {
-                            if (!trashTable.some((t) => t.asset_id === row.asset_id)) {
-                                const created = {
-                                    id: `t-${row.asset_id}`,
-                                    ...row,
-                                    deleted_at: "2026-11-21T02:00:00.000Z",
-                                };
-                                trashTable.push(created);
-                                inserted.push(created);
-                            }
-                        }
-                        return { select: async () => ({ data: inserted, error: null }) };
-                    },
-                    delete: () => {
-                        const filters = {};
-                        const chain = {
-                            eq: (col, val) => {
-                                filters[col] = val;
-                                return chain;
-                            },
-                            select: async () => {
-                                const removed = [];
-                                for (let i = trashTable.length - 1; i >= 0; i -= 1) {
-                                    const row = trashTable[i];
-                                    const matches = Object.entries(filters).every(([k, v]) => row[k] === v);
-                                    if (matches) {
-                                        removed.push(row);
-                                        trashTable.splice(i, 1);
-                                    }
-                                }
-                                return { data: removed, error: null };
-                            },
-                        };
-                        return chain;
-                    },
-                };
-            },
-        });
 
         const wfRepo = new WorkflowRepository();
         wfRepo.client = () => ({
@@ -2503,26 +2399,27 @@ describe("Folder Deletion -> Idempotent Trash, Unlink, and Restore at Project Ro
                         return chain;
                     },
                     update: (patch) => {
-                        const filters = {};
+                        const filterFns = [];
                         const chain = {
-                            eq: (col, val) => {
-                                filters[col] = val;
+                            eq: (col, val) => { filterFns.push((w) => w[col] === val); return chain; },
+                            in: (col, vals) => { filterFns.push((w) => vals.includes(w[col])); return chain; },
+                            is: (col, val) => { filterFns.push((w) => (w[col] ?? null) === val); return chain; },
+                            not: (col, op, val) => {
+                                if (op === "is" && val === null) filterFns.push((w) => w[col] !== null && w[col] !== undefined);
                                 return chain;
                             },
-                            in: (col, vals) => {
-                                filters[col] = vals;
-                                return chain;
-                            },
-                            select: async () => {
+                            select: () => {
                                 const updated = [];
                                 for (const w of workflowsTable) {
-                                    if (filters.project_id && w.project_id !== filters.project_id) continue;
-                                    if (filters.id && !filters.id.includes(w.id)) continue;
-                                    if (filters.folder_id && !filters.folder_id.includes(w.folder_id)) continue;
-                                    Object.assign(w, patch);
-                                    updated.push({ id: w.id });
+                                    if (filterFns.every((fn) => fn(w))) {
+                                        Object.assign(w, patch);
+                                        updated.push({ ...w });
+                                    }
                                 }
-                                return { data: updated, error: null };
+                                return {
+                                    maybeSingle: async () => ({ data: updated[0] || null, error: null }),
+                                    then: (resolve) => resolve({ data: updated, error: null }),
+                                };
                             },
                         };
                         return chain;
@@ -2570,12 +2467,12 @@ describe("Folder Deletion -> Idempotent Trash, Unlink, and Restore at Project Ro
 
         const folderServiceInst = new FolderService({
             folderRepo,
-            trashRepo,
+            assetRepo: wfRepo,
             workflowService: wfService,
         });
 
         const trashServiceInst = new TrashService({
-            db: { trash: trashRepo, workflows: wfRepo },
+            db: { assets: wfRepo, workflows: wfRepo },
             workflowService: wfService,
             elementService: {},
             characterService: {},
@@ -2590,18 +2487,18 @@ describe("Folder Deletion -> Idempotent Trash, Unlink, and Restore at Project Ro
         assert.deepEqual(deletedFoldersOrder, ["f-C", "f-B", "f-A"]);
         assert.deepEqual(foldersTable.map((f) => f.id), ["f-keep"]);
 
-        // All workflows in tree are in Trash, with already-trashed deleted_at preserved
+        // All workflows in tree are soft-deleted, with already-trashed deleted_at preserved
         assert.deepEqual(
-            trashTable.map((t) => t.asset_id).sort(),
+            workflowsTable.filter((w) => Boolean(w.deleted_at)).map((w) => w.id).sort(),
             ["wf-already-trashed", "wf-char-B", "wf-elem-C", "wf-media-A"]
         );
         assert.equal(
-            trashTable.find((t) => t.asset_id === "wf-already-trashed").deleted_at,
+            workflowsTable.find((w) => w.id === "wf-already-trashed").deleted_at,
             earlierDeletedAt,
             "Already-trashed workflow must preserve its original deleted_at"
         );
 
-        // All workflows in tree are preserved in workflow table with folder_id = null; media untouched
+        // All workflows in tree are preserved in assets table with folder_id = null; media untouched
         assert.equal(workflowsTable.length, 5);
         assert.equal(mediaTable.length, 2);
         for (const wfId of ["wf-media-A", "wf-char-B", "wf-elem-C", "wf-already-trashed"]) {
@@ -2616,7 +2513,7 @@ describe("Folder Deletion -> Idempotent Trash, Unlink, and Restore at Project Ro
         // 2. Restore a trashed workflow whose original folder was deleted -> restores cleanly at project root
         const restoreRes = await trashServiceInst.restore({ workflowId: "wf-media-A", userId: "user-1" });
         assert.deepEqual(restoreRes, { asset_id: "wf-media-A", workflow_id: "wf-media-A", restored: true });
-        assert.equal(trashTable.some((t) => t.asset_id === "wf-media-A"), false);
+        assert.equal(workflowsTable.find((w) => w.id === "wf-media-A").deleted_at, null);
         assert.equal(workflowsTable.find((w) => w.id === "wf-media-A").folder_id, null);
         assert.equal(foldersTable.some((f) => f.id === "f-A"), false, "Restoring must not recreate deleted folder");
     });
@@ -2626,34 +2523,29 @@ describe("Folder Deletion -> Idempotent Trash, Unlink, and Restore at Project Ro
 // ─── Source: explicitIntentBulkDelete.test.js ───
 {
 describe("ADR-0002: Explicit-Intent Bulk Delete (POST /api/workspace/bulk-delete & POST /api/trash/delete)", () => {
-    it("TrashRepository.findTrashedWorkflowIds enforces userId scoping and supports candidate filtering on asset_id", async () => {
-        const repo = new TrashRepository();
+    it("WorkflowRepository.findTrashedAssetIds enforces userId scoping and filters deleted_at IS NOT NULL", async () => {
+        const repo = new WorkflowRepository();
         const rows = [
-            { asset_id: "wf-1", user_id: "user-1" },
-            { asset_id: "wf-2", user_id: "user-1" },
-            { asset_id: "wf-3", user_id: "user-2" },
+            { id: "wf-1", user_id: "user-1", deleted_at: "2026-10-25T10:00:00Z" },
+            { id: "wf-2", user_id: "user-1", deleted_at: "2026-10-25T11:00:00Z" },
+            { id: "wf-active", user_id: "user-1", deleted_at: null },
+            { id: "wf-3", user_id: "user-2", deleted_at: "2026-10-25T12:00:00Z" },
         ];
 
         repo.client = () => ({
             from: (table) => {
-                assert.equal(table, "trash");
-                const filters = {};
+                assert.equal(table, "assets");
+                const filters = [];
                 const chain = {
                     select: () => chain,
-                    eq: (col, val) => {
-                        filters[col] = val;
-                        return chain;
-                    },
-                    in: (col, vals) => {
-                        filters[col] = vals;
+                    eq: (col, val) => { filters.push((r) => r[col] === val); return chain; },
+                    in: (col, vals) => { filters.push((r) => vals.includes(r[col])); return chain; },
+                    not: (col, op, val) => {
+                        if (op === "is" && val === null) filters.push((r) => r[col] !== null && r[col] !== undefined);
                         return chain;
                     },
                     then: (resolve) => {
-                        const matched = rows.filter((r) => {
-                            if (filters.user_id && r.user_id !== filters.user_id) return false;
-                            if (filters.asset_id && !filters.asset_id.includes(r.asset_id)) return false;
-                            return true;
-                        });
+                        const matched = rows.filter((r) => filters.every((fn) => fn(r)));
                         resolve({ data: matched, error: null });
                     },
                 };
@@ -2661,16 +2553,15 @@ describe("ADR-0002: Explicit-Intent Bulk Delete (POST /api/workspace/bulk-delete
             },
         });
 
-        assert.deepEqual(await repo.findTrashedWorkflowIds({}), []);
-        assert.deepEqual(await repo.findTrashedWorkflowIds({ userId: "user-1", workflowIds: [] }), []);
+        assert.deepEqual(await repo.findTrashedAssetIds({ userId: "user-1", workflowIds: [] }), []);
         assert.deepEqual(
-            (await repo.findTrashedWorkflowIds({ userId: "user-1" })).sort(),
+            (await repo.findTrashedAssetIds({ userId: "user-1" })).sort(),
             ["wf-1", "wf-2"]
         );
         assert.deepEqual(
-            await repo.findTrashedWorkflowIds({
+            await repo.findTrashedAssetIds({
                 userId: "user-1",
-                workflowIds: ["workflows/wf-1", "wf-3", "wf-missing"],
+                workflowIds: ["wf-1", "wf-3", "wf-active", "wf-missing"],
             }),
             ["wf-1"]
         );

@@ -107,8 +107,8 @@ export class TrashService {
         deleteCharacter = null,
         deleteElement = null,
     } = {}) {
-        if (!db?.trash) {
-            throw new WorkspaceError("WORKSPACE_CONFIGURATION_ERROR", "TrashService requires db.trash (TrashRepository)", { statusCode: 500 });
+        if (!db?.assets && !db?.workflows && !db?.trash) {
+            throw new WorkspaceError("WORKSPACE_CONFIGURATION_ERROR", "TrashService requires db.assets (WorkflowRepository) for soft-delete lifecycle", { statusCode: 500 });
         }
         if (!workflowService) {
             throw new WorkspaceError("WORKSPACE_CONFIGURATION_ERROR", "TrashService requires workflowService", { statusCode: 500 });
@@ -206,11 +206,83 @@ export class TrashService {
         return this.workflowService.deleteWorkflow({ workflowId, userId, req });
     }
 
+    _getAssetRepo() {
+        return this.db?.assets || this.db?.workflows || null;
+    }
+
+    async _softDeleteOne({ assetId, userId }) {
+        const assetRepo = this._getAssetRepo();
+        if (assetRepo && typeof assetRepo.softDeleteAsset === "function") {
+            return assetRepo.softDeleteAsset({ assetId, workflowId: assetId, userId });
+        }
+        if (assetRepo && typeof assetRepo.softDeleteAssets === "function") {
+            const rows = await assetRepo.softDeleteAssets({ assetIds: [assetId], workflowIds: [assetId], userId });
+            return rows?.[0] || null;
+        }
+        if (this.db?.trash && typeof this.db.trash.insertIfAbsent === "function") {
+            return this.db.trash.insertIfAbsent({ assetId, workflowId: assetId, userId, deletedBy: userId });
+        }
+        return null;
+    }
+
+    async _softDeleteMany({ assetIds, userId }) {
+        const assetRepo = this._getAssetRepo();
+        if (assetRepo && typeof assetRepo.softDeleteAssets === "function") {
+            return assetRepo.softDeleteAssets({ assetIds, workflowIds: assetIds, userId });
+        }
+        if (assetRepo && typeof assetRepo.softDeleteAsset === "function") {
+            const rows = [];
+            for (const id of assetIds) {
+                const row = await assetRepo.softDeleteAsset({ assetId: id, workflowId: id, userId });
+                if (row) rows.push(row);
+            }
+            return rows;
+        }
+        if (this.db?.trash && typeof this.db.trash.insertManyIfAbsent === "function") {
+            return this.db.trash.insertManyIfAbsent({ assetIds, workflowIds: assetIds, userId, deletedBy: userId });
+        }
+        if (this.db?.trash && typeof this.db.trash.insertIfAbsent === "function") {
+            const rows = [];
+            for (const id of assetIds) {
+                const row = await this.db.trash.insertIfAbsent({ assetId: id, workflowId: id, userId, deletedBy: userId });
+                if (row) rows.push(row);
+            }
+            return rows;
+        }
+        return [];
+    }
+
+    async _restoreOne({ assetId, userId }) {
+        const assetRepo = this._getAssetRepo();
+        if (assetRepo && typeof assetRepo.restoreAsset === "function") {
+            return assetRepo.restoreAsset({ assetId, workflowId: assetId, userId });
+        }
+        if (this.db?.trash && typeof this.db.trash.deleteByWorkflowAndUser === "function") {
+            return this.db.trash.deleteByWorkflowAndUser({ assetId, workflowId: assetId, userId });
+        }
+        return null;
+    }
+
+    async _restoreMany({ assetIds, userId }) {
+        const assetRepo = this._getAssetRepo();
+        if (assetRepo && typeof assetRepo.restoreAssets === "function") {
+            return assetRepo.restoreAssets({ assetIds, workflowIds: assetIds, userId });
+        }
+        if (this.db?.trash && typeof this.db.trash.deleteManyByUser === "function") {
+            return this.db.trash.deleteManyByUser({ userId, assetIds, workflowIds: assetIds });
+        }
+        return [];
+    }
+
     async _findUserTrashedWorkflowIds({ userId, workflowIds = null } = {}) {
-        if (typeof this.db.trash.findTrashedWorkflowIds === "function") {
+        const assetRepo = this._getAssetRepo();
+        if (assetRepo && typeof assetRepo.findTrashedAssetIds === "function") {
+            return assetRepo.findTrashedAssetIds({ userId, assetIds: workflowIds, workflowIds });
+        }
+        if (this.db?.trash && typeof this.db.trash.findTrashedWorkflowIds === "function") {
             return this.db.trash.findTrashedWorkflowIds({ userId, assetIds: workflowIds, workflowIds });
         }
-        if (typeof this.db.trash.listWorkflowIds === "function") {
+        if (this.db?.trash && typeof this.db.trash.listWorkflowIds === "function") {
             return this.db.trash.listWorkflowIds({ userId, assetIds: workflowIds, workflowIds });
         }
         return [];
@@ -464,30 +536,15 @@ export class TrashService {
             let trashedWorkflowIds = [];
             let alreadyTrashedWorkflowIds = [];
 
-            // 2. Idempotently insert trashable asset_ids into public.trash (NEVER call requestDelete! Never trash failed-only assets!)
+            // 2. Idempotently soft-delete trashable assets (sets deleted_at WHERE deleted_at IS NULL)
             if (trashableWorkflowIds.length > 0) {
-                let insertedRows = [];
-                if (typeof this.db.trash.insertManyIfAbsent === "function") {
-                    insertedRows = await this.db.trash.insertManyIfAbsent({
-                        assetIds: trashableWorkflowIds,
-                        workflowIds: trashableWorkflowIds,
-                        userId,
-                        deletedBy: userId,
-                    });
-                } else {
-                    for (const wfId of trashableWorkflowIds) {
-                        const row = await this.db.trash.insertIfAbsent({
-                            assetId: wfId,
-                            workflowId: wfId,
-                            userId,
-                            deletedBy: userId,
-                        });
-                        if (row) insertedRows.push(row);
-                    }
-                }
+                const insertedRows = await this._softDeleteMany({
+                    assetIds: trashableWorkflowIds,
+                    userId,
+                });
 
                 const newlyTrashedSet = new Set(
-                    (insertedRows || []).map((row) => row?.asset_id || row?.workflow_id).filter(Boolean)
+                    (insertedRows || []).map((row) => row?.asset_id || row?.workflow_id || row?.id).filter(Boolean)
                 );
                 trashedWorkflowIds = trashableWorkflowIds.filter((id) => newlyTrashedSet.has(id));
                 alreadyTrashedWorkflowIds = trashableWorkflowIds.filter((id) => !newlyTrashedSet.has(id));
@@ -961,11 +1018,9 @@ export class TrashService {
             const isFailedOnlyWorkflow = areAllWorkflowMediaFailed(workflowMedia);
 
             if (shouldMoveToTrash === true && !isFailedOnlyWorkflow) {
-                const inserted = await this.db.trash.insertIfAbsent({
+                const inserted = await this._softDeleteOne({
                     assetId: workflowId,
-                    workflowId,
                     userId,
-                    deletedBy: userId,
                 });
 
                 if (inserted) {
@@ -1104,9 +1159,8 @@ export class TrashService {
             });
         }
 
-        const deleted = await this.db.trash.deleteByWorkflowAndUser({
+        const deleted = await this._restoreOne({
             assetId: cleanId,
-            workflowId: cleanId,
             userId,
         });
 
@@ -1177,10 +1231,9 @@ export class TrashService {
             }
         }
 
-        const restoredIds = await this.db.trash.deleteManyByUser({
+        const restoredIds = await this._restoreMany({
             userId,
             assetIds: targetIds,
-            workflowIds: targetIds,
         });
 
         crudOperationLog({

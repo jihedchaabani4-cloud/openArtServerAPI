@@ -143,7 +143,7 @@ export class ElementMediaRepository {
 
     constructor() {
         this.tableName = "element_media";
-        this.parentTableName = "element";
+        this.parentTableName = "elements";
     }
 
     _isMemoryMode() {

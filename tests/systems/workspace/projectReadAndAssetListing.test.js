@@ -530,6 +530,7 @@ function createTableClient(tables) {
                 tables[tableName] ||
                 (tableName === "assets" ? tables.workflow : null) ||
                 (tableName === "asset_media" ? tables.workflow_media : null) ||
+                (tableName === "elements" ? tables.element : null) ||
                 [];
             const filters = [];
             const orders = [];
@@ -578,7 +579,7 @@ function createTableClient(tables) {
                     return builder;
                 },
                 is(col, val) {
-                    filters.push((row) => row[col] === val);
+                    filters.push((row) => (row[col] ?? null) === val);
                     return builder;
                 },
                 or(expr) {
@@ -642,6 +643,7 @@ describe("ProjectReadService: Trash Rework & Media Isolation", () => {
                     workflow_type: "GENERATION",
                     create_time: "2026-10-25T11:00:00.000Z",
                     primary_media_id: "media-trashed",
+                    deleted_at: "2026-10-25T12:00:00.000Z",
                 },
             ],
             element: [],
@@ -822,16 +824,16 @@ describe("ProjectReadService: Trash Rework & Media Isolation", () => {
                 process.env.DEV_AUTH_BYPASS = prevBypass;
             }
 
-            // C: Move wf-1 to trash -> moves to trashedWorkflows, excluded from active
-            tables.trash.push({ id: "t-1", asset_id: "wf-1", user_id: "user-1", deleted_at: "2026-10-25T12:00:00.000Z" });
+            // C: Move wf-1 to trash -> sets assets.deleted_at, moves to trashedWorkflows, excluded from active
+            tables.workflow[0].deleted_at = "2026-10-25T12:00:00.000Z";
             const resTrashed = await service.getProjectData({ projectId: "proj-1", userId: "user-1" });
             assert.deepEqual(resTrashed.workflows, []);
             assert.deepEqual(resTrashed.media, []);
             assert.equal(resTrashed.trashedWorkflows.length, 1);
             assert.equal(resTrashed.trashedWorkflows[0].id, "wf-1");
 
-            // D: Restore wf-1 (remove trash row) -> reappears in workflows and media, disappears from trashedWorkflows
-            tables.trash.length = 0;
+            // D: Restore wf-1 (clear assets.deleted_at) -> reappears in workflows and media, disappears from trashedWorkflows
+            tables.workflow[0].deleted_at = null;
             const resRestored = await service.getProjectData({ projectId: "proj-1", userId: "user-1" });
             assert.equal(resRestored.workflows.length, 1);
             assert.equal(resRestored.workflows[0].id, "wf-1");

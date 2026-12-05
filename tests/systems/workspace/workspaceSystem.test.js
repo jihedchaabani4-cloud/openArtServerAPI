@@ -13,8 +13,6 @@ import {
     TrashService,
     ProjectRepository,
     FolderRepository,
-    TrashRepository,
-    trashRepository,
     WorkspaceError,
     WorkspaceValidationError,
     WorkspaceNotFoundError,
@@ -69,7 +67,6 @@ describe("System 8: Workspace — Sealed Public Surface Contract", () => {
             "ProjectReadService",
             "ProjectRepository",
             "ProjectService",
-            "TrashRepository",
             "TrashService",
             "WorkspaceConflictError",
             "WorkspaceError",
@@ -79,7 +76,6 @@ describe("System 8: Workspace — Sealed Public Surface Contract", () => {
             "assertProjectAccess",
             "configureWorkspace",
             "moveItemToTrash",
-            "trashRepository",
         ];
         assert.deepEqual(Object.keys(workspaceToolsNamespace).sort(), expectedToolsExports);
 
@@ -114,8 +110,6 @@ describe("System 8: Workspace — Gateways & Public Tools Contract", () => {
         assert.equal(typeof TrashService, "function");
         assert.equal(typeof ProjectRepository, "function");
         assert.equal(typeof FolderRepository, "function");
-        assert.equal(typeof TrashRepository, "function");
-        assert.ok(trashRepository instanceof TrashRepository);
         assert.equal(typeof folderTree, "object");
         assert.equal(typeof indexById, "function");
         assert.equal(typeof indexChildren, "function");
@@ -252,27 +246,20 @@ describe("System 8: Workspace — moveItemToTrash", () => {
         );
     });
 
-    it("should reject character and element items in unconfigured fallback instead of inserting into public.trash", async () => {
-        const origInsert = trashRepository.insertIfAbsent;
-        let trashInsertCalled = false;
-        trashRepository.insertIfAbsent = async () => {
-            trashInsertCalled = true;
-            return { id: "should-not-happen" };
-        };
+    it("should reject items when TrashService is unconfigured instead of touching dropped public.trash", async () => {
         configureWorkspace({ trashService: null });
-        try {
-            await assert.rejects(
-                () => moveItemToTrash({ userId: "user-1", itemType: "character", itemId: "char-1" }),
-                (err) => err instanceof WorkspaceValidationError && err.statusCode === 400
-            );
-            await assert.rejects(
-                () => moveItemToTrash({ userId: "user-1", itemType: "element", itemId: "elem-1" }),
-                (err) => err instanceof WorkspaceValidationError && err.statusCode === 400
-            );
-            assert.equal(trashInsertCalled, false, "Standalone entities must never be inserted into public.trash");
-        } finally {
-            trashRepository.insertIfAbsent = origInsert;
-        }
+        await assert.rejects(
+            () => moveItemToTrash({ userId: "user-1", itemType: "character", itemId: "char-1" }),
+            (err) => err instanceof WorkspaceValidationError && err.statusCode === 400
+        );
+        await assert.rejects(
+            () => moveItemToTrash({ userId: "user-1", itemType: "element", itemId: "elem-1" }),
+            (err) => err instanceof WorkspaceValidationError && err.statusCode === 400
+        );
+        await assert.rejects(
+            () => moveItemToTrash({ userId: "user-1", itemType: "asset", itemId: "asset-1" }),
+            (err) => err instanceof WorkspaceValidationError && err.statusCode === 400
+        );
     });
 });
 

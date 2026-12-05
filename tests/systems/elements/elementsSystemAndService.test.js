@@ -1013,7 +1013,7 @@ describe("T2: Decoupled ElementRepository, Native Endpoints & 3-Table Safe Direc
         });
 
         const rows = await repo.findByProject("proj-t2");
-        assert.deepEqual(queriedTables, ["element"]);
+        assert.deepEqual(queriedTables, ["elements"]);
         assert.deepEqual(eqCalls, [{ col: "project_id", val: "proj-t2" }]);
         assert.equal(rows.length, 1);
         assert.equal(rows[0].is_favorited, true);

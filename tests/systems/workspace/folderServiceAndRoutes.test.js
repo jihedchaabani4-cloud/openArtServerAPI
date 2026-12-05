@@ -1235,6 +1235,10 @@ describe("FolderRepository Integration & Isolation (Task F-T3)", () => {
             filters.push({ col, op: "not", val });
             return builder;
           },
+          is(col, val) {
+            filters.push({ col, op: "is", val });
+            return builder;
+          },
           order(col, { ascending } = { ascending: true }) {
             orderSpecs.push({ col, ascending });
             return builder;
@@ -1322,6 +1326,7 @@ describe("FolderRepository Integration & Isolation (Task F-T3)", () => {
                   if (f.op === "eq") return row[f.col] === f.val;
                   if (f.op === "in") return f.val.has(row[f.col]);
                   if (f.op === "not") return row[f.col] !== f.val;
+                  if (f.op === "is") return (row[f.col] ?? null) === f.val;
                   return true;
                 });
               });
@@ -1541,7 +1546,7 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
   let baseUrl;
   let origGetUser;
   let origWorkflowService;
-  let origTrashInsertMany;
+  let origSoftDeleteAssets;
 
   // In-memory data store for the test suite
   let projects = [];
@@ -1552,7 +1557,7 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
 
   before(async () => {
     origWorkflowService = folderService.workflowService;
-    origTrashInsertMany = db.trash.insertManyIfAbsent;
+    origSoftDeleteAssets = db.assets.softDeleteAssets;
     origGetUser = supabase.auth.getUser;
     supabase.auth.getUser = async (token) => {
       if (token === "token-user-A") {
@@ -1583,7 +1588,7 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
 
   after(async () => {
     folderService.setWorkflowService(origWorkflowService);
-    db.trash.insertManyIfAbsent = origTrashInsertMany;
+    db.assets.softDeleteAssets = origSoftDeleteAssets;
     supabase.auth.getUser = origGetUser;
     try {
       await redisConnection?.quit().catch(() => redisConnection?.disconnect());
@@ -1710,15 +1715,16 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
       return true;
     };
 
-    db.trash.insertManyIfAbsent = async ({ workflowIds = [], userId, deletedBy = userId } = {}) => {
+    db.assets.softDeleteAssets = async ({ assetIds = [], workflowIds = [], userId } = {}) => {
+      const targetIds = assetIds.length ? assetIds : workflowIds;
       const inserted = [];
-      for (const workflowId of workflowIds) {
+      for (const workflowId of targetIds) {
         if (!trashRows.some((t) => t.workflow_id === workflowId)) {
           const row = {
-            id: `trash-${workflowId}`,
+            id: workflowId,
+            asset_id: workflowId,
             workflow_id: workflowId,
             user_id: userId,
-            deleted_by: deletedBy ?? userId,
             deleted_at: "2026-11-21T00:00:00.000Z",
           };
           trashRows.push(row);
@@ -1987,7 +1993,7 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
     });
 
     it("Scenario 6c: aborts folder deletion when trash insertion fails and preserves folders", async () => {
-      db.trash.insertManyIfAbsent = async () => {
+      db.assets.softDeleteAssets = async () => {
         throw new Error("Simulated trash write failure");
       };
 

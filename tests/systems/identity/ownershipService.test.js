@@ -510,7 +510,7 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
     assert.strictEqual(body.ok, true);
     assert.strictEqual(workflowCreationCalls.length, 0, "Standalone character creation must NOT create any workflow row");
     assert.strictEqual(characterUpsertCalls.length, 1);
-    assert.strictEqual(characterUpsertCalls[0].workflow_id, null, "Standalone character must set workflow_id: null");
+    assert.strictEqual(characterUpsertCalls[0].workflow_id, undefined, "Dropped workflow_id column must not be sent");
     assert.strictEqual(enqueueCalls.length, 1);
     assert.deepStrictEqual(enqueueCalls[0].references, ["char-user-A"], "String reference must be normalized to array");
   });

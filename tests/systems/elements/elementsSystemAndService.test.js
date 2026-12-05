@@ -279,13 +279,6 @@ describe("System 7: Elements (#elements/tools & #elements/api)", () => {
                 (err) => err instanceof ElementsValidationError && err.statusCode === 400 && err.message.includes("No reference images found")
             );
 
-            const repo = new ElementRepository();
-            repo.findByWorkflowId = async () => null;
-            await assert.rejects(
-                () => repo.updateByWorkflowId("missing-wf-1", { name: "X" }),
-                (err) => err instanceof ElementsNotFoundError && err.statusCode === 404 && err.message.includes("Element not found for workflow: missing-wf-1")
-            );
-
             assert.throws(
                 () => new ElementService({ db: {}, mediaService: null }),
                 (err) => err instanceof ElementsError && err.statusCode === 500 && err.message.includes("ElementService requires mediaService")
@@ -458,7 +451,7 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract (standalone
             userId: "user-1",
         });
 
-        assert.equal(element.workflow_id, null, "Standalone element must have workflow_id: null");
+        assert.equal(element.workflow_id, undefined, "Dropped workflow_id column must not be sent");
 
         await mediaService.addReferenceMedia({
             elementId: element.id,
@@ -1027,23 +1020,21 @@ describe("T2: Decoupled ElementRepository, Native Endpoints & 3-Table Safe Direc
         assert.equal(rows[0].primary_media_id, "m-1");
     });
 
-    it("ElementRepository.resolveRecord supports dual lookup (native id AND legacy workflow_id)", async () => {
+    it("ElementRepository.resolveRecord resolves strictly by native UUID id (zero dropped workflow_id queries)", async () => {
         const repo = new ElementRepository();
         const nativeUuid = "11111111-1111-4111-8111-111111111111";
-        const legacyElemUuid = "22222222-2222-4222-8222-222222222222";
-        const legacyWfUuid = "33333333-3333-4333-8333-333333333333";
-        const records = [
-            { id: nativeUuid, workflow_id: null, name: "Native" },
-            { id: legacyElemUuid, workflow_id: legacyWfUuid, name: "Legacy" },
-        ];
+        const otherUuid = "33333333-3333-4333-8333-333333333333";
+        const records = [{ id: nativeUuid, name: "Native" }];
         repo.findById = async (id) => records.find((r) => r.id === id) || null;
-        repo.findByWorkflowId = async (wfId) => records.find((r) => r.workflow_id === wfId) || null;
 
         const nativeRes = await repo.resolveRecord(nativeUuid);
         assert.equal(nativeRes.id, nativeUuid);
 
-        const legacyRes = await repo.resolveRecord(legacyWfUuid);
-        assert.equal(legacyRes.id, legacyElemUuid);
+        const missingRes = await repo.resolveRecord(otherUuid);
+        assert.equal(missingRes, null);
+
+        const nonUuidRes = await repo.resolveRecord("not-a-uuid");
+        assert.equal(nonUuidRes, null);
     });
 
     it("PATCH /api/v2/elements/:id/like toggles and sets element.is_favorited directly without workflow", async () => {

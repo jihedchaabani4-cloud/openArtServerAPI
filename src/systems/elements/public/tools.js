@@ -134,7 +134,7 @@ async function resolveElementVisualMedia(elementId, { elemMediaRepo, mediaReposi
  * Retrieves formatted element prompt context (traits, guidelines, visual reference URLs from `element_media`).
  *
  * @param {object} input
- * @param {string[]} input.elementIds - Array of element UUIDs (or legacy workflow_id)
+ * @param {string[]} input.elementIds - Array of element UUIDs
  * @param {string} [input.userId] - Optional caller user ID for ownership validation
  * @param {object} [input.elementMediaRepository] - Optional repository override (testing)
  * @param {object} [input.mediaRepository] - Optional repository override (testing)
@@ -178,7 +178,7 @@ export async function getElementPromptContext({
         elements.push({
             id: record.id,
             elementId: record.id,
-            workflowId: record.workflow_id || null,
+            workflowId: null,
             name: record.name || "",
             description: record.description || "",
             guidelines: record.guidelines || "",

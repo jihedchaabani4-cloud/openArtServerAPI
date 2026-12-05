@@ -100,16 +100,16 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 
 ### System 5: Identity & Security (`src/systems/identity/`)
 - **Import Aliases:** `#identity/api`, `#identity/tools`
-- **Role:** Authentication (Email, Google OAuth, Microsoft OAuth), HTTP-only session cookies, user profiles, rate limiting, and fail-closed resource ownership verification (`assertOwns`).
+- **Role:** Authentication (Email, Google OAuth, Microsoft OAuth), HTTP-only session cookies, rate limiting, and fail-closed resource ownership verification (`assertOwns`).
 - **Directory Structure & Internal Services:**
   - `public/api.js`: Mounts `/api/auth/*` via `authRouter`.
   - `public/tools.js`: Sealed surface exposing `requireAuth`, `rateLimit`, `walletRateLimit`, `assertOwns`, `assertOwnsAny`, `toMediaIdList`, `getAuthUserById`, `configureIdentityHooks`, `configureOwnershipResolvers`, and canonical `Identity*Error` classes.
   - `internal/controllers/`: `authController.js`.
   - `internal/services/`: `AuthService.js`, `OAuthService.js`, `OwnershipService.js`, `cookies.js`, `jwtVerifier.js`, `secretComparison.js`.
   - `internal/middleware/`: `auth.js`, `rateLimit.js`, `walletRateLimit.js`.
-  - `internal/db/`: `authClient.js`, `ProfileRepository.js`.
+  - `internal/db/`: `authClient.js`.
   - `internal/errors.js`: `IdentityError`, `IdentityAuthenticationError`, `IdentityForbiddenError`, `IdentityNotFoundError`, `IdentityValidationError`.
-- **Owned Database Tables:** `profiles` (and Supabase `auth.users`).
+- **Owned Database Tables:** Supabase `auth.users`.
 
 ---
 

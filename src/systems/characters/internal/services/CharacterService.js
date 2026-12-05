@@ -125,16 +125,14 @@ export class CharacterService {
             const charName = name?.trim() || prompt?.slice(0, 40) || "Untitled Character";
             const charPrompt = (prompt || description)?.trim() || charName;
 
-            // 1. Persist standalone character row (no CHARACTER_SHEET workflow row!)
+            // 1. Persist standalone character row (slim Stage 1 schema)
             const upsertPayload = {
                 id: characterId,
-                workflow_id: null,
                 project_id: projectId,
                 user_id: userId,
                 name: charName,
-                title: charName,
                 description: charPrompt,
-                character_info: charPrompt,
+                profile: {},
                 updated_at: new Date().toISOString(),
             };
 
@@ -250,32 +248,39 @@ export class CharacterService {
                 const cleanName = String(nameVal || "").replace(/^@+/, "").trim();
                 if (cleanName.length > 0) {
                     charUpdates.name = cleanName;
-                    charUpdates.title = cleanName;
                 } else {
                     const existingChar = await this.db.characters.findByCharacterId(characterId).catch(() => null);
-                    const fallbackName = existingChar?.name || existingChar?.title || "Untitled Character";
-                    charUpdates.name = fallbackName;
-                    charUpdates.title = fallbackName;
+                    charUpdates.name = existingChar?.name || existingChar?.title || "Untitled Character";
                 }
             }
 
             const descVal = updates.description !== undefined ? updates.description : updates.character_info;
             if (descVal !== undefined) {
-                const cleanDesc = String(descVal || "").trim();
-                charUpdates.description = cleanDesc;
-                charUpdates.character_info = cleanDesc;
+                charUpdates.description = String(descVal || "").trim();
             }
 
-            if (updates.archetype !== undefined) charUpdates.archetype = updates.archetype;
-            if (updates.gender !== undefined) charUpdates.gender = updates.gender;
-            if (updates.style !== undefined) charUpdates.style = updates.style;
-            if (updates.traits !== undefined) charUpdates.traits = updates.traits;
-            if (updates.keywords !== undefined) charUpdates.keywords = updates.keywords;
-            if (updates.guidelines !== undefined) charUpdates.guidelines = updates.guidelines;
-            if (updates.more_details !== undefined) {
-                charUpdates.traits = { ...(charUpdates.traits || {}), more_details: updates.more_details };
+            const profileKeys = ["archetype", "gender", "style", "traits", "keywords", "guidelines"];
+            const hasProfileUpdate =
+                updates.profile !== undefined ||
+                updates.more_details !== undefined ||
+                profileKeys.some((key) => updates[key] !== undefined);
+            if (hasProfileUpdate) {
+                const existingChar = await this.db.characters.findByCharacterId(characterId).catch(() => null);
+                const nextProfile = {
+                    ...(existingChar?.profile && typeof existingChar.profile === "object" ? existingChar.profile : {}),
+                    ...(updates.profile && typeof updates.profile === "object" ? updates.profile : {}),
+                };
+                for (const key of profileKeys) {
+                    if (updates[key] !== undefined) nextProfile[key] = updates[key];
+                }
+                if (updates.more_details !== undefined) {
+                    nextProfile.traits = {
+                        ...(nextProfile.traits && typeof nextProfile.traits === "object" ? nextProfile.traits : {}),
+                        more_details: updates.more_details,
+                    };
+                }
+                charUpdates.profile = nextProfile;
             }
-            if (updates.status !== undefined) charUpdates.status = updates.status;
             if (updates.is_favorited !== undefined) charUpdates.is_favorited = Boolean(updates.is_favorited);
             if (updates.favorited !== undefined) charUpdates.is_favorited = Boolean(updates.favorited);
 
@@ -408,7 +413,7 @@ export class CharacterService {
 
             return {
                 characterId: resolvedCharId,
-                workflowId: charRecord.workflow_id || resolvedCharId,
+                workflowId: resolvedCharId,
                 unlinkedMediaCount,
                 deletedOrphanCount,
                 deletedMediaCount: deletedOrphanCount,
@@ -480,7 +485,7 @@ export class CharacterService {
         if (prompt && prompt.trim() && prompt.trim() !== existingChar?.description) {
             await this.updateCharacter({
                 characterId: resolvedCharId,
-                updates: { description: prompt.trim(), character_info: prompt.trim() },
+                updates: { description: prompt.trim() },
                 userId,
             }).catch(() => null);
         }

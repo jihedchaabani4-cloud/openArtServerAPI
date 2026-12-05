@@ -4,7 +4,6 @@
  * Handles signup, login, session extraction, and user account provisioning.
  */
 import { authClient } from "../db/authClient.js";
-import { ProfileRepository } from "../db/ProfileRepository.js";
 import { setAuthCookies, clearAuthCookies } from "./cookies.js";
 import { createLogger } from "#shared";
 import { IdentityError, IdentityValidationError, IdentityAuthenticationError } from "../errors.js";
@@ -87,22 +86,16 @@ export const AuthService = {
   },
 
   /**
-   * Ensures the user profile exists and initializes user wallet.
+   * Initializes user wallet (auth metadata lives exclusively on auth.users).
    */
-  async ensureUserAccount(userId, extra = {}) {
-    let walletEnsure = Promise.resolve(null);
+  async ensureUserAccount(userId) {
     if (typeof _ensureWalletHook === "function") {
       try {
-        walletEnsure = Promise.resolve(_ensureWalletHook(userId)).catch(() => null);
+        await Promise.resolve(_ensureWalletHook(userId)).catch(() => null);
       } catch {
         // Non-fatal fallback if billing hook is unconfigured
       }
     }
-
-    await Promise.all([
-      ProfileRepository.upsertProfile(userId, extra),
-      walletEnsure,
-    ]);
   },
 
   /**
@@ -174,13 +167,6 @@ export const AuthService = {
     return {
       user: { id: data.user.id },
     };
-  },
-
-  /**
-   * Retrieves user profile DTO.
-   */
-  async getUserProfile(userId) {
-    return ProfileRepository.findById(userId);
   },
 };
 

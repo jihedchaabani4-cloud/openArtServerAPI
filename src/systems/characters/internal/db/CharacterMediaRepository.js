@@ -553,12 +553,6 @@ export class CharacterMediaRepository {
             .eq("character_id", resolvedCharacterId)
             .eq("is_primary", true);
         if (linkErr) throw linkErr;
-
-        const { error: parentErr } = await client
-            .from(this.parentTableName)
-            .update({ primary_media_id: null })
-            .eq("id", resolvedCharacterId);
-        if (parentErr) throw parentErr;
     }
 
     async unlinkAndReapOrphan(characterIdOrObj, mediaIdArg, roleArg = null) {

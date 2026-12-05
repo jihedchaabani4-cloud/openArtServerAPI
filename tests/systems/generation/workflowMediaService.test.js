@@ -2181,10 +2181,10 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
     assert.deepEqual(deletedCharacterIds, ["char-del-1"]);
   });
 
-  it("Test 3 (B4a): ElementRepository and ElementService handle standalone workflow_id = null safely without touching workflows", async () => {
+  it("Test 3 (B4a): ElementRepository and ElementService handle standalone elements safely without workflow_id", async () => {
     const repo = new ElementRepository();
-    assert.equal(await repo.findByWorkflowId(null), null);
     assert.equal(await repo.resolveRecord(null), null);
+    assert.equal(await repo.resolveRecord("non-uuid"), null);
 
     let getPrimaryMediaCalled = false;
     let findByWorkflowCalled = false;

@@ -439,11 +439,7 @@ export class ElementMediaService {
                 throw attachErr;
             }
             linkCreatedInCall = attachRes?.is_existing !== true;
-
             const isPrimary = Boolean(attachRes?.is_primary === true);
-            if (isPrimary && this.db.elements?.update) {
-                await this.db.elements.update(resolvedElementId, { primary_media_id: targetMedia.id }).catch(() => null);
-            }
 
             crudOperationLog({
                 traceId,
@@ -546,9 +542,6 @@ export class ElementMediaService {
 
             // Atomic 3-table cross-junction unlink and orphan reaping protocol
             const reapResult = await elemMediaRepo.unlinkAndReapOrphan(resolvedElementId, mediaId, null);
-            if (reapResult?.was_primary === true && this.db.elements?.update) {
-                await this.db.elements.update(resolvedElementId, { primary_media_id: null }).catch(() => null);
-            }
             if (reapResult?.unlinked === true && reapResult.is_orphan === true && reapResult.storage_url) {
                 if (this.storageService?.deleteByUrl) {
                     await this.storageService.deleteByUrl(reapResult.storage_url).catch((err) => {
@@ -637,7 +630,7 @@ export class ElementMediaService {
             const elemMediaRepo = this._getElementMediaRepo();
 
             const existingPrimary = await elemMediaRepo.getPrimaryMedia?.(resolvedElementId).catch(() => null);
-            oldPrimary = existingPrimary?.media_id || existingPrimary?.id || element.primary_media_id || null;
+            oldPrimary = existingPrimary?.media_id || existingPrimary?.id || null;
 
             let targetMedia = null;
             if (mediaId) {
@@ -679,12 +672,12 @@ export class ElementMediaService {
                 mediaId: targetMedia.id,
                 role: "sheet",
                 maxAllowed: null,
-                autoPrimary: false,
+                autoPrimary: true,
             });
             linkCreatedInCall = attachRes?.is_existing !== true;
 
-            if (this.db.elements?.update && targetMedia?.id) {
-                await this.db.elements.update(resolvedElementId, { primary_media_id: targetMedia.id });
+            if (targetMedia?.id && typeof elemMediaRepo.setPrimaryMedia === "function") {
+                await elemMediaRepo.setPrimaryMedia(resolvedElementId, targetMedia.id);
                 primaryModified = true;
             }
 
@@ -722,8 +715,12 @@ export class ElementMediaService {
                 }
             }
 
-            if (primaryModified && this.db.elements?.update) {
-                await this.db.elements.update(resolvedElementId, { primary_media_id: oldPrimary || null }).catch(() => null);
+            if (primaryModified) {
+                if (oldPrimary && typeof elemMediaRepo.setPrimaryMedia === "function") {
+                    await elemMediaRepo.setPrimaryMedia(resolvedElementId, oldPrimary).catch(() => null);
+                } else if (typeof elemMediaRepo.clearPrimaryMedia === "function") {
+                    await elemMediaRepo.clearPrimaryMedia(resolvedElementId).catch(() => null);
+                }
             }
 
             if (createdMediaId && typeof this.db.media?.deleteById === "function") {

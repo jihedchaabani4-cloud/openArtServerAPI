@@ -553,12 +553,6 @@ export class ElementMediaRepository {
             .eq("element_id", resolvedElementId)
             .eq("is_primary", true);
         if (linkErr) throw linkErr;
-
-        const { error: parentErr } = await client
-            .from(this.parentTableName)
-            .update({ primary_media_id: null })
-            .eq("id", resolvedElementId);
-        if (parentErr) throw parentErr;
     }
 
     async unlinkAndReapOrphan(elementIdOrObj, mediaIdArg, roleArg = null) {

@@ -861,5 +861,73 @@ describe("T2 Standalone CharacterService — Zero Workflow Coupling & 3-Table Sa
         assert.equal(characters.has("char-del-1"), false, "Character row must be deleted");
         assert.equal(unlinkedCalls.length, 2);
     });
+
+    it("Stage 1 slimmed schema: CharacterRepository packs profile JSONB, hydrates DTO aliases, and never queries dropped workflow_id", async () => {
+        const { CharacterRepository } = await import("#characters/tools");
+        const repo = new CharacterRepository();
+        const queries = [];
+        let storedRow = null;
+
+        const fakeClient = {
+            from: (table) => {
+                const record = { table, ops: [] };
+                queries.push(record);
+                const chain = {
+                    select: (cols) => { record.ops.push(["select", cols]); return chain; },
+                    eq: (col, val) => { record.ops.push(["eq", col, val]); return chain; },
+                    or: (expr) => { record.ops.push(["or", expr]); return chain; },
+                    upsert: (payload) => {
+                        record.ops.push(["upsert", payload]);
+                        storedRow = { ...payload };
+                        return chain;
+                    },
+                    update: (patch) => {
+                        record.ops.push(["update", patch]);
+                        storedRow = { ...(storedRow || {}), ...patch };
+                        return chain;
+                    },
+                    maybeSingle: async () => ({ data: storedRow ? { ...storedRow } : null, error: null }),
+                };
+                return chain;
+            },
+        };
+        repo.client = () => fakeClient;
+
+        const created = await repo.upsert({
+            id: "char-slim-1",
+            user_id: "user-1",
+            project_id: "proj-1",
+            title: "Lyra",
+            character_info: "Silver-haired mage",
+            workflow_id: "dropped-wf",
+            primary_media_id: "dropped-media",
+            status: "completed",
+            archetype: "sorceress",
+            traits: { hair: "silver" },
+        });
+
+        // Verify raw DB payload has ONLY slimmed columns
+        assert.equal(storedRow.name, "Lyra");
+        assert.equal(storedRow.description, "Silver-haired mage");
+        assert.equal(storedRow.title, undefined);
+        assert.equal(storedRow.character_info, undefined);
+        assert.equal(storedRow.workflow_id, undefined);
+        assert.equal(storedRow.primary_media_id, undefined);
+        assert.equal(storedRow.status, undefined);
+        assert.deepEqual(storedRow.profile, { archetype: "sorceress", traits: { hair: "silver" } });
+
+        // Verify hydrated DTO preserves compatibility aliases
+        assert.equal(created.title, "Lyra");
+        assert.equal(created.character_info, "Silver-haired mage");
+        assert.equal(created.archetype, "sorceress");
+        assert.deepEqual(created.traits, { hair: "silver" });
+
+        // Verify findByCharacterId uses eq("id") and NEVER touches workflow_id
+        const found = await repo.findByCharacterId("char-slim-1");
+        assert.equal(found.id, "char-slim-1");
+        assert.equal(found.archetype, "sorceress");
+        const orOps = queries.flatMap((q) => q.ops).filter((op) => op[0] === "or");
+        assert.equal(orOps.length, 0, "Must never generate .or(...workflow_id...) queries");
+    });
 });
 }

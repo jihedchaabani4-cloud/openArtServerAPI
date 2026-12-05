@@ -521,27 +521,19 @@ describe("CharacterMediaService — Standalone character_media & OwnershipServic
             assert.equal(char.primary_media_id, null, "Detail mid-way failure must never change primary_media_id");
         });
 
-        it("sheet failure mid-way leaves characters.primary_media_id NOT pointing to a deleted media (restored to previous)", async () => {
-            const char = charactersStore.find((c) => c.id === CHARACTER_ID);
-
+        it("sheet failure mid-way restores previous primary in character_media without writing dropped columns", async () => {
             const sheetRes = await service.uploadSheetMedia({
                 characterId: CHARACTER_ID,
                 file: { buffer: Buffer.from("sheet-bytes"), originalname: "sheet.png" },
                 userId: USER_ID,
                 projectId: PROJECT_ID,
             });
-            assert.equal(char.primary_media_id, sheetRes.media.id, "Sheet upload MUST write characters.primary_media_id");
             const sheetLink = charMediaStore.find((cm) => cm.media_id === sheetRes.media.id);
             assert.equal(sheetLink.is_primary, true, "Sheet link must have is_primary: true");
 
             const establishedPrimary = sheetRes.media.id;
-            mockDb.characters.updateCharacterFields = async (id, fields) => {
-                if (fields.status === "completed") {
-                    throw new Error("Post-attach character status failure");
-                }
-                const c = charactersStore.find((ch) => ch.id === id);
-                if (c) Object.assign(c, fields);
-                return c;
+            mockDb.characterMedia.setPrimaryMedia = async () => {
+                throw new Error("Post-attach setPrimaryMedia failure");
             };
 
             await assert.rejects(
@@ -551,10 +543,9 @@ describe("CharacterMediaService — Standalone character_media & OwnershipServic
                     userId: USER_ID,
                     projectId: PROJECT_ID,
                 }),
-                (err) => err.message === "Post-attach character status failure"
+                (err) => err.message === "Post-attach setPrimaryMedia failure"
             );
 
-            assert.equal(char.primary_media_id, establishedPrimary, "Rollback must restore established primary_media_id");
             assert.equal(charMediaStore.find((cm) => cm.media_id === establishedPrimary)?.is_primary, true);
         });
 
@@ -609,7 +600,7 @@ describe("CharacterMediaService — Standalone character_media & OwnershipServic
                     projectId: PROJECT_ID,
                 });
                 assert.ok(sheetRes.ok);
-                assert.equal(charPrimary, sheetRes.media.id);
+                assert.equal(charPrimary, null, "Must not dual-write characters.primary_media_id");
                 const primaryLink = await realRepo.getPrimaryMedia(CHARACTER_ID);
                 assert.equal(primaryLink?.media_id, sheetRes.media.id);
                 assert.equal(primaryLink?.is_primary, true);
@@ -625,7 +616,8 @@ describe("CharacterMediaService — Standalone character_media & OwnershipServic
                 const detailLink = allLinks.find((l) => l.media_id === detailRes.media.id);
                 assert.equal(detailLink?.role, "detail");
                 assert.equal(detailLink?.is_primary, false);
-                assert.equal(charPrimary, sheetRes.media.id, "Detail attach must not alter sheet primary cover");
+                const primaryAfterDetail = await realRepo.getPrimaryMedia(CHARACTER_ID);
+                assert.equal(primaryAfterDetail?.media_id, sheetRes.media.id, "Detail attach must not alter sheet primary cover");
             } finally {
                 CharacterMediaRepository.disableTestMemoryFallback();
             }
@@ -764,8 +756,7 @@ describe("Workflow ID resolution to media relation in Character & Element servic
     assert.equal(attachedPayload.mediaId, "media-uuid-789");
     assert.equal(attachedPayload.role, "sheet");
     assert.deepEqual(primarySet, { charId: "char-1", mediaId: "media-uuid-789" });
-    assert.equal(characterFieldsUpdated.fields.status, "completed");
-    assert.equal(characterFieldsUpdated.fields.primary_media_id, "media-uuid-789");
+    assert.equal(characterFieldsUpdated, null, "Must not write dropped status/primary_media_id columns to characters");
   });
 
   it("ElementMediaService.addReferenceMedia with workflow ID resolves source media and links element_media", async () => {
@@ -826,8 +817,7 @@ describe("Workflow ID resolution to media relation in Character & Element servic
     assert.equal(attachedPayload.elementId, "11111111-1111-4111-8111-111111111111");
     assert.equal(attachedPayload.mediaId, "media-elem-source-456");
     assert.equal(attachedPayload.role, "detail");
-    assert.equal(updatedElement?.patch?.source_images, undefined, "Must NOT update element.source_images (ADR-0009)");
-    assert.equal(updatedElement?.patch?.primary_media_id, "media-elem-source-456");
+    assert.equal(updatedElement, null, "Must NOT dual-write dropped element.primary_media_id or source_images");
   });
 
   it("CharacterMediaService.removeDetailMedia unlinks character_media via 3-table RPC and keeps storage intact when NOT orphaned", async () => {
@@ -1158,7 +1148,7 @@ describe("Sheet Generation real service layer tests — workflow_media integrity
       projectId: "proj-100",
     });
     assert.equal(dispatchCalls[0].serverContext.workflowId, undefined, "Must NOT pass container workflowId");
-    assert.equal(charPrimaryUpdates[0].fields.primary_media_id, res.placeholderMedia.id);
+    assert.equal(charPrimaryUpdates.length, 0, "Primary media lives exclusively in character_media");
 
     // B. Failure path: if linking fails, placeholder media must NOT remain orphaned in processing status
     const failingDb = {
@@ -1320,8 +1310,8 @@ describe("Sheet Generation real service layer tests — workflow_media integrity
 
     assert.equal(workflowCreated, false, "Standalone element creation must NOT touch public.workflow");
     assert.ok(created.element, "Element must be created");
-    assert.equal(created.element.workflow_id, null);
-    assert.ok(created.element.primary_media_id, "primary_media_id must be set");
+    assert.equal(created.element.workflow_id, undefined, "Dropped workflow_id column must not be sent");
+    assert.ok(created.element.primary_media_id, "DTO primary_media_id must be derived from element_media");
 
     const links = elementMediaTable.filter((em) => em.media_id === created.element.primary_media_id);
     assert.equal(links.length, 1, "Element sheet media must have a link in element_media");
@@ -1760,7 +1750,7 @@ describe("CharacterMediaRepository — Pinned Shared Contract & RPC Protocol", (
 
     await repo.clearPrimaryMedia("char-1");
     assert.ok(updateCalls.some((u) => u.table === "character_media" && u.patch.is_primary === false));
-    assert.ok(updateCalls.some((u) => u.table === "characters" && u.patch.primary_media_id === null));
+    assert.equal(updateCalls.some((u) => u.table === "characters"), false, "Must not write dropped characters.primary_media_id");
 
     const reaped = await repo.unlinkAndReapOrphan("char-1", "media-1", "detail");
     assert.equal(reaped.unlinked, true);

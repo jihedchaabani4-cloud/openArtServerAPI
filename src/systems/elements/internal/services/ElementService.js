@@ -159,11 +159,10 @@ export class ElementService {
                 });
             }
 
-            // 1. Persist standalone element record directly (no ELEMENT_SHEET workflow row!)
+            // 1. Persist standalone element record directly (no workflow_id column)
             const element = await this.db.elements.create({
                 user_id:      userId,
                 project_id:   pId,
-                workflow_id:  null,
                 name:         name.trim(),
                 element_type: elementType,
                 description:  description?.trim() || null,
@@ -212,7 +211,7 @@ export class ElementService {
                 element: {
                     ...element,
                     is_favorited: Boolean(element.is_favorited),
-                    primary_media_id: primaryMedia?.id || element.primary_media_id || null,
+                    primary_media_id: primaryMedia?.id || null,
                     primary_media_url: primaryMedia?.url || null,
                     reference_images_count: mediaRecords.length,
                     source_images_count: mediaRecords.length,
@@ -272,7 +271,7 @@ export class ElementService {
                     const elLinks = linksByElement.get(el.id) || [];
                     const detailCount = elLinks.filter((l) => (l.role || l.mediaRole) === "detail" || !(l.role || l.mediaRole)).length;
                     const primaryLink = elLinks.find((l) => l.is_primary === true || l.isPrimary === true) || null;
-                    const primaryMediaId = primaryLink?.media_id || primaryLink?.id || el.primary_media_id || null;
+                    const primaryMediaId = primaryLink?.media_id || primaryLink?.id || null;
                     const primaryUrl = primaryLink
                         ? await this._resolveLinkMediaUrl(primaryLink)
                         : null;
@@ -291,7 +290,7 @@ export class ElementService {
                         reference_images_count:  detailCount,
                         source_images_count:     detailCount, // compatibility alias
                         tags:                    el.tags || [],
-                        workflow_id:             el.workflow_id || null,
+                        workflow_id:             null,
                         created_at:              el.create_time,
                     };
                 })
@@ -522,9 +521,6 @@ export class ElementService {
         } else if (patchData.favorited !== undefined) {
             allowedPatch.is_favorited = Boolean(patchData.favorited);
         }
-        if (primaryMediaIdResult !== undefined) {
-            allowedPatch.primary_media_id = primaryMediaIdResult;
-        }
 
         const resolvedType = patchData.element_type ?? patchData.type ?? patchData.elementType;
         if (resolvedType !== undefined) {
@@ -544,7 +540,7 @@ export class ElementService {
         const resolvedPrimaryId =
             primaryMediaIdResult !== undefined
                 ? primaryMediaIdResult
-                : (primaryLink?.media_id || primaryLink?.id || updated.primary_media_id || null);
+                : (primaryLink?.media_id || primaryLink?.id || null);
 
         crudOperationLog({ traceId, operation: "updateElement", status: "ok", durationMs: Date.now() - start, id: elementId });
 
@@ -640,7 +636,7 @@ export class ElementService {
 
             return {
                 elementId,
-                workflowId: element.workflow_id || elementId,
+                workflowId: elementId,
                 unlinkedMediaCount,
                 deletedOrphanCount,
                 deletedMediaCount: deletedOrphanCount,

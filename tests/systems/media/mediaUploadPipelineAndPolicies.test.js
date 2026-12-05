@@ -1065,7 +1065,6 @@ describe("Canonical Primary-Media Persistence & WorkflowMedia Contract", () => {
 
     it("WorkflowMediaRepository & all server repositories route to supabaseAdmin to bypass RLS in background operations", async () => {
         const { supabaseAdmin } = await import("#shared/db/supabase.js");
-        const { ProfileRepository } = await import("../../../src/systems/identity/internal/db/ProfileRepository.js");
         const wfMediaRepo = new WorkflowMediaRepository();
 
         assert.equal(wfMediaRepo.client(), supabaseAdmin, "WorkflowMediaRepository.client() must return supabaseAdmin");
@@ -1073,7 +1072,6 @@ describe("Canonical Primary-Media Persistence & WorkflowMedia Contract", () => {
         assert.equal(db.elements.client(), supabaseAdmin, "ElementRepository.client() must return supabaseAdmin");
         assert.equal(db.workflows.client(), supabaseAdmin, "WorkflowRepository/BaseRepository.client() must return supabaseAdmin");
         assert.equal(db.projects.client(), supabaseAdmin, "ProjectRepository.client() must return supabaseAdmin");
-        assert.equal(ProfileRepository.client(), supabaseAdmin, "ProfileRepository.client() must return supabaseAdmin");
     });
 });
 }

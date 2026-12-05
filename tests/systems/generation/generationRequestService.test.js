@@ -1431,15 +1431,14 @@ describe("F2.2-b — Entry Point Wiring & Target Media Propagation Tests", () =>
     const origCharMedia = db.characterMedia;
     db.characterMedia = {
       attachMedia: async ({ characterId, mediaId, role }) => ({ character_id: characterId, media_id: mediaId, role, is_primary: true }),
-      setPrimaryMedia: async (characterId, mediaId) => ({ character_id: characterId, media_id: mediaId, is_primary: true }),
+      setPrimaryMedia: async (characterId, mediaId) => {
+        prelinkedCharacterMediaId = mediaId;
+        return { character_id: characterId, media_id: mediaId, is_primary: true };
+      },
     };
     db.characters = {
       upsert: async () => ({ id: "char-wf-e2e-999" }),
-      updateCharacter: async (_id, patch) => {
-        if (patch?.primary_media_id) {
-          prelinkedCharacterMediaId = patch.primary_media_id;
-        }
-      },
+      updateCharacter: async () => ({}),
       findByCharacterId: async (id) => ({ id, user_id: "11111111-1111-4111-8111-111111111111" }),
     };
 

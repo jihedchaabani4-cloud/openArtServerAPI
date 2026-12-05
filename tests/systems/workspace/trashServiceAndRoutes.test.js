@@ -1308,7 +1308,6 @@ describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID
             assert.equal((await wfRepo.findById(wfId))?.id, wfId, "WorkflowRepository.findById must return trashed workflow");
             assert.equal((await wfRepo.getWorkflow(wfId))?.id, wfId, "WorkflowRepository.getWorkflow must return trashed workflow");
             assert.equal((await elemRepo.findById(elemId))?.id, elemId, "ElementRepository.findById must return trashed element");
-            assert.equal((await elemRepo.findByWorkflowId(wfId))?.id, elemId, "ElementRepository.findByWorkflowId must return trashed element");
             assert.equal((await elemRepo.resolveRecord(elemId))?.id, elemId, "ElementRepository.resolveRecord must return trashed element");
             assert.equal((await charRepo.findByCharacterId(wfId))?.id, wfId, "CharacterRepository.findByCharacterId must return trashed character");
 

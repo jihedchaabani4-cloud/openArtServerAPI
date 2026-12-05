@@ -138,18 +138,6 @@ export class CharacterGenerationService {
                 if (placeholderMedia?.id && typeof charMediaRepo.setPrimaryMedia === "function") {
                     await charMediaRepo.setPrimaryMedia(targetCharId, placeholderMedia.id);
                 }
-
-                if (placeholderMedia?.id && this.db?.characters) {
-                    const charPatch = {
-                        primary_media_id: placeholderMedia.id,
-                        updated_at: new Date().toISOString(),
-                    };
-                    if (typeof this.db.characters.updateCharacterFields === "function") {
-                        await this.db.characters.updateCharacterFields(targetCharId, charPatch).catch(() => null);
-                    } else if (typeof this.db.characters.updateCharacter === "function") {
-                        await this.db.characters.updateCharacter(targetCharId, charPatch).catch(() => null);
-                    }
-                }
             } catch (mediaErr) {
                 if (placeholderMedia?.id) {
                     placeholderCompensated = true;

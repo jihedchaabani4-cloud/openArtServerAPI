@@ -259,7 +259,8 @@ describe("ElementMediaService — Standalone element_media & OwnershipService (T
             assert.equal(attachCalls[0].role, "detail");
             assert.equal(attachCalls[0].maxAllowed, 6);
             assert.equal(attachCalls[0].autoPrimary, true);
-            assert.equal(elementsStore[0].primary_media_id, res.media.id);
+            assert.equal(res.media.is_primary, true);
+            assert.equal(elementsStore[0].primary_media_id, null, "Must not dual-write dropped element.primary_media_id");
         });
 
         it("existing mediaId: attaches via elementMedia.attachMedia with maxAllowed=6 (no storage upload)", async () => {
@@ -315,7 +316,7 @@ describe("ElementMediaService — Standalone element_media & OwnershipService (T
             );
         });
 
-        it("calls mediaUploadService.upload with ELEMENT_SHEET_UPLOAD_POLICY and attaches with role='sheet' and autoPrimary=false", async () => {
+        it("calls mediaUploadService.upload with ELEMENT_SHEET_UPLOAD_POLICY and attaches with role='sheet' and promotes primary via element_media", async () => {
             const res = await service.setSheetMedia({
                 elementId: ELEMENT_ID,
                 file: { buffer: Buffer.from("sheet-img"), mimetype: "image/png" },
@@ -330,7 +331,7 @@ describe("ElementMediaService — Standalone element_media & OwnershipService (T
 
             assert.equal(attachCalls.length, 1);
             assert.equal(attachCalls[0].role, "sheet", "New sheet rows must use role 'sheet' per keep-old quota decision");
-            assert.equal(attachCalls[0].autoPrimary, false);
+            assert.equal(attachCalls[0].autoPrimary, true);
         });
 
         it("Scenario A (keep-old): element with 1 sheet + 5 references allows adding a 6th reference", async () => {
@@ -388,7 +389,7 @@ describe("ElementMediaService — Standalone element_media & OwnershipService (T
             assert.equal(capacity.remainingSlots, 1);
         });
 
-        it("an element with no primary must NOT auto-promote the sheet in element_media (is_primary remains false) while updating element.primary_media_id", async () => {
+        it("an element with no primary promotes the sheet via element_media.is_primary without dual-writing element.primary_media_id", async () => {
             elementsStore[0].primary_media_id = null;
 
             const res = await service.setSheetMedia({
@@ -398,14 +399,14 @@ describe("ElementMediaService — Standalone element_media & OwnershipService (T
                 projectId: PROJECT_ID,
             });
 
-            assert.equal(attachCalls[0].autoPrimary, false, "autoPrimary must be false");
-            assert.equal(elemMediaStore[0].is_primary, false, "element_media.is_primary must stay false");
-            assert.equal(elementsStore[0].primary_media_id, res.media.id, "element.primary_media_id updated explicitly");
+            assert.equal(attachCalls[0].autoPrimary, true, "autoPrimary must be true");
+            assert.equal(elemMediaStore[0].is_primary, true, "element_media.is_primary must be true (single source of truth)");
+            assert.equal(elementsStore[0].primary_media_id, null, "Must not dual-write dropped element.primary_media_id");
+            assert.ok(res.media.id);
         });
 
-        it("sheet failure mid-way rolls back link, media row, storage, and keeps element.primary_media_id on prior cover", async () => {
+        it("sheet failure mid-way rolls back link, media row, storage, and restores prior cover in element_media", async () => {
             const OLD_SHEET_MEDIA_ID = "00000000-0000-0000-0000-000000000088";
-            elementsStore[0].primary_media_id = OLD_SHEET_MEDIA_ID;
             elemMediaStore.push({
                 element_id: ELEMENT_ID,
                 media_id: OLD_SHEET_MEDIA_ID,
@@ -413,8 +414,8 @@ describe("ElementMediaService — Standalone element_media & OwnershipService (T
                 is_primary: true,
             });
 
-            mockDb.elements.update = async () => {
-                throw new Error("Post-attach element update failure");
+            mockDb.elementMedia.setPrimaryMedia = async () => {
+                throw new Error("Post-attach setPrimaryMedia failure");
             };
 
             await assert.rejects(
@@ -424,10 +425,14 @@ describe("ElementMediaService — Standalone element_media & OwnershipService (T
                     userId: USER_ID,
                     projectId: PROJECT_ID,
                 }),
-                (err) => err.message === "Post-attach element update failure"
+                (err) => err.message === "Post-attach setPrimaryMedia failure"
             );
 
-            assert.equal(elementsStore[0].primary_media_id, OLD_SHEET_MEDIA_ID, "Rollback must preserve established primary_media_id");
+            assert.equal(
+                elemMediaStore.find((em) => em.media_id === OLD_SHEET_MEDIA_ID)?.is_primary,
+                true,
+                "Rollback must preserve established primary in element_media"
+            );
             assert.equal(elemMediaStore.length, 1, "Newly attached sheet link must be unlinked on failure");
             assert.equal(mediaStore.length, 0, "Newly created media row must be deleted on failure");
             assert.equal(discardCalls.length, 1, "Uploaded sheet storage must be discarded on failure");
@@ -1471,7 +1476,7 @@ describe("ElementMediaRepository — Pinned Shared Contract & RPC Protocol", () 
 
         await repo.clearPrimaryMedia("elem-1");
         assert.ok(updateCalls.some((u) => u.table === "element_media" && u.patch.is_primary === false));
-        assert.ok(updateCalls.some((u) => u.table === "element" && u.patch.primary_media_id === null));
+        assert.equal(updateCalls.some((u) => u.table === "element"), false, "Must not write dropped element.primary_media_id");
 
         const reaped = await repo.unlinkAndReapOrphan("elem-1", "media-1", null);
         assert.equal(reaped.unlinked, true);

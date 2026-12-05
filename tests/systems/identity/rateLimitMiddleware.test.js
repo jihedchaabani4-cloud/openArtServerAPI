@@ -353,22 +353,6 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
           error: null,
         };
       };
-
-      const origFrom = supabase.from;
-      const origAdminFrom = supabaseAdmin.from;
-      const mockFrom = (table) => {
-        if (table === "profiles") {
-          return {
-            upsert: async () => ({ data: [{ id: "mock-user-id" }], error: null }),
-          };
-        }
-        if (origFrom) return origFrom.call(supabase, table);
-        return {};
-      };
-      supabase.from = mockFrom;
-      supabaseAdmin.from = mockFrom;
-      supabaseAdmin.__origFromForRateLimitTest = origAdminFrom;
-      supabase.__origFromForRateLimitTest = origFrom;
     }
 
     app = express();
@@ -386,14 +370,6 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
     if (supabase?.auth) {
       if (origSignInWithPassword) supabase.auth.signInWithPassword = origSignInWithPassword;
       if (origSignUp) supabase.auth.signUp = origSignUp;
-    }
-    if (supabase?.__origFromForRateLimitTest) {
-      supabase.from = supabase.__origFromForRateLimitTest;
-      delete supabase.__origFromForRateLimitTest;
-    }
-    if (supabaseAdmin?.__origFromForRateLimitTest) {
-      supabaseAdmin.from = supabaseAdmin.__origFromForRateLimitTest;
-      delete supabaseAdmin.__origFromForRateLimitTest;
     }
     if (walletService) {
       if (origEnsureWallet) walletService.ensureWallet = origEnsureWallet;

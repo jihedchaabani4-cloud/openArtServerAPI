@@ -262,7 +262,7 @@ export class CharacterMediaService {
             const charMediaRepo = this._getCharMediaRepo();
 
             const existingPrimary = await charMediaRepo.getPrimaryMedia?.(resolvedCharId).catch(() => null);
-            previousPrimaryId = existingPrimary?.media_id || existingPrimary?.id || charRecord.primary_media_id || null;
+            previousPrimaryId = existingPrimary?.media_id || existingPrimary?.id || null;
 
             let targetMedia = null;
             if (file || imageUrl) {
@@ -313,13 +313,6 @@ export class CharacterMediaService {
                 primaryModified = true;
             }
 
-            if (this.db.characters?.updateCharacterFields) {
-                await this.db.characters.updateCharacterFields(resolvedCharId, {
-                    status: "completed",
-                    primary_media_id: targetMedia.id,
-                });
-            }
-
             crudOperationLog({
                 traceId,
                 operation: "uploadSheetMedia",
@@ -361,11 +354,6 @@ export class CharacterMediaService {
                     await charMediaRepo.setPrimaryMedia(resolvedCharId, previousPrimaryId).catch(() => null);
                 } else if (typeof charMediaRepo.clearPrimaryMedia === "function") {
                     await charMediaRepo.clearPrimaryMedia(resolvedCharId).catch(() => null);
-                }
-                if (this.db.characters?.updateCharacterFields) {
-                    await this.db.characters
-                        .updateCharacterFields(resolvedCharId, { primary_media_id: previousPrimaryId || null })
-                        .catch(() => null);
                 }
             }
 

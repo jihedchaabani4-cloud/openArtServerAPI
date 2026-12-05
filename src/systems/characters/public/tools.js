@@ -137,7 +137,7 @@ async function resolveCharacterVisualMedia(characterId, { charMediaRepo, mediaRe
  * for a character.
  *
  * @param {object} input
- * @param {string} input.characterId - Target character UUID (or legacy workflow_id)
+ * @param {string} input.characterId - Target character UUID
  * @param {string} [input.userId] - Optional owner userId for access control assertion
  * @param {object} [input.characterMediaRepository] - Optional repository override (testing)
  * @param {object} [input.mediaRepository] - Optional repository override (testing)
@@ -165,7 +165,9 @@ export async function getCharacterPromptContext({
     }
 
     const resolvedId = char.id || characterId;
-    const traits = char.traits && typeof char.traits === "object" ? char.traits : {};
+    const profile = char.profile && typeof char.profile === "object" ? char.profile : {};
+    const traits = (char.traits && typeof char.traits === "object" ? char.traits : null)
+        || (profile.traits && typeof profile.traits === "object" ? profile.traits : {});
 
     const visualMedia = await resolveCharacterVisualMedia(resolvedId, {
         charMediaRepo: charMediaRepoOverride || characterMediaRepository,
@@ -183,7 +185,7 @@ export async function getCharacterPromptContext({
     return {
         id: resolvedId,
         characterId: resolvedId,
-        workflowId: char.workflow_id || null,
+        workflowId: null,
         name: char.name || char.title || "",
         description: char.description || char.character_info || "",
         traits,

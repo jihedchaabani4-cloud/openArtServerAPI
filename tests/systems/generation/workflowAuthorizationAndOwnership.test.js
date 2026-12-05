@@ -1012,7 +1012,7 @@ describe("Workflow user_id Persistence, updateFolderId Hardening, and UUID Valid
         assert.equal(createdWf, null, "Standalone element creation must NOT create a workflow row");
         assert.ok(createdElem, "elements.create was called");
         assert.equal(createdElem.user_id, "00000000-0000-0000-0000-000000000001", "user_id must be populated from authenticated user");
-        assert.equal(createdElem.workflow_id, null);
+        assert.equal(createdElem.workflow_id, undefined, "Dropped workflow_id column must not be written");
       } finally {
         db.workflows.createWorkflow = origCreate;
         elementService.mediaService.addReferenceMedia = origAddRef;

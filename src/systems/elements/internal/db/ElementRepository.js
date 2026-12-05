@@ -3,13 +3,11 @@
  * Low-level Supabase persistence for the standalone `element` table.
  *
  * buildPatch() — strict whitelist: only explicitly provided fields are included.
- * Reads by element.id OR legacy element.workflow_id via resolveRecord().
- * Direct project queries via `element.project_id` (ZERO `.from("workflow")` queries!).
+ * Direct lookups by `element.id` and `element.project_id` (zero workflow_id or primary_media_id columns).
  */
 
 import { supabase, supabaseAdmin } from "./elementClient.js";
 import { createLogger } from "#shared";
-import { ElementsNotFoundError } from "../errors.js";
 
 const elementRepositoryLogger = createLogger("elements:repository");
 
@@ -33,7 +31,7 @@ function normalizeGuidelines(value) {
 /**
  * Build a strict partial-update patch — only fields present in `updates` are included.
  * Allowed writable fields: name, description, guidelines, element_type, user_id, project_id,
- * is_favorited, primary_media_id, workflow_id (legacy transition column).
+ * is_favorited.
  */
 function buildPatch(updates = {}) {
     const patch = {};
@@ -61,12 +59,6 @@ function buildPatch(updates = {}) {
     if (updates.is_favorited !== undefined) {
         patch.is_favorited = Boolean(updates.is_favorited);
     }
-    if (updates.primary_media_id !== undefined) {
-        patch.primary_media_id = updates.primary_media_id;
-    }
-    if (updates.workflow_id !== undefined) {
-        patch.workflow_id = updates.workflow_id;
-    }
 
     return patch;
 }
@@ -89,17 +81,6 @@ export class ElementRepository {
             .from("element")
             .select("*")
             .eq("id", id)
-            .maybeSingle();
-        if (error) throw error;
-        return data || null;
-    }
-
-    async findByWorkflowId(workflowId) {
-        if (!workflowId) return null;
-        const { data, error } = await this.client()
-            .from("element")
-            .select("*")
-            .eq("workflow_id", workflowId)
             .maybeSingle();
         if (error) throw error;
         return data || null;
@@ -136,29 +117,12 @@ export class ElementRepository {
         return this.findByProject(projectId);
     }
 
-    async findByWorkflowIds(workflowIds = []) {
-        const ids = Array.isArray(workflowIds) ? workflowIds.filter(Boolean) : [];
-        if (!ids.length) return [];
-        const { data, error } = await this.client()
-            .from("element")
-            .select("*")
-            .in("workflow_id", ids);
-        if (error) throw error;
-        return data || [];
-    }
-
     /**
-     * Resolve by element.id or legacy workflow_id — tries both if the value is a UUID.
+     * Resolve by native element UUID (`element.id`).
      */
-    async resolveRecord(idOrWorkflowId) {
-        if (!idOrWorkflowId) return null;
-        if (UUID_RE.test(String(idOrWorkflowId))) {
-            return (
-                (await this.findById(idOrWorkflowId)) ||
-                (await this.findByWorkflowId(idOrWorkflowId))
-            );
-        }
-        return this.findByWorkflowId(idOrWorkflowId);
+    async resolveRecord(id) {
+        if (!id || !UUID_RE.test(String(id))) return null;
+        return this.findById(id);
     }
 
     // ── Writes ─────────────────────────────────────────────────────────────────
@@ -180,50 +144,34 @@ export class ElementRepository {
         return data;
     }
 
-    async update(idOrWorkflowId, updates) {
+    async update(id, updates) {
+        if (!id || !UUID_RE.test(String(id))) return null;
         const patch = buildPatch(updates);
         if (!Object.keys(patch).length) {
-            return this.resolveRecord(idOrWorkflowId);
+            return this.resolveRecord(id);
         }
 
-        let query = this.client().from("element").update(patch);
-
-        if (UUID_RE.test(String(idOrWorkflowId))) {
-            query = query.or(`id.eq.${idOrWorkflowId},workflow_id.eq.${idOrWorkflowId}`);
-        } else {
-            query = query.eq("workflow_id", idOrWorkflowId);
-        }
-
-        const { data, error } = await query.select();
+        const { data, error } = await this.client()
+            .from("element")
+            .update(patch)
+            .eq("id", id)
+            .select();
         if (error) {
-            elementRepositoryLogger.error({ idOrWorkflowId, err: error }, "ElementRepository update error");
+            elementRepositoryLogger.error({ id, err: error }, "ElementRepository update error");
             throw error;
         }
         return data?.[0] || null;
     }
 
-    async updateByWorkflowId(workflowId, updates) {
-        const existing = await this.findByWorkflowId(workflowId);
-        if (!existing) {
-            throw new ElementsNotFoundError(`Element not found for workflow: ${workflowId}`, {
-                context: { workflowId },
-            });
-        }
-        return this.update(existing.id, updates);
-    }
-
-    async deleteById(idOrWorkflowId) {
-        let query = this.client().from("element").delete();
-
-        if (UUID_RE.test(String(idOrWorkflowId))) {
-            query = query.or(`id.eq.${idOrWorkflowId},workflow_id.eq.${idOrWorkflowId}`);
-        } else {
-            query = query.eq("workflow_id", idOrWorkflowId);
-        }
-
-        const { data, error } = await query.select();
+    async deleteById(id) {
+        if (!id || !UUID_RE.test(String(id))) return null;
+        const { data, error } = await this.client()
+            .from("element")
+            .delete()
+            .eq("id", id)
+            .select();
         if (error) {
-            elementRepositoryLogger.error({ idOrWorkflowId, err: error }, "ElementRepository deleteById error");
+            elementRepositoryLogger.error({ id, err: error }, "ElementRepository deleteById error");
             throw error;
         }
         return data?.[0] || null;

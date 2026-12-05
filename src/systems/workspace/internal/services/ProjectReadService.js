@@ -122,6 +122,14 @@ function formatEntityMediaItem({ row, mediaRecord, entityType, entityId, project
     };
 }
 
+function resolveAssetSourceType(asset) {
+    const rawSource = String(asset?.source_type || asset?.sourceType || "").trim().toLowerCase();
+    if (rawSource === "upload" || rawSource === "generation") return rawSource;
+    const rawLegacy = String(asset?.workflow_type || asset?.workflowType || "").trim().toLowerCase();
+    if (rawLegacy === "upload") return "upload";
+    return "generation";
+}
+
 function isUploadMediaItem({ wf, role, config, stepId }) {
     const isExplicitUpload =
         role === "original" ||
@@ -129,10 +137,14 @@ function isUploadMediaItem({ wf, role, config, stepId }) {
         stepId === "CAE" ||
         stepId === "upload";
     if (isExplicitUpload) return true;
-    if (wf?.workflow_type !== "UPLOAD") return false;
+    const isUploadAsset =
+        String(wf?.source_type || wf?.sourceType || "").trim().toLowerCase() === "upload" ||
+        String(wf?.workflow_type || wf?.workflowType || "").trim().toUpperCase() === "UPLOAD";
+    if (!isUploadAsset) return false;
     const isEditedOrGenerated = Boolean(
         config ||
         role === "output" ||
+        role === "edit" ||
         (typeof stepId === "string" && stepId.trim() !== "")
     );
     return !isEditedOrGenerated;
@@ -167,6 +179,8 @@ export class ProjectReadService {
             return {
                 projectName: "Unknown Project",
                 projectId: null,
+                assets: [],
+                trashedAssets: [],
                 workflows: [],
                 trashedWorkflows: [],
                 media: [],
@@ -226,16 +240,17 @@ export class ProjectReadService {
 
         const hasDirectElementProjectQuery = typeof this.db?.elements?.findByProject === "function";
 
+        const assetsRepo = this.db?.assets || this.db?.workflows;
         const [workflowsResult, mediaResult, foldersResult, charactersResult, directElementsResult] = await Promise.all([
-            this.db?.workflows?.findByProject
-                ? this.db.workflows
+            assetsRepo?.findByProject
+                ? assetsRepo
                       .findByProject(projectId, {
-                          select: "id, display_name, create_time, favorited, workflow_type, folder_id",
+                          select: "id, display_name, create_time, favorited, source_type, source_asset_id, folder_id, metadata",
                           order: { column: "create_time", ascending: false },
                           partitioned: true,
                       })
                       .catch((err) => {
-                          projectLogger.error({ event: "project_read.workflow_query_error", err: err?.message || String(err) }, "Workflow query error");
+                          projectLogger.error({ event: "project_read.workflow_query_error", err: err?.message || String(err) }, "Asset query error");
                           return { active: [], trashed: [] };
                       })
                 : { active: [], trashed: [] },
@@ -298,15 +313,20 @@ export class ProjectReadService {
         const primaryMediaByWorkflowId = new Map();
         const relationsByMediaId = new Map();
 
+        const assetMediaRepo = this.db?.assetMedia || this.db?.workflowMedia || getWorkflowMediaRepository();
+        const findRelationsFn =
+            typeof assetMediaRepo?.findRelationsByAssetIds === "function"
+                ? (ids) => assetMediaRepo.findRelationsByAssetIds(ids)
+                : typeof assetMediaRepo?.findRelationsByWorkflowIds === "function"
+                    ? (ids) => assetMediaRepo.findRelationsByWorkflowIds(ids)
+                    : () => Promise.resolve([]);
+
         const [relationResult, charMediaRows, elemMediaRows] = await Promise.all([
             allWorkflowIds.length > 0
-                ? (this.db.workflowMedia?.findRelationsByWorkflowIds
-                      ? this.db.workflowMedia.findRelationsByWorkflowIds(allWorkflowIds)
-                      : getWorkflowMediaRepository().findRelationsByWorkflowIds(allWorkflowIds)
-                  ).catch((err) => {
+                ? findRelationsFn(allWorkflowIds).catch((err) => {
                       projectLogger.warn(
                           { event: "project_read.workflow_media_query_warn", err: err?.message || String(err) },
-                          "Workflow media relation query warning"
+                          "Asset media relation query warning"
                       );
                       return [];
                   })
@@ -332,15 +352,21 @@ export class ProjectReadService {
         ]);
 
         for (const row of relationResult || []) {
-            if (!row?.workflow_id || !allWorkflowIdSet.has(row.workflow_id)) continue;
+            const relAssetId = row?.asset_id || row?.workflow_id || null;
+            if (!relAssetId || !allWorkflowIdSet.has(relAssetId)) continue;
+            const normalizedRel = {
+                ...row,
+                asset_id: relAssetId,
+                workflow_id: relAssetId,
+            };
             if (row?.media_id) {
                 if (!relationsByMediaId.has(row.media_id)) {
                     relationsByMediaId.set(row.media_id, []);
                 }
-                relationsByMediaId.get(row.media_id).push(row);
+                relationsByMediaId.get(row.media_id).push(normalizedRel);
             }
-            if (row?.is_primary && row?.workflow_id && row?.media_id) {
-                primaryMediaByWorkflowId.set(row.workflow_id, row.media_id);
+            if (row?.is_primary && relAssetId && row?.media_id) {
+                primaryMediaByWorkflowId.set(relAssetId, row.media_id);
             }
         }
 
@@ -462,26 +488,39 @@ export class ProjectReadService {
         });
 
         const formattedWorkflows = workflows.map((wf) => {
-            const displayName = wf.display_name || "Untitled Workflow";
+            const displayName = wf.display_name || "Untitled Asset";
             const primaryMediaId = primaryMediaByWorkflowId.get(wf.id) || "";
+            const sourceType = resolveAssetSourceType(wf);
+            const legacyWorkflowType = wf.workflow_type || sourceType.toUpperCase();
+            const sourceAssetId = wf.source_asset_id ?? wf.sourceAssetId ?? null;
+            const assetMeta = wf.metadata && typeof wf.metadata === "object" && !Array.isArray(wf.metadata) ? wf.metadata : {};
 
             return {
                 id: wf.id,
+                asset_id: wf.id,
+                workflow_id: wf.id,
                 name: wf.id,
                 display_name: displayName,
                 projectId,
-                workflow_type: wf.workflow_type,
+                source_type: sourceType,
+                sourceType,
+                source_asset_id: sourceAssetId,
+                sourceAssetId,
+                workflow_type: legacyWorkflowType,
                 folder_id: wf.folder_id || null,
                 folderId: wf.folder_id || null,
                 primary_media_id: primaryMediaId,
                 primaryMediaId: primaryMediaId,
                 metadata: {
+                    ...assetMeta,
                     displayName,
                     createTime: wf.create_time,
                     primaryMediaId: primaryMediaId,
                     favorited: !!wf.favorited,
                     folder_id: wf.folder_id || null,
                     folderId: wf.folder_id || null,
+                    source_type: sourceType,
+                    source_asset_id: sourceAssetId,
                 },
             };
         });
@@ -548,10 +587,16 @@ export class ProjectReadService {
                 status: normalizeMediaStatus(m.status, m.url),
                 error: m.error_message || null,
                 projectId,
+                assetId: mediaWorkflowId,
+                asset_id: mediaWorkflowId,
                 workflowId: mediaWorkflowId,
                 workflow_id: mediaWorkflowId,
                 folder_id: wf?.folder_id || null,
                 folderId: wf?.folder_id || null,
+                version_number: primaryRelation?.version_number ?? null,
+                versionNumber: primaryRelation?.version_number ?? null,
+                parent_media_id: primaryRelation?.parent_media_id ?? null,
+                parentMediaId: primaryRelation?.parent_media_id ?? null,
                 role: mediaRole,
                 mediaRole,
                 is_primary: Boolean(primaryRelation?.is_primary || (primaryMediaByWorkflowId.get(mediaWorkflowId) === m.id)),
@@ -668,11 +713,12 @@ export class ProjectReadService {
             }
 
             for (const otherRel of mRelations.slice(1)) {
-                if (otherRel.workflow_id && otherRel.workflow_id !== mediaWorkflowId) {
-                    const otherIsTrashed = trashedWorkflowIdSet.has(otherRel.workflow_id);
+                const otherAssetId = otherRel.asset_id || otherRel.workflow_id;
+                if (otherAssetId && otherAssetId !== mediaWorkflowId) {
+                    const otherIsTrashed = trashedWorkflowIdSet.has(otherAssetId);
                     const linkedWf = otherIsTrashed
-                        ? trashedWorkflowMap.get(otherRel.workflow_id)
-                        : workflowMap.get(otherRel.workflow_id);
+                        ? trashedWorkflowMap.get(otherAssetId)
+                        : workflowMap.get(otherAssetId);
                     const authenticStepId = m.step_id;
                     const isOtherUpload = isUploadMediaItem({
                         wf: linkedWf,
@@ -683,10 +729,16 @@ export class ProjectReadService {
 
                     const otherMediaObj = {
                         ...mediaObject,
-                        workflowId: otherRel.workflow_id,
-                        workflow_id: otherRel.workflow_id,
+                        assetId: otherAssetId,
+                        asset_id: otherAssetId,
+                        workflowId: otherAssetId,
+                        workflow_id: otherAssetId,
                         folder_id: linkedWf?.folder_id || null,
                         folderId: linkedWf?.folder_id || null,
+                        version_number: otherRel.version_number ?? null,
+                        versionNumber: otherRel.version_number ?? null,
+                        parent_media_id: otherRel.parent_media_id ?? null,
+                        parentMediaId: otherRel.parent_media_id ?? null,
                         role: otherRel.role,
                         mediaRole: otherRel.role,
                         is_primary: Boolean(otherRel.is_primary),
@@ -697,10 +749,10 @@ export class ProjectReadService {
                     };
 
                     if (otherIsTrashed) {
-                        if (!trashedMediaByWorkflowId.has(otherRel.workflow_id)) {
-                            trashedMediaByWorkflowId.set(otherRel.workflow_id, []);
+                        if (!trashedMediaByWorkflowId.has(otherAssetId)) {
+                            trashedMediaByWorkflowId.set(otherAssetId, []);
                         }
-                        trashedMediaByWorkflowId.get(otherRel.workflow_id).push(otherMediaObj);
+                        trashedMediaByWorkflowId.get(otherAssetId).push(otherMediaObj);
                     } else {
                         formattedMedia.push(otherMediaObj);
                     }
@@ -727,16 +779,26 @@ export class ProjectReadService {
         });
 
         const formattedTrashedWorkflows = (rawTrashedWorkflows || []).map((wf) => {
-            const displayName = wf.display_name || "Untitled Workflow";
+            const displayName = wf.display_name || "Untitled Asset";
             const primaryMediaId = primaryMediaByWorkflowId.get(wf.id) || "";
             const items = trashedMediaByWorkflowId.get(wf.id) || [];
+            const sourceType = resolveAssetSourceType(wf);
+            const legacyWorkflowType = wf.workflow_type || sourceType.toUpperCase();
+            const sourceAssetId = wf.source_asset_id ?? wf.sourceAssetId ?? null;
+            const assetMeta = wf.metadata && typeof wf.metadata === "object" && !Array.isArray(wf.metadata) ? wf.metadata : {};
 
             return {
                 id: wf.id,
+                asset_id: wf.id,
+                workflow_id: wf.id,
                 name: wf.id,
                 display_name: displayName,
                 projectId,
-                workflow_type: wf.workflow_type,
+                source_type: sourceType,
+                sourceType,
+                source_asset_id: sourceAssetId,
+                sourceAssetId,
+                workflow_type: legacyWorkflowType,
                 folder_id: wf.folder_id || null,
                 folderId: wf.folder_id || null,
                 primary_media_id: primaryMediaId,
@@ -746,12 +808,15 @@ export class ProjectReadService {
                 media: items,
                 items,
                 metadata: {
+                    ...assetMeta,
                     displayName,
                     createTime: wf.create_time,
                     primaryMediaId: primaryMediaId,
                     favorited: !!wf.favorited,
                     folder_id: wf.folder_id || null,
                     folderId: wf.folder_id || null,
+                    source_type: sourceType,
+                    source_asset_id: sourceAssetId,
                     deleted_at: wf.deleted_at || null,
                     deletedAt: wf.deleted_at || null,
                 },
@@ -790,6 +855,8 @@ export class ProjectReadService {
         return {
             projectName,
             projectId,
+            assets: workflowsWithItems,
+            trashedAssets: formattedTrashedWorkflows,
             workflows: workflowsWithItems,
             trashedWorkflows: formattedTrashedWorkflows,
             media: formattedMedia,
@@ -822,17 +889,19 @@ export class ProjectReadService {
         }
 
         let workflowId = null;
-        if (this.db?.workflowMedia?.findByMedia) {
-            const links = await this.db.workflowMedia.findByMedia(mediaId);
-            workflowId = links?.[0]?.workflow_id || null;
+        const assetMediaRepo = this.db?.assetMedia || this.db?.workflowMedia;
+        if (assetMediaRepo?.findByMedia) {
+            const links = await assetMediaRepo.findByMedia(mediaId);
+            workflowId = links?.[0]?.asset_id || links?.[0]?.workflow_id || null;
         }
 
-        const workflow = workflowId ? await this.db.workflows.getWorkflow(workflowId) : null;
+        const assetsRepo = this.db?.assets || this.db?.workflows;
+        const workflow = workflowId ? await assetsRepo.getWorkflow(workflowId) : null;
         const items = workflowId ? await this.db.media.findByWorkflow(workflowId) : [];
 
-        crudOperationLog({ operation, status: "ok", durationMs: Date.now() - started, mediaId, workflowId });
+        crudOperationLog({ operation, status: "ok", durationMs: Date.now() - started, mediaId, assetId: workflowId, workflowId });
 
-        return { workflow, items };
+        return { asset: workflow, workflow, items };
     }
 
     async _verifyMediaOwnership(mediaId, userId, _req = null) {

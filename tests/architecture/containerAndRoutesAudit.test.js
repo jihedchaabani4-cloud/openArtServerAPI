@@ -1022,6 +1022,15 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
   });
 
+  it("TEST R4-53: DELETE /api/media/:id for foreign media returns 404", async () => {
+    const res = await reqAlice(`/api/media/${FOREIGN_MEDIA_ID}`, {
+      method: "DELETE",
+    });
+    const body = await res.json();
+    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
+    assert.equal(body.ok, false);
+  });
+
   // ── PART 2: Generic Automated Test — Walks Dumped Route Table & Asserts 100% Foreign Refusal Coverage ──
 
   it("TEST R4-GENERIC: Every authenticated route touching a resource ID has an explicit foreign-refusal test asserting 404/403", () => {
@@ -1038,6 +1047,7 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       "POST /api/characters/:characterId/upload",
       "DELETE /api/folders/:folderId",
       "PATCH /api/folders/:folderId",
+      "DELETE /api/media/:id",
       "GET /api/projects/:projectId/assets",
       "POST /api/projects/:projectId/folders",
       "DELETE /api/projects/:id",

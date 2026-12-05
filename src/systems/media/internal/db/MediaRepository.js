@@ -210,17 +210,26 @@ export class MediaRepository {
         return normalizeMediaRow(data);
     }
 
-    async findByWorkflow(workflow_id) {
+    async findByAsset(asset_id) {
+        return this.findByWorkflow(asset_id);
+    }
+
+    async findByWorkflow(asset_id) {
         const { data, error } = await this.client()
-            .from("workflow_media")
+            .from("asset_media")
             .select(`
-                workflow_id,
+                id,
+                asset_id,
+                media_id,
+                version_number,
+                parent_media_id,
                 role,
+                is_primary,
                 created_at,
                 media:media_id (*)
             `)
-            .eq("workflow_id", workflow_id)
-            .order("created_at", { ascending: true });
+            .eq("asset_id", asset_id)
+            .order("version_number", { ascending: true });
 
         if (error) throw error;
 
@@ -228,50 +237,88 @@ export class MediaRepository {
             .map((row) => {
                 const media = Array.isArray(row.media) ? row.media[0] : row.media;
                 if (!media) return null;
+                const resolvedAssetId = row.asset_id || row.workflow_id || asset_id;
                 return {
                     ...normalizeMediaRow(media),
-                    workflow_id: row.workflow_id,
-                    workflowId: row.workflow_id,
+                    asset_id: resolvedAssetId,
+                    assetId: resolvedAssetId,
+                    workflow_id: resolvedAssetId,
+                    workflowId: resolvedAssetId,
+                    version_number: row.version_number ?? null,
+                    versionNumber: row.version_number ?? null,
+                    parent_media_id: row.parent_media_id ?? null,
+                    parentMediaId: row.parent_media_id ?? null,
                     role: row.role,
                     mediaRole: row.role,
+                    ...(row.is_primary !== undefined ? { is_primary: Boolean(row.is_primary), isPrimary: Boolean(row.is_primary) } : {}),
                     workflow_media_created_at: row.created_at,
                 };
             })
             .filter(Boolean);
     }
 
-    async findLatestByWorkflow(workflow_id) {
+    async findLatestByAsset(asset_id) {
+        return this.findLatestByWorkflow(asset_id);
+    }
+
+    async findLatestByWorkflow(asset_id) {
         const { data, error } = await this.client()
-            .from("workflow_media")
+            .from("asset_media")
             .select(`
-                workflow_id,
+                asset_id,
+                version_number,
+                parent_media_id,
                 role,
+                is_primary,
                 created_at,
-                workflow:workflow_id (
-                    workflow_type
+                asset:asset_id (
+                    id,
+                    display_name,
+                    source_type,
+                    source_asset_id
                 ),
                 media:media_id (*)
             `)
-            .eq("workflow_id", workflow_id)
-            .order("created_at", { ascending: false });
+            .eq("asset_id", asset_id)
+            .order("version_number", { ascending: false });
 
         if (error) throw error;
 
         for (const row of data || []) {
             const media = Array.isArray(row.media) ? row.media[0] : row.media;
             if (media && media.url) {
-                const wf = Array.isArray(row.workflow) ? row.workflow[0] : row.workflow;
+                const resolvedAssetId = row.asset_id || row.workflow_id || asset_id;
+                const asset = Array.isArray(row.asset)
+                    ? row.asset[0]
+                    : (row.asset || (Array.isArray(row.workflow) ? row.workflow[0] : row.workflow));
+                const compatWorkflow = asset
+                    ? {
+                        ...asset,
+                        workflow_type: asset.workflow_type || (asset.source_type ? String(asset.source_type).toUpperCase() : null),
+                    }
+                    : (media.workflow || null);
                 return {
                     ...normalizeMediaRow(media),
-                    workflow_id: row.workflow_id,
-                    workflowId: row.workflow_id,
+                    asset_id: resolvedAssetId,
+                    assetId: resolvedAssetId,
+                    workflow_id: resolvedAssetId,
+                    workflowId: resolvedAssetId,
+                    version_number: row.version_number ?? null,
+                    versionNumber: row.version_number ?? null,
+                    parent_media_id: row.parent_media_id ?? null,
+                    parentMediaId: row.parent_media_id ?? null,
                     role: row.role,
                     mediaRole: row.role,
-                    workflow: wf || media.workflow || null,
+                    asset: asset || null,
+                    workflow: compatWorkflow,
                 };
             }
         }
         return null;
+    }
+
+    async findMediaByIdOrAsset(id) {
+        return this.findMediaByIdOrWorkflow(id);
     }
 
     async findMediaByIdOrWorkflow(id) {
@@ -292,7 +339,7 @@ export class MediaRepository {
             return await this.findLatestByWorkflow(id);
         } catch (error) {
             mediaRepositoryLogger.warn(
-                { mediaOrWorkflowId: id, message: error.message },
+                { mediaOrAssetId: id, message: error.message },
                 "findMediaByIdOrWorkflow failed"
             );
             return null;
@@ -321,7 +368,7 @@ export class MediaRepository {
     }
 
     /**
-     * Finds media with its generation_config and workflow context via workflow_media.
+     * Finds media with its generation_config and asset context via `asset_media`.
      */
     async findWithContext(id) {
         const { data, error } = await this.client()
@@ -332,12 +379,15 @@ export class MediaRepository {
         if (error) throw error;
 
         const { data: relRow } = await this.client()
-            .from("workflow_media")
+            .from("asset_media")
             .select(`
-                workflow_id,
+                asset_id,
+                version_number,
+                parent_media_id,
                 role,
-                workflow:workflow_id (
-                    id, display_name, workflow_type
+                is_primary,
+                asset:asset_id (
+                    id, display_name, source_type, source_asset_id
                 )
             `)
             .eq("media_id", id)
@@ -345,12 +395,25 @@ export class MediaRepository {
             .limit(1)
             .maybeSingle();
 
-        const wf = Array.isArray(relRow?.workflow) ? relRow.workflow[0] : relRow?.workflow;
+        const rawAsset = Array.isArray(relRow?.asset)
+            ? relRow.asset[0]
+            : (relRow?.asset || (Array.isArray(relRow?.workflow) ? relRow.workflow[0] : relRow?.workflow));
+        const resolvedAssetId = relRow?.asset_id || relRow?.workflow_id || null;
+        const compatWorkflow = rawAsset
+            ? {
+                ...rawAsset,
+                workflow_type: rawAsset.workflow_type || (rawAsset.source_type ? String(rawAsset.source_type).toUpperCase() : null),
+            }
+            : null;
         return {
             ...normalizeMediaRow(data),
-            workflow_id: relRow?.workflow_id || null,
+            asset_id: resolvedAssetId,
+            workflow_id: resolvedAssetId,
+            version_number: relRow?.version_number ?? null,
+            parent_media_id: relRow?.parent_media_id ?? null,
             role: relRow?.role || null,
-            workflow: wf || null,
+            asset: rawAsset || null,
+            workflow: compatWorkflow,
         };
     }
 
@@ -383,23 +446,27 @@ export class MediaRepository {
     }
 
     /**
-     * Unlinks a media record from workflow_media (when workflowId is provided) and deletes
+     * Unlinks a media record from `asset_media` (when assetId is provided) and deletes
      * the public.media row ONLY when zero links remain across ALL 3 junction tables
-     * (workflow_media, character_media, element_media).
+     * (`asset_media`, `character_media`, `element_media`).
      *
-     * Prefers the atomic 3-table SQL RPC `unlink_workflow_media_and_reap_orphan` when
-     * `workflowId` and `client.rpc` are available.
+     * Prefers the atomic 3-table SQL RPC `unlink_asset_media_and_reap_orphan` when
+     * `assetId` and `client.rpc` are available.
      *
      * @param {string} mediaId
-     * @param {string|null} workflowId
+     * @param {string|null} assetId
      * @returns {Promise<{ deleted: boolean, unlinked: boolean, remainingLinks: number, storageUrl?: string|null }>}
      */
-    async deleteByIdAndWorkflow(mediaId, workflowId) {
+    async deleteByIdAndAsset(mediaId, assetId) {
+        return this.deleteByIdAndWorkflow(mediaId, assetId);
+    }
+
+    async deleteByIdAndWorkflow(mediaId, assetId) {
         const client = this.client();
 
-        if (workflowId && typeof client.rpc === "function") {
-            const { data, error } = await client.rpc("unlink_workflow_media_and_reap_orphan", {
-                p_workflow_id: workflowId,
+        if (assetId && typeof client.rpc === "function") {
+            const { data, error } = await client.rpc("unlink_asset_media_and_reap_orphan", {
+                p_asset_id: assetId,
                 p_media_id: mediaId,
                 p_role: null,
             });
@@ -416,7 +483,7 @@ export class MediaRepository {
                     error.code === "42883" ||
                     error.code === "PGRST202" ||
                     (typeof error.message === "string" &&
-                        error.message.includes("unlink_workflow_media_and_reap_orphan") &&
+                        error.message.includes("unlink_asset_media_and_reap_orphan") &&
                         (error.message.includes("Could not find the function") || error.message.includes("does not exist")));
                 if (!isMissingFunction) {
                     throw error;
@@ -424,26 +491,26 @@ export class MediaRepository {
             }
         }
 
-        if (workflowId) {
+        if (assetId) {
             const { error: unlinkErr } = await client
-                .from("workflow_media")
+                .from("asset_media")
                 .delete()
-                .eq("workflow_id", workflowId)
+                .eq("asset_id", assetId)
                 .eq("media_id", mediaId);
             if (unlinkErr) throw unlinkErr;
         }
 
-        const [wfLinks, charLinks, elemLinks] = await Promise.all([
-            this._countJunctionLinks(client, "workflow_media", mediaId),
+        const [assetLinks, charLinks, elemLinks] = await Promise.all([
+            this._countJunctionLinks(client, "asset_media", mediaId),
             this._countJunctionLinks(client, "character_media", mediaId),
             this._countJunctionLinks(client, "element_media", mediaId),
         ]);
-        const remainingLinks = wfLinks + charLinks + elemLinks;
+        const remainingLinks = assetLinks + charLinks + elemLinks;
 
         if (remainingLinks > 0) {
             return {
                 deleted: false,
-                unlinked: Boolean(workflowId),
+                unlinked: Boolean(assetId),
                 remainingLinks,
             };
         }
@@ -456,7 +523,7 @@ export class MediaRepository {
 
         return {
             deleted: true,
-            unlinked: Boolean(workflowId),
+            unlinked: Boolean(assetId),
             remainingLinks: 0,
         };
     }
@@ -512,19 +579,23 @@ export class MediaRepository {
         return (data || []).map(normalizeMediaRow);
     }
 
+    async failPendingMediaByAsset(asset_id, errorMessage = null) {
+        return this.failPendingMediaByWorkflow(asset_id, errorMessage);
+    }
+
     /**
-     * Atomically marks all pending and processing media records for a given workflow as failed.
+     * Atomically marks all pending and processing media records for a given asset as failed.
      * Guaranteed to NEVER overwrite records in terminal statuses ('completed', 'failed', 'success').
-     * @param {string} workflow_id
+     * @param {string} asset_id
      * @param {string} [errorMessage]
      * @returns {Promise<Array>}
      */
-    async failPendingMediaByWorkflow(workflow_id, errorMessage = null) {
-        if (!workflow_id) return [];
+    async failPendingMediaByWorkflow(asset_id, errorMessage = null) {
+        if (!asset_id) return [];
         const { data: links, error: linkErr } = await this.client()
-            .from("workflow_media")
+            .from("asset_media")
             .select("media_id")
-            .eq("workflow_id", workflow_id);
+            .eq("asset_id", asset_id);
         if (linkErr) throw linkErr;
 
         const mediaIds = [...new Set((links || []).map((row) => row.media_id).filter(Boolean))];
@@ -625,41 +696,45 @@ export class MediaRepository {
         return data || [];
     }
 
+    async findMediaStatusesByAssetIds(assetIds = []) {
+        return this.findMediaStatusesByWorkflowIds(assetIds);
+    }
+
     /**
-     * Batch-fetches lightweight media status records grouped by workflow ID in a single query.
+     * Batch-fetches lightweight media status records grouped by asset ID in a single query.
      *
-     * @param {string[]} workflowIds
+     * @param {string[]} assetIds
      * @returns {Promise<Map<string, Array<{ id: string, status: string|null, url: string|null }>>>}
      */
-    async findMediaStatusesByWorkflowIds(workflowIds = []) {
-        const ids = Array.isArray(workflowIds) ? [...new Set(workflowIds.filter(Boolean))] : [];
-        const grouped = new Map(ids.map((wfId) => [wfId, []]));
+    async findMediaStatusesByWorkflowIds(assetIds = []) {
+        const ids = Array.isArray(assetIds) ? [...new Set(assetIds.filter(Boolean))] : [];
+        const grouped = new Map(ids.map((id) => [id, []]));
         if (ids.length === 0) return grouped;
 
         const { data, error } = await this.client()
-            .from("workflow_media")
-            .select("workflow_id, media_id, media:media_id (id, status, url)")
-            .in("workflow_id", ids);
+            .from("asset_media")
+            .select("asset_id, media_id, media:media_id (id, status, url)")
+            .in("asset_id", ids);
         if (error) throw error;
 
-        const seenByWorkflow = new Map();
+        const seenByAsset = new Map();
         for (const row of data || []) {
             const media = Array.isArray(row.media) ? row.media[0] : row.media;
             if (!media) continue;
-            const wfId = row.workflow_id;
+            const resolvedAssetId = row.asset_id || row.workflow_id;
             const mediaId = media.id || row.media_id;
-            if (!wfId || !mediaId) continue;
+            if (!resolvedAssetId || !mediaId) continue;
 
-            if (!grouped.has(wfId)) grouped.set(wfId, []);
-            let seen = seenByWorkflow.get(wfId);
+            if (!grouped.has(resolvedAssetId)) grouped.set(resolvedAssetId, []);
+            let seen = seenByAsset.get(resolvedAssetId);
             if (!seen) {
                 seen = new Set();
-                seenByWorkflow.set(wfId, seen);
+                seenByAsset.set(resolvedAssetId, seen);
             }
             if (seen.has(mediaId)) continue;
             seen.add(mediaId);
 
-            grouped.get(wfId).push({
+            grouped.get(resolvedAssetId).push({
                 id: mediaId,
                 status: media.status ?? null,
                 url: media.url ?? null,

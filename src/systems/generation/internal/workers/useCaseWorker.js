@@ -15,7 +15,6 @@ const REQUIRED_WORKER_ADAPTER_KEYS = Object.freeze([
   "getElementPromptContext",
   "getMediaById",
   "getMediaUrls",
-  "getWorkflowPrimaryMedia",
   "completeMedia",
   "persistExternalMedia",
   "assertOwns",
@@ -91,6 +90,12 @@ export function assertWorkerConfigured() {
   const missingAdapters = REQUIRED_WORKER_ADAPTER_KEYS.filter(
     (key) => typeof workflowAdapters?.[key] !== "function"
   );
+  const hasPrimaryMediaAdapter =
+    typeof workflowAdapters?.getAssetPrimaryMedia === "function" ||
+    typeof workflowAdapters?.getWorkflowPrimaryMedia === "function";
+  if (!hasPrimaryMediaAdapter) {
+    missingAdapters.push("getAssetPrimaryMedia");
+  }
   if (missingAdapters.length > 0) {
     throw new GenerationError(
       "WORKER_NOT_CONFIGURED",
@@ -141,7 +146,7 @@ export async function processUseCaseJob(job, { engineFactory = createWorkflowEng
   });
 
   workerLogger.debug(
-    { useCaseId, workflowId, userId, executionId, workflowRunId, jobId: job?.id },
+    { useCaseId, workflowId, assetId: serverContext?.assetId ?? null, userId, executionId, workflowRunId, jobId: job?.id },
     `Processing workflow "${useCaseId || workflow?.id || workflowId}"`
   );
 

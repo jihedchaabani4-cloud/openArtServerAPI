@@ -922,9 +922,10 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
 
     // Must link into the SAME parent workflow and immediately promote to is_primary = true
     assert.equal(linkedMedia.length, 1);
-    assert.equal(linkedMedia[0].workflow_id || linkedMedia[0].workflowId, "wf-edit-1");
+    assert.equal(linkedMedia[0].asset_id || linkedMedia[0].assetId || linkedMedia[0].workflow_id || linkedMedia[0].workflowId, "wf-edit-1");
     assert.equal(primarySwaps.length, 1);
-    assert.deepEqual(primarySwaps[0], { workflowId: "wf-edit-1", mediaId: result.mediaId });
+    assert.equal(primarySwaps[0].assetId || primarySwaps[0].workflowId, "wf-edit-1");
+    assert.equal(primarySwaps[0].mediaId, result.mediaId);
 
     // Must pass resolved source_image_url to executionEngine.launch
     assert.equal(launchCalls.length, 1);
@@ -1186,7 +1187,8 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
     assert.equal(launchCalls[0].input.source_image_url, validOriginal.url);
     assert.equal(launchCalls[0].input.source_media_id, "media-orig-1");
     assert.equal(primarySwaps.length, 1);
-    assert.deepEqual(primarySwaps[0], { workflowId: "wf-edit-1", mediaId: result.mediaId });
+    assert.equal(primarySwaps[0].assetId || primarySwaps[0].workflowId, "wf-edit-1");
+    assert.equal(primarySwaps[0].mediaId, result.mediaId);
   });
 
   it("falls back to latest completed non-reference media when failed primary lacks a valid in-workflow source_media_id", async () => {

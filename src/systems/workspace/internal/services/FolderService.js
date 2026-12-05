@@ -423,7 +423,7 @@ export class FolderService {
         const mediaStatusMap = await getMediaStatusesByWorkflowIds({
           workflowIds: ownedWorkflowIds,
           mediaRepo: this.mediaRepo || this.workflowService?.db?.media || null,
-          workflowMediaRepo: this.workflowMediaRepo || this.workflowService?.db?.workflowMedia || null,
+          workflowMediaRepo: this.workflowMediaRepo || this.workflowService?.db?.assetMedia || this.workflowService?.db?.workflowMedia || null,
         });
 
         const inFlightWorkflowIds = ownedWorkflowIds.filter((wfId) =>
@@ -479,6 +479,7 @@ export class FolderService {
           //    Already-trashed workflows stay in Trash with their original deleted_at preserved.
           if (typeof this.trashRepo.insertManyIfAbsent === "function") {
             await this.trashRepo.insertManyIfAbsent({
+              assetIds: trashableWorkflowIds,
               workflowIds: trashableWorkflowIds,
               userId,
               deletedBy: userId,
@@ -486,6 +487,7 @@ export class FolderService {
           } else {
             for (const workflowId of trashableWorkflowIds) {
               await this.trashRepo.insertIfAbsent({
+                assetId: workflowId,
                 workflowId,
                 userId,
                 deletedBy: userId,

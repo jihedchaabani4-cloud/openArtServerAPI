@@ -5,43 +5,105 @@ import { GenerationValidationError, GenerationNotFoundError } from "../errors.js
 const SAFE_ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})$/i;
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
+function normalizeSourceType(raw) {
+    const normalized = String(raw || "").trim().toLowerCase();
+    if (normalized === "upload") return "upload";
+    return "generation";
+}
+
+const LEGACY_SHEET_TYPES = new Set(["CHARACTER_SHEET", "ELEMENT_SHEET", "CHARACTER"]);
+
+function normalizeAssetRow(row) {
+    if (!row || typeof row !== "object") return row;
+    const rawLegacyType = !row.source_type && row.workflow_type
+        ? String(row.workflow_type).trim().toUpperCase()
+        : null;
+    const isLegacySheet = Boolean(rawLegacyType && LEGACY_SHEET_TYPES.has(rawLegacyType));
+    const hasSource = row.source_type !== undefined || row.workflow_type !== undefined;
+    const sourceType = hasSource ? normalizeSourceType(row.source_type || row.workflow_type) : undefined;
+    return {
+        ...row,
+        ...(row.id ? { asset_id: row.asset_id ?? row.id, workflow_id: row.workflow_id ?? row.id } : {}),
+        ...(sourceType !== undefined
+            ? {
+                source_type: sourceType,
+                workflow_type: isLegacySheet ? rawLegacyType : sourceType.toUpperCase(),
+            }
+            : {}),
+        ...(row.source_asset_id !== undefined ? { source_asset_id: row.source_asset_id } : {}),
+        ...(row.metadata !== undefined
+            ? { metadata: row.metadata && typeof row.metadata === "object" ? row.metadata : {} }
+            : {}),
+    };
+}
+
 export class WorkflowRepository extends BaseRepository {
     constructor(client = null) {
-        super("workflow", client);
+        super("assets", client);
+    }
+
+    async findById(id, select = "*") {
+        const data = await super.findById(id, select);
+        return normalizeAssetRow(data);
+    }
+
+    async updateFields(id, fields) {
+        const data = await super.updateFields(id, fields);
+        return normalizeAssetRow(data);
     }
 
     /**
-     * Creates a workflow (one variation inside a batch, or a standalone upload).
+     * Creates an asset container (one generation output or a standalone upload).
      * Repository-pure: no imports from controller layer.
-     * @param {Object} data - workflow fields
+     * @param {Object} data - asset fields
      * @param {Object} [options] - extra options (e.g., select)
      */
     async createWorkflow(data, options = {}) {
         const {
-            project_id, display_name,
+            project_id,
+            display_name,
+            source_type,
+            sourceType,
             workflow_type,
-        } = data;
+            workflowType,
+            source_asset_id,
+            sourceAssetId,
+            metadata,
+        } = data || {};
 
-        const newWorkflow = {
-            project_id:       project_id       || null,
-            display_name:     display_name     || "Untitled Workflow",
+        const resolvedSourceType = normalizeSourceType(
+            source_type || sourceType || workflow_type || workflowType
+        );
+
+        const newAsset = {
+            project_id:   project_id   || null,
+            display_name: display_name || "Untitled Asset",
+            source_type:  resolvedSourceType,
         };
 
-        if (data.id) newWorkflow.id = data.id;
-        if (workflow_type) newWorkflow.workflow_type = workflow_type;
-        if (data.folder_id !== undefined) newWorkflow.folder_id = data.folder_id || null;
-        if (data.user_id) newWorkflow.user_id = data.user_id;
+        if (data?.id) newAsset.id = data.id;
+        if (data?.folder_id !== undefined) newAsset.folder_id = data.folder_id || null;
+        if (data?.user_id) newAsset.user_id = data.user_id;
+        const resolvedSourceAssetId = source_asset_id !== undefined ? source_asset_id : sourceAssetId;
+        if (resolvedSourceAssetId !== undefined) newAsset.source_asset_id = resolvedSourceAssetId || null;
+        if (metadata !== undefined && metadata !== null && typeof metadata === "object" && !Array.isArray(metadata)) {
+            newAsset.metadata = metadata;
+        }
 
         const { select = "*" } = options;
 
         const { data: created, error } = await this.client()
             .from(this.tableName)
-            .insert(newWorkflow)
+            .insert(newAsset)
             .select(select)
             .single();
 
         if (error) throw error;
-        return created;
+        return normalizeAssetRow(created);
+    }
+
+    async createAsset(data, options = {}) {
+        return this.createWorkflow(data, options);
     }
 
     async getWorkflow(id) {
@@ -51,21 +113,70 @@ export class WorkflowRepository extends BaseRepository {
             .eq("id", id)
             .maybeSingle();
         if (error) throw error;
-        return data;
+        return normalizeAssetRow(data);
+    }
+
+    async getAsset(id) {
+        return this.getWorkflow(id);
+    }
+
+    async findOwnershipByIds(ids = []) {
+        const cleanIds = Array.isArray(ids) ? ids.filter(Boolean) : [];
+        if (!cleanIds.length) return [];
+        const { data, error } = await this.client()
+            .from(this.tableName)
+            .select("id, project:project!project_id(user_id)")
+            .in("id", cleanIds);
+        if (error) throw error;
+        return data || [];
+    }
+
+    async findOwnershipById(id) {
+        if (!id) return null;
+        const { data, error } = await this.client()
+            .from(this.tableName)
+            .select("id, project:project!project_id(user_id)")
+            .eq("id", id)
+            .maybeSingle();
+        if (error) throw error;
+        return data || null;
+    }
+
+    async findFavoritedByIds(ids = []) {
+        const cleanIds = Array.isArray(ids) ? ids.filter(Boolean) : [];
+        if (!cleanIds.length) return [];
+        const { data, error } = await this.client()
+            .from(this.tableName)
+            .select("id, favorited")
+            .in("id", cleanIds);
+        if (error) throw error;
+        return data || [];
+    }
+
+    async bulkUpdateFavorited(ids = [], favorited = false) {
+        const cleanIds = Array.isArray(ids) ? ids.filter(Boolean) : [];
+        if (!cleanIds.length) return [];
+        const { data, error } = await this.client()
+            .from(this.tableName)
+            .update({ favorited: Boolean(favorited) })
+            .in("id", cleanIds)
+            .select("id, favorited");
+        if (error) throw error;
+        return data || [];
     }
 
     /**
-     * Sets the primary media via workflow_media.is_primary.
+     * Sets the primary media via asset_media.is_primary using set_asset_primary_media RPC.
      */
-    async updatePrimaryMedia(workflow_id, media_id) {
-        if (!workflow_id) return;
+    async updatePrimaryMedia(asset_id, media_id) {
+        if (!asset_id) return;
         if (media_id) {
             const client = this.client();
             // Preferred atomic path: RPC in single transaction with row locking
             if (typeof client.rpc === "function") {
                 try {
-                    const { data, error } = await client.rpc("set_workflow_primary_media", {
-                        p_workflow_id: workflow_id,
+                    const { data, error } = await client.rpc("set_asset_primary_media", {
+                        p_asset_id: asset_id,
                         p_media_id: media_id,
                     });
                     if (!error && data) return data;
@@ -74,27 +185,27 @@ export class WorkflowRepository extends BaseRepository {
 
             // Correct sequential fallback: CLEAR PREVIOUS FIRST, SET NEW SECOND
             await client
-                .from("workflow_media")
+                .from("asset_media")
                 .update({ is_primary: false })
-                .eq("workflow_id", workflow_id)
+                .eq("asset_id", asset_id)
                 .eq("is_primary", true)
                 .neq("media_id", media_id);
 
             const { error: relErr } = await client
-                .from("workflow_media")
+                .from("asset_media")
                 .update({ is_primary: true })
-                .eq("workflow_id", workflow_id)
+                .eq("asset_id", asset_id)
                 .eq("media_id", media_id);
             if (relErr) {
                 await client
-                    .from("workflow_media")
-                    .upsert({ workflow_id, media_id, role: "output", is_primary: true }, { onConflict: "workflow_id,media_id,role" });
+                    .from("asset_media")
+                    .upsert({ asset_id, media_id, role: "output", is_primary: true }, { onConflict: "asset_id,media_id" });
             }
         } else {
             await this.client()
-                .from("workflow_media")
+                .from("asset_media")
                 .update({ is_primary: false })
-                .eq("workflow_id", workflow_id)
+                .eq("asset_id", asset_id)
                 .eq("is_primary", true);
         }
     }
@@ -107,7 +218,7 @@ export class WorkflowRepository extends BaseRepository {
         query = query.eq("project_id", project_id);
         const { data, error } = await query;
         if (error) throw error;
-        const rows = data || [];
+        const rows = (data || []).map(normalizeAssetRow);
         if (!rows.length) {
             return partitioned ? { active: [], trashed: [] } : rows;
         }
@@ -115,6 +226,7 @@ export class WorkflowRepository extends BaseRepository {
         let trashedDetailsMap = new Map();
         try {
             trashedDetailsMap = await trashRepository.getTrashedDetailsMap({
+                assetIds: candidateIds,
                 workflowIds: candidateIds,
             });
         } catch (_err) {
@@ -151,36 +263,42 @@ export class WorkflowRepository extends BaseRepository {
         return media?.url || null;
     }
 
-    async conditionalRestorePrimaryMedia({ workflowId, expectedPrimaryMediaId, restorePrimaryMediaId }) {
-        if (!workflowId || !expectedPrimaryMediaId) return { updated: false };
-        const current = await this.getPrimaryMedia(workflowId);
+    async conditionalRestorePrimaryMedia({ assetId, workflowId, expectedPrimaryMediaId, restorePrimaryMediaId }) {
+        const targetId = assetId || workflowId;
+        if (!targetId || !expectedPrimaryMediaId) return { updated: false };
+        const current = await this.getPrimaryMedia(targetId);
         if (!current || current.id !== expectedPrimaryMediaId) {
-            return { workflowId, updated: false, data: [] };
+            return { assetId: targetId, workflowId: targetId, updated: false, data: [] };
         }
-        await this.updatePrimaryMedia(workflowId, restorePrimaryMediaId || null);
+        await this.updatePrimaryMedia(targetId, restorePrimaryMediaId || null);
         return {
-            workflowId,
+            assetId: targetId,
+            workflowId: targetId,
             updated: true,
-            data: [{ id: workflowId, primary_media_id: restorePrimaryMediaId || null }],
+            data: [{ id: targetId, primary_media_id: restorePrimaryMediaId || null }],
         };
     }
 
     /**
-     * Resolves the primary media for a workflow via workflow_media.is_primary.
+     * Resolves the primary media for an asset via asset_media.is_primary.
      */
-    async getPrimaryMedia(workflow_id) {
-        if (!workflow_id) return null;
+    async getPrimaryMedia(asset_id) {
+        if (!asset_id) return null;
 
         const { data: relationRow, error: relationErr } = await this.client()
-            .from("workflow_media")
+            .from("asset_media")
             .select(`
-                workflow_id,
+                asset_id,
+                media_id,
+                version_number,
+                parent_media_id,
                 role,
                 created_at,
                 is_primary,
+                metadata,
                 media:media_id (id, url)
             `)
-            .eq("workflow_id", workflow_id)
+            .eq("asset_id", asset_id)
             .eq("is_primary", true)
             .limit(1)
             .maybeSingle();
@@ -190,11 +308,18 @@ export class WorkflowRepository extends BaseRepository {
             if (relationMedia) {
                 return {
                     ...relationMedia,
-                    workflow_id,
-                    workflowId: workflow_id,
+                    asset_id,
+                    assetId: asset_id,
+                    workflow_id: asset_id,
+                    workflowId: asset_id,
+                    version_number: relationRow.version_number ?? null,
+                    versionNumber: relationRow.version_number ?? null,
+                    parent_media_id: relationRow.parent_media_id ?? null,
+                    parentMediaId: relationRow.parent_media_id ?? null,
                     role: relationRow.role,
                     mediaRole: relationRow.role,
                     is_primary: true,
+                    isPrimary: true,
                 };
             }
         }
@@ -216,6 +341,7 @@ export class WorkflowRepository extends BaseRepository {
         if (!candidateIds.length) return new Set();
 
         return trashRepository.getTrashedWorkflowIdSet({
+            assetIds: candidateIds,
             workflowIds: candidateIds,
             client: this.client(),
         });
@@ -247,7 +373,7 @@ export class WorkflowRepository extends BaseRepository {
         // Data page
         let dataQ = this.client()
             .from(this.tableName)
-            .select("id, project_id, display_name, favorited, workflow_type, create_time")
+            .select("id, project_id, display_name, favorited, source_type, source_asset_id, metadata, create_time")
             .in("project_id", projectIds);
         if (trashedExpr) {
             dataQ = dataQ.not("id", "in", trashedExpr);
@@ -258,30 +384,31 @@ export class WorkflowRepository extends BaseRepository {
         const { data: workflows, error: dataErr } = await dataQ;
         if (dataErr) throw dataErr;
 
-        return { workflows: workflows || [], total: total || 0 };
+        return { workflows: (workflows || []).map(normalizeAssetRow), total: total || 0 };
     }
 
     /**
-     * Finds a single workflow by ID, enforcing that it belongs to one of the given projectIds.
-     * Ownership-safe single workflow lookup.
+     * Finds a single asset by ID, enforcing that it belongs to one of the given projectIds.
+     * Ownership-safe single asset lookup.
      * Used by GenerationService.getWorkflowDetail.
      */
-    async findByIdInProjects(workflowId, projectIds) {
+    async findByIdInProjects(assetId, projectIds) {
         if (!projectIds || projectIds.length === 0) return null;
         const { data, error } = await this.client()
             .from(this.tableName)
-            .select("id, project_id, display_name, favorited, workflow_type, create_time")
-            .eq("id", workflowId)
+            .select("id, project_id, display_name, favorited, source_type, source_asset_id, metadata, create_time")
+            .eq("id", assetId)
             .in("project_id", projectIds)
             .maybeSingle();
         if (error) throw error;
         if (!data) return null;
         const trashedSet = await trashRepository.getTrashedWorkflowIdSet({
-            workflowIds: [data.id || workflowId],
+            assetIds: [data.id || assetId],
+            workflowIds: [data.id || assetId],
             client: this.client(),
         });
-        if (trashedSet.has(data.id || workflowId)) return null;
-        return data;
+        if (trashedSet.has(data.id || assetId)) return null;
+        return normalizeAssetRow(data);
     }
 
     /**
@@ -308,7 +435,7 @@ export class WorkflowRepository extends BaseRepository {
             .select()
             .single();
         if (error) throw error;
-        return data;
+        return normalizeAssetRow(data);
     }
 
     /**
@@ -353,7 +480,7 @@ export class WorkflowRepository extends BaseRepository {
             }
             throw error;
         }
-        return data;
+        return normalizeAssetRow(data);
     }
 
     /**
@@ -382,8 +509,8 @@ export class WorkflowRepository extends BaseRepository {
      * Used during folder deletion after trashing workflows and before deleting folders so
      * workflow_folder_same_project_fk stays satisfied and restored workflows return to project root.
      */
-    async clearFolderIds({ workflowIds = [], folderIds = [], projectId } = {}) {
-        const cleanWorkflowIds = [...new Set((workflowIds || []).filter(Boolean))];
+    async clearFolderIds({ assetIds = [], workflowIds = [], folderIds = [], projectId } = {}) {
+        const cleanWorkflowIds = [...new Set([...(assetIds || []), ...(workflowIds || [])].filter(Boolean))];
         const cleanFolderIds = [...new Set((folderIds || []).filter(Boolean))];
         if (!projectId || !cleanWorkflowIds.length || !cleanFolderIds.length) {
             return [];
@@ -444,7 +571,7 @@ export class WorkflowRepository extends BaseRepository {
 
         const { data, error } = await query;
         if (error) throw error;
-        return data || [];
+        return (data || []).map(normalizeAssetRow);
     }
 }
 export const workflowRepository = new WorkflowRepository();

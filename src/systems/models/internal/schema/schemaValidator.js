@@ -15,6 +15,8 @@ const FRAMEWORK_EXEMPT = new Set([
   "model",
   "modelKey",
   "modelFamily",
+  "asset_id",
+  "assetId",
   "workflow_id",
   "workflowId",
   "project_id",

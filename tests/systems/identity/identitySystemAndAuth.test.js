@@ -97,8 +97,12 @@ describe("System 5: Identity & Auth (#identity/tools and #identity/api)", () => 
     assert.deepEqual(toMediaIdList(null), []);
     assert.deepEqual(toMediaIdList(" id-123 "), ["id-123"]);
     assert.deepEqual(toMediaIdList({ id: " id-obj " }), ["id-obj"]);
+    assert.deepEqual(toMediaIdList({ asset_id: "asset-1" }), ["asset-1"]);
+    assert.deepEqual(toMediaIdList({ assetId: "asset-2" }), ["asset-2"]);
+    assert.deepEqual(toMediaIdList({ asset_id: "asset-pref", workflow_id: "wf-legacy" }), ["asset-pref"]);
+    assert.deepEqual(toMediaIdList({ assetId: "asset-camel", workflowId: "wf-legacy" }), ["asset-camel"]);
     assert.deepEqual(toMediaIdList({ workflowId: "wf-1" }), ["wf-1"]);
-    assert.deepEqual(toMediaIdList([" a ", { mediaId: " b " }, ""]), ["a", "b"]);
+    assert.deepEqual(toMediaIdList([" a ", { asset_id: " a-1 " }, { mediaId: " b " }, ""]), ["a", "a-1", "b"]);
   });
 
   it("assertOwns enforces ownership via inverted resolvers and throws 404 on missing or unowned resource (anti-enumeration)", async () => {
@@ -535,6 +539,59 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
 
       assert.equal(nextCalled, true);
       assert.equal(req.user?.id, REAL_UUID);
+    });
+
+    it("11b. flag 'true', correct secret, valid user id -> canonical /api/assets/* allow-listed pairs accepted; other /api/assets/* rejected", async () => {
+      process.env.INTERNAL_AUTH_ENABLED = "true";
+      const REAL_UUID = "3fa85f64-5717-4562-b3fc-2c963f66afa6";
+
+      for (const allowed of [
+        { method: "GET", url: "/api/assets/project-data/proj-123" },
+        { method: "PATCH", url: "/api/assets/asset-123" },
+      ]) {
+        const req = {
+          method: allowed.method,
+          path: allowed.url,
+          originalUrl: allowed.url,
+          headers: {
+            "x-internal-secret": VALID_TEST_SECRET,
+            "x-user-id": REAL_UUID,
+          },
+          cookies: {},
+        };
+        let nextCalled = false;
+        await requireAuth(req, {}, (err) => {
+          assert.ifError(err);
+          nextCalled = true;
+        });
+        assert.equal(nextCalled, true, `${allowed.method} ${allowed.url} must be accepted`);
+        assert.equal(req.user?.id, REAL_UUID);
+      }
+
+      for (const denied of [
+        { method: "DELETE", url: "/api/assets/asset-123" },
+        { method: "POST", url: "/api/assets/upload" },
+        { method: "PATCH", url: "/api/assets/asset-123/folder" },
+        { method: "GET", url: "/api/assets/project-data/proj-123/" },
+      ]) {
+        const req = {
+          method: denied.method,
+          path: denied.url,
+          originalUrl: denied.url,
+          headers: {
+            "x-internal-secret": VALID_TEST_SECRET,
+            "x-user-id": REAL_UUID,
+          },
+          cookies: {},
+        };
+        let nextErr = null;
+        await requireAuth(req, {}, (err) => {
+          nextErr = err;
+        });
+        assert.ok(nextErr, `${denied.method} ${denied.url} must be rejected`);
+        assert.equal(nextErr.statusCode, 401);
+        assert.equal(req.user, undefined);
+      }
     });
 
     it("12. any accepted/rejected case -> serialized logs do NOT contain secret string", async () => {

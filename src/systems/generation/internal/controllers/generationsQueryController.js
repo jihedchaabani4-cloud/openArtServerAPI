@@ -34,10 +34,10 @@ export const getUserLibrary = async (req, res) => {
 
 export const getLibraryWorkflowDetail = async (req, res) => {
     try {
-        const { workflow_id } = req.params;
-        if (!workflow_id) return res.status(400).json({ ok: false, message: "workflow_id is required" });
+        const assetId = req.params.asset_id || req.params.workflow_id;
+        if (!assetId) return res.status(400).json({ ok: false, message: "asset_id or workflow_id is required" });
         const { generationService } = getGenerationServices();
-        const data = await generationService.getWorkflowDetail(req.user.id, workflow_id);
+        const data = await generationService.getWorkflowDetail(req.user.id, assetId);
         res.json({ ok: true, data });
     } catch (err) {
         const { statusCode, publicMessage } = safePublicRouteError(err);

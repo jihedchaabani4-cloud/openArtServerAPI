@@ -31,18 +31,28 @@ export class WorkflowAuthorizationService {
      * Returns array of owned workflow IDs if all match, or null if any unauthorized.
      */
     async verifyWorkflowOwnershipBulk(workflowIds = [], userId, _req = null) {
-        const cleanIds = [...new Set((workflowIds || []).map((id) => String(id || "").replace(/^workflows\//, "").trim()).filter(Boolean))];
+        const cleanIds = [...new Set((workflowIds || []).map((id) => String(id || "").replace(/^(?:workflows|assets)\//, "").trim()).filter(Boolean))];
         if (!cleanIds.length) return [];
 
-        // Query workflows joined with their project owner
-        const { data, error } = await this.db.workflows.client()
-            .from("workflow")
-            .select("id, project:project!project_id(user_id)")
-            .in("id", cleanIds);
-
-        if (error) {
-            authLogger.error({ event: "workflow_auth.bulk_error", err: error.message }, "verifyWorkflowOwnershipBulk error");
-            throw error;
+        const assetRepo = this.db.assets || this.db.workflows;
+        let data = null;
+        if (typeof assetRepo?.findOwnershipByIds === "function") {
+            try {
+                data = await assetRepo.findOwnershipByIds(cleanIds);
+            } catch (error) {
+                authLogger.error({ event: "workflow_auth.bulk_error", err: error.message }, "verifyWorkflowOwnershipBulk error");
+                throw error;
+            }
+        } else {
+            const { data: rows, error } = await assetRepo.client()
+                .from("assets")
+                .select("id, project:project!project_id(user_id)")
+                .in("id", cleanIds);
+            if (error) {
+                authLogger.error({ event: "workflow_auth.bulk_error", err: error.message }, "verifyWorkflowOwnershipBulk error");
+                throw error;
+            }
+            data = rows;
         }
 
         const ownedIds = (data || [])
@@ -50,7 +60,7 @@ export class WorkflowAuthorizationService {
             .map((wf) => wf.id);
 
         if (ownedIds.length !== cleanIds.length) {
-            authLogger.warn({ event: "workflow_auth.access_denied", userId, requestedIds: cleanIds, ownedIds }, "Foreign-ownership access denied for workflows");
+            authLogger.warn({ event: "workflow_auth.access_denied", userId, requestedIds: cleanIds, ownedIds }, "Foreign-ownership access denied for assets");
             return null;
         }
 
@@ -86,16 +96,28 @@ export class WorkflowAuthorizationService {
             return false;
         }
 
-        // mediaId may refer to a workflow container (documented legacy alias).
-        const { data: wf, error: wfError } = await this.db.workflows.client()
-            .from("workflow")
-            .select("id, project:project!project_id(user_id)")
-            .eq("id", mediaId)
-            .maybeSingle();
+        // mediaId may refer to an asset container (documented legacy alias).
+        const assetRepo = this.db.assets || this.db.workflows;
+        let wf = null;
+        if (typeof assetRepo?.findOwnershipById === "function") {
+            try {
+                wf = await assetRepo.findOwnershipById(mediaId);
+            } catch (wfError) {
+                authLogger.error({ event: "workflow_auth.wf_lookup_error", err: wfError.message, userId, mediaId }, "verifyMediaOwnership asset lookup error");
+                throw wfError;
+            }
+        } else {
+            const { data: row, error: wfError } = await assetRepo.client()
+                .from("assets")
+                .select("id, project:project!project_id(user_id)")
+                .eq("id", mediaId)
+                .maybeSingle();
 
-        if (wfError) {
-            authLogger.error({ event: "workflow_auth.wf_lookup_error", err: wfError.message, userId, mediaId }, "verifyMediaOwnership workflow lookup error");
-            throw wfError;
+            if (wfError) {
+                authLogger.error({ event: "workflow_auth.wf_lookup_error", err: wfError.message, userId, mediaId }, "verifyMediaOwnership asset lookup error");
+                throw wfError;
+            }
+            wf = row;
         }
 
         if (wf) {

@@ -151,9 +151,11 @@ const upload = createUploadMiddleware(DEFAULT_UPLOAD_POLICY);
 // /api/assets
 assetsRouter.use(requireAuth);
 assetsRouter.post("/upload", upload, handleAssetUpload);
-assetsRouter.delete("/:id", handleDeleteMedia);
 assetsRouter.patch("/:assetId/folder", handleMoveToFolder);
+// Temporary compatibility alias for my-app raw media deletion; canonical endpoint is DELETE /api/media/:id
+assetsRouter.delete("/:id", handleDeleteMedia);
 
 // /api/media
 mediaIngestRouter.use(requireAuth);
 mediaIngestRouter.post("/ingest", upload, handleMediaIngest);
+mediaIngestRouter.delete("/:id", handleDeleteMedia);

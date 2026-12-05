@@ -2181,11 +2181,12 @@ describe("V3 Base Nodes Suite", () => {
       const res = await SaveMediaNode.execute(
         {
           media_id: "media-link-1",
-          asset_url: "https://cdn.example.com/linked-sheet.png",
-          media_role: "sheet",
-          save_type: "character_sheet",
+          asset_url: "https://cdn.example.com/linked-output.png",
+          media_role: "output",
+          save_type: "workflow_output",
         },
         {
+          assetId: "wf-parent-1",
           workflowId: "wf-parent-1",
           mediaRepository: mediaRepo,
           workflowMediaRepository: realWfMediaRepo,
@@ -2196,11 +2197,11 @@ describe("V3 Base Nodes Suite", () => {
       assert.equal(
         links.length,
         1,
-        "Expected WorkflowMediaRepository.linkMedia to create a workflow_media link record"
+        "Expected WorkflowMediaRepository.linkMedia to create an asset_media link record"
       );
-      assert.equal(links[0].workflow_id, "wf-parent-1");
+      assert.equal(links[0].asset_id || links[0].workflow_id, "wf-parent-1");
       assert.equal(links[0].media_id, "media-link-1");
-      assert.equal(links[0].role, "sheet");
+      assert.equal(links[0].role, "output");
       assert.equal(res.status, "success");
       assert.equal(rows.get("media-link-1").status, "success");
     } finally {

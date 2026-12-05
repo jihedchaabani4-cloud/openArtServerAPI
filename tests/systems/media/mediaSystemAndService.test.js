@@ -175,17 +175,18 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
             );
         });
 
-        it("links media to workflow with role", async () => {
+        it("links media to asset container with canonical role", async () => {
             const link = await linkMediaToEntity({
                 mediaId: "media-uuid-1",
-                workflowId: "wf-uuid-1",
-                role: "sheet",
+                assetId: "asset-uuid-1",
+                role: "edit",
                 isPrimary: true,
             });
 
             assert.equal(link.mediaId, "media-uuid-1");
-            assert.equal(link.workflowId, "wf-uuid-1");
-            assert.equal(link.role, "sheet");
+            assert.equal(link.assetId, "asset-uuid-1");
+            assert.equal(link.workflowId, "asset-uuid-1");
+            assert.equal(link.role, "edit");
             assert.equal(link.isPrimary, true);
         });
 
@@ -225,6 +226,7 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
 
         it("seals #media/tools to exact production surface (zero test hooks, storage internals, ingestion internals, or default bag)", () => {
             const expectedToolsExports = [
+                "AssetMediaRepository",
                 "AssetUploadService",
                 "CHARACTER_DETAIL_UPLOAD_POLICY",
                 "CHARACTER_SHEET_UPLOAD_POLICY",
@@ -246,14 +248,17 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "UploadError",
                 "ValidationError",
                 "WorkflowMediaRepository",
+                "appendMediaToAsset",
                 "appendMediaToWorkflow",
                 "areAllWorkflowMediaFailed",
                 "completeMedia",
                 "configureMedia",
+                "createAssetPlaceholderAtomic",
                 "createGenerationPlaceholderAtomic",
                 "createMediaInWorkflow",
                 "createPendingMedia",
                 "deleteMedia",
+                "getAssetPrimaryMedia",
                 "getMediaById",
                 "getMediaRepository",
                 "getMediaUrls",
@@ -876,8 +881,8 @@ describe("MediaRepository — Ownership, Listing, and Stale Placeholder Queries"
 
         const result = await repo.findMediaStatusesByWorkflowIds(["wf-1", "wf-2", "wf-empty", "wf-1"]);
         assert.equal(queryCount, 1);
-        assert.equal(queriedTable, "workflow_media");
-        assert.deepEqual(queriedIn, { col: "workflow_id", vals: ["wf-1", "wf-2", "wf-empty"] });
+        assert.equal(queriedTable, "asset_media");
+        assert.deepEqual(queriedIn, { col: "asset_id", vals: ["wf-1", "wf-2", "wf-empty"] });
         assert.deepEqual(result.get("wf-1"), [{ id: "m-1", status: "processing", url: null }]);
         assert.deepEqual(result.get("wf-2"), [
             { id: "m-2", status: "failed", url: null },
@@ -949,7 +954,7 @@ describe("WorkflowMediaRepository — Batch Media Status Lookup", () => {
         const dbRepo = new WorkflowMediaRepository();
         dbRepo.client = () => ({
             from: (table) => {
-                assert.equal(table, "workflow_media");
+                assert.equal(table, "asset_media");
                 return {
                     select: () => ({
                         in: async (_col, vals) => {
@@ -958,9 +963,9 @@ describe("WorkflowMediaRepository — Batch Media Status Lookup", () => {
                             }
                             return {
                                 data: [
-                                    { workflow_id: "wf-a", media_id: "m-a1", media: { id: "m-a1", status: "failed", url: null } },
-                                    { workflow_id: "wf-a", media_id: "m-a1", media: { id: "m-a1", status: "failed", url: null } },
-                                    { workflow_id: "wf-b", media_id: "m-b1", media: { id: "m-b1", status: "queued", url: null } },
+                                    { asset_id: "wf-a", media_id: "m-a1", media: { id: "m-a1", status: "failed", url: null } },
+                                    { asset_id: "wf-a", media_id: "m-a1", media: { id: "m-a1", status: "failed", url: null } },
+                                    { asset_id: "wf-b", media_id: "m-b1", media: { id: "m-b1", status: "queued", url: null } },
                                 ],
                                 error: null,
                             };

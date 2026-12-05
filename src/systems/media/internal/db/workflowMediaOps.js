@@ -1,7 +1,7 @@
 import { supabase, supabaseAdmin } from "./mediaClient.js";
 import { createLogger } from "#shared";
 import { createMediaInWorkflow, linkWorkflowMediaForCreatedRow } from "./workflowMediaLinker.js";
-import { inferWorkflowMediaRole } from "./workflowMediaRole.js";
+import { inferAssetMediaRole } from "./workflowMediaRole.js";
 
 export { createMediaInWorkflow, linkWorkflowMediaForCreatedRow };
 
@@ -28,7 +28,7 @@ export async function markMediaFailed(db, media_id, error) {
 
     if (error && typeof error.getDisplayMessage === "function") {
         message = error.getDisplayMessage();
-    } else if (typeof error === 'string') {
+    } else if (typeof error === "string") {
         message = error;
     }
 
@@ -40,40 +40,114 @@ export async function markMediaFailed(db, media_id, error) {
 }
 
 /**
- * Add a new media item to an existing workflow,
- * and optionally set it as primary media.
+ * Append a new versioned media item to an existing asset container via `attach_asset_media` RPC,
+ * atomically incrementing `version_number`, recording `parent_media_id`, and optionally swapping primary.
  */
-export async function appendMediaToWorkflow(
+export async function appendMediaToAsset(
     db,
-    { workflow_id, mediaData, setAsPrimary = true, initialStatus = null }
+    {
+        assetId,
+        asset_id,
+        workflowId,
+        workflow_id,
+        mediaId,
+        media_id,
+        mediaData,
+        role = null,
+        parentMediaId = null,
+        parent_media_id = null,
+        setAsPrimary = true,
+        setPrimary,
+        initialStatus = null,
+        metadata = {},
+    } = {}
 ) {
-    const { workflow_id: _ignoredWfId, ...cleanMediaData } = mediaData || {};
-    const media = await db.media.createMedia({
-        ...cleanMediaData,
-        ...(initialStatus ? { status: initialStatus } : {}),
-    });
-    await createMediaInWorkflow(db, {
-        workflowId: workflow_id,
-        mediaId: media?.id,
-        stepId: mediaData.step_id,
-        operation: "appendMediaToWorkflow:linkWorkflowMedia",
+    const resolvedAssetId = assetId || asset_id || workflowId || workflow_id;
+    const resolvedSetPrimary = setPrimary !== undefined ? Boolean(setPrimary) : Boolean(setAsPrimary);
+    const {
+        workflow_id: _ignoredWfId,
+        asset_id: _ignoredAssetId,
+        ...cleanMediaData
+    } = mediaData || {};
+
+    let media;
+    const existingMediaId = mediaId || media_id || null;
+    if (existingMediaId && !mediaData) {
+        media = { id: existingMediaId };
+    } else {
+        media = await db.media.createMedia({
+            ...cleanMediaData,
+            ...(existingMediaId && !cleanMediaData.id ? { id: existingMediaId } : {}),
+            ...(initialStatus ? { status: initialStatus } : {}),
+        });
+    }
+
+    const resolvedParentMediaId =
+        parentMediaId ||
+        parent_media_id ||
+        cleanMediaData?.generation_config?.source_media_id ||
+        null;
+    const resolvedRole = inferAssetMediaRole({
+        role,
+        stepId: mediaData?.step_id,
     });
 
-    if (setAsPrimary) {
-        if (db.workflowMedia?.setPrimaryMedia) {
-            await db.workflowMedia.setPrimaryMedia({ workflowId: workflow_id, mediaId: media.id });
-        } else if (db.workflows?.updatePrimaryMedia) {
-            await db.workflows.updatePrimaryMedia(workflow_id, media.id);
+    const linkRepo = db?.assetMedia || db?.workflowMedia || null;
+    let attachResult = null;
+
+    if (typeof linkRepo?.attachVersion === "function") {
+        attachResult = await linkRepo.attachVersion({
+            assetId: resolvedAssetId,
+            mediaId: media?.id,
+            role: resolvedRole,
+            parentMediaId: resolvedParentMediaId,
+            setPrimary: resolvedSetPrimary,
+            metadata: metadata && typeof metadata === "object" ? metadata : {},
+        });
+    } else {
+        attachResult = await createMediaInWorkflow(db, {
+            assetId: resolvedAssetId,
+            workflowId: resolvedAssetId,
+            mediaId: media?.id,
+            stepId: mediaData?.step_id,
+            role: resolvedRole,
+            parentMediaId: resolvedParentMediaId,
+            isPrimary: resolvedSetPrimary,
+            metadata: metadata && typeof metadata === "object" ? metadata : {},
+            operation: "appendMediaToAsset:linkAssetMedia",
+        });
+
+        if (resolvedSetPrimary) {
+            if (linkRepo?.setPrimaryMedia) {
+                await linkRepo.setPrimaryMedia({ assetId: resolvedAssetId, workflowId: resolvedAssetId, mediaId: media.id });
+            } else if ((db?.assets || db?.workflows)?.updatePrimaryMedia) {
+                await (db.assets || db.workflows).updatePrimaryMedia(resolvedAssetId, media.id);
+            }
         }
     }
 
-    return media;
+    return {
+        ...media,
+        asset_id: resolvedAssetId,
+        workflow_id: resolvedAssetId,
+        version_number: attachResult?.version_number ?? null,
+        parent_media_id: attachResult?.parent_media_id ?? resolvedParentMediaId,
+        role: attachResult?.role ?? resolvedRole,
+        is_primary: attachResult?.is_primary ?? resolvedSetPrimary,
+    };
+}
+
+export const appendMediaToWorkflow = appendMediaToAsset;
+
+function normalizeSourceType(sourceType, workflowType) {
+    const raw = String(sourceType || workflowType || "generation").trim().toLowerCase();
+    return raw === "upload" ? "upload" : "generation";
 }
 
 /**
- * Collapses generation intake placeholder creation (project ownership check + workflow insert +
- * placeholder media insert with generation_config + workflow_media primary link) into a single
- * atomic SQL RPC (`create_generation_placeholder_atomic`).
+ * Collapses generation/upload intake placeholder creation (project ownership check + asset insert +
+ * placeholder media insert with generation_config + asset_media v1 primary link) into a single
+ * atomic SQL RPC (`create_asset_placeholder_atomic`).
  *
  * Safely falls back to the multi-step `db` repository calls when:
  *   - plain mock `db` objects or monkey-patched repository methods are injected in unit tests, OR
@@ -81,17 +155,24 @@ export async function appendMediaToWorkflow(
  *
  * @param {Object} db
  * @param {Object} params
- * @returns {Promise<{ workflowId: string, mediaId: string, role?: string, atomic: boolean }>}
+ * @returns {Promise<{ assetId: string, workflowId: string, mediaId: string, versionNumber: number, role?: string, sourceType: string, sourceAssetId: string|null, mediaType: string|null, atomic: boolean }>}
  */
-export async function createGenerationPlaceholderAtomic(
+export async function createAssetPlaceholderAtomic(
     db,
     {
+        assetId,
         workflowId,
         mediaId,
         projectId,
         userId,
         displayName,
+        sourceType = null,
+        source_type = null,
         workflowType = "GENERATION",
+        sourceAssetId = null,
+        source_asset_id = null,
+        assetMetadata = null,
+        asset_metadata = null,
         folderId = null,
         stepId = "GEN",
         width = 1024,
@@ -100,11 +181,25 @@ export async function createGenerationPlaceholderAtomic(
         generationConfig = null,
         mediaType = null,
         metadata = null,
-        operation = "createGenerationPlaceholderAtomic:linkWorkflowMedia",
+        operation = "createAssetPlaceholderAtomic:linkAssetMedia",
         rpcClient = null,
     }
 ) {
-    const resolvedRole = inferWorkflowMediaRole({ role, stepId, workflowType });
+    const resolvedAssetId = assetId || workflowId || null;
+    const resolvedSourceType = normalizeSourceType(sourceType || source_type, workflowType);
+    const resolvedSourceAssetId = sourceAssetId || source_asset_id || null;
+    const resolvedAssetMetadata =
+        assetMetadata && typeof assetMetadata === "object" && !Array.isArray(assetMetadata)
+            ? assetMetadata
+            : asset_metadata && typeof asset_metadata === "object" && !Array.isArray(asset_metadata)
+                ? asset_metadata
+                : null;
+    const resolvedRole = inferAssetMediaRole({
+        role,
+        stepId,
+        sourceType: resolvedSourceType,
+        workflowType,
+    });
     const resolvedWidth = Number(width) > 0 ? Number(width) : 1024;
     const resolvedHeight = Number(height) > 0 ? Number(height) : 1024;
     const resolvedMediaType =
@@ -115,10 +210,12 @@ export async function createGenerationPlaceholderAtomic(
                 ? "video"
                 : null);
 
+    const assetsRepo = db?.assets || db?.workflows || null;
     const hasMockedRepos = Boolean(
-        (db?.workflows && (
-            Object.prototype.hasOwnProperty.call(db.workflows, "createWorkflow") ||
-            Object.getPrototypeOf(db.workflows) === Object.prototype
+        (assetsRepo && (
+            Object.prototype.hasOwnProperty.call(assetsRepo, "createWorkflow") ||
+            Object.prototype.hasOwnProperty.call(assetsRepo, "createAsset") ||
+            Object.getPrototypeOf(assetsRepo) === Object.prototype
         )) ||
         (db?.media && (
             Object.prototype.hasOwnProperty.call(db.media, "createMedia") ||
@@ -132,28 +229,36 @@ export async function createGenerationPlaceholderAtomic(
         (!hasMockedRepos ? (supabaseAdmin || supabase) : null);
 
     if (client && typeof client.rpc === "function") {
-        const { data, error } = await client.rpc("create_generation_placeholder_atomic", {
+        const { data, error } = await client.rpc("create_asset_placeholder_atomic", {
             p_project_id: projectId,
             p_user_id: userId,
-            p_display_name: displayName || "Untitled Workflow",
-            p_workflow_type: workflowType,
+            p_display_name: displayName || "Untitled Asset",
+            p_source_type: resolvedSourceType,
             p_folder_id: folderId ?? null,
             p_step_id: stepId,
             p_width: resolvedWidth,
             p_height: resolvedHeight,
             p_role: resolvedRole,
             p_generation_config: generationConfig ?? null,
-            p_workflow_id: workflowId || null,
+            p_asset_id: resolvedAssetId,
             p_media_id: mediaId || null,
             ...(resolvedMediaType ? { p_media_type: resolvedMediaType } : {}),
             ...(metadata && typeof metadata === "object" ? { p_metadata: metadata } : {}),
+            ...(resolvedSourceAssetId ? { p_source_asset_id: resolvedSourceAssetId } : {}),
+            ...(resolvedAssetMetadata ? { p_asset_metadata: resolvedAssetMetadata } : {}),
         });
 
-        if (!error && data?.workflow_id && data?.media_id) {
+        const returnedAssetId = data?.asset_id || data?.workflow_id || null;
+        if (!error && returnedAssetId && data?.media_id) {
             return {
-                workflowId: data.workflow_id,
+                assetId: returnedAssetId,
+                workflowId: returnedAssetId,
                 mediaId: data.media_id,
+                versionNumber: data.version_number ?? 1,
                 role: data.role || resolvedRole,
+                sourceType: data.source_type || resolvedSourceType,
+                sourceAssetId: data.source_asset_id ?? resolvedSourceAssetId,
+                mediaType: data.media_type ?? resolvedMediaType,
                 atomic: true,
             };
         }
@@ -168,18 +273,26 @@ export async function createGenerationPlaceholderAtomic(
 
         if (isMissingRpc) {
             workflowMediaOpsLogger.warn(
-                { rpc: "create_generation_placeholder_atomic", err: error.message },
-                "RPC create_generation_placeholder_atomic not found in schema cache, falling back to multi-step persistence"
+                { rpc: "create_asset_placeholder_atomic", err: error.message },
+                "RPC create_asset_placeholder_atomic not found in schema cache, falling back to multi-step persistence"
             );
         }
     }
 
     // Multi-step fallback (for injected mock db objects in tests or pre-migration environments)
-    await db.workflows.createWorkflow({
-        id: workflowId,
+    const createContainerFn =
+        typeof assetsRepo?.createAsset === "function"
+            ? assetsRepo.createAsset.bind(assetsRepo)
+            : assetsRepo?.createWorkflow?.bind(assetsRepo);
+
+    await createContainerFn({
+        id: resolvedAssetId,
         project_id: projectId,
         display_name: displayName,
-        workflow_type: workflowType,
+        source_type: resolvedSourceType,
+        workflow_type: resolvedSourceType.toUpperCase(),
+        ...(resolvedSourceAssetId ? { source_asset_id: resolvedSourceAssetId } : {}),
+        ...(resolvedAssetMetadata ? { metadata: resolvedAssetMetadata } : {}),
         folder_id: folderId,
         user_id: userId,
     });
@@ -193,21 +306,33 @@ export async function createGenerationPlaceholderAtomic(
         height,
         status: "processing",
         generation_config: generationConfig,
+        ...(resolvedMediaType ? { media_type: resolvedMediaType } : {}),
+        ...(metadata && typeof metadata === "object" ? { metadata } : {}),
     });
 
     await createMediaInWorkflow(db, {
-        workflowId,
+        assetId: resolvedAssetId,
+        workflowId: resolvedAssetId,
         mediaId,
         stepId,
-        workflowType,
+        sourceType: resolvedSourceType,
+        workflowType: resolvedSourceType.toUpperCase(),
+        isPrimary: true,
         ...(role ? { role } : {}),
         operation,
     });
 
     return {
-        workflowId,
+        assetId: resolvedAssetId,
+        workflowId: resolvedAssetId,
         mediaId,
+        versionNumber: 1,
         role: resolvedRole,
+        sourceType: resolvedSourceType,
+        sourceAssetId: resolvedSourceAssetId,
+        mediaType: resolvedMediaType,
         atomic: false,
     };
 }
+
+export const createGenerationPlaceholderAtomic = createAssetPlaceholderAtomic;

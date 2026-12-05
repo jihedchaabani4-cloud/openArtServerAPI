@@ -92,7 +92,7 @@ export class GenerationService {
      * ordered stably by created_at ASC, always preserving pinned primary_media_id)
      * alongside the legacy primary_media compatibility shim and generation configs.
      */
-    async #buildLibraryPayload(workflows = []) {
+    async #buildLibraryPayload(workflows = [], { includeVersions = false } = {}) {
         const workflowIds = [...new Set(workflows.map((w) => w.id).filter(Boolean))];
 
         let relationMediaRows = [];
@@ -114,11 +114,12 @@ export class GenerationService {
 
         let primaryMediaMap = new Map();
         const primaryMediaByWorkflowId = new Map();
+        const getContainerId = (row) => row?.assetId || row?.asset_id || row?.workflowId || row?.workflow_id || null;
         for (const row of relationMediaRows) {
             if (row?.id && !primaryMediaMap.has(row.id)) {
                 primaryMediaMap.set(row.id, row);
             }
-            const wfId = row?.workflowId || row?.workflow_id;
+            const wfId = getContainerId(row);
             if (wfId && (row?.is_primary || row?.isPrimary) && !primaryMediaByWorkflowId.has(wfId)) {
                 primaryMediaByWorkflowId.set(wfId, row);
             }
@@ -129,7 +130,7 @@ export class GenerationService {
             rawCandidatesByWorkflow.set(wf.id, []);
         }
         for (const row of relationMediaRows) {
-            const wfId = row?.workflowId || row?.workflow_id;
+            const wfId = getContainerId(row);
             if (wfId && rawCandidatesByWorkflow.has(wfId)) {
                 rawCandidatesByWorkflow.get(wfId).push(row);
             }
@@ -219,10 +220,26 @@ export class GenerationService {
             const ratio = (resolvedWidth && resolvedHeight)
                 ? calculateAspectRatio(resolvedWidth, resolvedHeight)
                 : (mediaItem.media_type === "audio" ? null : (fallbackAspectRatio || "1:1"));
+            const versionNumber = mediaItem.version_number ?? mediaItem.versionNumber ?? null;
+            const parentMediaId = mediaItem.parent_media_id ?? mediaItem.parentMediaId ?? null;
+            const isPrimary = Boolean(mediaItem.is_primary || mediaItem.isPrimary);
             return {
                 id: mediaItem.id,
                 workflow_id: wfId,
                 workflowId: wfId,
+                ...(includeVersions ? {
+                    asset_id: wfId,
+                    assetId: wfId,
+                    version_number: versionNumber,
+                    versionNumber,
+                    parent_media_id: parentMediaId,
+                    parentMediaId,
+                    is_primary: isPrimary,
+                    isPrimary,
+                } : {
+                    ...(versionNumber !== null ? { version_number: versionNumber, versionNumber } : {}),
+                    ...(parentMediaId !== null ? { parent_media_id: parentMediaId, parentMediaId } : {}),
+                }),
                 role: mediaItem.role || mediaItem.mediaRole || null,
                 mediaRole: mediaItem.mediaRole || mediaItem.role || null,
                 generation_config: mediaItem.generation_config ?? null,
@@ -249,6 +266,7 @@ export class GenerationService {
             const media = primaryMediaByWorkflowId.get(workflow.id) || null;
             const primaryMediaId = media?.mediaId || media?.media_id || media?.id || null;
             const rawCandidates = cappedCandidatesByWorkflow.get(workflow.id) || [];
+            const allRawVersions = rawCandidatesByWorkflow.get(workflow.id) || [];
             const configSourceMedia = media || rawCandidates.find((c) => c?.generation_config) || null;
             const generationInfo = configSourceMedia?.generation_config
                 ? formatGenerationInfo(configSourceMedia.generation_config, configSourceMedia.id)
@@ -265,23 +283,61 @@ export class GenerationService {
                 return formatted;
             });
 
+            const versions = includeVersions
+                ? [...allRawVersions]
+                    .sort((a, b) => {
+                        const av = Number(a?.version_number ?? a?.versionNumber);
+                        const bv = Number(b?.version_number ?? b?.versionNumber);
+                        const aHasVer = Number.isFinite(av) && av > 0;
+                        const bHasVer = Number.isFinite(bv) && bv > 0;
+                        if (aHasVer && bHasVer && av !== bv) return av - bv;
+                        const ats = String(a?.workflow_media_created_at || a?.created_at || a?.create_time || "");
+                        const bts = String(b?.workflow_media_created_at || b?.created_at || b?.create_time || "");
+                        return ats < bts ? -1 : ats > bts ? 1 : 0;
+                    })
+                    .map((verItem) => {
+                        const verConfig = verItem?.generation_config
+                            ? formatGenerationInfo(verItem.generation_config, verItem.id)
+                            : generationInfo;
+                        const formatted = formatMediaEntry(verItem, workflow.id, verConfig?.aspect_ratio);
+                        if (verItem?.generation_config) {
+                            formatted.generation_info = verConfig;
+                        }
+                        return formatted;
+                    })
+                : null;
+
+            const sourceType =
+                workflow.source_type ||
+                workflow.sourceType ||
+                (workflow.workflow_type ? String(workflow.workflow_type).toLowerCase() : null);
+            const compatWorkflowType =
+                workflow.workflow_type || (sourceType ? String(sourceType).toUpperCase() : null);
+
+            const containerRecord = {
+                id: workflow.id,
+                project_id: workflow.project_id,
+                user_id: workflow.user_id,
+                folder_id: workflow.folder_id || null,
+                display_name: workflow.display_name,
+                primary_media_id: primaryMediaId,
+                primaryMediaId: primaryMediaId,
+                favorited: !!workflow.favorited,
+                source_type: sourceType,
+                source_asset_id: workflow.source_asset_id ?? workflow.sourceAssetId ?? null,
+                metadata: workflow.metadata && typeof workflow.metadata === "object" ? workflow.metadata : {},
+                workflow_type: compatWorkflowType,
+                create_time: workflow.create_time,
+            };
+
             return {
-                workflow: {
-                    id: workflow.id,
-                    project_id: workflow.project_id,
-                    user_id: workflow.user_id,
-                    folder_id: workflow.folder_id || null,
-                    display_name: workflow.display_name,
-                    primary_media_id: primaryMediaId,
-                    primaryMediaId: primaryMediaId,
-                    favorited: !!workflow.favorited,
-                    workflow_type: workflow.workflow_type || null,
-                    create_time: workflow.create_time,
-                },
+                ...(includeVersions ? { asset: containerRecord } : {}),
+                workflow: containerRecord,
                 primary_media: media
                     ? formatMediaEntry(media, workflow.id, generationInfo?.aspect_ratio)
                     : null,
                 candidates,
+                ...(includeVersions ? { versions } : {}),
                 generation_info: generationInfo
                     ? {
                         ...generationInfo,
@@ -379,10 +435,21 @@ export class GenerationService {
             throw new GenerationNotFoundError("Workflow not found", { resourceId: workflowId });
         }
 
-        const [entry] = await this.#buildLibraryPayload([workflow]);
+        const [entry] = await this.#buildLibraryPayload([workflow], { includeVersions: true });
 
         log("getWorkflowDetail", "success", { traceId, durationMs: Date.now() - start, userId, workflowId });
         return entry || null;
+    }
+
+    /**
+     * Returns ordered version history for an owned asset container.
+     */
+    async getAssetVersions(userId, assetId) {
+        const detail = await this.getWorkflowDetail(userId, assetId);
+        return {
+            assetId,
+            versions: Array.isArray(detail?.versions) ? detail.versions : [],
+        };
     }
 
     /**
@@ -544,18 +611,27 @@ export class GenerationService {
 
             try {
                 const relations = await this.db.workflowMedia.findByWorkflowIds(workflowIds);
-                const primaryMediaByWfId = new Map();
+                const primaryByAssetId = new Map();
                 for (const r of relations || []) {
-                    const wfId = r.workflowId || r.workflow_id;
+                    const wfId = r.assetId || r.asset_id || r.workflowId || r.workflow_id;
                     const mediaId = r.mediaId || r.media_id || r.id;
-                    if (wfId && (r.is_primary || r.isPrimary) && !primaryMediaByWfId.has(wfId)) {
-                        primaryMediaByWfId.set(wfId, mediaId);
+                    if (wfId && (r.is_primary || r.isPrimary) && !primaryByAssetId.has(wfId)) {
+                        primaryByAssetId.set(wfId, {
+                            primaryMediaId: mediaId,
+                            versionNumber: r.version_number ?? r.versionNumber ?? null,
+                            parentMediaId: r.parent_media_id ?? r.parentMediaId ?? null,
+                        });
                     }
                 }
-                items = items.map((it) => ({
-                    ...it,
-                    primaryMediaId: primaryMediaByWfId.get(it.id) || null,
-                }));
+                items = items.map((it) => {
+                    const primary = primaryByAssetId.get(it.id);
+                    return {
+                        ...it,
+                        primaryMediaId: primary?.primaryMediaId || null,
+                        ...(primary?.versionNumber !== undefined ? { versionNumber: primary.versionNumber } : {}),
+                        ...(primary?.parentMediaId !== undefined ? { parentMediaId: primary.parentMediaId } : {}),
+                    };
+                });
             } catch (err) {
                 genLogger.error(
                     {

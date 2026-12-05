@@ -283,6 +283,66 @@ describe("Reservation Reaper & Media Reconciliation Boundary Tests", () => {
       mediaWorkflowLifecycleService.failForExpiredHold = originalFail;
     }
   });
+
+  it("TEST 5: WalletService.reapExpiredHolds and reconcileExpiredHolds handle both assetId and legacy workflowId metadata", async () => {
+    const fakeTxRepo = {
+      expireStaleHoldsRpc: async () => ({
+        data: [
+          {
+            id: "tx-asset-1",
+            reference_id: "hold-asset-1",
+            wallet_id: "w-1",
+            amount: 10,
+            metadata: { assetId: "asset-100", mediaId: "media-100" },
+          },
+          {
+            id: "tx-legacy-2",
+            reference_id: "hold-legacy-2",
+            wallet_id: "w-2",
+            amount: 15,
+            metadata: { workflowId: "wf-legacy-200", mediaId: "media-200" },
+          },
+        ],
+        error: null,
+      }),
+    };
+
+    const walletSvc = new WalletService({
+      walletRepo: {},
+      txRepo: fakeTxRepo,
+      usageRepo: {},
+      pkgRepo: {},
+    });
+
+    const reaped = await walletSvc.reapExpiredHolds();
+    assert.equal(reaped.length, 2);
+    assert.equal(reaped[0].assetId, "asset-100");
+    assert.equal(reaped[0].workflowId, "asset-100");
+    assert.equal(reaped[1].assetId, "wf-legacy-200");
+    assert.equal(reaped[1].workflowId, "wf-legacy-200");
+
+    const lifecycleCalls = [];
+    await reconcileExpiredHolds({
+      walletService: {
+        reapExpiredHolds: async () => [
+          { holdId: "hold-asset-only", assetId: "asset-only-1", mediaId: null },
+          { holdId: "hold-legacy-only", workflowId: "wf-only-2", mediaId: "m-2" },
+        ],
+      },
+      lifecycleService: {
+        failForExpiredHold: async (payload) => {
+          lifecycleCalls.push(payload);
+          return true;
+        },
+      },
+    });
+
+    assert.equal(lifecycleCalls.length, 2);
+    assert.equal(lifecycleCalls[0].assetId, "asset-only-1");
+    assert.equal(lifecycleCalls[0].workflowId, "asset-only-1");
+    assert.equal(lifecycleCalls[1].assetId, "wf-only-2");
+    assert.equal(lifecycleCalls[1].workflowId, "wf-only-2");
+  });
 });
 }
 

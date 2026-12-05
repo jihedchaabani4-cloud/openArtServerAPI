@@ -257,19 +257,21 @@ export class MediaWorkflowLifecycleService {
    */
   async failForExpiredHold({
     holdId,
-    workflowId,
+    assetId = null,
+    workflowId = null,
     mediaId = null,
     reason = "Generation execution timed out. Your credits have been refunded.",
   } = {}) {
     if (!this.db?.media) return false;
+    const resolvedAssetId = assetId || workflowId || null;
 
     try {
       if (mediaId) {
         return await this._failMedia(mediaId, reason);
       }
 
-      if (workflowId && typeof this.db.media.findByWorkflow === "function") {
-        const list = await this.db.media.findByWorkflow(workflowId).catch(() => []);
+      if (resolvedAssetId && typeof this.db.media.findByWorkflow === "function") {
+        const list = await this.db.media.findByWorkflow(resolvedAssetId).catch(() => []);
         const pending = list?.find((m) => m.status === "processing" || m.status === "pending");
         if (pending?.id) {
           return await this._failMedia(pending.id, reason);
@@ -279,7 +281,7 @@ export class MediaWorkflowLifecycleService {
       return false;
     } catch (err) {
       lifecycleLogger.error(
-        { event: "media_lifecycle.fail_expired_hold_failed", holdId, workflowId: workflowId || null, mediaId, err: err?.message },
+        { event: "media_lifecycle.fail_expired_hold_failed", holdId, assetId: resolvedAssetId, workflowId: resolvedAssetId, mediaId, err: err?.message },
         "failForExpiredHold failed"
       );
       return false;

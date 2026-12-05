@@ -14,12 +14,18 @@ export const WORKFLOW_ADAPTER_KEYS = Object.freeze([
   "getElementPromptContext",
   "getMediaById",
   "getMediaUrls",
+  "getAssetPrimaryMedia",
   "getWorkflowPrimaryMedia",
   "completeMedia",
   "persistExternalMedia",
   "assertOwns",
   "assertOwnsAny",
 ]);
+
+const ADAPTER_ALIASES = Object.freeze({
+  getAssetPrimaryMedia: "getWorkflowPrimaryMedia",
+  getWorkflowPrimaryMedia: "getAssetPrimaryMedia",
+});
 
 const ALLOWED_KEYS_SET = new Set(WORKFLOW_ADAPTER_KEYS);
 
@@ -102,9 +108,22 @@ export function requireAdapter(name, context = {}) {
   if (typeof fromContext === "function") {
     return fromContext;
   }
+  const alias = ADAPTER_ALIASES[name];
+  if (alias) {
+    const aliasFromContext = context && typeof context === "object" ? context[alias] : null;
+    if (typeof aliasFromContext === "function") {
+      return aliasFromContext;
+    }
+  }
   const fromGlobal = _configuredAdapters[name];
   if (typeof fromGlobal === "function") {
     return fromGlobal;
+  }
+  if (alias) {
+    const aliasFromGlobal = _configuredAdapters[alias];
+    if (typeof aliasFromGlobal === "function") {
+      return aliasFromGlobal;
+    }
   }
   throw new WorkflowEngineError(
     "WORKFLOW_ADAPTER_NOT_CONFIGURED",

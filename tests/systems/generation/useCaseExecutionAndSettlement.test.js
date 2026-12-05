@@ -604,8 +604,10 @@ describe("F2.3 — ServerContext Fail-Closed, Hold Release, and Multi-Asset Outp
         assert.ok(mediaId, "Media ID created by controller");
 
         assert.ok(capturedJobPayload, "Job was enqueued via launch");
-        assert.strictEqual(capturedJobPayload.serverContext.workflowId, workflowId);
+        assert.strictEqual(capturedJobPayload.serverContext.assetId, workflowId);
+        assert.strictEqual(capturedJobPayload.serverContext.workflowId, undefined);
         assert.deepStrictEqual(capturedJobPayload.serverContext.mediaIds, [mediaId]);
+        assert.strictEqual(capturedJobPayload.input.serverAssetId, workflowId);
         assert.strictEqual(capturedJobPayload.input.serverWorkflowId, workflowId);
         assert.deepStrictEqual(capturedJobPayload.input.serverMediaIds, [mediaId]);
 
@@ -704,7 +706,8 @@ describe("F2.3 — ServerContext Fail-Closed, Hold Release, and Multi-Asset Outp
         assert.ok(workflowId && mediaId);
 
         assert.ok(capturedJobPayload);
-        assert.strictEqual(capturedJobPayload.serverContext.workflowId, workflowId);
+        assert.strictEqual(capturedJobPayload.serverContext.assetId, workflowId);
+        assert.strictEqual(capturedJobPayload.serverContext.workflowId, undefined);
         assert.deepStrictEqual(capturedJobPayload.serverContext.mediaIds, [mediaId]);
 
         const runResult = await testEngine.runWorkflow(capturedJobPayload.useCaseId, capturedJobPayload.input, {

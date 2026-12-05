@@ -142,12 +142,15 @@ function parseReferenceDescriptor(ref) {
     return { kind: "element", id: elemId || ref.id.trim() };
   }
 
-  const wfId =
-    typeof (ref.workflow_id || ref.workflowId) === "string"
-      ? (ref.workflow_id || ref.workflowId).trim()
+  const assetId =
+    typeof (ref.asset_id || ref.assetId || ref.workflow_id || ref.workflowId) === "string"
+      ? (ref.asset_id || ref.assetId || ref.workflow_id || ref.workflowId).trim()
       : "";
-  if (wfId || (explicitType === "workflow" && typeof ref.id === "string" && ref.id.trim())) {
-    return { kind: "workflow", id: wfId || ref.id.trim() };
+  if (
+    assetId ||
+    ((explicitType === "asset" || explicitType === "workflow") && typeof ref.id === "string" && ref.id.trim())
+  ) {
+    return { kind: "asset", id: assetId || ref.id.trim() };
   }
 
   const mediaId =
@@ -264,7 +267,7 @@ export const ResolveRefsNode = {
     const getElementFn = (args) => requireAdapter("getElementPromptContext", ctx)(args);
     const getMediaByIdFn = (id) => requireAdapter("getMediaById", ctx)(id);
     const getMediaUrlsFn = (ids) => requireAdapter("getMediaUrls", ctx)(ids);
-    const getWorkflowPrimaryMediaFn = (id) => requireAdapter("getWorkflowPrimaryMedia", ctx)(id);
+    const getAssetPrimaryMediaFn = (id) => requireAdapter("getAssetPrimaryMedia", ctx)(id);
 
     const checkOwnership = async (types, resourceId, { useSingleAssertOwns = false, strictFlag = false } = {}) => {
       if (!userId || verifyOwnership !== true) return true;
@@ -327,6 +330,7 @@ export const ResolveRefsNode = {
       if (!entity) return;
       entities.push(entity);
       if (entity.id) entityById.set(String(entity.id), entity);
+      if (entity.assetId) entityById.set(String(entity.assetId), entity);
       if (entity.workflowId) entityById.set(String(entity.workflowId), entity);
       for (const alias of extraAliasIds) {
         if (alias) entityById.set(String(alias), entity);
@@ -352,6 +356,7 @@ export const ResolveRefsNode = {
       }
       const entity = {
         id,
+        assetId: id,
         workflowId: id,
         entityType: "media",
         name,
@@ -417,7 +422,7 @@ export const ResolveRefsNode = {
       if (isHttpUrl(mId)) {
         loadedMediaUrl = mId;
         addMediaEntity("source_image", mId, "Source Image");
-      } else if (await checkOwnership(["media", "workflow"], mId, { strictFlag: ctx.strictMediaLoad === true })) {
+      } else if (await checkOwnership(["media", "asset"], mId, { strictFlag: ctx.strictMediaLoad === true })) {
         let record = await getMediaByIdFn(mId).catch((err) => {
           if (isProbeMissError(err)) return null;
           throw err;
@@ -430,7 +435,7 @@ export const ResolveRefsNode = {
           record = Array.isArray(list) ? list.find(isUsableMediaRecord) || null : null;
         }
         if (!isUsableMediaRecord(record)) {
-          record = await getWorkflowPrimaryMediaFn(mId).catch((err) => {
+          record = await getAssetPrimaryMediaFn(mId).catch((err) => {
             if (isProbeMissError(err)) return null;
             throw err;
           });
@@ -458,7 +463,7 @@ export const ResolveRefsNode = {
       const charId = typeof charItem === "string" ? charItem.trim() : (charItem.id || charItem.characterId || "").trim();
       if (!charId || seenCharIds.has(charId)) continue;
       seenCharIds.add(charId);
-      if (!(await checkOwnership(["character", "workflow"], charId, { useSingleAssertOwns: true }))) continue;
+      if (!(await checkOwnership(["character", "asset"], charId, { useSingleAssertOwns: true }))) continue;
       const charCtx = await getCharacterFn({ characterId: charId, userId: effectiveLookupUserId });
       if (charCtx) addCharacterEntity(charId, charCtx);
     }
@@ -480,7 +485,7 @@ export const ResolveRefsNode = {
     if (elementIds.length > 0) {
       const verifiedElemIds = [];
       for (const eId of elementIds) {
-        if (await checkOwnership(["element", "workflow"], eId)) verifiedElemIds.push(eId);
+        if (await checkOwnership(["element", "asset"], eId)) verifiedElemIds.push(eId);
       }
       if (verifiedElemIds.length > 0) {
         const elemResult = await getElementFn({ elementIds: verifiedElemIds, userId: effectiveLookupUserId });
@@ -518,14 +523,14 @@ export const ResolveRefsNode = {
     for (const desc of uniquePendingRefs) {
       const ownershipTypes =
         desc.kind === "character"
-          ? ["character", "workflow"]
+          ? ["character", "asset"]
           : desc.kind === "element"
-            ? ["element", "workflow"]
-            : desc.kind === "workflow"
-              ? ["workflow"]
+            ? ["element", "asset"]
+            : desc.kind === "asset" || desc.kind === "workflow"
+              ? ["asset"]
               : desc.kind === "media"
-                ? ["media", "workflow"]
-                : ["media", "workflow", "character", "element"];
+                ? ["media", "asset"]
+                : ["media", "asset", "character", "element"];
       if (await checkOwnership(ownershipTypes, desc.id)) {
         verifiedRefs.push(desc);
       }
@@ -573,9 +578,9 @@ export const ResolveRefsNode = {
         return matched.length > 0 ? { resolvedKind: "element", refId, elements: matched } : null;
       }
 
-      if (kind === "workflow") {
-        const wfMedia = await getWorkflowPrimaryMediaFn(refId);
-        return isUsableMediaRecord(wfMedia) ? { resolvedKind: "workflow", refId, wfMedia } : null;
+      if (kind === "asset" || kind === "workflow") {
+        const assetMedia = await getAssetPrimaryMediaFn(refId);
+        return isUsableMediaRecord(assetMedia) ? { resolvedKind: "asset", refId, assetMedia } : null;
       }
 
       const batchedMedia = mediaByIdMap.get(refId);
@@ -600,9 +605,9 @@ export const ResolveRefsNode = {
         return { resolvedKind: "element", refId, elements: matchedElements };
       }
 
-      const wfMedia = await getWorkflowPrimaryMediaFn(refId);
-      if (isUsableMediaRecord(wfMedia)) {
-        return { resolvedKind: "workflow", refId, wfMedia };
+      const assetMedia = await getAssetPrimaryMediaFn(refId);
+      if (isUsableMediaRecord(assetMedia)) {
+        return { resolvedKind: "asset", refId, assetMedia };
       }
 
       return null;
@@ -621,13 +626,14 @@ export const ResolveRefsNode = {
         for (const elem of outcome.elements) {
           addElementEntity(elem.id || outcome.refId, elem, [outcome.refId]);
         }
-      } else if (outcome.resolvedKind === "workflow") {
+      } else if (outcome.resolvedKind === "asset" || outcome.resolvedKind === "workflow") {
+        const primary = outcome.assetMedia || outcome.wfMedia;
         addMediaEntity(
           outcome.refId,
-          outcome.wfMedia.url,
+          primary.url,
           "Image Reference",
-          [outcome.wfMedia.mediaId || outcome.wfMedia.id].filter(Boolean),
-          outcome.wfMedia
+          [primary.mediaId || primary.id].filter(Boolean),
+          primary
         );
       }
     }
@@ -700,18 +706,19 @@ export const ResolveRefsNode = {
     };
 
     const resolveMediaIdToRecord = async (id) => {
-      const wfPrimaryFn = getOptionalAdapter("getWorkflowPrimaryMedia");
+      const assetPrimaryFn =
+        getOptionalAdapter("getAssetPrimaryMedia") || getOptionalAdapter("getWorkflowPrimaryMedia");
       const mediaByIdFn = getOptionalAdapter("getMediaById");
       const mediaUrlsFn = getOptionalAdapter("getMediaUrls");
 
-      if (!wfPrimaryFn && !mediaByIdFn && !mediaUrlsFn) {
+      if (!assetPrimaryFn && !mediaByIdFn && !mediaUrlsFn) {
         // Fail closed when no media resolution adapter is configured at all
-        requireAdapter("getWorkflowPrimaryMedia", ctx);
+        requireAdapter("getAssetPrimaryMedia", ctx);
       }
 
       let record = null;
-      if (wfPrimaryFn) {
-        record = await wfPrimaryFn(id).catch((err) => {
+      if (assetPrimaryFn) {
+        record = await assetPrimaryFn(id).catch((err) => {
           if (isProbeMissError(err)) return null;
           throw err;
         });
@@ -741,7 +748,7 @@ export const ResolveRefsNode = {
         return trimmed;
       }
 
-      const owned = await checkOwnership(["media", "workflow"], trimmed, {
+      const owned = await checkOwnership(["media", "asset"], trimmed, {
         strictFlag: ctx.strictMediaLoad === true,
       });
       if (!owned) {

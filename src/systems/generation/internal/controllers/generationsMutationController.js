@@ -10,7 +10,7 @@ import { safePublicRouteError } from "#shared";
 
 export const deleteGeneration = async (req, res) => {
     try {
-        await assertOwns("workflow", req.params.id, req.user?.id);
+        await assertOwns("asset", req.params.id, req.user?.id);
         const { generationService } = getGenerationServices();
         const result = await generationService.deleteGeneration(req.user?.id, req.params.id);
         return res.json(result);
@@ -46,7 +46,7 @@ export const deleteItem = async (req, res) => {
 
 export const updateGeneration = async (req, res) => {
     try {
-        await assertOwns("workflow", req.params.id, req.user?.id);
+        await assertOwns("asset", req.params.id, req.user?.id);
         const { generationService } = getGenerationServices();
         const result = await generationService.updateGeneration(req.user?.id, req.params.id, req.body);
         return res.json(result);

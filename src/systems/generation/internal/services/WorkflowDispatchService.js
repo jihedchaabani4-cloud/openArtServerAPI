@@ -153,6 +153,7 @@ export class WorkflowDispatchService {
             event: LogEvents.JOB_QUEUED,
             jobId: job?.id || jobId,
             workflowId: resolvedWorkflowId,
+            assetId: opaqueServerContext?.assetId || null,
             runId: resolvedRunId,
             userId: jobContext.userId,
             attempt,

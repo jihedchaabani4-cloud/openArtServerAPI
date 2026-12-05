@@ -247,4 +247,75 @@ describe("System 9: Standalone Workflow Engine (#workflow-engine/tools) Contract
     assert.ok(cost.totalCredits > 0);
     assert.equal(cost.breakdown.length, 3, "image-relight-v3 is a 3-node zero-LLM DAG");
   });
+
+  it("separates serverContext.assetId from DAG blueprint workflowId, supports getAssetPrimaryMedia adapter, and resolves asset_id / type:'asset' refs", async () => {
+    const capturedOwnershipCalls = [];
+    const capturedSaveCalls = [];
+    const primaryLookups = [];
+
+    configureWorkflowAdapters({
+      getAssetPrimaryMedia: async (id) => {
+        primaryLookups.push(id);
+        return {
+          id: "media-from-asset",
+          mediaId: "media-from-asset",
+          url: `https://cdn.example.com/${id}.png`,
+          status: "success",
+        };
+      },
+      getMediaUrls: async () => [],
+      getMediaById: async () => null,
+      getCharacterPromptContext: async () => null,
+      getElementPromptContext: async () => ({ elements: [] }),
+      assertOwnsAny: async (types, resourceId) => {
+        capturedOwnershipCalls.push({ types, resourceId });
+        return { id: resourceId };
+      },
+      completeMedia: async (args) => {
+        capturedSaveCalls.push(args);
+        return { id: args.mediaId, url: args.url, status: "success" };
+      },
+    });
+
+    const engine = createWorkflowEngine();
+    const out = await engine.runWorkflow(
+      "image-edit-v3",
+      {
+        prompt: "Add warm sunlight",
+        source_image_url: "https://cdn.example.com/source.png",
+        media_id: "media-out-1",
+        references: [{ asset_id: "asset-ref-1" }, { type: "asset", id: "asset-ref-2" }],
+      },
+      {
+        userId: "user-1",
+        serverContext: {
+          assetId: "asset-target-uuid-99",
+          mediaIds: ["media-out-1"],
+          projectId: "proj-1",
+        },
+        nodeContext: {
+          nodeExecutors: {
+            llm_process: async () => ({
+              status: "success",
+              text: JSON.stringify({ is_safe: true, prompt: "Add warm sunlight to @image1" }),
+              json: { is_safe: true, prompt: "Add warm sunlight to @image1" },
+            }),
+          },
+          executeProvider: async () => ({
+            assets: [{ url: "https://cdn.example.com/edited.png" }],
+          }),
+        },
+      }
+    );
+
+    assert.equal(out.workflowId, "image-edit-v3", "result.workflowId must remain DAG blueprint ID");
+    assert.deepEqual(primaryLookups.sort(), ["asset-ref-1", "asset-ref-2"]);
+    assert.ok(
+      capturedOwnershipCalls.every((c) => c.types.includes("asset")),
+      `Expected ownership checks to include "asset", got: ${JSON.stringify(capturedOwnershipCalls)}`
+    );
+    assert.equal(capturedSaveCalls.length, 1);
+    assert.equal(capturedSaveCalls[0].assetId, "asset-target-uuid-99");
+    assert.equal(capturedSaveCalls[0].workflowId, "asset-target-uuid-99");
+  });
 });

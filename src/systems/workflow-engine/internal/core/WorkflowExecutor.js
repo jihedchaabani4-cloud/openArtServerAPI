@@ -57,6 +57,7 @@ export class WorkflowExecutor {
     const plan = this.compiler.compile(workflow);
     const nodesMap = new Map(workflow.nodes.map((n) => [n.id, n]));
 
+    const resolvedAssetId = context?.assetId ?? context?.workflowId ?? null;
     const jobCtx =
       jobContext && jobContext.cache instanceof Map
         ? jobContext
@@ -66,11 +67,18 @@ export class WorkflowExecutor {
             jobId: context?.jobId || null,
             userId: context?.userId || null,
             blueprintId: workflow?.id || null,
-            workflowId: context?.workflowId ?? null,
+            assetId: resolvedAssetId,
+            workflowId: resolvedAssetId,
           });
 
     const ownsCache = !(signatureCache instanceof Map);
     const activeCache = ownsCache ? jobCtx.cache : signatureCache;
+    const effectiveAssetId =
+      context?.assetId ??
+      jobCtx.identity.assetId ??
+      context?.workflowId ??
+      jobCtx.identity.workflowId ??
+      null;
 
     const executionContext = {
       ...context,
@@ -78,7 +86,8 @@ export class WorkflowExecutor {
       runId: jobCtx.identity.runId,
       jobId: jobCtx.identity.jobId,
       userId: context?.userId ?? jobCtx.identity.userId,
-      workflowId: context?.workflowId ?? jobCtx.identity.workflowId,
+      assetId: effectiveAssetId,
+      workflowId: effectiveAssetId,
       jobContext: jobCtx,
     };
 

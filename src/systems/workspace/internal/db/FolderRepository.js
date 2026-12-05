@@ -178,7 +178,7 @@ export class FolderRepository {
     if (!projectId) return {};
 
     const { data, error } = await this.client()
-      .from("workflow")
+      .from("assets")
       .select("id, folder_id")
       .eq("project_id", projectId)
       .not("folder_id", "is", null);
@@ -188,10 +188,11 @@ export class FolderRepository {
     const rows = data || [];
     if (!rows.length) return {};
 
-    const candidateWfIds = rows.map((row) => row.id).filter(Boolean);
-    const trashedSet = candidateWfIds.length
+    const candidateAssetIds = rows.map((row) => row.id).filter(Boolean);
+    const trashedSet = candidateAssetIds.length
       ? await trashRepository.getTrashedWorkflowIdSet({
-          workflowIds: candidateWfIds,
+          assetIds: candidateAssetIds,
+          workflowIds: candidateAssetIds,
           userId,
           client: this.client(),
         })
@@ -232,7 +233,7 @@ export class FolderRepository {
   async countAssetsIn(folderId, userId = null) {
     if (!folderId) return 0;
     let query = this.client()
-      .from("workflow")
+      .from("assets")
       .select("id", { count: "exact", head: true })
       .eq("folder_id", folderId);
 

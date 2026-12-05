@@ -526,7 +526,11 @@ describe("ProjectReadService - Primary Media Fallback & Items Attachment", () =>
 function createTableClient(tables) {
     return {
         from(tableName) {
-            const rows = tables[tableName] || [];
+            const rows =
+                tables[tableName] ||
+                (tableName === "assets" ? tables.workflow : null) ||
+                (tableName === "asset_media" ? tables.workflow_media : null) ||
+                [];
             const filters = [];
             const orders = [];
             let rangeSpec = null;
@@ -679,7 +683,7 @@ describe("ProjectReadService: Trash Rework & Media Isolation", () => {
                 },
             ],
             trash: [
-                { id: "t-1", workflow_id: "wf-trashed", user_id: "user-1", deleted_at: "2026-10-25T12:00:00.000Z" },
+                { id: "t-1", asset_id: "wf-trashed", user_id: "user-1", deleted_at: "2026-10-25T12:00:00.000Z" },
             ],
         };
 
@@ -819,7 +823,7 @@ describe("ProjectReadService: Trash Rework & Media Isolation", () => {
             }
 
             // C: Move wf-1 to trash -> moves to trashedWorkflows, excluded from active
-            tables.trash.push({ id: "t-1", workflow_id: "wf-1", user_id: "user-1", deleted_at: "2026-10-25T12:00:00.000Z" });
+            tables.trash.push({ id: "t-1", asset_id: "wf-1", user_id: "user-1", deleted_at: "2026-10-25T12:00:00.000Z" });
             const resTrashed = await service.getProjectData({ projectId: "proj-1", userId: "user-1" });
             assert.deepEqual(resTrashed.workflows, []);
             assert.deepEqual(resTrashed.media, []);
@@ -1552,5 +1556,160 @@ describe("Asset Listing with Folder Filters & Pagination (Task F-T7)", () => {
       }
     });
   });
+});
+
+describe("T6: ProjectReadService dual compatibility DTOs (assets + workflows, version_number & parent_media_id)", () => {
+    it("emits assets + workflows, trashedAssets + trashedWorkflows, source_type + workflow_type, source_asset_id, and version_number/parent_media_id on media items", async () => {
+        const projectId = "11111111-1111-4111-8111-111111111111";
+        const userId = "22222222-2222-4222-8222-222222222222";
+        const assetId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        const sourceAssetId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        const trashedAssetId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+        const service = new ProjectReadService({
+            db: {
+                projects: { findById: async () => ({ id: projectId, user_id: userId, project_name: "Versioned Studio" }) },
+                assets: {
+                    findByProject: async () => ({
+                        active: [
+                            {
+                                id: assetId,
+                                project_id: projectId,
+                                display_name: "Relit Portrait",
+                                source_type: "upload",
+                                source_asset_id: sourceAssetId,
+                                folder_id: null,
+                                favorited: true,
+                                metadata: { tag: "portrait" },
+                                create_time: "2026-12-01T10:00:00.000Z",
+                            },
+                        ],
+                        trashed: [
+                            {
+                                id: trashedAssetId,
+                                project_id: projectId,
+                                display_name: "Old Render",
+                                source_type: "generation",
+                                source_asset_id: null,
+                                folder_id: null,
+                                favorited: false,
+                                metadata: {},
+                                create_time: "2026-12-01T09:00:00.000Z",
+                                deleted_at: "2026-12-02T12:00:00.000Z",
+                            },
+                        ],
+                    }),
+                },
+                media: {
+                    findByProjectAll: async () => [
+                        {
+                            id: "m-v1",
+                            project_id: projectId,
+                            url: "https://cdn.example.com/v1.png",
+                            status: "success",
+                            step_id: "upload",
+                            media_type: "image",
+                            metadata: { width: 1024, height: 1024 },
+                            create_time: "2026-12-01T10:00:01.000Z",
+                        },
+                        {
+                            id: "m-v2",
+                            project_id: projectId,
+                            url: "https://cdn.example.com/v2.png",
+                            status: "success",
+                            step_id: "relight",
+                            media_type: "image",
+                            metadata: { width: 1024, height: 1024 },
+                            create_time: "2026-12-01T10:05:00.000Z",
+                        },
+                        {
+                            id: "m-trashed",
+                            project_id: projectId,
+                            url: "https://cdn.example.com/trashed.png",
+                            status: "success",
+                            step_id: "image_generation",
+                            media_type: "image",
+                            metadata: { width: 1024, height: 1024 },
+                            create_time: "2026-12-01T09:00:05.000Z",
+                        },
+                    ],
+                },
+                assetMedia: {
+                    findRelationsByAssetIds: async () => [
+                        {
+                            id: "link-1",
+                            asset_id: assetId,
+                            media_id: "m-v1",
+                            version_number: 1,
+                            parent_media_id: null,
+                            role: "original",
+                            is_primary: false,
+                            metadata: {},
+                            created_at: "2026-12-01T10:00:01.000Z",
+                        },
+                        {
+                            id: "link-2",
+                            asset_id: assetId,
+                            media_id: "m-v2",
+                            version_number: 2,
+                            parent_media_id: "m-v1",
+                            role: "edit",
+                            is_primary: true,
+                            metadata: { light_type: "studio" },
+                            created_at: "2026-12-01T10:05:00.000Z",
+                        },
+                        {
+                            id: "link-3",
+                            asset_id: trashedAssetId,
+                            media_id: "m-trashed",
+                            version_number: 1,
+                            parent_media_id: null,
+                            role: "output",
+                            is_primary: true,
+                            metadata: {},
+                            created_at: "2026-12-01T09:00:05.000Z",
+                        },
+                    ],
+                },
+                characters: { findByProject: async () => [] },
+                elements: { findByProject: async () => [] },
+                folders: { listByProject: async () => [] },
+            },
+        });
+
+        const data = await service.getProjectData({ projectId, userId });
+
+        // Dual top-level compatibility fields
+        assert.equal(data.assets.length, 1);
+        assert.equal(data.workflows.length, 1);
+        assert.equal(data.assets[0].id, assetId);
+        assert.equal(data.assets[0].asset_id, assetId);
+        assert.equal(data.assets[0].workflow_id, assetId);
+        assert.equal(data.assets[0].source_type, "upload");
+        assert.equal(data.assets[0].workflow_type, "UPLOAD");
+        assert.equal(data.assets[0].source_asset_id, sourceAssetId);
+        assert.equal(data.assets[0].primary_media_id, "m-v2");
+        assert.equal(data.assets[0].metadata.tag, "portrait");
+
+        // Dual trashed fields
+        assert.equal(data.trashedAssets.length, 1);
+        assert.equal(data.trashedWorkflows.length, 1);
+        assert.equal(data.trashedAssets[0].asset_id, trashedAssetId);
+        assert.equal(data.trashedAssets[0].source_type, "generation");
+        assert.equal(data.trashedAssets[0].workflow_type, "GENERATION");
+
+        // Version metadata on media items
+        const v1 = data.media.find((m) => m.id === "m-v1");
+        const v2 = data.media.find((m) => m.id === "m-v2");
+        assert.equal(v1.asset_id, assetId);
+        assert.equal(v1.workflow_id, assetId);
+        assert.equal(v1.version_number, 1);
+        assert.equal(v1.parent_media_id, null);
+        assert.equal(v2.asset_id, assetId);
+        assert.equal(v2.version_number, 2);
+        assert.equal(v2.parent_media_id, "m-v1");
+        assert.equal(v2.is_primary, true);
+        assert.equal(v2.metadata.light_type, "studio");
+    });
 });
 }

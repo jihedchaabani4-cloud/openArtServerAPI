@@ -24,9 +24,13 @@ export async function handleMediaIngest(req, res) {
 
         const {
             project_id,
+            asset_id,
+            assetId,
             workflow_id,
+            workflowId,
             display_name,
         } = req.body || {};
+        const targetContainerId = asset_id || assetId || workflow_id || workflowId;
 
         if (req.body?.purpose !== undefined && req.body?.purpose !== null) {
             const rawPurpose = String(req.body.purpose).replace(/[\x00-\x1F\x7F-\x9F]/g, "").trim();
@@ -47,7 +51,8 @@ export async function handleMediaIngest(req, res) {
             source: sourceInput,
             userId,
             projectId: project_id,
-            workflowId: workflow_id,
+            assetId: targetContainerId,
+            workflowId: targetContainerId,
             folderId: normalizedFolder,
             displayName: display_name,
             req,
@@ -56,7 +61,10 @@ export async function handleMediaIngest(req, res) {
         return res.json({
             ok: true,
             media_id: result.mediaId,
+            asset_id: result.workflowId,
+            parent_asset_id: result.workflowId,
             workflow_id: result.workflowId,
+            source_type: result.source_type || "upload",
             folder_id: result.folder_id ?? null,
             folderId: result.folderId ?? null,
             collection_id: result.folder_id ?? null,
@@ -108,22 +116,24 @@ export async function handleAssetUpload(req, res) {
         });
 
         return res.json({
-            ok:            true,
-            url:           result.url,
-            media_id:      result.mediaId,
-            workflow_id:   result.workflowId,
-            folder_id:     result.folder_id ?? null,
-            folderId:      result.folderId ?? null,
-            collection_id: result.folder_id ?? null,
-            collectionId:  result.folderId ?? null,
-            workflow_type: "UPLOAD",
-            asset_id:      result.mediaId,
-            type:          result.type,
-            width:         result.width,
-            height:        result.height,
-            ratio:         result.ratio,
-            resolution:    result.inspection?.resolution || null,
-            size:          `${result.width}x${result.height}`,
+            ok:              true,
+            url:             result.url,
+            media_id:        result.mediaId,
+            parent_asset_id: result.workflowId,
+            workflow_id:     result.workflowId,
+            folder_id:       result.folder_id ?? null,
+            folderId:        result.folderId ?? null,
+            collection_id:   result.folder_id ?? null,
+            collectionId:    result.folderId ?? null,
+            source_type:     "upload",
+            workflow_type:   "UPLOAD",
+            asset_id:        result.mediaId,
+            type:            result.type,
+            width:           result.width,
+            height:          result.height,
+            ratio:           result.ratio,
+            resolution:      result.inspection?.resolution || null,
+            size:            `${result.width}x${result.height}`,
         });
     } catch (err) {
         const { statusCode, errorCode, publicMessage } = safePublicRouteError(err);

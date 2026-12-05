@@ -454,6 +454,13 @@ export class ExecutionEngine {
     const effectiveRunId = runId || executionId || randomUUID();
     const safeInput = input && typeof input === "object" ? input : {};
 
+    const resolvedAssetId =
+      serverContext?.assetId ??
+      serverContext?.workflowId ??
+      nodeContext?.assetId ??
+      nodeContext?.workflowId ??
+      null;
+
     const jobCtx =
       jobContext && jobContext.cache instanceof Map
         ? jobContext
@@ -463,16 +470,19 @@ export class ExecutionEngine {
             jobId,
             userId,
             blueprintId: workflow.id,
-            workflowId: nodeContext?.workflowId ?? null,
+            assetId: resolvedAssetId,
+            workflowId: resolvedAssetId,
           });
 
+    const effectiveAssetId = jobCtx.identity.assetId ?? jobCtx.identity.workflowId ?? resolvedAssetId;
     const effectiveAdaptersAndContext = {
       ...resolveWorkflowAdapters(this.adapters, adapters, nodeContext),
       runId: jobCtx.identity.runId,
       executionId: jobCtx.identity.executionId,
       jobId: jobCtx.identity.jobId,
       userId,
-      workflowId: jobCtx.identity.workflowId,
+      assetId: effectiveAssetId,
+      workflowId: effectiveAssetId,
     };
 
     try {

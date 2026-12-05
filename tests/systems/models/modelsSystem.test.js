@@ -77,6 +77,23 @@ describe("System 2: Models Management (#models/tools & #models/api)", () => {
       assert.equal(clean.prompt, "a cute robot painting");
     });
 
+    it("validateModelInputs exempts asset_id and assetId framework keys without throwing UnknownParameterError", () => {
+      const catalog = getCatalog();
+      const firstModel = catalog.find((m) => m.domain === "image" && m.parameters?.prompt?.required) || catalog[0];
+      const modelId = firstModel.modelFamily || firstModel.id;
+
+      const clean = validateModelInputs(modelId, {
+        prompt: "a futuristic studio",
+        asset_id: "asset-uuid-1",
+        assetId: "asset-uuid-1",
+        workflow_id: "wf-uuid-1",
+        workflowId: "wf-uuid-1",
+      });
+      assert.equal(clean.prompt, "a futuristic studio");
+      assert.equal(clean.asset_id, undefined);
+      assert.equal(clean.assetId, undefined);
+    });
+
     it("calculateCost returns financial credit cost decoupled from wallet ledger", () => {
       const catalog = getCatalog();
       const imageModel = catalog.find((m) => m.domain === "image" && m.parameters?.prompt?.required) || catalog[0];

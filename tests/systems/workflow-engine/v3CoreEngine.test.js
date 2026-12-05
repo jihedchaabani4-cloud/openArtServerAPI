@@ -292,7 +292,18 @@ describe("V3 Core Engine — NodeRegistry, GraphCompiler & WorkflowExecutor", ()
       assert.equal(ctx.identity.userId, "user-100");
       assert.equal(ctx.identity.blueprintId, "image-generation-v3");
       assert.equal(ctx.identity.workflowId, "wf-100");
+      assert.equal(ctx.identity.assetId, "wf-100");
       assert.equal(Object.isFrozen(ctx.identity), true);
+
+      const assetCtx = createJobExecutionContext({
+        jobId: "job-101",
+        userId: "user-101",
+        blueprintId: "image-edit-v3",
+        assetId: "asset-uuid-101",
+      });
+      assert.equal(assetCtx.identity.blueprintId, "image-edit-v3");
+      assert.equal(assetCtx.identity.assetId, "asset-uuid-101");
+      assert.equal(assetCtx.identity.workflowId, "asset-uuid-101");
 
       assert.equal(ctx.state.status, "created");
       ctx.markRunning();

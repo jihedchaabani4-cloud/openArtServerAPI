@@ -15,6 +15,8 @@ const authLogger = createLogger("auth");
  * Never allows generation, billing, characters or element-write routes.
  */
 const INTERNAL_SECRET_ALLOWED_METHOD_PATH_PAIRS = [
+    { method: "GET", pattern: /^\/api\/assets\/project-data\/[A-Za-z0-9_-]+$/, route: "/api/assets/project-data/:projectId" },
+    { method: "PATCH", pattern: /^\/api\/assets\/[A-Za-z0-9_-]+$/, route: "/api/assets/:id" },
     { method: "GET", pattern: /^\/api\/workflows\/project-data\/[A-Za-z0-9_-]+$/, route: "/api/workflows/project-data/:projectId" },
     { method: "PATCH", pattern: /^\/api\/workflows\/workflows\/[A-Za-z0-9_-]+$/, route: "/api/workflows/workflows/:id" },
 ];

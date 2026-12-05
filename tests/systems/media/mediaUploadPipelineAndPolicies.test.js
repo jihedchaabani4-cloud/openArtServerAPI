@@ -1044,9 +1044,9 @@ describe("Canonical Primary-Media Persistence & WorkflowMedia Contract", () => {
         assert.equal(result.mediaId, "media-canonical-1");
         assert.equal(result.workflowId, "wf-canonical-1");
 
-        // 2. Assert workflow creation never wrote to removed primary_media_id column
-        assert.strictEqual(workflowInsertData.primary_media_id, undefined, "Must NOT write to workflow.primary_media_id");
-        assert.equal(workflowInsertData.workflow_type, "UPLOAD");
+        // 2. Assert asset creation never wrote to removed primary_media_id column and uses source_type: "upload"
+        assert.strictEqual(workflowInsertData.primary_media_id, undefined, "Must NOT write to assets.primary_media_id");
+        assert.equal(workflowInsertData.source_type, "upload");
 
         // 3. Assert media row never received is_primary (removed column on media table)
         assert.strictEqual(mediaTableCreatedRow.is_primary, undefined, "media table must NOT have is_primary column written");

@@ -225,6 +225,206 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
         assert.equal(queueErr.errorCode, "QUEUE_DISPATCH_FAILED");
         assert.equal(queueErr.attempts, 3);
     });
+
+    it("T7: WorkflowRepository queries public.assets + public.asset_media + set_asset_primary_media RPC and emits canonical + compat fields", async () => {
+        const queriedTables = [];
+        const insertedPayloads = [];
+        const rpcCalls = [];
+
+        const makeBuilder = (table) => {
+            const builder = {
+                insert(payload) {
+                    insertedPayloads.push({ table, payload });
+                    return builder;
+                },
+                select() { return builder; },
+                eq() { return builder; },
+                limit() { return builder; },
+                single: async () => ({
+                    data: {
+                        id: "asset-new-1",
+                        project_id: "proj-1",
+                        display_name: "Hero Shot",
+                        source_type: "generation",
+                        source_asset_id: "asset-parent-1",
+                        metadata: { seed: 42 },
+                    },
+                    error: null,
+                }),
+                maybeSingle: async () => {
+                    if (table === "asset_media") {
+                        return {
+                            data: {
+                                asset_id: "asset-new-1",
+                                media_id: "media-v2",
+                                version_number: 2,
+                                parent_media_id: "media-v1",
+                                role: "edit",
+                                is_primary: true,
+                                media: { id: "media-v2", url: "https://cdn.example.com/v2.png" },
+                            },
+                            error: null,
+                        };
+                    }
+                    return { data: null, error: null };
+                },
+            };
+            return builder;
+        };
+
+        const mockClient = {
+            from: (table) => {
+                queriedTables.push(table);
+                return makeBuilder(table);
+            },
+            rpc: async (fnName, params) => {
+                rpcCalls.push({ fnName, params });
+                return { data: { asset_id: params.p_asset_id, media_id: params.p_media_id, is_primary: true }, error: null };
+            },
+        };
+
+        const repo = new WorkflowRepository(mockClient);
+        assert.equal(repo.tableName, "assets");
+
+        const created = await repo.createWorkflow({
+            project_id: "proj-1",
+            display_name: "Hero Shot",
+            workflow_type: "GENERATION",
+            source_asset_id: "asset-parent-1",
+            metadata: { seed: 42 },
+        });
+        assert.equal(created.source_type, "generation");
+        assert.equal(created.workflow_type, "GENERATION");
+        assert.equal(created.source_asset_id, "asset-parent-1");
+        assert.equal(created.asset_id, "asset-new-1");
+        assert.equal(created.workflow_id, "asset-new-1");
+        assert.equal(insertedPayloads[0].table, "assets");
+        assert.equal(insertedPayloads[0].payload.source_type, "generation");
+        assert.equal(insertedPayloads[0].payload.workflow_type, undefined);
+        assert.equal(insertedPayloads[0].payload.source_asset_id, "asset-parent-1");
+
+        await repo.updatePrimaryMedia("asset-new-1", "media-v2");
+        assert.equal(rpcCalls.length, 1);
+        assert.equal(rpcCalls[0].fnName, "set_asset_primary_media");
+        assert.deepEqual(rpcCalls[0].params, { p_asset_id: "asset-new-1", p_media_id: "media-v2" });
+
+        const primary = await repo.getPrimaryMedia("asset-new-1");
+        assert.equal(primary.id, "media-v2");
+        assert.equal(primary.asset_id, "asset-new-1");
+        assert.equal(primary.version_number, 2);
+        assert.equal(primary.parent_media_id, "media-v1");
+
+        assert.equal(queriedTables.includes("workflow"), false, "Must never query legacy workflow table");
+        assert.equal(queriedTables.includes("workflow_media"), false, "Must never query legacy workflow_media table");
+    });
+
+    it("T7: toAssetDto and GenerationService.getWorkflowDetail/getAssetVersions expose ordered version history and lineage", async () => {
+        const { toAssetDto } = await import("../../../src/systems/generation/internal/services/assetDto.js");
+        const dto = toAssetDto({
+            id: "asset-dto-1",
+            project_id: "proj-1",
+            user_id: "user-1",
+            display_name: "Edited Portrait",
+            source_type: "upload",
+            source_asset_id: "asset-root-0",
+            primaryMediaId: "m-v2",
+            version_number: 2,
+            parent_media_id: "m-v1",
+            favorited: true,
+            metadata: { tag: "hero" },
+        });
+        assert.equal(dto.sourceType, "upload");
+        assert.equal(dto.workflowType, "UPLOAD");
+        assert.equal(dto.sourceAssetId, "asset-root-0");
+        assert.equal(dto.versionNumber, 2);
+        assert.equal(dto.parentMediaId, "m-v1");
+        assert.deepEqual(dto.metadata, { tag: "hero" });
+
+        const genService = new GenerationService({
+            db: {
+                projects: { findByUser: async () => [{ id: "proj-1" }] },
+                workflows: {
+                    findByIdInProjects: async () => ({
+                        id: "asset-dto-1",
+                        project_id: "proj-1",
+                        display_name: "Edited Portrait",
+                        source_type: "upload",
+                        source_asset_id: "asset-root-0",
+                        workflow_type: "UPLOAD",
+                        favorited: false,
+                        create_time: "2026-12-04T10:00:00Z",
+                    }),
+                },
+                workflowMedia: {
+                    findByWorkflowIds: async () => [
+                        {
+                            id: "m-v2",
+                            asset_id: "asset-dto-1",
+                            version_number: 2,
+                            parent_media_id: "m-v1",
+                            role: "edit",
+                            is_primary: true,
+                            url: "https://cdn.example.com/v2.png",
+                            status: "success",
+                        },
+                        {
+                            id: "m-v1",
+                            asset_id: "asset-dto-1",
+                            version_number: 1,
+                            parent_media_id: null,
+                            role: "original",
+                            is_primary: false,
+                            url: "https://cdn.example.com/v1.png",
+                            status: "success",
+                        },
+                    ],
+                },
+            },
+        });
+
+        const detail = await genService.getWorkflowDetail("user-1", "asset-dto-1");
+        assert.equal(detail.asset.source_type, "upload");
+        assert.equal(detail.asset.source_asset_id, "asset-root-0");
+        assert.equal(detail.versions.length, 2);
+        assert.equal(detail.versions[0].id, "m-v1");
+        assert.equal(detail.versions[0].version_number, 1);
+        assert.equal(detail.versions[0].parent_media_id, null);
+        assert.equal(detail.versions[1].id, "m-v2");
+        assert.equal(detail.versions[1].version_number, 2);
+        assert.equal(detail.versions[1].parent_media_id, "m-v1");
+        assert.equal(detail.versions[1].is_primary, true);
+
+        const versionsRes = await genService.getAssetVersions("user-1", "asset-dto-1");
+        assert.equal(versionsRes.assetId, "asset-dto-1");
+        assert.deepEqual(versionsRes.versions.map((v) => v.version_number), [1, 2]);
+    });
+
+    it("T7: container exposes db.assets/db.assetMedia aliases, workflowAdapters.getAssetPrimaryMedia, and 'asset' ownership resolver", async () => {
+        const containerMod = await import("../../../src/container.js");
+        assert.strictEqual(containerMod.db.assets, containerMod.db.workflows);
+        assert.strictEqual(containerMod.db.assetMedia, containerMod.db.workflowMedia);
+        assert.equal(typeof containerMod.workflowAdapters.getAssetPrimaryMedia, "function");
+        assert.equal(typeof containerMod.workflowAdapters.getWorkflowPrimaryMedia, "function");
+
+        const resolvers = containerMod.createOwnershipResolvers({
+            assets: {
+                findById: async (id) => (id === "asset-owned-1" ? { id, user_id: "alice", project_id: "p1" } : null),
+            },
+            assetMedia: {
+                findByMedia: async (id) => (id === "media-linked-1" ? [{ asset_id: "asset-owned-1", media_id: id }] : []),
+            },
+            media: {
+                findById: async (id) => (id === "media-linked-1" ? { id } : null),
+            },
+            projects: { findByUser: async () => [] },
+        });
+
+        assert.equal((await resolvers.asset("asset-owned-1", "alice"))?.id, "asset-owned-1");
+        assert.equal(await resolvers.asset("asset-owned-1", "bob"), null);
+        assert.equal((await resolvers.asset("media-linked-1", "alice"))?.id, "asset-owned-1");
+        assert.equal((await resolvers.media("media-linked-1", "alice"))?.id, "media-linked-1");
+        assert.equal(await resolvers.media("media-linked-1", "bob"), null);
+    });
 });
 }
 

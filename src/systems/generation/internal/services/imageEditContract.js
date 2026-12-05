@@ -141,6 +141,7 @@ function parseResourceIdArray(rawList, { field, invalidCode }) {
 export function assertEditReferenceCap({
     model,
     schema,
+    assetId = null,
     workflowId = null,
     references = [],
     characters = [],
@@ -149,12 +150,13 @@ export function assertEditReferenceCap({
 }) {
     const maxAdditionalRefs = getModelMaxEditReferences(schema);
     if (maxAdditionalRefs === null) return;
+    const targetContainerId = assetId || workflowId;
 
     const uniqueAdditional = new Set();
     const addCandidate = (id) => {
         if (typeof id !== "string") return;
         const trimmed = id.trim();
-        if (!trimmed || (workflowId && trimmed === workflowId)) return;
+        if (!trimmed || (targetContainerId && trimmed === targetContainerId)) return;
         uniqueAdditional.add(trimmed);
     };
 
@@ -328,9 +330,9 @@ export function validateCommonEditRejection(body, { allowModel = false } = {}) {
 
     parseOptionalParameters(body.parameters);
 
-    const rawWorkflowId = body.workflow_id ?? body.workflowId;
+    const rawWorkflowId = body.asset_id ?? body.assetId ?? body.workflow_id ?? body.workflowId;
     if (typeof rawWorkflowId !== "string" || !rawWorkflowId.trim()) {
-        throw badRequest("workflow_id is required.", "MISSING_WORKFLOW_ID", "workflow_id");
+        throw badRequest("asset_id or workflow_id is required.", "MISSING_WORKFLOW_ID", "workflow_id");
     }
 
     return rawWorkflowId.trim();
@@ -505,6 +507,7 @@ export function parseRelightRequest(body) {
     const model = IMAGE_EDIT_MODELS.relight;
 
     return {
+        assetId: workflowId,
         workflowId,
         model,
         schema: getOptionalModelSchema(model),
@@ -566,6 +569,7 @@ export function parseAnglesRequest(body) {
     const model = IMAGE_EDIT_MODELS.angles;
 
     return {
+        assetId: workflowId,
         workflowId,
         model,
         schema: getOptionalModelSchema(model),
@@ -660,6 +664,7 @@ export function parseRemoveBackgroundRequest(body) {
     }
 
     return {
+        assetId: workflowId,
         workflowId,
         model,
         schema,
@@ -715,6 +720,7 @@ export function parseImageEditRequest(body) {
     assertEditReferenceCap({
         model,
         schema,
+        assetId: workflowId,
         workflowId,
         references,
         characters,
@@ -723,6 +729,7 @@ export function parseImageEditRequest(body) {
     });
 
     return {
+        assetId: workflowId,
         workflowId,
         model,
         schema,

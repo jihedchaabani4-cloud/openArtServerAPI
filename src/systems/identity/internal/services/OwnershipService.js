@@ -50,7 +50,7 @@ function capitalize(str) {
  * Throws AppError with HTTP 404 (NOT 403) on mismatch or missing resource
  * to prevent resource enumeration attacks.
  *
- * @param {string} resourceType - Registered resource type (e.g. "project", "character", "element", "media", "workflow", "folder")
+ * @param {string} resourceType - Registered resource type (e.g. "project", "character", "element", "media", "asset", "workflow", "folder")
  * @param {string} id - Resource ID
  * @param {string} userId - Authenticated user ID
  * @returns {Promise<Object>} The resolved resource record
@@ -123,10 +123,10 @@ export function toMediaIdList(value) {
     }
     if (item && typeof item === "object" && !Array.isArray(item)) {
       const candidate =
-        item.workflow_id ||
-        item.workflowId ||
         item.asset_id ||
         item.assetId ||
+        item.workflow_id ||
+        item.workflowId ||
         item.id ||
         item.media_id ||
         item.mediaId ||

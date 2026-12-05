@@ -98,6 +98,10 @@ export const SaveMediaNode = {
       typeof ctx.persistExternalMedia === "function" &&
       typeof ctx.completeMedia !== "function";
 
+    const targetAssetId = ctx.assetId || ctx.workflowId || null;
+    const assetMediaRepo =
+      ctx.assetMediaRepository || ctx.workflowMediaRepository || ctx.db?.assetMedia || ctx.db?.workflowMedia || null;
+
     if (useExternalPersistence || explicitExternalOnly) {
       const persistExternalMediaFn = requireAdapter("persistExternalMedia", ctx);
       const saved = await persistExternalMediaFn({
@@ -108,7 +112,8 @@ export const SaveMediaNode = {
         role: mediaRole,
         finalPrompt: inputs.final_prompt ?? null,
         characterDescription: inputs.character_description ?? null,
-        workflowId: ctx.workflowId || null,
+        assetId: targetAssetId,
+        workflowId: targetAssetId,
         metadata: explicitExternalOnly
           ? {
               prompt: inputs.final_prompt,
@@ -121,7 +126,7 @@ export const SaveMediaNode = {
           ? {}
           : {
               mediaRepository: ctx.mediaRepository || ctx.db?.media || null,
-              workflowMediaRepository: ctx.workflowMediaRepository || ctx.db?.workflowMedia || null,
+              workflowMediaRepository: assetMediaRepo,
               uploadService: ctx.mediaUploadService || null,
             }),
       });
@@ -137,9 +142,10 @@ export const SaveMediaNode = {
       metadata: normalizedMeta,
       role: mediaRole,
       saveType,
-      workflowId: ctx.workflowId || null,
+      assetId: targetAssetId,
+      workflowId: targetAssetId,
       mediaRepository: ctx.mediaRepository || ctx.db?.media || null,
-      workflowMediaRepository: ctx.workflowMediaRepository || ctx.db?.workflowMedia || null,
+      workflowMediaRepository: assetMediaRepo,
     });
     return { status: MEDIA_STATUS.SUCCESS, saved_media: saved };
   },

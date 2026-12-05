@@ -101,13 +101,15 @@ export async function moveItemToTrash({ userId, itemType = "workflow", itemId, t
         );
     }
 
-    // Fallback: direct trash persistence (container workflows only)
+    // Fallback: direct trash persistence (container assets only)
     const inserted = await trashRepository.insertIfAbsent({
+        assetId: itemId,
         workflowId: itemId,
         userId,
         deletedBy: userId,
     });
     return {
+        assetId: itemId,
         workflowId: itemId,
         trashed: Boolean(inserted),
         unlinkedMediaCount: 0,

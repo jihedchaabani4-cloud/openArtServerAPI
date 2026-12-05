@@ -37,7 +37,7 @@ import {
 const BULK_DELETE_MAX_ITEMS = 100;
 
 function cleanWorkflowId(rawId) {
-    return String(rawId || "").replace(/^workflows\//, "").trim();
+    return String(rawId || "").replace(/^(?:workflows|assets)\//, "").trim();
 }
 
 function normalizeWorkflowIds(ids = []) {
@@ -87,6 +87,7 @@ function parseStrictIdArray(rawSnake, rawCamel, fieldName, { stripWorkflowPrefix
 
 function buildEmptyDeleteResult(workflowId, extra = {}) {
     return {
+        assetId: workflowId,
         workflowId,
         unlinkedMediaCount: 0,
         deletedOrphanCount: 0,
@@ -143,10 +144,10 @@ export class TrashService {
     }
 
     async _resolveOwnedWorkflowTarget({ kind, id, userId, req, traceId }) {
-        if (kind === "workflow") {
+        if (kind === "workflow" || kind === "asset") {
             const cleanId = cleanWorkflowId(id);
             if (!cleanId) {
-                throw new CrudServiceError("workflowId is required", {
+                throw new CrudServiceError("assetId/workflowId is required", {
                     statusCode: 400,
                     errorCode: "VALIDATION_ERROR",
                     traceId,
@@ -207,10 +208,10 @@ export class TrashService {
 
     async _findUserTrashedWorkflowIds({ userId, workflowIds = null } = {}) {
         if (typeof this.db.trash.findTrashedWorkflowIds === "function") {
-            return this.db.trash.findTrashedWorkflowIds({ userId, workflowIds });
+            return this.db.trash.findTrashedWorkflowIds({ userId, assetIds: workflowIds, workflowIds });
         }
         if (typeof this.db.trash.listWorkflowIds === "function") {
-            return this.db.trash.listWorkflowIds({ userId, workflowIds });
+            return this.db.trash.listWorkflowIds({ userId, assetIds: workflowIds, workflowIds });
         }
         return [];
     }
@@ -219,7 +220,7 @@ export class TrashService {
         return getMediaStatusesByWorkflowIds({
             workflowIds,
             mediaRepo: this.db?.media || null,
-            workflowMediaRepo: this.db?.workflowMedia || null,
+            workflowMediaRepo: this.db?.assetMedia || this.db?.workflowMedia || null,
         });
     }
 
@@ -233,6 +234,8 @@ export class TrashService {
         userId,
         folder_ids,
         folderIds,
+        asset_ids,
+        assetIds,
         workflow_ids,
         workflowIds,
         character_ids,
@@ -257,11 +260,20 @@ export class TrashService {
             }
 
             const foldersParsed = parseStrictIdArray(folder_ids, folderIds, "folder_ids", { traceId, operation });
-            const workflowsParsed = parseStrictIdArray(workflow_ids, workflowIds, "workflow_ids", {
+            const assetsParsed = parseStrictIdArray(asset_ids, assetIds, "asset_ids", {
                 stripWorkflowPrefix: true,
                 traceId,
                 operation,
             });
+            const legacyWorkflowsParsed = parseStrictIdArray(workflow_ids, workflowIds, "workflow_ids", {
+                stripWorkflowPrefix: true,
+                traceId,
+                operation,
+            });
+            const workflowsParsed = {
+                rawCount: assetsParsed.rawCount + legacyWorkflowsParsed.rawCount,
+                uniqueIds: [...new Set([...assetsParsed.uniqueIds, ...legacyWorkflowsParsed.uniqueIds])],
+            };
             const charactersParsed = parseStrictIdArray(character_ids, characterIds, "character_ids", { traceId, operation });
             const elementsParsed = parseStrictIdArray(element_ids, elementIds, "element_ids", { traceId, operation });
 
@@ -273,7 +285,7 @@ export class TrashService {
 
             if (totalInputCount === 0) {
                 throw new CrudServiceError(
-                    "At least one ID in folder_ids, workflow_ids, character_ids, or element_ids is required",
+                    "At least one ID in folder_ids, asset_ids, workflow_ids, character_ids, or element_ids is required",
                     {
                         statusCode: 400,
                         errorCode: "VALIDATION_ERROR",
@@ -452,11 +464,12 @@ export class TrashService {
             let trashedWorkflowIds = [];
             let alreadyTrashedWorkflowIds = [];
 
-            // 2. Idempotently insert trashable workflow_ids into public.trash (NEVER call requestDelete! Never trash failed-only workflows!)
+            // 2. Idempotently insert trashable asset_ids into public.trash (NEVER call requestDelete! Never trash failed-only assets!)
             if (trashableWorkflowIds.length > 0) {
                 let insertedRows = [];
                 if (typeof this.db.trash.insertManyIfAbsent === "function") {
                     insertedRows = await this.db.trash.insertManyIfAbsent({
+                        assetIds: trashableWorkflowIds,
                         workflowIds: trashableWorkflowIds,
                         userId,
                         deletedBy: userId,
@@ -464,6 +477,7 @@ export class TrashService {
                 } else {
                     for (const wfId of trashableWorkflowIds) {
                         const row = await this.db.trash.insertIfAbsent({
+                            assetId: wfId,
                             workflowId: wfId,
                             userId,
                             deletedBy: userId,
@@ -473,7 +487,7 @@ export class TrashService {
                 }
 
                 const newlyTrashedSet = new Set(
-                    (insertedRows || []).map((row) => row?.workflow_id).filter(Boolean)
+                    (insertedRows || []).map((row) => row?.asset_id || row?.workflow_id).filter(Boolean)
                 );
                 trashedWorkflowIds = trashableWorkflowIds.filter((id) => newlyTrashedSet.has(id));
                 alreadyTrashedWorkflowIds = trashableWorkflowIds.filter((id) => !newlyTrashedSet.has(id));
@@ -577,8 +591,11 @@ export class TrashService {
             const result = {
                 ok: true,
                 deleted_folder_ids: deletedFolderIds,
+                trashed_asset_ids: trashedWorkflowIds,
                 trashed_workflow_ids: trashedWorkflowIds,
+                already_trashed_asset_ids: alreadyTrashedWorkflowIds,
                 already_trashed_workflow_ids: alreadyTrashedWorkflowIds,
+                deleted_asset_ids: deletedFailedWorkflowIds,
                 deleted_workflow_ids: deletedFailedWorkflowIds,
                 deleted_character_ids: standaloneCharIds,
                 deleted_element_ids: standaloneElemIds,
@@ -620,6 +637,8 @@ export class TrashService {
      */
     async deleteTrashed({
         userId,
+        asset_ids,
+        assetIds,
         workflow_ids,
         workflowIds,
         folder_ids,
@@ -670,10 +689,14 @@ export class TrashService {
             }
 
             const isAllMode = all === true;
-            const hasWorkflowIds = workflow_ids !== undefined || workflowIds !== undefined;
+            const hasWorkflowIds =
+                asset_ids !== undefined ||
+                assetIds !== undefined ||
+                workflow_ids !== undefined ||
+                workflowIds !== undefined;
 
             if (isAllMode && hasWorkflowIds) {
-                throw new CrudServiceError("Cannot specify both 'all: true' and 'workflow_ids'", {
+                throw new CrudServiceError("Cannot specify both 'all: true' and 'asset_ids'/'workflow_ids'", {
                     statusCode: 400,
                     errorCode: "VALIDATION_ERROR",
                     traceId,
@@ -682,7 +705,7 @@ export class TrashService {
             }
 
             if (!isAllMode && !hasWorkflowIds) {
-                throw new CrudServiceError("Either 'all: true' or 'workflow_ids' is required", {
+                throw new CrudServiceError("Either 'all: true' or 'asset_ids'/'workflow_ids' is required", {
                     statusCode: 400,
                     errorCode: "VALIDATION_ERROR",
                     traceId,
@@ -710,7 +733,8 @@ export class TrashService {
 
                 if (normalizedProjectId) {
                     await assertOwns("project", normalizedProjectId, userId);
-                    const workflowsResult = await this.db.workflows.findByProject(normalizedProjectId, {
+                    const assetsRepo = this.db.assets || this.db.workflows;
+                    const workflowsResult = await assetsRepo.findByProject(normalizedProjectId, {
                         partitioned: true,
                     });
                     const trashedWfs = workflowsResult?.trashed || [];
@@ -740,6 +764,7 @@ export class TrashService {
                     });
                     return {
                         ok: true,
+                        deleted_asset_ids: [],
                         deleted_workflow_ids: [],
                         count: 0,
                         deleted_media_count: 0,
@@ -747,11 +772,20 @@ export class TrashService {
                     };
                 }
             } else {
-                const parsed = parseStrictIdArray(workflow_ids, workflowIds, "workflow_ids", {
+                const parsedAssets = parseStrictIdArray(asset_ids, assetIds, "asset_ids", {
                     stripWorkflowPrefix: true,
                     traceId,
                     operation,
                 });
+                const parsedLegacy = parseStrictIdArray(workflow_ids, workflowIds, "workflow_ids", {
+                    stripWorkflowPrefix: true,
+                    traceId,
+                    operation,
+                });
+                const parsed = {
+                    rawCount: parsedAssets.rawCount + parsedLegacy.rawCount,
+                    uniqueIds: [...new Set([...parsedAssets.uniqueIds, ...parsedLegacy.uniqueIds])],
+                };
 
                 if (parsed.rawCount === 0) {
                     throw new CrudServiceError("workflow_ids must contain at least one workflow ID", {
@@ -857,6 +891,7 @@ export class TrashService {
 
             return {
                 ok: true,
+                deleted_asset_ids: deletedWorkflowIds,
                 deleted_workflow_ids: deletedWorkflowIds,
                 count: deletedWorkflowIds.length,
                 deleted_media_count: deletedMediaCount,
@@ -927,6 +962,7 @@ export class TrashService {
 
             if (shouldMoveToTrash === true && !isFailedOnlyWorkflow) {
                 const inserted = await this.db.trash.insertIfAbsent({
+                    assetId: workflowId,
                     workflowId,
                     userId,
                     deletedBy: userId,
@@ -968,10 +1004,11 @@ export class TrashService {
         }
     }
 
-    async requestDeleteMany({ ids = [], userId, trash = true, req = null } = {}) {
+    async requestDeleteMany({ ids = null, asset_ids = null, assetIds = null, workflow_ids = null, workflowIds = null, userId, trash = true, req = null } = {}) {
         const traceId = randomUUID();
         const start = Date.now();
-        const cleanIds = normalizeWorkflowIds(ids);
+        const rawIds = ids || asset_ids || assetIds || workflow_ids || workflowIds || [];
+        const cleanIds = normalizeWorkflowIds(rawIds);
 
         try {
             if (!cleanIds.length) {
@@ -1014,6 +1051,7 @@ export class TrashService {
             const anyTrashed = settled.some((r) => r.status === "fulfilled" && r.value?.trashed === true);
 
             const response = {
+                asset_ids: successfulIds,
                 workflow_ids: successfulIds,
                 count: successfulIds.length,
                 results: settled.map((r, i) => ({
@@ -1049,10 +1087,10 @@ export class TrashService {
         }
     }
 
-    async restore({ workflowId, userId } = {}) {
-        const cleanId = cleanWorkflowId(workflowId);
+    async restore({ assetId, workflowId, userId } = {}) {
+        const cleanId = cleanWorkflowId(assetId || workflowId);
         if (!cleanId) {
-            throw new CrudServiceError("workflowId is required", {
+            throw new CrudServiceError("assetId/workflowId is required", {
                 statusCode: 400,
                 errorCode: "VALIDATION_ERROR",
                 operation: "trash.restore",
@@ -1067,6 +1105,7 @@ export class TrashService {
         }
 
         const deleted = await this.db.trash.deleteByWorkflowAndUser({
+            assetId: cleanId,
             workflowId: cleanId,
             userId,
         });
@@ -1080,12 +1119,13 @@ export class TrashService {
         }
 
         return {
+            asset_id: cleanId,
             workflow_id: cleanId,
             restored: true,
         };
     }
 
-    async restoreAll({ userId, projectId = null, workflowIds = null } = {}) {
+    async restoreAll({ userId, projectId = null, assetIds = null, workflowIds = null } = {}) {
         const start = Date.now();
         const traceId = randomUUID();
 
@@ -1098,18 +1138,22 @@ export class TrashService {
             });
         }
 
+        const requestedIds = Array.isArray(assetIds)
+            ? assetIds
+            : (Array.isArray(workflowIds) ? workflowIds : null);
         let targetIds = null;
 
         if (projectId) {
             await assertOwns("project", projectId, userId);
-            const workflowsResult = await this.db.workflows.findByProject(projectId, {
+            const assetsRepo = this.db.assets || this.db.workflows;
+            const workflowsResult = await assetsRepo.findByProject(projectId, {
                 partitioned: true,
             });
             const trashedWfs = workflowsResult?.trashed || [];
             targetIds = trashedWfs.map((w) => w.id).filter(Boolean);
 
-            if (Array.isArray(workflowIds) && workflowIds.length > 0) {
-                const passedIds = normalizeWorkflowIds(workflowIds);
+            if (Array.isArray(requestedIds) && requestedIds.length > 0) {
+                const passedIds = normalizeWorkflowIds(requestedIds);
                 targetIds = targetIds.filter((id) => passedIds.includes(id));
             }
 
@@ -1117,15 +1161,17 @@ export class TrashService {
                 return {
                     restored: true,
                     count: 0,
+                    asset_ids: [],
                     workflow_ids: [],
                 };
             }
-        } else if (Array.isArray(workflowIds)) {
-            targetIds = normalizeWorkflowIds(workflowIds);
+        } else if (Array.isArray(requestedIds)) {
+            targetIds = normalizeWorkflowIds(requestedIds);
             if (targetIds.length === 0) {
                 return {
                     restored: true,
                     count: 0,
+                    asset_ids: [],
                     workflow_ids: [],
                 };
             }
@@ -1133,6 +1179,7 @@ export class TrashService {
 
         const restoredIds = await this.db.trash.deleteManyByUser({
             userId,
+            assetIds: targetIds,
             workflowIds: targetIds,
         });
 
@@ -1148,6 +1195,7 @@ export class TrashService {
         return {
             restored: true,
             count: restoredIds.length,
+            asset_ids: restoredIds,
             workflow_ids: restoredIds,
         };
     }

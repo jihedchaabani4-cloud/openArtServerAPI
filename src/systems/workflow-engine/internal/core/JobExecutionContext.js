@@ -15,10 +15,12 @@ export class JobExecutionContext {
     jobId = null,
     userId = null,
     blueprintId = null,
+    assetId = null,
     workflowId = null,
   } = {}) {
     const resolvedExecutionId = executionId || runId || randomUUID();
     const resolvedRunId = runId || resolvedExecutionId;
+    const resolvedAssetId = assetId ?? workflowId ?? null;
 
     this.identity = Object.freeze({
       executionId: resolvedExecutionId,
@@ -26,7 +28,8 @@ export class JobExecutionContext {
       jobId: jobId || null,
       userId: userId || null,
       blueprintId: blueprintId || null,
-      workflowId: workflowId || null,
+      assetId: resolvedAssetId,
+      workflowId: resolvedAssetId,
     });
 
     this.state = {

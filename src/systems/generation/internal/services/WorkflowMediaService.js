@@ -101,19 +101,39 @@ export class WorkflowMediaService {
     }
 
     /**
-     * Link a media record to a workflow strictly in `public.workflow_media`.
+     * Link a media record to an asset container strictly in `public.asset_media`.
      */
-    async createMediaInWorkflow({ workflowId, workflow_id, mediaId, media_id, role, stepId, step_id, workflowType, workflow_type } = {}) {
+    async createMediaInWorkflow({
+        assetId,
+        asset_id,
+        workflowId,
+        workflow_id,
+        mediaId,
+        media_id,
+        role,
+        parentMediaId,
+        parent_media_id,
+        stepId,
+        step_id,
+        sourceType,
+        source_type,
+        workflowType,
+        workflow_type,
+    } = {}) {
+        const resolvedAssetId = assetId || asset_id || workflowId || workflow_id;
         return createMediaInWorkflow(this.db, {
-            workflowId,
-            workflow_id,
+            assetId: resolvedAssetId,
+            asset_id: resolvedAssetId,
+            workflowId: resolvedAssetId,
+            workflow_id: resolvedAssetId,
             mediaId,
             media_id,
             role,
+            ...(parentMediaId || parent_media_id ? { parentMediaId: parentMediaId || parent_media_id, parent_media_id: parentMediaId || parent_media_id } : {}),
             stepId,
             step_id,
-            workflowType,
-            workflow_type,
+            sourceType: sourceType || source_type,
+            workflowType: workflowType || workflow_type,
             operation: "WorkflowMediaService:createMediaInWorkflow",
         });
     }
@@ -129,7 +149,8 @@ export class WorkflowMediaService {
      * Resolves a media record by mediaId or workflowId, verifying ownership and project boundaries.
      * Throws 404 NOT_FOUND on missing or cross-tenant access.
      */
-    async resolveOwnedSourceMedia({ mediaId, workflowId = null, userId = null, projectId = null, req = null } = {}) {
+    async resolveOwnedSourceMedia({ mediaId, assetId = null, workflowId = null, userId = null, projectId = null, req = null } = {}) {
+        const resolvedWorkflowId = assetId || workflowId || null;
         if (!userId || userId === "anonymous") {
             throw new ValidationError("userId is required and cannot be anonymous", {
                 statusCode: 400,
@@ -137,7 +158,7 @@ export class WorkflowMediaService {
             });
         }
 
-        const targetId = mediaId || workflowId;
+        const targetId = mediaId || resolvedWorkflowId;
         if (!targetId) {
             throw new CrudServiceError("mediaId or workflowId is required", {
                 statusCode: 400,
@@ -167,10 +188,10 @@ export class WorkflowMediaService {
             typeof this.db.workflowMedia?.findByMedia === "function"
                 ? this.db.workflowMedia.findByMedia(sourceMedia.id).catch(() => [])
                 : Promise.resolve([]),
-            !workflowId && typeof this.db.characterMedia?.findByMedia === "function"
+            !resolvedWorkflowId && typeof this.db.characterMedia?.findByMedia === "function"
                 ? this.db.characterMedia.findByMedia(sourceMedia.id).catch(() => [])
                 : Promise.resolve([]),
-            !workflowId && typeof this.db.elementMedia?.findByMedia === "function"
+            !resolvedWorkflowId && typeof this.db.elementMedia?.findByMedia === "function"
                 ? this.db.elementMedia.findByMedia(sourceMedia.id).catch(() => [])
                 : Promise.resolve([]),
         ]);
@@ -178,8 +199,10 @@ export class WorkflowMediaService {
         const characterLinks = Array.isArray(characterLinksRaw) ? characterLinksRaw : [];
         const elementLinks = Array.isArray(elementLinksRaw) ? elementLinksRaw : [];
 
-        if (workflowId) {
-            if (!links.some((l) => (l.workflow_id || l.workflowId) === workflowId)) {
+        const getLinkContainerId = (l) => l?.asset_id || l?.assetId || l?.workflow_id || l?.workflowId || null;
+
+        if (resolvedWorkflowId) {
+            if (!links.some((l) => getLinkContainerId(l) === resolvedWorkflowId)) {
                 throw new CrudServiceError("Media not found", {
                     statusCode: 404,
                     errorCode: "NOT_FOUND",
@@ -193,7 +216,9 @@ export class WorkflowMediaService {
                 mediaId: sourceMedia.id,
             });
         }
-        const linkedWfId = (workflowId && links.find((l) => (l.workflow_id || l.workflowId) === workflowId)?.workflow_id) || links[0]?.workflow_id;
+        const linkedWfId =
+            (resolvedWorkflowId && getLinkContainerId(links.find((l) => getLinkContainerId(l) === resolvedWorkflowId))) ||
+            getLinkContainerId(links[0]);
         if (!sourceWf && linkedWfId) {
             sourceWf = await this.db.workflows.getWorkflow(linkedWfId).catch(() => null);
         }
@@ -203,22 +228,22 @@ export class WorkflowMediaService {
         const resolvedCharacters = [];
         const resolvedElements = [];
 
-        if (workflowId) {
+        if (resolvedWorkflowId) {
             try {
-                isAuthorized = await this.authService.verifyWorkflowOwnership(workflowId, userId, req);
+                isAuthorized = await this.authService.verifyWorkflowOwnership(resolvedWorkflowId, userId, req);
             } catch (authErr) {
                 logger.error({
                     operation: "resolveOwnedSourceMedia:verifyWorkflowOwnership:error",
-                    workflowId,
+                    workflowId: resolvedWorkflowId,
                     userId,
                     error: authErr?.message,
                 }, "Workflow authorization check threw an error; failing closed");
                 isAuthorized = false;
             }
         } else {
-            // 1. Verify ownership through linked workflows via authService
+            // 1. Verify ownership through linked assets via authService
             for (const link of links) {
-                const lWfId = link.workflow_id || link.workflowId;
+                const lWfId = getLinkContainerId(link);
                 if (!lWfId) continue;
                 let wfAuth = false;
                 try {
@@ -314,7 +339,7 @@ export class WorkflowMediaService {
         let ownerProjectId = sourceMedia.project_id || sourceWf?.project_id || null;
         if (!ownerProjectId && Array.isArray(links)) {
             for (const link of links) {
-                const wfId = link.workflow_id || link.workflowId;
+                const wfId = getLinkContainerId(link);
                 if (!wfId) continue;
                 const linkedWf = await this.db.workflows.getWorkflow(wfId).catch(() => null);
                 if (linkedWf?.project_id) {
@@ -368,17 +393,20 @@ export class WorkflowMediaService {
      * to a workflow container with authoritative quota enforcement and automatic rollback.
      */
     async attachMediaItems({
+        assetId,
         workflowId,
         projectId = null,
         userId,
-        role = "detail",
+        role = "output",
+        parentMediaId = null,
         maxAllowed,
         items = [],
         setPrimary = false,
         autoPrimary = true,
-        workflowType = null,
         req = null,
     } = {}) {
+        const targetAssetId = assetId || workflowId;
+        workflowId = targetAssetId;
         const traceId = randomUUID();
         const start = Date.now();
 
@@ -439,7 +467,7 @@ export class WorkflowMediaService {
         for (const item of items) {
             if (item.kind === "existing") {
                 const mediaId = item.mediaId || item.media_id;
-                const sourceWorkflowId = item.workflowId || item.workflow_id || null;
+                const sourceWorkflowId = item.assetId || item.asset_id || item.workflowId || item.workflow_id || null;
                 let resolvedMedia;
                 try {
                     resolvedMedia = await this.resolveOwnedSourceMedia({
@@ -526,9 +554,11 @@ export class WorkflowMediaService {
                     let attachRes;
                     try {
                         attachRes = await this.db.workflowMedia.attachReferenceMedia({
+                            assetId: workflowId,
                             workflowId,
                             mediaId: mediaRecord.id,
                             role,
+                            ...(item.parentMediaId || parentMediaId ? { parentMediaId: item.parentMediaId || parentMediaId } : {}),
                             maxAllowed,
                             autoPrimary,
                         });
@@ -562,9 +592,11 @@ export class WorkflowMediaService {
                     let attachRes;
                     try {
                         attachRes = await this.db.workflowMedia.attachReferenceMedia({
+                            assetId: workflowId,
                             workflowId,
                             mediaId: sourceMedia.id,
                             role,
+                            ...(item.parentMediaId || parentMediaId ? { parentMediaId: item.parentMediaId || parentMediaId } : {}),
                             maxAllowed,
                             autoPrimary,
                         });
@@ -866,7 +898,8 @@ export class WorkflowMediaService {
     /**
      * Clear the primary media designation for a workflow container.
      */
-    async clearPrimaryMedia({ workflowId, userId, req = null }) {
+    async clearPrimaryMedia({ assetId, workflowId, userId, req = null }) {
+        workflowId = assetId || workflowId;
         const traceId = randomUUID();
         const start = Date.now();
 
@@ -917,6 +950,7 @@ export class WorkflowMediaService {
             });
 
             return {
+                asset_id: workflowId,
                 workflow_id: workflowId,
                 primary_media_id: null,
                 primaryMediaId: null,
@@ -938,7 +972,8 @@ export class WorkflowMediaService {
     /**
      * Set the primary media for a workflow container.
      */
-    async setPrimaryMedia({ workflowId, mediaId, userId, req = null }) {
+    async setPrimaryMedia({ assetId, workflowId, mediaId, userId, req = null }) {
+        workflowId = assetId || workflowId;
         const traceId = randomUUID();
         const start = Date.now();
 
@@ -1018,6 +1053,7 @@ export class WorkflowMediaService {
                 primary_media_id: mediaId,
                 primaryMediaId: mediaId,
                 media_id: mediaId,
+                asset_id: workflowId,
                 workflow_id: workflowId,
                 is_primary: true,
             };
@@ -1096,7 +1132,7 @@ export class WorkflowMediaService {
             let currentWorkflowId = null;
             if (this.db.workflowMedia?.findByMedia) {
                 const links = await this.db.workflowMedia.findByMedia(mediaId).catch(() => []);
-                currentWorkflowId = links[0]?.workflow_id || null;
+                currentWorkflowId = links[0]?.asset_id || links[0]?.assetId || links[0]?.workflow_id || links[0]?.workflowId || null;
             }
             const currentWorkflow = currentWorkflowId && this.db.workflows?.findById
                 ? await this.db.workflows.findById(currentWorkflowId).catch(() => null)
@@ -1232,7 +1268,8 @@ export class WorkflowMediaService {
      * Media that still belongs to another workflow is kept.
      * Media with no remaining workflow is deleted (row + storage).
      */
-    async releaseWorkflowMedia({ workflowId }) {
+    async releaseWorkflowMedia({ assetId, workflowId }) {
+        workflowId = assetId || workflowId;
         if (!workflowId) {
             return { unlinkedMediaIds: [], deletedOrphanIds: [] };
         }
@@ -1256,6 +1293,7 @@ export class WorkflowMediaService {
             for (const media of mediaItems) {
                 if (!media?.id) continue;
                 const reapParams = {
+                    assetId: workflowId,
                     workflowId,
                     mediaId: media.id,
                     ...(this.db.characterMedia ? { characterMediaRepo: this.db.characterMedia } : {}),
@@ -1367,7 +1405,8 @@ export class WorkflowMediaService {
      * `workflowId` is NOT supplied (legacy behaviour via DELETE /workflows/media/:id)
      * ALL associations are removed before the orphan check.
      */
-    async deleteMedia({ mediaId, workflowId = null, userId, req = null }) {
+    async deleteMedia({ mediaId, assetId = null, workflowId = null, userId, req = null }) {
+        workflowId = assetId || workflowId;
         const traceId = randomUUID();
         const start = Date.now();
 
@@ -1451,7 +1490,13 @@ export class WorkflowMediaService {
             const existingLinks = this.db.workflowMedia?.findByMedia
                 ? await this.db.workflowMedia.findByMedia(mediaId).catch(() => [])
                 : [];
-            const affectedWorkflowIds = [...new Set(existingLinks.map((row) => row?.workflow_id).filter(Boolean))];
+            const affectedWorkflowIds = [
+                ...new Set(
+                    existingLinks
+                        .map((row) => row?.asset_id || row?.assetId || row?.workflow_id || row?.workflowId)
+                        .filter(Boolean)
+                ),
+            ];
 
             let isOrphan = false;
             let storageUrlToDelete = null;
@@ -1469,6 +1514,7 @@ export class WorkflowMediaService {
             let reapResult;
             try {
                 const reapParams = {
+                    assetId: workflowId,
                     workflowId,
                     mediaId,
                     ...(this.db.characterMedia ? { characterMediaRepo: this.db.characterMedia } : {}),

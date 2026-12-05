@@ -485,15 +485,19 @@ export class WalletService {
       }
     }
 
-    return (expiredTxs || []).map((tx) => ({
-      holdId: tx.reference_id || tx.id,
-      referenceId: tx.reference_id,
-      workflowId: tx.metadata?.workflowId || null,
-      mediaId: tx.metadata?.mediaId || null,
-      amount: tx.amount,
-      walletId: tx.wallet_id,
-      transactionId: tx.id,
-    }));
+    return (expiredTxs || []).map((tx) => {
+      const containerId = tx.metadata?.assetId || tx.metadata?.workflowId || null;
+      return {
+        holdId: tx.reference_id || tx.id,
+        referenceId: tx.reference_id,
+        assetId: containerId,
+        workflowId: containerId,
+        mediaId: tx.metadata?.mediaId || null,
+        amount: tx.amount,
+        walletId: tx.wallet_id,
+        transactionId: tx.id,
+      };
+    });
   }
 
   // ─────────────────────────────────────────────

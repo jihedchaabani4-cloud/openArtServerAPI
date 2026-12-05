@@ -8,12 +8,14 @@
 import { createLogger, envConfig, calculateAspectRatio } from "#shared";
 import { saveTypeRegistry } from "../internal/services/saveTypes.js";
 import { MediaRepository } from "../internal/db/MediaRepository.js";
-import { WorkflowMediaRepository } from "../internal/db/WorkflowMediaRepository.js";
+import { WorkflowMediaRepository, AssetMediaRepository } from "../internal/db/WorkflowMediaRepository.js";
 import { createMediaInWorkflow } from "../internal/db/workflowMediaLinker.js";
 import {
     markMediaFailed as internalMarkMediaFailed,
     createGenerationPlaceholderAtomic,
+    createAssetPlaceholderAtomic,
     appendMediaToWorkflow,
+    appendMediaToAsset,
 } from "../internal/db/workflowMediaOps.js";
 import { createDefaultStorageService } from "../internal/storage/storageFactory.js";
 import { MediaUploadService } from "../internal/services/MediaUploadService.js";
@@ -65,7 +67,9 @@ export function configureMedia(services = {}) {
     if (services.assetUploadService) _assetUploadService = services.assetUploadService;
     if (services.storageService) _storageService = services.storageService;
     if (services.mediaUploadService) _mediaUploadService = services.mediaUploadService;
-    if (services.workflowMediaRepository) _workflowMediaRepo = services.workflowMediaRepository;
+    if (services.assetMediaRepository) _workflowMediaRepo = services.assetMediaRepository;
+    else if (services.workflowMediaRepository) _workflowMediaRepo = services.workflowMediaRepository;
+    else if (services.db?.assetMedia) _workflowMediaRepo = services.db.assetMedia;
     else if (services.db?.workflowMedia) _workflowMediaRepo = services.db.workflowMedia;
     setMediaServices(services);
 }
@@ -113,6 +117,7 @@ function getInternalMediaUploadService() {
  */
 export async function createPendingMedia({
     userId,
+    assetId = null,
     workflowId = null,
     saveType = "default",
     role = "output",
@@ -127,6 +132,7 @@ export async function createPendingMedia({
         throw new MediaValidationError("userId is required to create pending media");
     }
 
+    const resolvedAssetId = assetId || workflowId || null;
     const explicitMediaType = media_type ?? mediaType;
     const isAudio = explicitMediaType === "audio" || saveType === "audio_output";
     const resolvedMediaType = explicitMediaType !== undefined ? explicitMediaType : (isAudio ? "audio" : undefined);
@@ -144,10 +150,11 @@ export async function createPendingMedia({
         ...(resolvedMediaType !== undefined ? { media_type: resolvedMediaType } : {}),
     });
 
-    if (workflowId && media?.id) {
+    if (resolvedAssetId && media?.id) {
         const wfMediaRepo = getWorkflowMediaRepository();
         await wfMediaRepo.linkMedia({
-            workflowId,
+            assetId: resolvedAssetId,
+            workflowId: resolvedAssetId,
             mediaId: media.id,
             role,
             stepId,
@@ -274,6 +281,7 @@ export async function persistExternalMedia({
     finalPrompt = null,
     characterDescription = null,
     metadata = {},
+    assetId = null,
     workflowId = null,
     stepId = null,
     mediaRepository = null,
@@ -366,7 +374,8 @@ export async function persistExternalMedia({
             metadata: mergedMeta,
             role: effectiveRole,
             saveType,
-            workflowId,
+            assetId: assetId || workflowId,
+            workflowId: assetId || workflowId,
             stepId,
             mediaRepository: repo,
             workflowMediaRepository,
@@ -434,6 +443,7 @@ export async function completeMedia({
     metadata = {},
     role = "output",
     saveType = "default",
+    assetId = null,
     workflowId = null,
     stepId = null,
     mediaRepository = null,
@@ -518,25 +528,27 @@ export async function completeMedia({
         ...(mergedConfig && Object.keys(mergedConfig).length > 0 ? { generation_config: mergedConfig } : {}),
     });
 
-    const parentWorkflowId = workflowId || existingMedia?.workflow_id || null;
-    if (parentWorkflowId && role) {
+    const parentAssetId = assetId || workflowId || existingMedia?.asset_id || existingMedia?.workflow_id || null;
+    if (parentAssetId && role) {
         const wfRepo = workflowMediaRepository || getWorkflowMediaRepository();
         if (wfRepo && typeof wfRepo.linkMedia === "function") {
             try {
                 const alreadyLinked =
                     typeof wfRepo.isMediaLinkedToWorkflow === "function"
                         ? await wfRepo.isMediaLinkedToWorkflow({
-                              workflowId: parentWorkflowId,
+                              assetId: parentAssetId,
+                              workflowId: parentAssetId,
                               mediaId,
                           })
                         : false;
 
                 if (!alreadyLinked) {
                     await wfRepo.linkMedia({
-                        workflowId: parentWorkflowId,
+                        assetId: parentAssetId,
+                        workflowId: parentAssetId,
                         mediaId,
                         role,
-                        stepId: stepId || parentWorkflowId || "save_media",
+                        stepId: stepId || parentAssetId || "save_media",
                     });
                 }
             } catch (linkErr) {
@@ -544,11 +556,12 @@ export async function completeMedia({
                     {
                         event: "media.complete_media.link_failed",
                         mediaId,
-                        workflowId: parentWorkflowId,
+                        assetId: parentAssetId,
+                        workflowId: parentAssetId,
                         role,
                         err: linkErr?.message,
                     },
-                    "[MediaTools] Non-fatal workflow_media link failure after completing media"
+                    "[MediaTools] Non-fatal asset_media link failure after completing media"
                 );
             }
         }
@@ -680,31 +693,39 @@ export async function markMediaFailed(firstArg = {}, secondArg, thirdArg) {
  */
 export async function linkMediaToEntity({
     mediaId,
-    workflowId,
+    assetId = null,
+    workflowId = null,
     role = "output",
     stepId = null,
+    parentMediaId = null,
     isPrimary = false,
     metadata = {},
 } = {}) {
-    if (!mediaId || !workflowId) {
-        throw new MediaValidationError("mediaId and workflowId are required for linkMediaToEntity");
+    const resolvedAssetId = assetId || workflowId;
+    if (!mediaId || !resolvedAssetId) {
+        throw new MediaValidationError("mediaId and assetId/workflowId are required for linkMediaToEntity");
     }
 
     const wfRepo = getWorkflowMediaRepository();
     const result = await wfRepo.linkMedia({
-        workflowId,
+        assetId: resolvedAssetId,
+        workflowId: resolvedAssetId,
         mediaId,
         role,
         ...(stepId ? { stepId } : {}),
+        ...(parentMediaId ? { parentMediaId } : {}),
         is_primary: isPrimary,
         metadata,
     });
 
+    const returnedAssetId = result?.asset_id || result?.workflow_id || resolvedAssetId;
     return {
-        workflowId: result?.workflow_id || workflowId,
+        assetId: returnedAssetId,
+        workflowId: returnedAssetId,
         mediaId: result?.media_id || mediaId,
         role: result?.role || role,
         isPrimary: Boolean(result?.is_primary),
+        ...(result?.version_number !== undefined && result?.version_number !== null ? { versionNumber: result.version_number } : {}),
     };
 }
 
@@ -860,6 +881,8 @@ function toWorkflowVisualDto(item) {
     const stepId = item.step_id || item.stepId || null;
     const mimeType = item.mime_type || item.mimeType || null;
     const mediaType = item.media_type || item.mediaType || null;
+    const versionNumber = item.version_number ?? item.versionNumber ?? null;
+    const parentMediaId = item.parent_media_id ?? item.parentMediaId ?? null;
     const mediaMeta =
         (item.mediaMetadata && typeof item.mediaMetadata === "object" ? item.mediaMetadata : null) ||
         (item.metadata && typeof item.metadata === "object" && ("width" in item.metadata || "height" in item.metadata || "duration_ms" in item.metadata)
@@ -876,6 +899,8 @@ function toWorkflowVisualDto(item) {
         status: item.status,
         width,
         height,
+        ...(versionNumber !== null ? { versionNumber, version_number: versionNumber } : {}),
+        ...(parentMediaId !== null ? { parentMediaId, parent_media_id: parentMediaId } : {}),
         ...(stepId ? { stepId, step_id: stepId } : {}),
         ...(mimeType ? { mimeType, mime_type: mimeType } : {}),
         ...(mediaType ? { mediaType, media_type: mediaType } : {}),
@@ -987,10 +1012,16 @@ export async function getWorkflowPrimaryMedia(
     }
 
     const refSourceId =
-        typeof primary?.generation_config?.source_media_id === "string" &&
+        (typeof primary?.parent_media_id === "string" && primary.parent_media_id.trim()
+            ? primary.parent_media_id.trim()
+            : null) ||
+        (typeof primary?.parentMediaId === "string" && primary.parentMediaId.trim()
+            ? primary.parentMediaId.trim()
+            : null) ||
+        (typeof primary?.generation_config?.source_media_id === "string" &&
         primary.generation_config.source_media_id.trim()
             ? primary.generation_config.source_media_id.trim()
-            : null;
+            : null);
     if (refSourceId) {
         const directSource = hydrated.find(
             (item) => (item.id || item.media_id) === refSourceId && isEligible(item)
@@ -1009,27 +1040,31 @@ export async function getWorkflowPrimaryMedia(
     return null;
 }
 
+export const getAssetPrimaryMedia = getWorkflowPrimaryMedia;
+
 /**
- * Deletes a media item from DB and unlinks its workflow association.
+ * Deletes a media item from DB and unlinks its asset association.
  *
  * @param {Object} params
  * @param {string} params.mediaId
+ * @param {string} [params.assetId]
  * @param {string} [params.workflowId]
  * @returns {Promise<{ deleted: boolean, mediaId: string }>}
  */
-export async function deleteMedia({ mediaId, workflowId = null } = {}) {
+export async function deleteMedia({ mediaId, assetId = null, workflowId = null } = {}) {
     if (!mediaId) throw new MediaValidationError("mediaId is required for deleteMedia");
+    const resolvedAssetId = assetId || workflowId || null;
 
     const repo = getMediaRepository();
     if (typeof repo?.findById === "function") {
         const record = await repo.findById(mediaId);
         if (isMediaInFlight(record)) {
             throw new MediaConflictError("Cannot delete media while it is still processing", {
-                context: { mediaId, workflowId, status: record.status },
+                context: { mediaId, assetId: resolvedAssetId, workflowId: resolvedAssetId, status: record.status },
             });
         }
     }
-    const result = await repo.deleteByIdAndWorkflow(mediaId, workflowId);
+    const result = await repo.deleteByIdAndWorkflow(mediaId, resolvedAssetId);
     if (result && typeof result === "object" && result.deleted === false) {
         return {
             deleted: false,
@@ -1048,15 +1083,18 @@ export {
     // Composition & Domain Service Exports
     MediaRepository,
     WorkflowMediaRepository,
+    AssetMediaRepository,
     MediaService,
     MediaWorkflowLifecycleService,
     MediaUploadService,
     AssetUploadService,
 
-    // Workflow-Media Lifecycle & Status Helpers
+    // Asset/Workflow-Media Lifecycle & Status Helpers
     createMediaInWorkflow,
     createGenerationPlaceholderAtomic,
+    createAssetPlaceholderAtomic,
     appendMediaToWorkflow,
+    appendMediaToAsset,
     MEDIA_WORKFLOW_STATUS,
     isMediaInFlight,
     hasInFlightMedia,

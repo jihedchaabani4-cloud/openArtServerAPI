@@ -15,7 +15,7 @@ export const getProjectData = async (req, res) => {
         if (!project_id || project_id === "null" || project_id === "undefined") {
             return res.json({
                 result: { data: { json: {
-                    projectContents: { sessions: [], workflows: [], trashedWorkflows: [], media: [], folders: [], collections: [] },
+                    projectContents: { sessions: [], assets: [], workflows: [], trashedAssets: [], trashedWorkflows: [], media: [], folders: [], collections: [] },
                     folders: [],
                     collections: [],
                     modelConfig,
@@ -44,7 +44,9 @@ export const getProjectData = async (req, res) => {
                         collections:  data.collections || data.folders || [],
                         projectContents: {
                             sessions:   data.sessions || [],
+                            assets:     data.assets || data.workflows,
                             workflows:  data.workflows,
+                            trashedAssets:    data.trashedAssets || data.trashedWorkflows || [],
                             trashedWorkflows: data.trashedWorkflows || [],
                             media:      data.media,
                             elements:   data.elements,

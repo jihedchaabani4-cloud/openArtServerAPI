@@ -388,7 +388,7 @@ describe("Per-Run Media Cleanup & Cycle Boundary Tests (ExecutionEngine & GraphC
     assert.strictEqual(m3.status, "completed", "Cyclic graph failure must NOT modify completed media");
   });
 
-  it("TEST 4: MediaRepository.failPendingMediaByWorkflow constructs atomic SQL query with status filter", async () => {
+  it("TEST 4: MediaRepository.failPendingMediaByWorkflow constructs atomic SQL query on asset_media with status filter", async () => {
     const capturedTables = [];
     let capturedUpdates = null;
     let capturedEq = [];
@@ -397,7 +397,7 @@ describe("Per-Run Media Cleanup & Cycle Boundary Tests (ExecutionEngine & GraphC
     const mockSupabase = {
       from: (table) => {
         capturedTables.push(table);
-        if (table === "workflow_media") {
+        if (table === "asset_media") {
           return {
             select: () => ({
               eq: async (col, val) => {
@@ -434,10 +434,10 @@ describe("Per-Run Media Cleanup & Cycle Boundary Tests (ExecutionEngine & GraphC
 
     const result = await repo.failPendingMediaByWorkflow("wf-atomic-1", "Generation timed out");
 
-    assert.deepStrictEqual(capturedTables, ["workflow_media", "media"]);
+    assert.deepStrictEqual(capturedTables, ["asset_media", "media"]);
     assert.strictEqual(capturedUpdates.status, "failed");
     assert.strictEqual(capturedUpdates.error_message, "Generation timed out");
-    assert.deepStrictEqual(capturedEq, [{ col: "workflow_id", val: "wf-atomic-1" }]);
+    assert.deepStrictEqual(capturedEq, [{ col: "asset_id", val: "wf-atomic-1" }]);
     assert.deepStrictEqual(capturedIn, [
       { inCol: "id", inVals: ["m1", "m2"] },
       { inCol: "status", inVals: ["processing", "pending"] },

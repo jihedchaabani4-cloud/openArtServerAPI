@@ -58,9 +58,6 @@ export class WorkflowService {
         });
     }
 
-    /** @deprecated No-op retained until container.js removes legacy entity sync wiring. */
-    setEntitySyncHandlers() {}
-
     // ── Backwards-compatible Auth Delegates ───────────────────────────────────
 
     async _verifyWorkflowOwnership(workflowId, userId, req = null) {
@@ -77,10 +74,10 @@ export class WorkflowService {
 
     // ── updateWorkflowMetadata ───────────────────────────────────────────────
 
-    async updateWorkflowMetadata({ workflowId, updates, userId, req = null }) {
+    async updateWorkflowMetadata({ assetId, workflowId, updates, userId, req = null }) {
         const traceId = randomUUID();
         const start = Date.now();
-        const cleanWorkflowId = String(workflowId || "").replace(/^workflows\//, "").trim();
+        const cleanWorkflowId = String(assetId || workflowId || "").replace(/^(?:workflows|assets)\//, "").trim();
 
         crudOperationLog({ traceId, operation: "updateWorkflowMetadata", workflowId: cleanWorkflowId });
 
@@ -175,36 +172,37 @@ export class WorkflowService {
 
     // ── toggleLike & bulkToggleLike ──────────────────────────────────────────
 
-    async toggleLike({ workflowId, userId, req = null }) {
-        const isAuthorized = await this.authService.verifyWorkflowOwnership(workflowId, userId, req);
+    async toggleLike({ assetId, workflowId, userId, req = null }) {
+        const targetId = assetId || workflowId;
+        const isAuthorized = await this.authService.verifyWorkflowOwnership(targetId, userId, req);
         if (!isAuthorized) {
             crudOperationLog({
                 operation: "toggleLike",
                 status: "error",
                 userId,
-                resourceId: workflowId,
-                resourceType: "workflow",
+                resourceId: targetId,
+                resourceType: "asset",
                 errorCode: "NOT_FOUND",
-                message: "Workflow not found",
+                message: "Asset not found",
             });
-            throw new CrudServiceError("Workflow not found", {
+            throw new CrudServiceError("Asset not found", {
                 statusCode: 404,
                 errorCode: "NOT_FOUND",
                 operation: "toggleLike",
             });
         }
 
-        const wf = await this.db.workflows.findById(workflowId, "favorited");
+        const wf = await this.db.workflows.findById(targetId, "favorited");
         const nextFavorited = !wf?.favorited;
-        const updated = await this.db.workflows.updateFields(workflowId, { favorited: nextFavorited });
+        const updated = await this.db.workflows.updateFields(targetId, { favorited: nextFavorited });
 
         return { favorited: updated?.favorited };
     }
 
-    async bulkToggleLike({ workflowIds = [], favorited, userId, req = null }) {
-        const cleanIds = normalizeWorkflowIds(workflowIds);
+    async bulkToggleLike({ assetIds, workflowIds = [], favorited, userId, req = null }) {
+        const cleanIds = normalizeWorkflowIds(assetIds !== undefined ? assetIds : workflowIds);
         if (!cleanIds.length) {
-            throw new CrudServiceError("workflow_ids is required", {
+            throw new CrudServiceError("asset_ids or workflow_ids is required", {
                 statusCode: 400,
                 errorCode: "VALIDATION_ERROR",
                 operation: "bulkToggleLike",
@@ -218,37 +216,52 @@ export class WorkflowService {
                 status: "error",
                 userId,
                 resourceIds: cleanIds,
-                resourceType: "workflow",
+                resourceType: "asset",
                 errorCode: "NOT_FOUND",
-                message: "Workflow not found",
+                message: "Asset not found",
             });
-            throw new CrudServiceError("Workflow not found", {
+            throw new CrudServiceError("Asset not found", {
                 statusCode: 404,
                 errorCode: "NOT_FOUND",
                 operation: "bulkToggleLike",
             });
         }
 
-        const { data: currentRows, error: getErr } = await this.db.workflows.client()
-            .from("workflow")
-            .select("id, favorited")
-            .in("id", ownedIds);
-        if (getErr) throw getErr;
+        const assetRepo = this.db.assets || this.db.workflows;
+        let currentRows;
+        if (typeof assetRepo?.findFavoritedByIds === "function") {
+            currentRows = await assetRepo.findFavoritedByIds(ownedIds);
+        } else {
+            const { data: rows, error: getErr } = await assetRepo.client()
+                .from("assets")
+                .select("id, favorited")
+                .in("id", ownedIds);
+            if (getErr) throw getErr;
+            currentRows = rows;
+        }
 
         const allCurrentlyFavorited = (currentRows || []).every((row) => Boolean(row.favorited));
         const nextFavorited = favorited === undefined ? !allCurrentlyFavorited : Boolean(favorited);
 
-        const { data, error } = await this.db.workflows.client()
-            .from("workflow")
-            .update({ favorited: nextFavorited })
-            .in("id", ownedIds)
-            .select("id, favorited");
-        if (error) throw error;
+        let data;
+        if (typeof assetRepo?.bulkUpdateFavorited === "function") {
+            data = await assetRepo.bulkUpdateFavorited(ownedIds, nextFavorited);
+        } else {
+            const { data: updatedRows, error } = await assetRepo.client()
+                .from("assets")
+                .update({ favorited: nextFavorited })
+                .in("id", ownedIds)
+                .select("id, favorited");
+            if (error) throw error;
+            data = updatedRows;
+        }
 
         return {
+            asset_ids: ownedIds,
             workflow_ids: ownedIds,
             count: ownedIds.length,
             favorited: nextFavorited,
+            assets: data || [],
             workflows: data || [],
         };
     }
@@ -299,15 +312,16 @@ export class WorkflowService {
 
     // ── deleteWorkflow ───────────────────────────────────────────────────────
 
-    async deleteWorkflow({ workflowId, userId, req = null }) {
+    async deleteWorkflow({ assetId, workflowId, userId, req = null }) {
         const traceId = randomUUID();
         const start = Date.now();
+        const targetId = assetId || workflowId;
 
-        crudOperationLog({ traceId, operation: "deleteWorkflow", workflowId });
+        crudOperationLog({ traceId, operation: "deleteWorkflow", assetId: targetId, workflowId: targetId });
 
         try {
-            if (!workflowId) {
-                throw new CrudServiceError("workflowId is required", {
+            if (!targetId) {
+                throw new CrudServiceError("assetId or workflowId is required", {
                     statusCode: 400,
                     errorCode: "VALIDATION_ERROR",
                     traceId,
@@ -315,19 +329,19 @@ export class WorkflowService {
                 });
             }
 
-            const isAuthorized = await this.authService.verifyWorkflowOwnership(workflowId, userId, req);
+            const isAuthorized = await this.authService.verifyWorkflowOwnership(targetId, userId, req);
             if (!isAuthorized) {
                 crudOperationLog({
                     traceId,
                     operation: "deleteWorkflow",
                     status: "error",
                     userId,
-                    resourceId: workflowId,
-                    resourceType: "workflow",
+                    resourceId: targetId,
+                    resourceType: "asset",
                     errorCode: "NOT_FOUND",
-                    message: "Workflow not found",
+                    message: "Asset not found",
                 });
-                throw new CrudServiceError("Workflow not found", {
+                throw new CrudServiceError("Asset not found", {
                     statusCode: 404,
                     errorCode: "NOT_FOUND",
                     traceId,
@@ -336,25 +350,27 @@ export class WorkflowService {
             }
 
             if (typeof this.mediaService?.assertWorkflowMediaNotInFlight === "function") {
-                await this.mediaService.assertWorkflowMediaNotInFlight(workflowId);
+                await this.mediaService.assertWorkflowMediaNotInFlight(targetId);
             } else {
-                await this._assertWorkflowsMediaNotInFlight([workflowId]);
+                await this._assertWorkflowsMediaNotInFlight([targetId]);
             }
 
-            const release = await this.mediaService.releaseWorkflowMedia({ workflowId });
+            const release = await this.mediaService.releaseWorkflowMedia({ assetId: targetId, workflowId: targetId });
 
-            await this.db.workflows.deleteById(workflowId);
+            await this.db.workflows.deleteById(targetId);
 
             crudOperationLog({
                 traceId,
                 operation: "deleteWorkflow",
                 status: "ok",
                 durationMs: Date.now() - start,
-                workflowId,
+                assetId: targetId,
+                workflowId: targetId,
             });
 
             return {
-                workflowId,
+                assetId: targetId,
+                workflowId: targetId,
                 unlinkedMediaCount: release.unlinkedMediaIds?.length || 0,
                 deletedOrphanCount: release.deletedOrphanIds?.length || 0,
                 deletedMediaCount: release.deletedOrphanIds?.length || 0,
@@ -375,16 +391,16 @@ export class WorkflowService {
 
     // ── bulkDeleteWorkflows ──────────────────────────────────────────────────
 
-    async bulkDeleteWorkflows({ workflowIds = [], userId, req = null }) {
+    async bulkDeleteWorkflows({ assetIds, workflowIds = [], userId, req = null }) {
         const traceId = randomUUID();
         const start = Date.now();
 
-        const cleanIds = normalizeWorkflowIds(workflowIds);
+        const cleanIds = normalizeWorkflowIds(assetIds !== undefined ? assetIds : workflowIds);
         crudOperationLog({ traceId, operation: "bulkDeleteWorkflows", count: cleanIds.length });
 
         try {
             if (!cleanIds.length) {
-                throw new CrudServiceError("workflow_ids is required", {
+                throw new CrudServiceError("asset_ids or workflow_ids is required", {
                     statusCode: 400,
                     errorCode: "VALIDATION_ERROR",
                     traceId,
@@ -400,11 +416,11 @@ export class WorkflowService {
                     status: "error",
                     userId,
                     resourceIds: cleanIds,
-                    resourceType: "workflow",
+                    resourceType: "asset",
                     errorCode: "NOT_FOUND",
-                    message: "Workflow not found",
+                    message: "Asset not found",
                 });
-                throw new CrudServiceError("Workflow not found", {
+                throw new CrudServiceError("Asset not found", {
                     statusCode: 404,
                     errorCode: "NOT_FOUND",
                     traceId,
@@ -415,12 +431,12 @@ export class WorkflowService {
             await this._assertWorkflowsMediaNotInFlight(ownedIds);
 
             const results = await Promise.allSettled(
-                ownedIds.map((id) => this.deleteWorkflow({ workflowId: id, userId, req }))
+                ownedIds.map((id) => this.deleteWorkflow({ assetId: id, workflowId: id, userId, req }))
             );
 
             const successful = results
                 .filter((r) => r.status === "fulfilled")
-                .map((r) => r.value.workflowId);
+                .map((r) => r.value.assetId || r.value.workflowId);
 
             crudOperationLog({
                 traceId,
@@ -431,6 +447,7 @@ export class WorkflowService {
             });
 
             return {
+                asset_ids: successful,
                 workflow_ids: successful,
                 count: successful.length,
                 results: results.map((r, i) => ({
@@ -488,16 +505,16 @@ export class WorkflowService {
      * FolderService calls this after idempotently moving workflows to Trash and
      * before permanently deleting the folders deepest-first.
      */
-    async unlinkWorkflowsFromFolders({ workflowIds = [], folderIds = [], userId, projectId, req = null } = {}) {
-        const cleanWorkflowIds = normalizeWorkflowIds(workflowIds);
+    async unlinkWorkflowsFromFolders({ assetIds, workflowIds = [], folderIds = [], userId, projectId, req = null } = {}) {
+        const cleanWorkflowIds = normalizeWorkflowIds(assetIds !== undefined ? assetIds : workflowIds);
         const uniqueFolderIds = [...new Set((folderIds || []).filter(Boolean))];
         if (!cleanWorkflowIds.length || !uniqueFolderIds.length || !userId || !projectId) {
-            return { workflow_ids: [], count: 0 };
+            return { asset_ids: [], workflow_ids: [], count: 0 };
         }
 
         const ownedIds = await this.authService.verifyWorkflowOwnershipBulk(cleanWorkflowIds, userId, req);
         if (!ownedIds) {
-            throw new CrudServiceError("Workflow not found", {
+            throw new CrudServiceError("Asset not found", {
                 statusCode: 404,
                 errorCode: "NOT_FOUND",
                 operation: "unlinkWorkflowsFromFolders",
@@ -505,12 +522,13 @@ export class WorkflowService {
         }
 
         const unlinkedIds = await this.db.workflows.clearFolderIds({
+            assetIds: ownedIds,
             workflowIds: ownedIds,
             folderIds: uniqueFolderIds,
             projectId,
         });
 
-        return { workflow_ids: unlinkedIds, count: unlinkedIds.length };
+        return { asset_ids: unlinkedIds, workflow_ids: unlinkedIds, count: unlinkedIds.length };
     }
 
     // ── Media Delegations to WorkflowMediaService ─────────────────────────────
@@ -549,8 +567,9 @@ export class WorkflowService {
      * @param {string} params.userId
      * @returns {Promise<Object>} Formatted Asset DTO
      */
-    async moveToFolder({ assetId, folderId, userId }) {
-        if (!assetId) {
+    async moveToFolder({ assetId, workflowId, folderId, userId }) {
+        const rawTargetId = assetId || workflowId;
+        if (!rawTargetId) {
             const err = new AppError("Asset ID is required", 400);
             err.errorCode = "VALIDATION_ERROR";
             throw err;
@@ -572,19 +591,20 @@ export class WorkflowService {
             targetFolderId = folderId.trim();
         }
 
-        let targetWorkflowId = String(assetId || "").replace(/^workflows\//, "").trim();
+        let targetWorkflowId = String(rawTargetId || "").replace(/^(?:workflows|assets)\//, "").trim();
 
-        // Resolve media_id to its parent workflow_id if targetWorkflowId is a media record
+        // Resolve media_id to its parent asset_id if targetWorkflowId is a media record
         const wfExists = await this.db.workflows?.findById(targetWorkflowId).catch(() => null);
         if (!wfExists && this.db.workflowMedia?.findByMedia) {
             const links = await this.db.workflowMedia.findByMedia(targetWorkflowId).catch(() => []);
-            if (links?.[0]?.workflow_id) {
-                targetWorkflowId = links[0].workflow_id;
+            const linkedAssetId = links?.[0]?.asset_id || links?.[0]?.assetId || links?.[0]?.workflow_id || links?.[0]?.workflowId;
+            if (linkedAssetId) {
+                targetWorkflowId = linkedAssetId;
             }
         }
 
         // 1. Assert asset ownership (returns 404 on missing or foreign asset)
-        const asset = await assertOwns("workflow", targetWorkflowId, userId);
+        const asset = await assertOwns("asset", targetWorkflowId, userId);
 
         // 2. If targetFolderId is provided, validate folder is usable in this project
         if (targetFolderId !== null) {
@@ -636,15 +656,16 @@ export class WorkflowService {
             }
         }
 
-        const cleanId = String(id || "").replace(/^workflows\//, "").trim();
+        const cleanId = String(id || "").replace(/^(?:workflows|assets)\//, "").trim();
         let targetWorkflowId = cleanId;
 
-        // Resolve media_id to its parent workflow_id if cleanId is not directly a workflow
+        // Resolve media_id to its parent asset_id if cleanId is not directly an asset
         const wfExists = await this.db.workflows.findById(cleanId).catch(() => null);
         if (!wfExists && this.db.workflowMedia?.findByMedia) {
             const links = await this.db.workflowMedia.findByMedia(cleanId).catch(() => []);
-            if (links?.[0]?.workflow_id) {
-                targetWorkflowId = links[0].workflow_id;
+            const linkedAssetId = links?.[0]?.asset_id || links?.[0]?.assetId || links?.[0]?.workflow_id || links?.[0]?.workflowId;
+            if (linkedAssetId) {
+                targetWorkflowId = linkedAssetId;
             }
         }
 

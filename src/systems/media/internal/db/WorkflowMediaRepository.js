@@ -1,9 +1,78 @@
+import { randomUUID } from "node:crypto";
 import { supabase, supabaseAdmin } from "./mediaClient.js";
-import { inferWorkflowMediaRole } from "./workflowMediaRole.js";
-import { formatWorkflowReferenceQuotaMessage, MediaError } from "../errors.js";
+import { inferAssetMediaRole } from "./workflowMediaRole.js";
+import { MediaError } from "../errors.js";
 import { envConfig } from "#shared";
 
-const memoryWorkflowMedia = [];
+const memoryAssetMedia = [];
+
+function isPlainObject(val) {
+    return Boolean(val && typeof val === "object" && !Array.isArray(val));
+}
+
+function normalizeRelationRow(row) {
+    if (!row || typeof row !== "object") return row;
+    const resolvedAssetId = row.asset_id || row.workflow_id || null;
+    const meta = isPlainObject(row.metadata) ? row.metadata : {};
+    return {
+        ...row,
+        asset_id: resolvedAssetId,
+        workflow_id: resolvedAssetId,
+        version_number: row.version_number ?? null,
+        parent_media_id: row.parent_media_id ?? null,
+        is_primary: Boolean(row.is_primary),
+        metadata: meta,
+    };
+}
+
+function hydrateJoinedMediaRow(row, { includeMediaIdCamel = false } = {}) {
+    const media = Array.isArray(row.media) ? row.media[0] : (row.media || null);
+    const mediaMeta = isPlainObject(media?.metadata) ? media.metadata : {};
+    const linkMeta = isPlainObject(row.metadata) ? row.metadata : {};
+    const mergedMeta = Object.keys(linkMeta).length > 0 ? { ...mediaMeta, ...linkMeta } : mediaMeta;
+    const resolvedAssetId = row.asset_id || row.workflow_id || null;
+    const resolvedMediaId = media?.id || row.media_id || null;
+
+    return {
+        ...(media || {}),
+        width: media?.width !== undefined ? media.width : (mediaMeta.width ?? null),
+        height: media?.height !== undefined ? media.height : (mediaMeta.height ?? null),
+        ...(media?.duration_ms === undefined && mediaMeta.duration_ms !== undefined ? { duration_ms: mediaMeta.duration_ms } : {}),
+        ...(media?.fps === undefined && mediaMeta.fps !== undefined ? { fps: mediaMeta.fps } : {}),
+        ...(media?.has_audio === undefined && mediaMeta.has_audio !== undefined ? { has_audio: mediaMeta.has_audio } : {}),
+        ...(media?.codec === undefined && mediaMeta.codec !== undefined ? { codec: mediaMeta.codec } : {}),
+        ...(media?.thumbnail_url === undefined && mediaMeta.thumbnail_url !== undefined ? { thumbnail_url: mediaMeta.thumbnail_url } : {}),
+        mediaMetadata: mediaMeta,
+        linkMetadata: linkMeta,
+        assetMediaMetadata: linkMeta,
+        metadata: mergedMeta,
+        id: resolvedMediaId,
+        ...(row.id !== undefined ? { link_id: row.id } : {}),
+        media_id: row.media_id,
+        ...(includeMediaIdCamel ? { mediaId: row.media_id } : {}),
+        asset_id: resolvedAssetId,
+        assetId: resolvedAssetId,
+        workflow_id: resolvedAssetId,
+        workflowId: resolvedAssetId,
+        version_number: row.version_number ?? null,
+        versionNumber: row.version_number ?? null,
+        parent_media_id: row.parent_media_id ?? null,
+        parentMediaId: row.parent_media_id ?? null,
+        role: row.role,
+        mediaRole: row.role,
+        is_primary: Boolean(row.is_primary),
+        isPrimary: Boolean(row.is_primary),
+        created_at: row.created_at ?? null,
+        workflow_media_created_at: row.created_at ?? null,
+    };
+}
+
+function isMissingRpcError(error, rpcName) {
+    if (!error) return false;
+    if (error.code === "42883" || error.code === "PGRST202") return true;
+    const msg = typeof error.message === "string" ? error.message : "";
+    return msg.includes(rpcName) && (msg.includes("Could not find the function") || msg.includes("does not exist"));
+}
 
 export class WorkflowMediaRepository {
     static _testMemoryEnabled = false;
@@ -21,7 +90,7 @@ export class WorkflowMediaRepository {
 
     static disableTestMemoryFallback() {
         WorkflowMediaRepository._testMemoryEnabled = false;
-        memoryWorkflowMedia.length = 0;
+        memoryAssetMedia.length = 0;
     }
 
     static get useMemoryFallback() {
@@ -37,15 +106,15 @@ export class WorkflowMediaRepository {
     }
 
     static clearMemory() {
-        memoryWorkflowMedia.length = 0;
+        memoryAssetMedia.length = 0;
     }
 
     static getMemoryStore() {
-        return memoryWorkflowMedia;
+        return memoryAssetMedia;
     }
 
     constructor() {
-        this.tableName = "workflow_media";
+        this.tableName = "asset_media";
     }
 
     _isMemoryMode() {
@@ -65,13 +134,13 @@ export class WorkflowMediaRepository {
     async findById(id, select = "*") {
         const { data, error } = await this.client().from(this.tableName).select(select).eq("id", id).maybeSingle();
         if (error) throw error;
-        return data;
+        return data ? normalizeRelationRow(data) : null;
     }
 
     async updateFields(id, fields) {
         const { data, error } = await this.client().from(this.tableName).update(fields).eq("id", id).select().single();
         if (error) throw error;
-        return data;
+        return normalizeRelationRow(data);
     }
 
     async delete(id) {
@@ -95,11 +164,24 @@ export class WorkflowMediaRepository {
         return client;
     }
 
+    _nextMemoryVersion(assetId) {
+        let maxVersion = 0;
+        for (const item of memoryAssetMedia) {
+            if (item.asset_id === assetId) {
+                const v = Number(item.version_number || 0);
+                if (v > maxVersion) maxVersion = v;
+            }
+        }
+        return maxVersion + 1;
+    }
+
     /**
-     * Link one media row to one workflow with a semantic role.
+     * Link one media row to one asset container in `public.asset_media`.
      * Repository owns only persistence; services own authorization and project checks.
      */
     async linkMedia({
+        assetId,
+        asset_id,
         workflowId,
         workflow_id,
         mediaId,
@@ -107,61 +189,111 @@ export class WorkflowMediaRepository {
         role,
         stepId,
         step_id,
+        sourceType,
+        source_type,
         workflowType,
         workflow_type,
+        parentMediaId = null,
+        parent_media_id = null,
+        versionNumber,
+        version_number,
         is_primary,
         isPrimary,
         metadata,
     }) {
-        const resolvedWorkflowId = workflowId || workflow_id;
+        const resolvedAssetId = assetId || asset_id || workflowId || workflow_id;
         const resolvedMediaId = mediaId || media_id;
-        if (!resolvedWorkflowId || !resolvedMediaId) return null;
+        if (!resolvedAssetId || !resolvedMediaId) return null;
 
-        const resolvedRole = inferWorkflowMediaRole({ role, stepId, step_id, workflowType, workflow_type });
+        const resolvedRole = inferAssetMediaRole({
+            role,
+            stepId,
+            step_id,
+            sourceType,
+            source_type,
+            workflowType,
+            workflow_type,
+        });
+        const resolvedParentMediaId = parentMediaId || parent_media_id || null;
+        const explicitVersion = versionNumber ?? version_number;
         const hasExplicitPrimary = is_primary !== undefined || isPrimary !== undefined;
         const resolvedIsPrimary = Boolean(is_primary ?? isPrimary ?? false);
-        const hasExplicitMetadata = metadata !== undefined && metadata !== null && typeof metadata === "object";
+        const hasExplicitMetadata = isPlainObject(metadata);
         const resolvedMetadata = hasExplicitMetadata ? metadata : {};
 
         if (this._isMemoryMode()) {
-            const idx = memoryWorkflowMedia.findIndex(
-                (m) => m.workflow_id === resolvedWorkflowId && m.media_id === resolvedMediaId && m.role === resolvedRole
+            const idx = memoryAssetMedia.findIndex(
+                (m) => m.asset_id === resolvedAssetId && m.media_id === resolvedMediaId
             );
             if (idx >= 0 && !hasExplicitPrimary) {
-                const existing = memoryWorkflowMedia[idx];
+                const existing = memoryAssetMedia[idx];
                 const preserved = {
                     ...existing,
                     metadata: hasExplicitMetadata ? resolvedMetadata : (existing.metadata || {}),
                 };
-                memoryWorkflowMedia[idx] = preserved;
-                return preserved;
+                memoryAssetMedia[idx] = preserved;
+                return normalizeRelationRow(preserved);
             }
-            const hasExistingPrimary = memoryWorkflowMedia.some(
-                (m) => m.workflow_id === resolvedWorkflowId && m.media_id !== resolvedMediaId && m.is_primary === true
-            );
-            const actualIsPrimary = resolvedIsPrimary && !hasExistingPrimary;
+            if (resolvedIsPrimary) {
+                for (const item of memoryAssetMedia) {
+                    if (item.asset_id === resolvedAssetId && item.media_id !== resolvedMediaId) {
+                        item.is_primary = false;
+                    }
+                }
+            }
+            const existingRow = idx >= 0 ? memoryAssetMedia[idx] : null;
             const row = {
-                workflow_id: resolvedWorkflowId,
+                id: existingRow?.id || randomUUID(),
+                asset_id: resolvedAssetId,
+                workflow_id: resolvedAssetId,
                 media_id: resolvedMediaId,
+                version_number: existingRow?.version_number ?? (explicitVersion ?? this._nextMemoryVersion(resolvedAssetId)),
+                parent_media_id: resolvedParentMediaId ?? existingRow?.parent_media_id ?? null,
                 role: resolvedRole,
-                is_primary: actualIsPrimary,
-                metadata: resolvedMetadata,
-                created_at: new Date().toISOString(),
+                is_primary: resolvedIsPrimary,
+                metadata: hasExplicitMetadata ? resolvedMetadata : (existingRow?.metadata || {}),
+                created_at: existingRow?.created_at || new Date().toISOString(),
             };
             if (idx >= 0) {
-                memoryWorkflowMedia[idx] = row;
+                memoryAssetMedia[idx] = row;
             } else {
-                memoryWorkflowMedia.push(row);
+                memoryAssetMedia.push(row);
             }
-            return row;
+            return normalizeRelationRow(row);
         }
 
         const client = this._getClientOrThrow();
+
+        // Preferred atomic path when RPC is available and no explicit version_number override is forced
+        if (typeof client.rpc === "function" && explicitVersion === undefined) {
+            const { data: rpcData, error: rpcErr } = await client.rpc("attach_asset_media", {
+                p_asset_id: resolvedAssetId,
+                p_media_id: resolvedMediaId,
+                p_role: resolvedRole,
+                p_parent_media_id: resolvedParentMediaId,
+                p_set_primary: hasExplicitPrimary ? resolvedIsPrimary : false,
+                p_metadata: resolvedMetadata,
+            });
+
+            if (!rpcErr && rpcData) {
+                if (rpcData.is_existing && hasExplicitPrimary && resolvedIsPrimary && !rpcData.is_primary) {
+                    await this.setPrimaryMedia({ assetId: resolvedAssetId, mediaId: resolvedMediaId });
+                    return normalizeRelationRow({ ...rpcData, is_primary: true });
+                }
+                return normalizeRelationRow(rpcData);
+            }
+            if (rpcErr && !isMissingRpcError(rpcErr, "attach_asset_media")) {
+                throw rpcErr;
+            }
+        }
+
+        const fallbackVersionNumber = Number.isInteger(explicitVersion) && explicitVersion >= 1 ? explicitVersion : 1;
+
         if (resolvedIsPrimary) {
             await client
                 .from(this.tableName)
                 .update({ is_primary: false })
-                .eq("workflow_id", resolvedWorkflowId)
+                .eq("asset_id", resolvedAssetId)
                 .eq("is_primary", true)
                 .neq("media_id", resolvedMediaId);
         }
@@ -171,13 +303,15 @@ export class WorkflowMediaRepository {
                 .from(this.tableName)
                 .upsert(
                     {
-                        workflow_id: resolvedWorkflowId,
+                        asset_id: resolvedAssetId,
                         media_id: resolvedMediaId,
+                        version_number: fallbackVersionNumber,
+                        parent_media_id: resolvedParentMediaId,
                         role: resolvedRole,
                         is_primary: false,
                         metadata: resolvedMetadata,
                     },
-                    { onConflict: "workflow_id,media_id,role", ignoreDuplicates: true }
+                    { onConflict: "asset_id,media_id", ignoreDuplicates: true }
                 )
                 .select();
 
@@ -188,36 +322,44 @@ export class WorkflowMediaRepository {
             if (error) throw error;
 
             const inserted = Array.isArray(data) ? data[0] : data;
-            if (inserted) return inserted;
+            if (inserted) return normalizeRelationRow(inserted);
 
             const { data: existing, error: fetchErr } = await client
                 .from(this.tableName)
                 .select("*")
-                .eq("workflow_id", resolvedWorkflowId)
+                .eq("asset_id", resolvedAssetId)
                 .eq("media_id", resolvedMediaId)
-                .eq("role", resolvedRole)
                 .maybeSingle();
             if (fetchErr) throw fetchErr;
-            return existing || {
-                workflow_id: resolvedWorkflowId,
-                media_id: resolvedMediaId,
-                role: resolvedRole,
-            };
+            return normalizeRelationRow(
+                existing || {
+                    asset_id: resolvedAssetId,
+                    media_id: resolvedMediaId,
+                    version_number: fallbackVersionNumber,
+                    parent_media_id: resolvedParentMediaId,
+                    role: resolvedRole,
+                }
+            );
         }
 
         const { data, error } = await client
             .from(this.tableName)
-            .upsert({
-                workflow_id: resolvedWorkflowId,
-                media_id: resolvedMediaId,
-                role: resolvedRole,
-                is_primary: resolvedIsPrimary,
-                metadata: resolvedMetadata,
-            }, { onConflict: "workflow_id,media_id,role" })
+            .upsert(
+                {
+                    asset_id: resolvedAssetId,
+                    media_id: resolvedMediaId,
+                    version_number: fallbackVersionNumber,
+                    parent_media_id: resolvedParentMediaId,
+                    role: resolvedRole,
+                    is_primary: resolvedIsPrimary,
+                    metadata: resolvedMetadata,
+                },
+                { onConflict: "asset_id,media_id" }
+            )
             .select()
             .single();
         if (error) throw error;
-        return data;
+        return normalizeRelationRow(data);
     }
 
     async createMediaInWorkflow(params = {}) {
@@ -225,162 +367,175 @@ export class WorkflowMediaRepository {
     }
 
     /**
-     * Atomically attach an existing media item to a workflow without domain-specific quota enforcement.
-     * Coordinates with concurrent unlink and orphan-reaping using row-level locking.
+     * Atomically attach a versioned media row to an asset container via `attach_asset_media` RPC.
+     * Increments `version_number`, records `parent_media_id`, and optionally swaps `is_primary = true`.
      */
-    async attachMedia({
+    async attachVersion({
+        assetId,
+        asset_id,
         workflowId,
         workflow_id,
         mediaId,
         media_id,
-        role = "detail",
-        maxAllowed = null,
-        autoPrimary = true,
+        role = "output",
+        parentMediaId = null,
+        parent_media_id = null,
+        setPrimary,
+        set_primary,
+        autoPrimary,
+        metadata = {},
     } = {}) {
-        return this.attachReferenceMedia({
-            workflowId,
-            workflow_id,
-            mediaId,
-            media_id,
-            role,
-            maxAllowed,
-            autoPrimary,
-        });
-    }
-
-    /**
-     * Atomically attach a reference media item to a workflow.
-     * Invokes the atomic RPC attach_workflow_reference_media to lock the media row FOR KEY SHARE
-     * and serialize attachments on the workflow, enforcing the maximum reference quota.
-     */
-    async attachReferenceMedia({
-        workflowId,
-        workflow_id,
-        mediaId,
-        media_id,
-        role = "detail",
-        maxAllowed = null,
-        autoPrimary = true,
-    } = {}) {
-        const resolvedWorkflowId = workflowId || workflow_id;
+        const resolvedAssetId = assetId || asset_id || workflowId || workflow_id;
         const resolvedMediaId = mediaId || media_id;
-        if (!resolvedWorkflowId || !resolvedMediaId) return null;
+        if (!resolvedAssetId || !resolvedMediaId) return null;
 
-        const resolvedRole = inferWorkflowMediaRole({ role });
+        const resolvedRole = inferAssetMediaRole({ role });
+        const resolvedParentMediaId = parentMediaId || parent_media_id || null;
+        const resolvedSetPrimary =
+            setPrimary !== undefined
+                ? Boolean(setPrimary)
+                : set_primary !== undefined
+                    ? Boolean(set_primary)
+                    : autoPrimary !== undefined && autoPrimary !== null
+                        ? Boolean(autoPrimary)
+                        : true;
+        const resolvedMetadata = isPlainObject(metadata) ? metadata : {};
 
         if (this._isMemoryMode()) {
-            const currentRelations = memoryWorkflowMedia.filter(
-                (m) => m.workflow_id === resolvedWorkflowId && m.role === resolvedRole
+            const existing = memoryAssetMedia.find(
+                (m) => m.asset_id === resolvedAssetId && m.media_id === resolvedMediaId
             );
-            const existingRelation = currentRelations.find((m) => m.media_id === resolvedMediaId);
-            const exists = Boolean(existingRelation);
-
-            const hasQuota = maxAllowed !== null && maxAllowed !== undefined;
-            if (hasQuota && !exists && currentRelations.length >= maxAllowed) {
-                const err = new Error(formatWorkflowReferenceQuotaMessage(maxAllowed, currentRelations.length));
-                err.code = "23514";
-                err.statusCode = 400;
-                throw err;
+            if (existing) {
+                return normalizeRelationRow({
+                    ...existing,
+                    is_existing: true,
+                });
             }
 
-            if (!exists) {
-                const autoPrimaryEffective = autoPrimary === undefined || autoPrimary === null ? true : Boolean(autoPrimary);
-                let shouldBePrimary = false;
-                if (autoPrimaryEffective) {
-                    const hasPrimary = memoryWorkflowMedia.some(
-                        (m) => m.workflow_id === resolvedWorkflowId && m.is_primary === true
-                    );
-                    shouldBePrimary = !hasPrimary;
+            if (resolvedSetPrimary) {
+                for (const item of memoryAssetMedia) {
+                    if (item.asset_id === resolvedAssetId) {
+                        item.is_primary = false;
+                    }
                 }
-                const row = {
-                    workflow_id: resolvedWorkflowId,
-                    media_id: resolvedMediaId,
-                    role: resolvedRole,
-                    is_primary: shouldBePrimary,
-                    metadata: {},
-                    created_at: new Date().toISOString(),
-                };
-                memoryWorkflowMedia.push(row);
-
-                return {
-                    workflow_id: resolvedWorkflowId,
-                    media_id: resolvedMediaId,
-                    role: resolvedRole,
-                    is_primary: shouldBePrimary,
-                    current_count: currentRelations.length + 1,
-                    max_allowed: maxAllowed,
-                    is_existing: false,
-                };
             }
 
-            return {
-                workflow_id: resolvedWorkflowId,
+            const versionNumber = this._nextMemoryVersion(resolvedAssetId);
+            const row = {
+                id: randomUUID(),
+                asset_id: resolvedAssetId,
+                workflow_id: resolvedAssetId,
                 media_id: resolvedMediaId,
+                version_number: versionNumber,
+                parent_media_id: resolvedParentMediaId,
                 role: resolvedRole,
-                is_primary: Boolean(existingRelation.is_primary),
-                current_count: currentRelations.length,
-                max_allowed: maxAllowed,
-                is_existing: true,
+                is_primary: resolvedSetPrimary,
+                metadata: resolvedMetadata,
+                created_at: new Date().toISOString(),
             };
+            memoryAssetMedia.push(row);
+
+            return normalizeRelationRow({
+                ...row,
+                is_existing: false,
+            });
         }
 
         const client = this._getClientOrThrow();
         if (typeof client.rpc !== "function") {
-            // Client has no RPC capability — fail closed; linkMedia bypasses locking protocol
-            const unavailableErr = new Error("Atomic media attach RPC 'attach_workflow_reference_media' is unavailable");
+            const unavailableErr = new Error("Atomic media attach RPC 'attach_asset_media' is unavailable");
             unavailableErr.code = "ATTACH_RPC_UNAVAILABLE";
             unavailableErr.statusCode = 503;
             throw unavailableErr;
         }
 
-        const rpcParams = {
-            p_workflow_id: resolvedWorkflowId,
+        const { data, error } = await client.rpc("attach_asset_media", {
+            p_asset_id: resolvedAssetId,
             p_media_id: resolvedMediaId,
             p_role: resolvedRole,
-            p_max_allowed: maxAllowed,
-        };
-        if (autoPrimary === false) {
-            rpcParams.p_auto_primary = false;
+            p_parent_media_id: resolvedParentMediaId,
+            p_set_primary: resolvedSetPrimary,
+            p_metadata: resolvedMetadata,
+        });
+
+        if (!error && data) {
+            return normalizeRelationRow(data);
         }
 
-        const { data, error } = await client.rpc("attach_workflow_reference_media", rpcParams);
-        if (!error && data) {
-            return data;
-        }
         if (error) {
-            // Strict classification: ONLY PostgreSQL 42883 or PostgREST PGRST202 for this specific function
-            const isMissingFunction = error.code === "42883"
-                || (typeof error.message === "string" && (
-                    error.message.includes("attach_workflow_reference_media") &&
-                    (error.message.includes("Could not find the function") || error.message.includes("does not exist"))
-                ));
-            if (isMissingFunction) {
-                // Fail closed — a linkMedia() fallback would bypass the FOR KEY SHARE locking protocol
-                const unavailableErr = new Error("Atomic media attach RPC 'attach_workflow_reference_media' is unavailable");
+            if (isMissingRpcError(error, "attach_asset_media")) {
+                const unavailableErr = new Error("Atomic media attach RPC 'attach_asset_media' is unavailable");
                 unavailableErr.code = "ATTACH_RPC_UNAVAILABLE";
                 unavailableErr.statusCode = 503;
                 throw unavailableErr;
             }
-            // Any other database/schema error (e.g. 42703 undefined_column) must propagate
             throw error;
         }
 
-        // RPC returned success but data was falsy — treat as attach success without a full record
-        return { workflow_id: resolvedWorkflowId, media_id: resolvedMediaId, role: resolvedRole };
+        return normalizeRelationRow({
+            asset_id: resolvedAssetId,
+            media_id: resolvedMediaId,
+            role: resolvedRole,
+            parent_media_id: resolvedParentMediaId,
+            is_primary: resolvedSetPrimary,
+            metadata: resolvedMetadata,
+        });
     }
 
-    async setPrimaryMedia({ workflowId, workflow_id, mediaId, media_id }) {
-        const resolvedWorkflowId = workflowId || workflow_id;
+    /**
+     * Atomically attach an existing media item to an asset container via `attach_asset_media`.
+     */
+    async attachMedia({
+        assetId,
+        asset_id,
+        workflowId,
+        workflow_id,
+        mediaId,
+        media_id,
+        role = "output",
+        parentMediaId = null,
+        parent_media_id = null,
+        setPrimary,
+        set_primary,
+        autoPrimary = true,
+        metadata = {},
+    } = {}) {
+        return this.attachVersion({
+            assetId,
+            asset_id,
+            workflowId,
+            workflow_id,
+            mediaId,
+            media_id,
+            role,
+            parentMediaId,
+            parent_media_id,
+            setPrimary,
+            set_primary,
+            autoPrimary,
+            metadata,
+        });
+    }
+
+    /**
+     * Backwards-compatible alias delegating to `attachVersion` (`attach_asset_media` RPC).
+     */
+    async attachReferenceMedia(params = {}) {
+        return this.attachVersion(params);
+    }
+
+    async setPrimaryMedia({ assetId, asset_id, workflowId, workflow_id, mediaId, media_id }) {
+        const resolvedAssetId = assetId || asset_id || workflowId || workflow_id;
         const resolvedMediaId = mediaId || media_id;
-        if (!resolvedWorkflowId || !resolvedMediaId) return null;
+        if (!resolvedAssetId || !resolvedMediaId) return null;
 
         if (this._isMemoryMode()) {
-            let found = false;
-            for (const item of memoryWorkflowMedia) {
-                if (item.workflow_id === resolvedWorkflowId) {
+            let found = null;
+            for (const item of memoryAssetMedia) {
+                if (item.asset_id === resolvedAssetId) {
                     if (item.media_id === resolvedMediaId) {
                         item.is_primary = true;
-                        found = true;
+                        found = item;
                     } else {
                         item.is_primary = false;
                     }
@@ -388,71 +543,81 @@ export class WorkflowMediaRepository {
             }
             if (!found) {
                 const newRow = {
-                    workflow_id: resolvedWorkflowId,
+                    id: randomUUID(),
+                    asset_id: resolvedAssetId,
+                    workflow_id: resolvedAssetId,
                     media_id: resolvedMediaId,
+                    version_number: this._nextMemoryVersion(resolvedAssetId),
+                    parent_media_id: null,
                     role: "output",
                     is_primary: true,
                     metadata: {},
                     created_at: new Date().toISOString(),
                 };
-                memoryWorkflowMedia.push(newRow);
-                return newRow;
+                memoryAssetMedia.push(newRow);
+                return normalizeRelationRow(newRow);
             }
-            return {
-                workflow_id: resolvedWorkflowId,
+            return normalizeRelationRow({
+                asset_id: resolvedAssetId,
                 media_id: resolvedMediaId,
+                version_number: found.version_number,
                 is_primary: true,
-            };
+            });
         }
 
         const client = this._getClientOrThrow();
 
         if (typeof client.rpc !== "function") {
-            const unavailableErr = new Error("Atomic primary media switch RPC 'set_workflow_primary_media' is unavailable");
+            const unavailableErr = new Error("Atomic primary media switch RPC 'set_asset_primary_media' is unavailable");
             unavailableErr.code = "RPC_UNAVAILABLE";
             unavailableErr.statusCode = 503;
             throw unavailableErr;
         }
 
-        const { data: rpcData, error: rpcErr } = await client.rpc("set_workflow_primary_media", {
-            p_workflow_id: resolvedWorkflowId,
+        const { data: rpcData, error: rpcErr } = await client.rpc("set_asset_primary_media", {
+            p_asset_id: resolvedAssetId,
             p_media_id: resolvedMediaId,
         });
         if (!rpcErr && rpcData) {
-            return rpcData;
+            return normalizeRelationRow({
+                ...rpcData,
+                asset_id: rpcData.asset_id || resolvedAssetId,
+                media_id: rpcData.media_id || resolvedMediaId,
+                is_primary: true,
+            });
         }
         if (rpcErr) {
-            const isMissingFunction = rpcErr.code === "42883"
-                || rpcErr.message?.includes("function")
-                || rpcErr.message?.includes("does not exist");
+            const isMissingFunction =
+                isMissingRpcError(rpcErr, "set_asset_primary_media") ||
+                rpcErr.message?.includes("function") ||
+                rpcErr.message?.includes("does not exist");
             if (isMissingFunction) {
-                const unavailableErr = new Error("Atomic primary media switch RPC 'set_workflow_primary_media' is unavailable");
+                const unavailableErr = new Error("Atomic primary media switch RPC 'set_asset_primary_media' is unavailable");
                 unavailableErr.code = "RPC_UNAVAILABLE";
                 unavailableErr.statusCode = 503;
                 throw unavailableErr;
             }
             throw rpcErr;
         }
-        return { workflow_id: resolvedWorkflowId, media_id: resolvedMediaId, is_primary: true };
+        return normalizeRelationRow({ asset_id: resolvedAssetId, media_id: resolvedMediaId, is_primary: true });
     }
 
     /**
      * Atomically claims the primary media slot if and only if no primary media exists.
-     * Guarantees "first successful attachment wins" without replacing an established Cover.
      */
-    async setPrimaryMediaIfNone({ workflowId, workflow_id, mediaId, media_id }) {
-        const resolvedWorkflowId = workflowId || workflow_id;
+    async setPrimaryMediaIfNone({ assetId, asset_id, workflowId, workflow_id, mediaId, media_id }) {
+        const resolvedAssetId = assetId || asset_id || workflowId || workflow_id;
         const resolvedMediaId = mediaId || media_id;
-        if (!resolvedWorkflowId || !resolvedMediaId) return false;
+        if (!resolvedAssetId || !resolvedMediaId) return false;
 
         if (this._isMemoryMode()) {
-            const hasPrimary = memoryWorkflowMedia.some(
-                (m) => m.workflow_id === resolvedWorkflowId && m.is_primary === true
+            const hasPrimary = memoryAssetMedia.some(
+                (m) => m.asset_id === resolvedAssetId && m.is_primary === true
             );
             if (hasPrimary) return false;
 
-            const target = memoryWorkflowMedia.find(
-                (m) => m.workflow_id === resolvedWorkflowId && m.media_id === resolvedMediaId
+            const target = memoryAssetMedia.find(
+                (m) => m.asset_id === resolvedAssetId && m.media_id === resolvedMediaId
             );
             if (target) {
                 target.is_primary = true;
@@ -463,11 +628,10 @@ export class WorkflowMediaRepository {
 
         const client = this._getClientOrThrow();
 
-        // Preferred atomic path: RPC in single transaction with row locking
         if (typeof client.rpc === "function") {
             try {
-                const { data: rpcData, error: rpcErr } = await client.rpc("set_workflow_primary_media_if_none", {
-                    p_workflow_id: resolvedWorkflowId,
+                const { data: rpcData, error: rpcErr } = await client.rpc("set_asset_primary_media_if_none", {
+                    p_asset_id: resolvedAssetId,
                     p_media_id: resolvedMediaId,
                 });
                 if (!rpcErr && rpcData) {
@@ -476,8 +640,7 @@ export class WorkflowMediaRepository {
             } catch (_) {}
         }
 
-        // Database client fallback: verify no primary currently exists
-        const existingPrimary = await this.getPrimaryMedia(resolvedWorkflowId);
+        const existingPrimary = await this.getPrimaryMedia(resolvedAssetId);
         if (existingPrimary) {
             return false;
         }
@@ -486,7 +649,7 @@ export class WorkflowMediaRepository {
             const { data, error } = await client
                 .from(this.tableName)
                 .update({ is_primary: true })
-                .eq("workflow_id", resolvedWorkflowId)
+                .eq("asset_id", resolvedAssetId)
                 .eq("media_id", resolvedMediaId)
                 .select()
                 .maybeSingle();
@@ -497,20 +660,20 @@ export class WorkflowMediaRepository {
             }
             return Boolean(data);
         } catch (err) {
-            if (err.code === "23505" || err.message?.includes("idx_workflow_media_single_primary")) {
+            if (err.code === "23505" || err.message?.includes("idx_asset_media_single_primary")) {
                 return false;
             }
             throw err;
         }
     }
 
-    async clearPrimaryMedia({ workflowId, workflow_id }) {
-        const resolvedWorkflowId = workflowId || workflow_id;
-        if (!resolvedWorkflowId) return;
+    async clearPrimaryMedia({ assetId, asset_id, workflowId, workflow_id }) {
+        const resolvedAssetId = assetId || asset_id || workflowId || workflow_id;
+        if (!resolvedAssetId) return;
 
         if (this._isMemoryMode()) {
-            for (const item of memoryWorkflowMedia) {
-                if (item.workflow_id === resolvedWorkflowId) {
+            for (const item of memoryAssetMedia) {
+                if (item.asset_id === resolvedAssetId) {
                     item.is_primary = false;
                 }
             }
@@ -520,177 +683,176 @@ export class WorkflowMediaRepository {
         const { error } = await this._getClientOrThrow()
             .from(this.tableName)
             .update({ is_primary: false })
-            .eq("workflow_id", resolvedWorkflowId)
+            .eq("asset_id", resolvedAssetId)
             .eq("is_primary", true);
 
         if (error) throw error;
     }
 
-    async getPrimaryMedia(workflowId) {
-        if (!workflowId) return null;
+    async getPrimaryMedia(assetId) {
+        if (!assetId) return null;
         if (this._isMemoryMode()) {
-            const found = memoryWorkflowMedia.find(
-                (m) => m.workflow_id === workflowId && m.is_primary === true
+            const found = memoryAssetMedia.find(
+                (m) => m.asset_id === assetId && m.is_primary === true
             );
-            return found || null;
+            return found ? normalizeRelationRow(found) : null;
         }
         const { data, error } = await this._getClientOrThrow()
             .from(this.tableName)
             .select(`
-                workflow_id,
+                id,
+                asset_id,
                 media_id,
+                version_number,
+                parent_media_id,
                 role,
                 is_primary,
                 metadata,
                 created_at,
                 media:media_id (*)
             `)
-            .eq("workflow_id", workflowId)
+            .eq("asset_id", assetId)
             .eq("is_primary", true)
             .limit(1)
             .maybeSingle();
 
         if (error) throw error;
         if (!data) return null;
-        const media = Array.isArray(data.media) ? data.media[0] : data.media;
-        const mediaMeta = media?.metadata && typeof media.metadata === "object" ? media.metadata : {};
-        return {
-            ...(media || {}),
-            width: media?.width !== undefined ? media.width : (mediaMeta.width ?? null),
-            height: media?.height !== undefined ? media.height : (mediaMeta.height ?? null),
-            ...(media?.duration_ms === undefined && mediaMeta.duration_ms !== undefined ? { duration_ms: mediaMeta.duration_ms } : {}),
-            ...(media?.fps === undefined && mediaMeta.fps !== undefined ? { fps: mediaMeta.fps } : {}),
-            ...(media?.has_audio === undefined && mediaMeta.has_audio !== undefined ? { has_audio: mediaMeta.has_audio } : {}),
-            ...(media?.codec === undefined && mediaMeta.codec !== undefined ? { codec: mediaMeta.codec } : {}),
-            ...(media?.thumbnail_url === undefined && mediaMeta.thumbnail_url !== undefined ? { thumbnail_url: mediaMeta.thumbnail_url } : {}),
-            mediaMetadata: mediaMeta,
-            workflow_id: data.workflow_id,
-            workflowId: data.workflow_id,
-            role: data.role,
-            mediaRole: data.role,
-            is_primary: true,
-            isPrimary: true,
-            metadata: data.metadata || {},
-            workflow_media_created_at: data.created_at,
-        };
+        return hydrateJoinedMediaRow({ ...data, is_primary: true });
     }
 
-    async linkMany({ workflowId, workflow_id, mediaIds = [], role, stepId, step_id, workflowType, workflow_type }) {
-        const resolvedWorkflowId = workflowId || workflow_id;
+    async linkMany({
+        assetId,
+        asset_id,
+        workflowId,
+        workflow_id,
+        mediaIds = [],
+        role,
+        stepId,
+        step_id,
+        sourceType,
+        source_type,
+        workflowType,
+        workflow_type,
+    }) {
+        const resolvedAssetId = assetId || asset_id || workflowId || workflow_id;
         const ids = Array.isArray(mediaIds) ? mediaIds.filter(Boolean) : [];
-        if (!resolvedWorkflowId || ids.length === 0) return [];
+        if (!resolvedAssetId || ids.length === 0) return [];
 
-        const resolvedRole = inferWorkflowMediaRole({ role, stepId, step_id, workflowType, workflow_type });
-        const rows = ids.map((mediaId) => ({
-            workflow_id: resolvedWorkflowId,
+        const resolvedRole = inferAssetMediaRole({
+            role,
+            stepId,
+            step_id,
+            sourceType,
+            source_type,
+            workflowType,
+            workflow_type,
+        });
+
+        if (this._isMemoryMode()) {
+            return ids.map((mediaId) => {
+                const idx = memoryAssetMedia.findIndex(
+                    (m) => m.asset_id === resolvedAssetId && m.media_id === mediaId
+                );
+                const existing = idx >= 0 ? memoryAssetMedia[idx] : null;
+                const row = {
+                    id: existing?.id || randomUUID(),
+                    asset_id: resolvedAssetId,
+                    workflow_id: resolvedAssetId,
+                    media_id: mediaId,
+                    version_number: existing?.version_number ?? this._nextMemoryVersion(resolvedAssetId),
+                    parent_media_id: existing?.parent_media_id ?? null,
+                    role: resolvedRole,
+                    is_primary: existing?.is_primary ?? false,
+                    metadata: existing?.metadata || {},
+                    created_at: existing?.created_at || new Date().toISOString(),
+                };
+                if (idx >= 0) memoryAssetMedia[idx] = row;
+                else memoryAssetMedia.push(row);
+                return normalizeRelationRow(row);
+            });
+        }
+
+        const rows = ids.map((mediaId, index) => ({
+            asset_id: resolvedAssetId,
             media_id: mediaId,
+            version_number: index + 1,
+            parent_media_id: null,
             role: resolvedRole,
             is_primary: false,
             metadata: {},
         }));
 
-        if (this._isMemoryMode()) {
-            return rows.map((r) => {
-                const idx = memoryWorkflowMedia.findIndex(
-                    (m) => m.workflow_id === r.workflow_id && m.media_id === r.media_id && m.role === r.role
-                );
-                const row = { ...r, created_at: new Date().toISOString() };
-                if (idx >= 0) memoryWorkflowMedia[idx] = row;
-                else memoryWorkflowMedia.push(row);
-                return row;
-            });
-        }
-
         const { data, error } = await this._getClientOrThrow()
             .from(this.tableName)
-            .upsert(rows, { onConflict: "workflow_id,media_id,role" })
+            .upsert(rows, { onConflict: "asset_id,media_id" })
             .select();
         if (error) throw error;
-        return data || [];
+        return (data || []).map(normalizeRelationRow);
     }
 
-    async findByWorkflow(workflowId) {
-        if (!workflowId) return [];
+    /**
+     * Lists all versioned media rows belonging to an asset ordered by `version_number ASC`.
+     */
+    async findVersionsByAsset(assetId) {
+        if (!assetId) return [];
         if (this._isMemoryMode()) {
-            return memoryWorkflowMedia
-                .filter((m) => m.workflow_id === workflowId)
-                .map((row) => ({
-                    id: row.media_id,
-                    media_id: row.media_id,
-                    workflow_id: row.workflow_id,
-                    workflowId: row.workflow_id,
-                    role: row.role,
-                    mediaRole: row.role,
-                    is_primary: Boolean(row.is_primary),
-                    isPrimary: Boolean(row.is_primary),
-                    metadata: row.metadata || {},
-                    workflow_media_created_at: row.created_at,
-                }));
+            return memoryAssetMedia
+                .filter((m) => m.asset_id === assetId)
+                .slice()
+                .sort((a, b) => Number(a.version_number || 0) - Number(b.version_number || 0))
+                .map((row) => hydrateJoinedMediaRow(row));
         }
         const { data, error } = await this._getClientOrThrow()
             .from(this.tableName)
             .select(`
-                workflow_id,
+                id,
+                asset_id,
                 media_id,
+                version_number,
+                parent_media_id,
                 role,
                 is_primary,
                 metadata,
                 created_at,
                 media:media_id (*)
             `)
-            .eq("workflow_id", workflowId)
-            .order("created_at", { ascending: true });
+            .eq("asset_id", assetId)
+            .order("version_number", { ascending: true });
         if (error) throw error;
-        return (data || []).map((row) => {
-            const mediaMeta = row.media?.metadata && typeof row.media.metadata === "object" ? row.media.metadata : {};
-            return {
-                ...(row.media || {}),
-                width: row.media?.width !== undefined ? row.media.width : (mediaMeta.width ?? null),
-                height: row.media?.height !== undefined ? row.media.height : (mediaMeta.height ?? null),
-                ...(row.media?.duration_ms === undefined && mediaMeta.duration_ms !== undefined ? { duration_ms: mediaMeta.duration_ms } : {}),
-                ...(row.media?.fps === undefined && mediaMeta.fps !== undefined ? { fps: mediaMeta.fps } : {}),
-                ...(row.media?.has_audio === undefined && mediaMeta.has_audio !== undefined ? { has_audio: mediaMeta.has_audio } : {}),
-                ...(row.media?.codec === undefined && mediaMeta.codec !== undefined ? { codec: mediaMeta.codec } : {}),
-                ...(row.media?.thumbnail_url === undefined && mediaMeta.thumbnail_url !== undefined ? { thumbnail_url: mediaMeta.thumbnail_url } : {}),
-                mediaMetadata: mediaMeta,
-                id: row.media?.id || row.media_id,
-                media_id: row.media_id,
-                workflow_id: row.workflow_id,
-                workflowId: row.workflow_id,
-                role: row.role,
-                mediaRole: row.role,
-                is_primary: Boolean(row.is_primary),
-                isPrimary: Boolean(row.is_primary),
-                metadata: row.metadata || {},
-                workflow_media_created_at: row.created_at,
-            };
-        });
+        return (data || []).map((row) => hydrateJoinedMediaRow(row));
     }
 
-    async findByWorkflowIds(workflowIds = []) {
-        const ids = Array.isArray(workflowIds) ? [...new Set(workflowIds.filter(Boolean))] : [];
+    async findByAsset(assetId) {
+        return this.findVersionsByAsset(assetId);
+    }
+
+    async findByWorkflow(assetId) {
+        return this.findVersionsByAsset(assetId);
+    }
+
+    async findByAssetIds(assetIds = []) {
+        return this.findByWorkflowIds(assetIds);
+    }
+
+    async findByWorkflowIds(assetIds = []) {
+        const ids = Array.isArray(assetIds) ? [...new Set(assetIds.filter(Boolean))] : [];
         if (ids.length === 0) return [];
         if (this._isMemoryMode()) {
-            return memoryWorkflowMedia
-                .filter((m) => ids.includes(m.workflow_id))
-                .map((row) => ({
-                    id: row.media_id,
-                    media_id: row.media_id,
-                    workflow_id: row.workflow_id,
-                    workflowId: row.workflow_id,
-                    role: row.role,
-                    mediaRole: row.role,
-                    is_primary: Boolean(row.is_primary),
-                    isPrimary: Boolean(row.is_primary),
-                    metadata: row.metadata || {},
-                    workflow_media_created_at: row.created_at,
-                }));
+            return memoryAssetMedia
+                .filter((m) => ids.includes(m.asset_id))
+                .slice()
+                .sort((a, b) => Number(a.version_number || 0) - Number(b.version_number || 0))
+                .map((row) => hydrateJoinedMediaRow(row, { includeMediaIdCamel: true }));
         }
         const { data, error } = await this._getClientOrThrow()
             .from(this.tableName)
             .select(`
-                workflow_id,
+                id,
+                asset_id,
                 media_id,
+                version_number,
+                parent_media_id,
                 role,
                 is_primary,
                 metadata,
@@ -709,49 +871,36 @@ export class WorkflowMediaRepository {
                     generation_config
                 )
             `)
-            .in("workflow_id", ids)
-            .order("created_at", { ascending: true });
+            .in("asset_id", ids)
+            .order("version_number", { ascending: true });
         if (error) throw error;
         return (data || [])
             .map((row) => {
                 const media = Array.isArray(row.media) ? row.media[0] : row.media;
                 if (!media) return null;
-                const mediaMeta = media.metadata && typeof media.metadata === "object" ? media.metadata : {};
-                return {
-                    ...media,
-                    width: media.width !== undefined ? media.width : (mediaMeta.width ?? null),
-                    height: media.height !== undefined ? media.height : (mediaMeta.height ?? null),
-                    ...(media.duration_ms === undefined && mediaMeta.duration_ms !== undefined ? { duration_ms: mediaMeta.duration_ms } : {}),
-                    ...(media.fps === undefined && mediaMeta.fps !== undefined ? { fps: mediaMeta.fps } : {}),
-                    ...(media.has_audio === undefined && mediaMeta.has_audio !== undefined ? { has_audio: mediaMeta.has_audio } : {}),
-                    ...(media.codec === undefined && mediaMeta.codec !== undefined ? { codec: mediaMeta.codec } : {}),
-                    ...(media.thumbnail_url === undefined && mediaMeta.thumbnail_url !== undefined ? { thumbnail_url: mediaMeta.thumbnail_url } : {}),
-                    mediaMetadata: mediaMeta,
-                    id: media.id || row.media_id,
-                    media_id: row.media_id,
-                    mediaId: row.media_id,
-                    workflow_id: row.workflow_id,
-                    workflowId: row.workflow_id,
-                    role: row.role,
-                    mediaRole: row.role,
-                    is_primary: Boolean(row.is_primary),
-                    isPrimary: Boolean(row.is_primary),
-                    metadata: row.metadata || {},
-                    workflow_media_created_at: row.created_at,
-                };
+                return hydrateJoinedMediaRow({ ...row, media }, { includeMediaIdCamel: true });
             })
             .filter(Boolean);
     }
 
-    async findRelationsByWorkflowIds(workflowIds = []) {
-        const ids = Array.isArray(workflowIds) ? [...new Set(workflowIds.filter(Boolean))] : [];
+    async findRelationsByAssetIds(assetIds = []) {
+        return this.findRelationsByWorkflowIds(assetIds);
+    }
+
+    async findRelationsByWorkflowIds(assetIds = []) {
+        const ids = Array.isArray(assetIds) ? [...new Set(assetIds.filter(Boolean))] : [];
         if (ids.length === 0) return [];
         if (this._isMemoryMode()) {
-            return memoryWorkflowMedia
-                .filter((m) => ids.includes(m.workflow_id))
-                .map((r) => ({
-                    workflow_id: r.workflow_id,
+            return memoryAssetMedia
+                .filter((m) => ids.includes(m.asset_id))
+                .slice()
+                .sort((a, b) => Number(a.version_number || 0) - Number(b.version_number || 0))
+                .map((r) => normalizeRelationRow({
+                    id: r.id,
+                    asset_id: r.asset_id,
                     media_id: r.media_id,
+                    version_number: r.version_number,
+                    parent_media_id: r.parent_media_id,
                     role: r.role,
                     is_primary: Boolean(r.is_primary),
                     metadata: r.metadata || {},
@@ -760,35 +909,40 @@ export class WorkflowMediaRepository {
         }
         const { data, error } = await this._getClientOrThrow()
             .from(this.tableName)
-            .select("workflow_id, media_id, role, is_primary, metadata, created_at")
-            .in("workflow_id", ids);
+            .select("id, asset_id, media_id, version_number, parent_media_id, role, is_primary, metadata, created_at")
+            .in("asset_id", ids)
+            .order("version_number", { ascending: true });
         if (error) throw error;
-        return data || [];
+        return (data || []).map(normalizeRelationRow);
+    }
+
+    async findMediaStatusesByAssetIds(assetIds = []) {
+        return this.findMediaStatusesByWorkflowIds(assetIds);
     }
 
     /**
-     * Batch-fetches lightweight media status records grouped by workflow ID in a single query.
+     * Batch-fetches lightweight media status records grouped by asset ID in a single query.
      *
-     * @param {string[]} workflowIds
+     * @param {string[]} assetIds
      * @returns {Promise<Map<string, Array<{ id: string, status: string|null, url: string|null }>>>}
      */
-    async findMediaStatusesByWorkflowIds(workflowIds = []) {
-        const ids = Array.isArray(workflowIds) ? [...new Set(workflowIds.filter(Boolean))] : [];
-        const grouped = new Map(ids.map((wfId) => [wfId, []]));
+    async findMediaStatusesByWorkflowIds(assetIds = []) {
+        const ids = Array.isArray(assetIds) ? [...new Set(assetIds.filter(Boolean))] : [];
+        const grouped = new Map(ids.map((id) => [id, []]));
         if (ids.length === 0) return grouped;
 
         if (this._isMemoryMode()) {
-            const seenByWorkflow = new Map();
-            for (const row of memoryWorkflowMedia) {
-                if (!grouped.has(row.workflow_id)) continue;
-                let seen = seenByWorkflow.get(row.workflow_id);
+            const seenByAsset = new Map();
+            for (const row of memoryAssetMedia) {
+                if (!grouped.has(row.asset_id)) continue;
+                let seen = seenByAsset.get(row.asset_id);
                 if (!seen) {
                     seen = new Set();
-                    seenByWorkflow.set(row.workflow_id, seen);
+                    seenByAsset.set(row.asset_id, seen);
                 }
                 if (seen.has(row.media_id)) continue;
                 seen.add(row.media_id);
-                grouped.get(row.workflow_id).push({
+                grouped.get(row.asset_id).push({
                     id: row.media_id,
                     status: row.status ?? null,
                     url: row.url ?? null,
@@ -799,28 +953,28 @@ export class WorkflowMediaRepository {
 
         const { data, error } = await this._getClientOrThrow()
             .from(this.tableName)
-            .select("workflow_id, media_id, media:media_id (id, status, url)")
-            .in("workflow_id", ids);
+            .select("asset_id, media_id, media:media_id (id, status, url)")
+            .in("asset_id", ids);
         if (error) throw error;
 
-        const seenByWorkflow = new Map();
+        const seenByAsset = new Map();
         for (const row of data || []) {
             const media = Array.isArray(row.media) ? row.media[0] : row.media;
             if (!media) continue;
-            const wfId = row.workflow_id;
+            const resolvedAssetId = row.asset_id || row.workflow_id;
             const mediaId = media.id || row.media_id;
-            if (!wfId || !mediaId) continue;
+            if (!resolvedAssetId || !mediaId) continue;
 
-            if (!grouped.has(wfId)) grouped.set(wfId, []);
-            let seen = seenByWorkflow.get(wfId);
+            if (!grouped.has(resolvedAssetId)) grouped.set(resolvedAssetId, []);
+            let seen = seenByAsset.get(resolvedAssetId);
             if (!seen) {
                 seen = new Set();
-                seenByWorkflow.set(wfId, seen);
+                seenByAsset.set(resolvedAssetId, seen);
             }
             if (seen.has(mediaId)) continue;
             seen.add(mediaId);
 
-            grouped.get(wfId).push({
+            grouped.get(resolvedAssetId).push({
                 id: mediaId,
                 status: media.status ?? null,
                 url: media.url ?? null,
@@ -833,58 +987,67 @@ export class WorkflowMediaRepository {
     async findByMedia(mediaId) {
         if (!mediaId) return [];
         if (this._isMemoryMode()) {
-            return memoryWorkflowMedia
+            return memoryAssetMedia
                 .filter((m) => m.media_id === mediaId)
-                .map((r) => ({
-                    workflow_id: r.workflow_id,
+                .map((r) => normalizeRelationRow({
+                    id: r.id,
+                    asset_id: r.asset_id,
                     media_id: r.media_id,
+                    version_number: r.version_number,
+                    parent_media_id: r.parent_media_id,
                     role: r.role,
+                    is_primary: r.is_primary,
+                    metadata: r.metadata,
                     created_at: r.created_at,
                 }));
         }
         const { data, error } = await this._getClientOrThrow()
             .from(this.tableName)
-            .select("workflow_id, media_id, role, created_at")
+            .select("id, asset_id, media_id, version_number, parent_media_id, role, is_primary, metadata, created_at")
             .eq("media_id", mediaId)
             .order("created_at", { ascending: true });
         if (error) throw error;
-        return data || [];
+        return (data || []).map(normalizeRelationRow);
     }
 
-    async isMediaLinkedToWorkflow({ workflowId, workflow_id, mediaId, media_id }) {
-        const resolvedWorkflowId = workflowId || workflow_id;
+    async isMediaLinkedToAsset(params = {}) {
+        return this.isMediaLinkedToWorkflow(params);
+    }
+
+    async isMediaLinkedToWorkflow({ assetId, asset_id, workflowId, workflow_id, mediaId, media_id }) {
+        const resolvedAssetId = assetId || asset_id || workflowId || workflow_id;
         const resolvedMediaId = mediaId || media_id;
-        if (!resolvedWorkflowId || !resolvedMediaId) return false;
+        if (!resolvedAssetId || !resolvedMediaId) return false;
         if (this._isMemoryMode()) {
-            return memoryWorkflowMedia.some(
-                (m) => m.workflow_id === resolvedWorkflowId && m.media_id === resolvedMediaId
+            return memoryAssetMedia.some(
+                (m) => m.asset_id === resolvedAssetId && m.media_id === resolvedMediaId
             );
         }
         const { data, error } = await this._getClientOrThrow()
             .from(this.tableName)
-            .select("workflow_id")
-            .eq("workflow_id", resolvedWorkflowId)
+            .select("asset_id")
+            .eq("asset_id", resolvedAssetId)
             .eq("media_id", resolvedMediaId)
             .limit(1);
         if (error) throw error;
         return (data || []).length > 0;
     }
 
-    async unlink({ workflowId, workflow_id, mediaId, media_id, role = null } = {}) {
-        const resolvedWorkflowId = workflowId || workflow_id;
+    async unlink({ assetId, asset_id, workflowId, workflow_id, mediaId, media_id, role = null } = {}) {
+        const resolvedAssetId = assetId || asset_id || workflowId || workflow_id;
         const resolvedMediaId = mediaId || media_id;
-        if (!resolvedWorkflowId && !resolvedMediaId) return;
+        if (!resolvedAssetId && !resolvedMediaId) return;
 
-        const normalizedRole = role ? inferWorkflowMediaRole({ role }) : null;
+        const normalizedRole = role ? inferAssetMediaRole({ role }) : null;
 
         if (this._isMemoryMode()) {
-            for (let i = memoryWorkflowMedia.length - 1; i >= 0; i--) {
-                const item = memoryWorkflowMedia[i];
-                const matchesWf = !resolvedWorkflowId || item.workflow_id === resolvedWorkflowId;
+            for (let i = memoryAssetMedia.length - 1; i >= 0; i--) {
+                const item = memoryAssetMedia[i];
+                const matchesAsset = !resolvedAssetId || item.asset_id === resolvedAssetId;
                 const matchesMedia = !resolvedMediaId || item.media_id === resolvedMediaId;
                 const matchesRole = !normalizedRole || item.role === normalizedRole;
-                if (matchesWf && matchesMedia && matchesRole) {
-                    memoryWorkflowMedia.splice(i, 1);
+                if (matchesAsset && matchesMedia && matchesRole) {
+                    memoryAssetMedia.splice(i, 1);
                 }
             }
             return;
@@ -894,7 +1057,7 @@ export class WorkflowMediaRepository {
             .from(this.tableName)
             .delete();
 
-        if (resolvedWorkflowId) query = query.eq("workflow_id", resolvedWorkflowId);
+        if (resolvedAssetId) query = query.eq("asset_id", resolvedAssetId);
         if (resolvedMediaId) query = query.eq("media_id", resolvedMediaId);
         if (normalizedRole) query = query.eq("role", normalizedRole);
 
@@ -902,9 +1065,14 @@ export class WorkflowMediaRepository {
         if (error) throw error;
     }
 
-    async unlinkByWorkflow(workflowId) {
-        if (!workflowId) return;
-        return this.unlink({ workflowId });
+    async unlinkByAsset(assetId) {
+        if (!assetId) return;
+        return this.unlink({ assetId });
+    }
+
+    async unlinkByWorkflow(assetId) {
+        if (!assetId) return;
+        return this.unlink({ assetId });
     }
 
     async unlinkByMedia(mediaId) {
@@ -940,12 +1108,13 @@ export class WorkflowMediaRepository {
 
     async countLinksForMedia(
         mediaId,
-        { workflowOnly = false, characterMediaRepo = null, elementMediaRepo = null } = {}
+        { assetOnly = false, workflowOnly = false, characterMediaRepo = null, elementMediaRepo = null } = {}
     ) {
         if (!mediaId) return 0;
+        const onlySelfTable = Boolean(assetOnly || workflowOnly);
         if (this._isMemoryMode()) {
-            let total = memoryWorkflowMedia.filter((m) => m.media_id === mediaId).length;
-            if (!workflowOnly) {
+            let total = memoryAssetMedia.filter((m) => m.media_id === mediaId).length;
+            if (!onlySelfTable) {
                 total += await this._countSiblingRepoLinks(characterMediaRepo, mediaId);
                 total += await this._countSiblingRepoLinks(elementMediaRepo, mediaId);
             }
@@ -959,7 +1128,7 @@ export class WorkflowMediaRepository {
         if (error) throw error;
         let total = Number(count || 0);
 
-        if (!workflowOnly) {
+        if (!onlySelfTable) {
             const [charCount, elemCount] = await Promise.all([
                 characterMediaRepo
                     ? this._countSiblingRepoLinks(characterMediaRepo, mediaId)
@@ -975,12 +1144,15 @@ export class WorkflowMediaRepository {
     }
 
     /**
-     * Atomically unlink a workflow_media relation and evaluate/reap orphan media in a single transaction.
+     * Atomically unlink an `asset_media` relation and evaluate/reap orphan media in a single transaction
+     * across ALL 3 junction tables (`asset_media`, `character_media`, `element_media`).
      * Uses row-level lock (FOR UPDATE) in PostgreSQL to serialize against concurrent attachments.
      *
      * Returns: { unlinked: boolean, is_orphan: boolean, storage_url: string|null, remaining_links: number, was_primary: boolean }
      */
     async unlinkAndReapOrphan({
+        assetId,
+        asset_id,
         workflowId,
         workflow_id,
         mediaId,
@@ -989,21 +1161,21 @@ export class WorkflowMediaRepository {
         characterMediaRepo = null,
         elementMediaRepo = null,
     } = {}) {
-        const resolvedWorkflowId = workflowId || workflow_id;
+        const resolvedAssetId = assetId || asset_id || workflowId || workflow_id;
         const resolvedMediaId = mediaId || media_id;
-        if (!resolvedWorkflowId || !resolvedMediaId) {
+        if (!resolvedAssetId || !resolvedMediaId) {
             return { unlinked: false, is_orphan: false, storage_url: null, remaining_links: 0, reason: "missing_ids" };
         }
 
-        const normalizedRole = role ? inferWorkflowMediaRole({ role }) : null;
+        const normalizedRole = role ? inferAssetMediaRole({ role }) : null;
 
         if (this._isMemoryMode()) {
             const matchingIndices = [];
             let wasPrimary = false;
-            for (let i = 0; i < memoryWorkflowMedia.length; i++) {
-                const m = memoryWorkflowMedia[i];
+            for (let i = 0; i < memoryAssetMedia.length; i++) {
+                const m = memoryAssetMedia[i];
                 if (
-                    m.workflow_id === resolvedWorkflowId &&
+                    m.asset_id === resolvedAssetId &&
                     m.media_id === resolvedMediaId &&
                     (!normalizedRole || m.role === normalizedRole)
                 ) {
@@ -1027,7 +1199,7 @@ export class WorkflowMediaRepository {
             }
 
             for (let i = matchingIndices.length - 1; i >= 0; i--) {
-                memoryWorkflowMedia.splice(matchingIndices[i], 1);
+                memoryAssetMedia.splice(matchingIndices[i], 1);
             }
 
             const remaining = await this.countLinksForMedia(resolvedMediaId, {
@@ -1047,10 +1219,9 @@ export class WorkflowMediaRepository {
 
         const client = this._getClientOrThrow();
 
-        // 1. Preferred atomic path: RPC in single transaction with row locking
         if (typeof client.rpc === "function") {
-            const { data, error } = await client.rpc("unlink_workflow_media_and_reap_orphan", {
-                p_workflow_id: resolvedWorkflowId,
+            const { data, error } = await client.rpc("unlink_asset_media_and_reap_orphan", {
+                p_asset_id: resolvedAssetId,
                 p_media_id: resolvedMediaId,
                 p_role: normalizedRole,
             });
@@ -1064,27 +1235,21 @@ export class WorkflowMediaRepository {
                 };
             }
             if (error) {
-                // Strict classification: ONLY PostgreSQL 42883 or specific PostgREST missing function error
-                const isMissingFunction = error.code === "42883"
-                    || (typeof error.message === "string" && (
-                        error.message.includes("unlink_workflow_media_and_reap_orphan") &&
-                        (error.message.includes("Could not find the function") || error.message.includes("does not exist"))
-                    ));
-                if (isMissingFunction) {
-                    const unavailableErr = new Error("Atomic media unlink RPC 'unlink_workflow_media_and_reap_orphan' is unavailable");
+                if (isMissingRpcError(error, "unlink_asset_media_and_reap_orphan")) {
+                    const unavailableErr = new Error("Atomic media unlink RPC 'unlink_asset_media_and_reap_orphan' is unavailable");
                     unavailableErr.code = "RPC_UNAVAILABLE";
                     unavailableErr.statusCode = 503;
                     throw unavailableErr;
                 }
-                // Any other database/schema error (e.g. 42703 undefined_column, 42P01 undefined_table) must propagate
                 throw error;
             }
         }
 
-        // If atomic RPC is not callable on database client, fail closed (never authorize storage delete sequentially)
-        const unavailableErr = new Error("Atomic media unlink RPC 'unlink_workflow_media_and_reap_orphan' is unavailable");
+        const unavailableErr = new Error("Atomic media unlink RPC 'unlink_asset_media_and_reap_orphan' is unavailable");
         unavailableErr.code = "RPC_UNAVAILABLE";
         unavailableErr.statusCode = 503;
         throw unavailableErr;
     }
 }
+
+export { WorkflowMediaRepository as AssetMediaRepository };

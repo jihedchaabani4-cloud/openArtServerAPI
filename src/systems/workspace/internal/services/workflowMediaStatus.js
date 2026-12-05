@@ -8,7 +8,7 @@
  */
 
 function normalizeWorkflowId(rawId) {
-    return String(rawId || "").replace(/^workflows\//, "").trim();
+    return String(rawId || "").replace(/^(?:workflows|assets)\//, "").trim();
 }
 
 function normalizeStatusMap(workflowIds, rawResult) {
@@ -25,7 +25,7 @@ function normalizeStatusMap(workflowIds, rawResult) {
 
     if (Array.isArray(rawResult)) {
         for (const row of rawResult) {
-            const wfId = normalizeWorkflowId(row?.workflow_id || row?.workflowId);
+            const wfId = normalizeWorkflowId(row?.asset_id || row?.assetId || row?.workflow_id || row?.workflowId);
             if (!wfId) continue;
             if (!grouped.has(wfId)) grouped.set(wfId, []);
             grouped.get(wfId).push(row);

@@ -38,17 +38,19 @@ export async function reconcileExpiredHolds({
   const holdsList = Array.isArray(expiredHolds) ? expiredHolds : [];
 
   for (const hold of holdsList) {
-    if (activeLifecycle && (hold.workflowId || hold.mediaId)) {
+    const containerId = hold.assetId || hold.workflowId || null;
+    if (activeLifecycle && (containerId || hold.mediaId)) {
       try {
         await activeLifecycle.failForExpiredHold({
           holdId: hold.holdId,
-          workflowId: hold.workflowId,
+          assetId: containerId,
+          workflowId: containerId,
           mediaId: hold.mediaId,
           reason: "Generation execution timed out. Your credits have been refunded.",
         });
       } catch (err) {
         activeLogger.warn(
-          { holdId: hold.holdId, workflowId: hold.workflowId, err: err.message },
+          { holdId: hold.holdId, assetId: containerId, workflowId: containerId, err: err.message },
           `Failed to mark media failed for expired hold ${hold.holdId}: ${err.message}`
         );
       }

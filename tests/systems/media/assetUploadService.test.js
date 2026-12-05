@@ -248,9 +248,9 @@ describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaS
         assert.equal(uploadCall.maxFiles, 1);
         assert.equal(uploadCall.userId, "user-1");
 
-        // Assert Workflow container was created with workflow_type: "UPLOAD"
+        // Assert Asset container was created with source_type: "upload"
         assert.equal(h.mockDb.workflows.createCalls.length, 1);
-        assert.equal(h.mockDb.workflows.createCalls[0].workflow_type, "UPLOAD");
+        assert.equal(h.mockDb.workflows.createCalls[0].source_type, "upload");
         assert.equal(h.mockDb.workflows.createCalls[0].project_id, "proj-1");
 
         // Assert WorkflowMediaService.attachMediaItems was called with role: "original" and maxAllowed: null
@@ -261,10 +261,13 @@ describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaS
         assert.strictEqual(attachCall.maxAllowed, null);
         assert.equal(attachCall.items[0].kind, "uploaded");
 
-        // Assert result DTO
+        // Assert result DTO (compat asset_id=mediaId + canonical parent_asset_id + workflowId)
         assert.equal(result.isNew, true);
         assert.equal(result.mediaId, "media-migrated-1");
+        assert.equal(result.asset_id, "media-migrated-1");
+        assert.equal(result.parent_asset_id, "wf-container-1");
         assert.equal(result.workflowId, "wf-container-1");
+        assert.equal(result.source_type, "upload");
         assert.equal(result.url, "https://mock-storage.local/migrated.webp");
     });
 

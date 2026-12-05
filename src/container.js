@@ -21,7 +21,8 @@ import {
     configureGeneration,
 } from "#generation/tools";
 import { configureWorkflowAdapters } from "#workflow-engine/tools";
-import {
+import * as mediaTools from "#media/tools";
+const {
     MediaRepository,
     WorkflowMediaRepository,
     MediaService,
@@ -36,7 +37,8 @@ import {
     completeMedia,
     persistExternalMedia,
     markMediaFailed,
-} from "#media/tools";
+} = mediaTools;
+const getAssetPrimaryMedia = mediaTools.getAssetPrimaryMedia || getWorkflowPrimaryMedia;
 import {
     CharacterRepository,
     CharacterMediaRepository,
@@ -168,11 +170,13 @@ if (failedOpsService) {
 }
 
 // ─── DB (decoupled entity & media repository map) ───────────────────────────
+const _assetRepo = new WorkflowRepository();
+const _assetMediaRepo = new WorkflowMediaRepository();
 export const db = {
     projects:       new ProjectRepository(),
-    workflows:      new WorkflowRepository(),
+    workflows:      _assetRepo,
     media:          new MediaRepository(),
-    workflowMedia:  new WorkflowMediaRepository(),
+    workflowMedia:  _assetMediaRepo,
     characters:     new CharacterRepository(),
     characterMedia: new CharacterMediaRepository(),
     elements:       new ElementRepository(),
@@ -180,12 +184,68 @@ export const db = {
     folders:        new FolderRepository(),
     trash:          new TrashRepository(),
 };
+Object.defineProperties(db, {
+    assets: {
+        get() { return db.workflows; },
+        set(v) { db.workflows = v; },
+        enumerable: true,
+        configurable: true,
+    },
+    assetMedia: {
+        get() { return db.workflowMedia; },
+        set(v) { db.workflowMedia = v; },
+        enumerable: true,
+        configurable: true,
+    },
+});
 /**
  * Builds the inverted per-resource-type ownership resolvers wired at the composition root.
  * Keeps System 5 (Identity) completely decoupled from foreign repositories and table schemas.
  */
 export function createOwnershipResolvers(targetDb) {
     const getDb = () => targetDb || {};
+
+    const resolveAsset = async (id, userId) => {
+        const d = getDb();
+        const assetRepo = d.assets || d.workflows;
+        const assetMediaRepo = d.assetMedia || d.workflowMedia;
+
+        const isOwnedAsset = async (record) => {
+            if (!record) return false;
+            if (record.user_id && record.user_id === userId) return true;
+            if (record.project_id && d.projects?.findByUser) {
+                const matches = await d.projects.findByUser(userId, record.project_id).catch(() => []);
+                if (matches?.length) return true;
+            }
+            return false;
+        };
+
+        let assetRecord = null;
+        if (assetRepo?.findById) {
+            assetRecord = await assetRepo.findById(id).catch(() => null);
+        }
+        if (!assetRecord && assetRepo?.getWorkflow) {
+            assetRecord = await assetRepo.getWorkflow(id).catch(() => null);
+        }
+        if (assetRecord) {
+            return (await isOwnedAsset(assetRecord)) ? assetRecord : null;
+        }
+
+        if (assetMediaRepo?.findByMedia && (assetRepo?.findById || assetRepo?.getWorkflow)) {
+            const links = await assetMediaRepo.findByMedia(id).catch(() => []);
+            for (const link of Array.isArray(links) ? links : []) {
+                const linkedAssetId = link?.asset_id || link?.assetId || link?.workflow_id || link?.workflowId;
+                if (!linkedAssetId) continue;
+                const candidate =
+                    (await assetRepo.findById?.(linkedAssetId).catch(() => null)) ||
+                    (await assetRepo.getWorkflow?.(linkedAssetId).catch(() => null));
+                if (await isOwnedAsset(candidate)) {
+                    return candidate;
+                }
+            }
+        }
+        return null;
+    };
 
     return {
         async project(id, userId) {
@@ -244,32 +304,9 @@ export function createOwnershipResolvers(targetDb) {
             return null;
         },
 
-        async workflow(id, userId) {
-            const d = getDb();
-            let wfRecord = null;
-            if (d.workflows?.findById) {
-                wfRecord = await d.workflows.findById(id).catch(() => null);
-            }
-            if (!wfRecord && d.workflows?.getWorkflow) {
-                wfRecord = await d.workflows.getWorkflow(id).catch(() => null);
-            }
-            if (!wfRecord && d.workflowMedia?.findByMedia && d.workflows?.findById) {
-                const links = await d.workflowMedia.findByMedia(id).catch(() => []);
-                const linkedWfId = links?.[0]?.workflow_id;
-                if (linkedWfId) {
-                    wfRecord = await d.workflows.findById(linkedWfId).catch(() => null);
-                }
-            }
+        asset: resolveAsset,
 
-            if (wfRecord) {
-                if (wfRecord.user_id && wfRecord.user_id === userId) return wfRecord;
-                if (wfRecord.project_id && d.projects?.findByUser) {
-                    const matches = await d.projects.findByUser(userId, wfRecord.project_id).catch(() => []);
-                    if (matches?.length) return wfRecord;
-                }
-            }
-            return null;
-        },
+        workflow: resolveAsset,
 
         async media(id, userId) {
             const d = getDb();
@@ -289,20 +326,22 @@ export function createOwnershipResolvers(targetDb) {
                 }
 
                 const targetMediaId = mediaRecord.id || id;
+                const assetRepo = d.assets || d.workflows;
+                const assetMediaRepo = d.assetMedia || d.workflowMedia;
 
-                // 1. Check ALL workflow_media links
-                if (d.workflowMedia?.findByMedia && (d.workflows?.findById || d.workflows?.getWorkflow)) {
-                    const wfLinks = await d.workflowMedia.findByMedia(targetMediaId).catch(() => []);
-                    for (const link of Array.isArray(wfLinks) ? wfLinks : []) {
-                        const linkedWfId = link?.workflow_id || link?.workflowId;
-                        if (!linkedWfId) continue;
-                        const parentWf =
-                            (await d.workflows.findById?.(linkedWfId).catch(() => null)) ||
-                            (await d.workflows.getWorkflow?.(linkedWfId).catch(() => null));
-                        if (!parentWf) continue;
-                        if (parentWf.user_id && parentWf.user_id === userId) return mediaRecord;
-                        if (parentWf.project_id && d.projects?.findByUser) {
-                            const matches = await d.projects.findByUser(userId, parentWf.project_id).catch(() => []);
+                // 1. Check ALL asset_media links
+                if (assetMediaRepo?.findByMedia && (assetRepo?.findById || assetRepo?.getWorkflow)) {
+                    const assetLinks = await assetMediaRepo.findByMedia(targetMediaId).catch(() => []);
+                    for (const link of Array.isArray(assetLinks) ? assetLinks : []) {
+                        const linkedAssetId = link?.asset_id || link?.assetId || link?.workflow_id || link?.workflowId;
+                        if (!linkedAssetId) continue;
+                        const parentAsset =
+                            (await assetRepo.findById?.(linkedAssetId).catch(() => null)) ||
+                            (await assetRepo.getWorkflow?.(linkedAssetId).catch(() => null));
+                        if (!parentAsset) continue;
+                        if (parentAsset.user_id && parentAsset.user_id === userId) return mediaRecord;
+                        if (parentAsset.project_id && d.projects?.findByUser) {
+                            const matches = await d.projects.findByUser(userId, parentAsset.project_id).catch(() => []);
                             if (matches?.length) return mediaRecord;
                         }
                     }
@@ -414,6 +453,7 @@ export const workflowAdapters = Object.freeze({
     getElementPromptContext,
     getMediaById,
     getMediaUrls,
+    getAssetPrimaryMedia,
     getWorkflowPrimaryMedia,
     completeMedia,
     persistExternalMedia,

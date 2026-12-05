@@ -10,9 +10,9 @@ const controllerLogger = createLogger("controller");
 // ── PATCH /api/workflows/:id ──────────────────────────────────────────────────
 export const patchWorkflow = async (req, res) => {
     const { id } = req.params;
-    const cleanId = String(id || "").replace(/^workflows\//, "").trim();
+    const cleanId = String(id || "").replace(/^(?:workflows|assets)\//, "").trim();
     const userId = req.user?.id;
-    controllerLogger.debug({ workflowId: cleanId, userId }, `PATCH /api/workflows/${cleanId}`);
+    controllerLogger.debug({ assetId: cleanId, workflowId: cleanId, userId }, `PATCH /api/workflows/${cleanId}`);
 
     try {
         const { workflowService } = getGenerationServices();
@@ -23,8 +23,8 @@ export const patchWorkflow = async (req, res) => {
             req,
         });
 
-        controllerLogger.info({ workflowId: cleanId }, `patchWorkflow ${cleanId} success`);
-        return res.json({ ok: true, workflow: result.workflow, display_name: result.displayName });
+        controllerLogger.info({ assetId: cleanId, workflowId: cleanId }, `patchWorkflow ${cleanId} success`);
+        return res.json({ ok: true, asset: result.workflow, workflow: result.workflow, display_name: result.displayName });
     } catch (err) {
         controllerLogger.error({ workflowId: cleanId, err }, `patchWorkflow ${cleanId} failed: ${err.message}`);
         const { statusCode, errorCode, publicMessage } = safePublicRouteError(err);
@@ -48,6 +48,7 @@ export const deleteWorkflow = async (req, res) => {
 
         return res.json({
             ok: true,
+            deleted_asset_id:    result.assetId || result.workflowId,
             deleted_workflow_id: result.workflowId,
             deleted_media_count: result.deletedMediaCount || 0,
             storage_failures:    result.storageFailures?.length || 0,
@@ -67,13 +68,13 @@ export const deleteWorkflow = async (req, res) => {
 // ── DELETE /api/workflows (bulk) ──────────────────────────────────────────────
 export const bulkDeleteWorkflows = async (req, res) => {
     const userId = req.user.id;
-    const workflow_ids = req.body?.workflow_ids;
+    const targetIds = req.body?.asset_ids ?? req.body?.assetIds ?? req.body?.workflow_ids ?? req.body?.workflowIds;
     const trash = req.query?.trash ?? req.body?.trash;
 
     try {
         const { trashService } = getGenerationServices();
         const result = await trashService.requestDeleteMany({
-            ids: workflow_ids,
+            ids: targetIds,
             userId,
             trash,
             req,
@@ -81,6 +82,7 @@ export const bulkDeleteWorkflows = async (req, res) => {
 
         return res.json({
             ok: true,
+            asset_ids:    result.asset_ids || result.workflow_ids,
             workflow_ids: result.workflow_ids,
             count:        result.count,
             results:      result.results,
@@ -104,7 +106,7 @@ export const toggleLike = async (req, res) => {
         const userId = req.user.id;
 
         const { workflowService } = getGenerationServices();
-        const result = await workflowService.toggleLike({ workflowId: id, userId, req });
+        const result = await workflowService.toggleLike({ assetId: id, workflowId: id, userId, req });
         return res.json({ ok: true, favorited: result.favorited });
     } catch (err) {
         controllerLogger.error({ workflowId: req.params.id, err }, `Error toggling like for workflow ${req.params.id}: ${err.message}`);
@@ -117,10 +119,11 @@ export const toggleLike = async (req, res) => {
 export const bulkToggleLike = async (req, res) => {
     try {
         const userId = req.user.id;
-        const rawIds = req.body?.workflow_ids;
+        const rawIds = req.body?.asset_ids ?? req.body?.assetIds ?? req.body?.workflow_ids ?? req.body?.workflowIds;
 
         const { workflowService } = getGenerationServices();
         const result = await workflowService.bulkToggleLike({
+            assetIds:    rawIds,
             workflowIds: rawIds,
             favorited:   req.body?.favorited,
             userId,
@@ -129,9 +132,11 @@ export const bulkToggleLike = async (req, res) => {
 
         return res.json({
             ok:           true,
+            asset_ids:    result.asset_ids || result.workflow_ids,
             workflow_ids: result.workflow_ids,
             count:        result.count,
             favorited:    result.favorited,
+            assets:       result.assets || result.workflows,
             workflows:    result.workflows,
         });
     } catch (err) {
@@ -153,6 +158,7 @@ export const setPrimaryMedia = async (req, res) => {
 
         const { workflowService } = getGenerationServices();
         const result = await workflowService.setPrimaryMedia({
+            assetId:    id,
             workflowId: id,
             mediaId:    targetMediaId,
             userId,
@@ -215,11 +221,22 @@ export const detachMediaToNewWorkflow = async (req, res) => {
 export const deleteMedia = async (req, res) => {
     try {
         const { media_id } = req.params;
-        const workflowId = req.params?.workflow_id || req.query?.workflow_id || req.query?.workflowId || req.body?.workflow_id || req.body?.workflowId || null;
+        const workflowId =
+            req.params?.asset_id ||
+            req.params?.workflow_id ||
+            req.query?.asset_id ||
+            req.query?.assetId ||
+            req.query?.workflow_id ||
+            req.query?.workflowId ||
+            req.body?.asset_id ||
+            req.body?.assetId ||
+            req.body?.workflow_id ||
+            req.body?.workflowId ||
+            null;
         const userId = req.user.id;
 
         const { workflowService } = getGenerationServices();
-        const result = await workflowService.deleteMedia({ mediaId: media_id, workflowId, userId, req });
+        const result = await workflowService.deleteMedia({ mediaId: media_id, assetId: workflowId, workflowId, userId, req });
 
         return res.json({
             ok:                    true,

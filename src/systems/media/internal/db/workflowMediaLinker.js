@@ -11,11 +11,17 @@ function getDefaultRepo() {
     return defaultRepo;
 }
 
-async function resolveWorkflowMediaRepo(db) {
+async function resolveAssetMediaRepo(db) {
+    if (db?.assetMedia?.linkMedia) {
+        return db.assetMedia;
+    }
     if (db?.workflowMedia?.linkMedia) {
         return db.workflowMedia;
     }
     const configuredDb = getMediaDb();
+    if (configuredDb?.assetMedia?.linkMedia) {
+        return configuredDb.assetMedia;
+    }
     if (configuredDb?.workflowMedia?.linkMedia) {
         return configuredDb.workflowMedia;
     }
@@ -23,13 +29,13 @@ async function resolveWorkflowMediaRepo(db) {
 }
 
 /**
- * Canonical write helper that links a media record to a workflow strictly in `public.workflow_media`.
+ * Canonical write helper that links a media record to an asset container strictly in `public.asset_media`.
  * Never writes or updates `media.workflow_id`.
  *
  * Supports calling conventions:
- *   - createMediaInWorkflow({ workflowId, mediaId, role, stepId, workflowType, db, operation })
- *   - createMediaInWorkflow(db, { workflowId, mediaId, role, stepId, workflowType, operation })
- *   - createMediaInWorkflow(workflowId, mediaId, role, db)
+ *   - createMediaInWorkflow({ assetId, workflowId, mediaId, role, stepId, sourceType, workflowType, parentMediaId, db, operation })
+ *   - createMediaInWorkflow(db, { assetId, workflowId, mediaId, role, stepId, sourceType, workflowType, parentMediaId, operation })
+ *   - createMediaInWorkflow(assetId, mediaId, role, db)
  */
 export async function createMediaInWorkflow(firstArg, secondArg, thirdArg, fourthArg) {
     let db = null;
@@ -37,7 +43,7 @@ export async function createMediaInWorkflow(firstArg, secondArg, thirdArg, fourt
 
     if (typeof firstArg === "string") {
         opts = {
-            workflowId: firstArg,
+            assetId: firstArg,
             mediaId: secondArg,
             role: thirdArg,
         };
@@ -46,7 +52,7 @@ export async function createMediaInWorkflow(firstArg, secondArg, thirdArg, fourt
         db = firstArg;
         opts = secondArg;
     } else if (firstArg && typeof firstArg === "object") {
-        if (firstArg.workflowMedia || firstArg.media || firstArg.workflows) {
+        if (firstArg.assetMedia || firstArg.workflowMedia || firstArg.media || firstArg.assets || firstArg.workflows) {
             db = firstArg;
             opts = {};
         } else {
@@ -56,6 +62,8 @@ export async function createMediaInWorkflow(firstArg, secondArg, thirdArg, fourt
     }
 
     const {
+        assetId,
+        asset_id,
         workflowId,
         workflow_id,
         mediaId,
@@ -63,33 +71,39 @@ export async function createMediaInWorkflow(firstArg, secondArg, thirdArg, fourt
         stepId,
         step_id,
         role,
+        sourceType,
+        source_type,
         workflowType,
         workflow_type,
+        parentMediaId,
+        parent_media_id,
         operation = "createMediaInWorkflow",
     } = opts;
 
-    const resolvedWorkflowId = workflowId || workflow_id;
+    const resolvedAssetId = assetId || asset_id || workflowId || workflow_id;
     const resolvedMediaId = mediaId || media_id;
     const resolvedStepId = stepId || step_id;
+    const resolvedParentMediaId = parentMediaId || parent_media_id || null;
 
-    if (!resolvedWorkflowId || !resolvedMediaId) {
+    if (!resolvedAssetId || !resolvedMediaId) {
         return null;
     }
 
-    const workflowMediaRepo = (db && db.workflowMedia && typeof db.workflowMedia.linkMedia === "function")
-        ? db.workflowMedia
-        : await resolveWorkflowMediaRepo(db);
-    if (!workflowMediaRepo?.linkMedia) {
+    const assetMediaRepo = await resolveAssetMediaRepo(db);
+    if (!assetMediaRepo?.linkMedia) {
         return null;
     }
 
     try {
-        const res = await workflowMediaRepo.linkMedia({
-            workflowId: resolvedWorkflowId,
+        const res = await assetMediaRepo.linkMedia({
+            assetId: resolvedAssetId,
+            workflowId: resolvedAssetId,
             mediaId: resolvedMediaId,
             ...(role ? { role } : {}),
             ...(resolvedStepId ? { stepId: resolvedStepId } : {}),
+            ...(sourceType || source_type ? { sourceType: sourceType || source_type } : {}),
             ...(workflowType || workflow_type ? { workflowType: workflowType || workflow_type } : {}),
+            ...(resolvedParentMediaId ? { parentMediaId: resolvedParentMediaId } : {}),
             ...(opts.is_primary !== undefined ? { is_primary: opts.is_primary } : {}),
             ...(opts.isPrimary !== undefined ? { isPrimary: opts.isPrimary } : {}),
             ...(opts.metadata !== undefined ? { metadata: opts.metadata } : {}),
@@ -99,7 +113,8 @@ export async function createMediaInWorkflow(firstArg, secondArg, thirdArg, fourt
         crudOperationLog({
             operation,
             status: "warning",
-            workflowId: resolvedWorkflowId,
+            assetId: resolvedAssetId,
+            workflowId: resolvedAssetId,
             mediaId: resolvedMediaId,
             message: err.message,
         });

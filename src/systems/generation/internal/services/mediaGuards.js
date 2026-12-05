@@ -42,9 +42,13 @@ export function assertAllowedMediaType(mediaInfo, allowedMediaTypes, resourceId 
 
 export async function assertMediaUsable({
     media_id,
+    asset_id = null,
+    assetId = null,
     workflow_id = null,
+    workflowId = null,
     project_id = null,
 }, options = {}) {
+    const targetAssetId = asset_id || assetId || workflow_id || workflowId || null;
     const { allowProcessing = false } = options;
     const db = options.db || getGenerationServices().db;
     if (!db) {
@@ -56,13 +60,14 @@ export async function assertMediaUsable({
     }
 
     let targetMediaId = media_id;
-    if (!targetMediaId && workflow_id) {
-        const primary = await db.workflows.getPrimaryMedia(workflow_id);
+    if (!targetMediaId && targetAssetId) {
+        const assetRepo = db.assets || db.workflows;
+        const primary = await assetRepo.getPrimaryMedia(targetAssetId);
         if (primary && primary.id) targetMediaId = primary.id;
     }
 
     if (!targetMediaId) {
-        throw new GenerationValidationError("media_id or workflow_id is required to resolve media");
+        throw new GenerationValidationError("media_id or asset_id is required to resolve media");
     }
 
     const media = await db.media.findWithContext(targetMediaId);
@@ -89,19 +94,21 @@ export async function assertMediaUsable({
         }
     }
 
-    if (workflow_id) {
+    if (targetAssetId) {
         let isLinked = false;
-        if (db?.workflowMedia?.isMediaLinkedToWorkflow) {
-            isLinked = await db.workflowMedia.isMediaLinkedToWorkflow({
-                workflowId: workflow_id,
+        const assetMediaRepo = db?.assetMedia || db?.workflowMedia;
+        if (assetMediaRepo?.isMediaLinkedToWorkflow) {
+            isLinked = await assetMediaRepo.isMediaLinkedToWorkflow({
+                assetId: targetAssetId,
+                workflowId: targetAssetId,
                 mediaId: targetMediaId,
             }).catch(() => false);
-        } else if (db?.workflowMedia?.findByMedia) {
-            const links = await db.workflowMedia.findByMedia(targetMediaId).catch(() => []);
-            isLinked = links.some((row) => row.workflow_id === workflow_id);
+        } else if (assetMediaRepo?.findByMedia) {
+            const links = await assetMediaRepo.findByMedia(targetMediaId).catch(() => []);
+            isLinked = links.some((row) => (row.asset_id || row.assetId || row.workflow_id || row.workflowId) === targetAssetId);
         }
         if (!isLinked) {
-            throw new GenerationError("MEDIA_WORKFLOW_MISMATCH", "Media does not belong to this workflow", {
+            throw new GenerationError("MEDIA_WORKFLOW_MISMATCH", "Media does not belong to this asset", {
                 statusCode: 403,
                 category: "USER_FAULT",
             });

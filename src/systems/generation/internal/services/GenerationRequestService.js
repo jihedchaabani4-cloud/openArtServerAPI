@@ -164,6 +164,8 @@ export class GenerationRequestService {
         redis = undefined,
         assertOwns: assertOwnsFn = assertOwns,
         assertOwnsAny: assertOwnsAnyFn = assertOwnsAny,
+        createPlaceholder = createGenerationPlaceholderAtomic,
+        appendMedia = appendMediaToWorkflow,
     }) {
         this.db = db;
         this.workflowDispatcher = workflowDispatcher;
@@ -172,6 +174,8 @@ export class GenerationRequestService {
         this.redis = redis !== undefined ? redis : (envConfig.isTest ? null : redisConnection);
         this.assertOwns = assertOwnsFn;
         this.assertOwnsAny = assertOwnsAnyFn;
+        this.createPlaceholder = createPlaceholder;
+        this.appendMedia = appendMedia;
         this._inFlightEditWorkflows = new Set();
     }
 
@@ -207,13 +211,13 @@ export class GenerationRequestService {
         const allElemIds = [...new Set([...elements, ...inlineElemIds])];
 
         for (const refId of allRefIds) {
-            await this.assertOwnsAny(["workflow", "character", "element", "media"], refId, userId);
+            await this.assertOwnsAny(["asset", "character", "element", "media"], refId, userId);
         }
         for (const charId of allCharIds) {
-            await this.assertOwnsAny(["character", "workflow"], charId, userId);
+            await this.assertOwnsAny(["character", "asset"], charId, userId);
         }
         for (const elemId of allElemIds) {
-            await this.assertOwnsAny(["element", "workflow"], elemId, userId);
+            await this.assertOwnsAny(["element", "asset"], elemId, userId);
         }
 
         if (parameters && typeof parameters === "object") {
@@ -222,10 +226,69 @@ export class GenerationRequestService {
                 for (const mediaRefId of toMediaIdList(parameters[field])) {
                     if (!mediaRefId || seenMediaParamIds.has(mediaRefId)) continue;
                     seenMediaParamIds.add(mediaRefId);
-                    await this.assertOwnsAny(["workflow", "media"], mediaRefId, userId);
+                    await this.assertOwnsAny(["asset", "media"], mediaRefId, userId);
                 }
             }
         }
+    }
+
+    /**
+     * Resolves lineage (`source_asset_id`) when a new Asset is derived from an existing Asset
+     * (e.g., Image-to-Video via `parameters.input_image`, `parameters.input_video`, or primary reference).
+     */
+    async _resolveSourceAssetId({ explicitSourceAssetId = null, parameters = {}, references = [] } = {}) {
+        if (typeof explicitSourceAssetId === "string" && explicitSourceAssetId.trim()) {
+            return explicitSourceAssetId.trim();
+        }
+
+        const candidates = [];
+        const pushIds = (val) => {
+            for (const id of toMediaIdList(val)) {
+                if (id && !RAW_HTTP_URL_REGEX.test(id) && !candidates.includes(id)) {
+                    candidates.push(id);
+                }
+            }
+        };
+
+        const params = parameters && typeof parameters === "object" ? parameters : {};
+        pushIds(params.input_image);
+        pushIds(params.input_video);
+        pushIds(params.image_url);
+        pushIds(params.reference_video);
+        pushIds(params.images);
+        pushIds(params.reference_images);
+        pushIds(params.reference_videos);
+        pushIds(references);
+
+        if (candidates.length === 0) return null;
+
+        const assetRepo = this.db?.assets || this.db?.workflows;
+        const assetMediaRepo = this.db?.assetMedia || this.db?.workflowMedia;
+
+        for (const candidateId of candidates) {
+            if (typeof assetRepo?.findById === "function") {
+                const assetRow = await assetRepo.findById(candidateId).catch(() => null);
+                if (assetRow?.id) {
+                    return assetRow.id;
+                }
+            } else if (typeof assetRepo?.getWorkflow === "function") {
+                const assetRow = await assetRepo.getWorkflow(candidateId).catch(() => null);
+                if (assetRow?.id) {
+                    return assetRow.id;
+                }
+            }
+
+            if (typeof assetMediaRepo?.findByMedia === "function") {
+                const links = await assetMediaRepo.findByMedia(candidateId).catch(() => []);
+                const linkedAssetId =
+                    links?.[0]?.asset_id || links?.[0]?.assetId || links?.[0]?.workflow_id || links?.[0]?.workflowId || null;
+                if (linkedAssetId) {
+                    return linkedAssetId;
+                }
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -369,6 +432,7 @@ export class GenerationRequestService {
         useCaseId,
         runtimeInput,
         userId,
+        assetId,
         workflowId,
         mediaId,
         serverMediaIds,
@@ -376,43 +440,45 @@ export class GenerationRequestService {
         label = "workflow",
         logMeta = {},
     }) {
+        const targetAssetId = assetId || workflowId;
         let taskId = null;
         let hasSufficientCredits = true;
         let creditErrorMsg = null;
         let calculatedCost = null;
 
         try {
-            logger.debug({ workflowId, mediaId, useCase: useCaseId }, `Dispatching ${label} via WorkflowDispatchService`);
+            logger.debug({ assetId: targetAssetId, mediaId, useCase: useCaseId }, `Dispatching ${label} via WorkflowDispatchService`);
             const prepared = await this.workflowDispatcher.dispatch({
                 useCaseId,
                 input: runtimeInput,
                 userId,
                 executionId: randomUUID(),
-                traceId: workflowId,
+                traceId: targetAssetId,
                 serverContext: {
-                    workflowId,
+                    assetId: targetAssetId,
                     mediaIds: serverMediaIds,
                     projectId,
                 },
             });
 
-            taskId = prepared.jobId || prepared.executionId || workflowId;
+            taskId = prepared.jobId || prepared.executionId || targetAssetId;
             calculatedCost = prepared.cost?.totalCredits ?? null;
             logger.info(
-                { calculatedCost, taskId, workflowId, mediaId, ...logMeta },
+                { calculatedCost, taskId, assetId: targetAssetId, mediaId, ...logMeta },
                 `Reserved ${calculatedCost} credits & enqueued ${label} job "${taskId}"`
             );
         } catch (serviceErr) {
             if (BILLING_ERROR_CODES.has(serviceErr.code)) {
                 hasSufficientCredits = false;
                 creditErrorMsg = serviceErr.message;
-                logger.warn({ workflowId, mediaId, code: serviceErr.code }, `Billing error: ${serviceErr.message}`);
+                logger.warn({ assetId: targetAssetId, mediaId, code: serviceErr.code }, `Billing error: ${serviceErr.message}`);
             } else if (serviceErr.code === "QUEUE_DISPATCH_FAILED") {
-                logger.error({ workflowId, mediaId, code: serviceErr.code }, `Queue dispatch failed: ${serviceErr.message}`);
+                logger.error({ assetId: targetAssetId, mediaId, code: serviceErr.code }, `Queue dispatch failed: ${serviceErr.message}`);
                 await this._updatePlaceholderStatusSafe(mediaId, "failed", serviceErr.message);
                 const dispatchError = new AppError(serviceErr.message, 503);
                 dispatchError.code = "QUEUE_DISPATCH_FAILED";
-                dispatchError.workflowId = workflowId;
+                dispatchError.assetId = targetAssetId;
+                dispatchError.workflowId = targetAssetId;
                 dispatchError.mediaId = mediaId;
                 dispatchError.mediaIds = serverMediaIds;
                 throw dispatchError;
@@ -441,6 +507,7 @@ export class GenerationRequestService {
         model,
         projectId,
         folderId,
+        sourceAssetId = null,
         references = [],
         characters = [],
         elements = [],
@@ -461,6 +528,7 @@ export class GenerationRequestService {
         let resolvedModel = model;
         let resolvedProjectId = projectId;
         let resolvedFolderId = folderId ?? null;
+        let explicitSourceAssetId = sourceAssetId ?? null;
         let rawReferences = references;
         let rawCharacters = characters;
         let rawElements = elements;
@@ -487,6 +555,11 @@ export class GenerationRequestService {
                 body.folderId ||
                 body.collection_id ||
                 body.collectionId ||
+                null;
+            explicitSourceAssetId =
+                body.source_asset_id ||
+                body.sourceAssetId ||
+                explicitSourceAssetId ||
                 null;
         }
 
@@ -528,8 +601,11 @@ export class GenerationRequestService {
             (path) => `Parameter "${path}": direct URLs are not permitted. Use a workflow ID instead.`
         );
 
-        // 2. Single fail-fast ownership gate (project + references + MEDIA_PARAM_KEYS + inline entity tags)
+        // 2. Single fail-fast ownership gate (project + optional explicit source_asset_id + references + MEDIA_PARAM_KEYS + inline entity tags)
         await this.assertOwns("project", resolvedProjectId, userId);
+        if (typeof explicitSourceAssetId === "string" && explicitSourceAssetId.trim()) {
+            await this.assertOwns("asset", explicitSourceAssetId.trim(), userId);
+        }
         await this._assertReferencesAndEntitiesOwned({
             userId,
             prompt: trimmedPrompt,
@@ -596,20 +672,29 @@ export class GenerationRequestService {
             created_at: new Date().toISOString(),
         };
 
+        const resolvedSourceAssetId = await this._resolveSourceAssetId({
+            explicitSourceAssetId,
+            parameters: resolvedParams,
+            references: sanitizedReferences,
+        });
+
         try {
             const requestedWorkflowId = randomUUID();
             const requestedMediaId = randomUUID();
 
-            // 6. Atomically create Workflow + single Media placeholder (with pre-persisted generation_config)
-            //    + workflow_media primary link in 1 DB hop via create_generation_placeholder_atomic RPC
+            // 6. Atomically create Asset + single Media placeholder (with pre-persisted generation_config)
+            //    + asset_media v1 primary link in 1 DB hop via create_asset_placeholder_atomic RPC
             //    (with safe multi-step fallback for mock db objects / pre-migration environments).
-            const placeholder = await createGenerationPlaceholderAtomic(this.db, {
+            const placeholder = await this.createPlaceholder(this.db, {
+                assetId: requestedWorkflowId,
                 workflowId: requestedWorkflowId,
                 mediaId: requestedMediaId,
                 projectId: resolvedProjectId,
                 userId,
                 displayName: (resolvedPrompt || "").slice(0, 60),
+                sourceType: "generation",
                 workflowType: "GENERATION",
+                ...(resolvedSourceAssetId ? { sourceAssetId: resolvedSourceAssetId } : {}),
                 folderId: validatedFolderId,
                 stepId: resolvedStepId,
                 width: resolvedMediaMeta.width,
@@ -618,10 +703,11 @@ export class GenerationRequestService {
                 operation: `${mediaType}Generation:linkWorkflowMedia`,
             });
 
-            workflowId = placeholder.workflowId || requestedWorkflowId;
+            workflowId = placeholder.assetId || placeholder.workflowId || requestedWorkflowId;
             mediaId = placeholder.mediaId || requestedMediaId;
+            const persistedSourceAssetId = placeholder.sourceAssetId ?? placeholder.source_asset_id ?? resolvedSourceAssetId ?? null;
             serverMediaIds = [mediaId];
-            logger.info({ workflowId, mediaId, projectId: resolvedProjectId, mediaType, atomic: placeholder.atomic }, `Workflow and media placeholder created`);
+            logger.info({ assetId: workflowId, mediaId, projectId: resolvedProjectId, sourceAssetId: persistedSourceAssetId, mediaType, atomic: placeholder.atomic }, `Asset and media placeholder created`);
 
             // 7. Prepare workflow-engine runtime input (ownership already verified fail-fast above)
             const runtimeInput = {
@@ -636,8 +722,10 @@ export class GenerationRequestService {
                 parameters: sanitizedParams,
                 verify_ownership: false,
                 project_id: resolvedProjectId,
+                asset_id: workflowId,
                 workflow_id: workflowId,
                 media_id: mediaId,
+                serverAssetId: workflowId,
                 serverWorkflowId: workflowId,
                 serverMediaIds,
                 serverProjectId: resolvedProjectId,
@@ -649,12 +737,22 @@ export class GenerationRequestService {
                     useCaseId: resolvedUseCaseId,
                     runtimeInput,
                     userId,
+                    assetId: workflowId,
                     workflowId,
                     mediaId,
                     serverMediaIds,
                     projectId: resolvedProjectId,
                     label: "workflow",
                 });
+
+            const containerSummary = {
+                id: workflowId,
+                primary_media_id: mediaId,
+                media_ids: serverMediaIds,
+                source_type: "generation",
+                source_asset_id: persistedSourceAssetId,
+                workflow_type: "GENERATION",
+            };
 
             return {
                 ok: true,
@@ -664,18 +762,16 @@ export class GenerationRequestService {
                     ? (resolvedDefaultMessages.started || `${mediaType} generation started.`)
                     : (creditErrorMsg || resolvedDefaultMessages.addCredits || `Add credits to generate your ${mediaType}.`),
                 cost: calculatedCost,
+                assetId: workflowId,
                 workflowId,
+                sourceAssetId: persistedSourceAssetId,
                 mediaId,
                 mediaIds: serverMediaIds,
                 taskId,
                 project_id: resolvedProjectId,
                 session_id: null,
-                workflow: {
-                    id: workflowId,
-                    primary_media_id: mediaId,
-                    media_ids: serverMediaIds,
-                    workflow_type: "GENERATION",
-                },
+                asset: containerSummary,
+                workflow: containerSummary,
             };
         } catch (err) {
             if (err.code !== "QUEUE_DISPATCH_FAILED") {
@@ -860,6 +956,7 @@ export class GenerationRequestService {
      */
     async requestImageEdit({
         userId,
+        assetId,
         workflowId,
         editType,
         stepId,
@@ -881,7 +978,7 @@ export class GenerationRequestService {
         const resolvedUseCaseId = useCaseId || editDefaults?.useCaseId;
         const resolvedDefaultMessages = defaultMessages || editDefaults?.defaultMessages || {};
 
-        let resolvedWorkflowId = workflowId;
+        let resolvedWorkflowId = assetId || workflowId;
         let resolvedModel = model;
         let resolvedSchema = schema;
         let resolvedPrompt = prompt;
@@ -899,7 +996,7 @@ export class GenerationRequestService {
                 });
             }
             const parsed = editDefaults.parse(body);
-            resolvedWorkflowId = parsed.workflowId;
+            resolvedWorkflowId = parsed.assetId || parsed.workflowId;
             resolvedModel = parsed.model ?? resolvedModel ?? IMAGE_EDIT_MODELS[editType];
             resolvedSchema = parsed.schema;
             resolvedPrompt = parsed.prompt;
@@ -911,8 +1008,8 @@ export class GenerationRequestService {
             resolvedParameters = parsed.parameters ?? {};
         }
 
-        // 1. Single fail-fast ownership gate (workflow + references/characters/elements/inline tags)
-        const ownedWorkflow = await this.assertOwns("workflow", resolvedWorkflowId, userId);
+        // 1. Single fail-fast ownership gate (asset + references/characters/elements/inline tags)
+        const ownedWorkflow = await this.assertOwns("asset", resolvedWorkflowId, userId);
 
         const normalizedReferences = Array.isArray(resolvedReferences) ? resolvedReferences : [];
         const normalizedCharacters = Array.isArray(resolvedCharacters) ? resolvedCharacters : [];
@@ -940,10 +1037,12 @@ export class GenerationRequestService {
             throw new AppError("Workflow not found", 404, { code: "WORKFLOW_NOT_FOUND" });
         }
 
-        const workflowType = String(workflow.workflow_type || workflow.workflowType || "").trim().toUpperCase();
+        const workflowType = String(
+            workflow.source_type || workflow.sourceType || workflow.workflow_type || workflow.workflowType || ""
+        ).trim().toUpperCase();
         if (workflowType && !EDITABLE_CONTAINER_WORKFLOW_TYPES.has(workflowType)) {
             throw new AppError(
-                `In-place image edits are not supported on "${workflowType}" workflows. Edit generated or uploaded image workflows instead.`,
+                `In-place image edits are not supported on "${workflowType}" assets. Edit generated or uploaded image assets instead.`,
                 400,
                 { code: "UNSUPPORTED_WORKFLOW_TYPE" }
             );
@@ -1037,10 +1136,16 @@ export class GenerationRequestService {
 
             const modelMaxReferences = Number(modelSchema?.parameters?.images?.max);
 
-            // 5. In-Place Placeholder Append + Immediate `is_primary = true` Swap
+            // 5. In-Place Versioned Placeholder Append (role: "edit", parentMediaId: sourceMediaId) + Immediate `is_primary = true` Swap
             const requestedMediaId = randomUUID();
-            const createdMedia = await appendMediaToWorkflow(this.db, {
+            const createdMedia = await this.appendMedia(this.db, {
+                assetId: resolvedWorkflowId,
+                asset_id: resolvedWorkflowId,
                 workflow_id: resolvedWorkflowId,
+                workflowId: resolvedWorkflowId,
+                role: "edit",
+                parentMediaId: sourceMediaId,
+                parent_media_id: sourceMediaId,
                 mediaData: {
                     id: requestedMediaId,
                     project_id: workflow.project_id,
@@ -1054,10 +1159,12 @@ export class GenerationRequestService {
                 initialStatus: "processing",
             });
 
-            newMediaId = createdMedia?.id || requestedMediaId;
+            newMediaId = createdMedia?.id || createdMedia?.media_id || requestedMediaId;
+            const versionNumber = createdMedia?.version_number ?? createdMedia?.versionNumber ?? null;
+            const parentMediaId = createdMedia?.parent_media_id ?? createdMedia?.parentMediaId ?? sourceMediaId;
             const serverMediaIds = [newMediaId];
             logger.info(
-                { workflowId: resolvedWorkflowId, mediaId: newMediaId, sourceMediaId, projectId: workflow.project_id, editType },
+                { assetId: resolvedWorkflowId, mediaId: newMediaId, sourceMediaId, parentMediaId, versionNumber, projectId: workflow.project_id, editType },
                 "In-place image edit placeholder appended and promoted to primary"
             );
 
@@ -1080,8 +1187,10 @@ export class GenerationRequestService {
                 edit_settings: resolvedEditSettings,
                 verify_ownership: false,
                 project_id: workflow.project_id,
+                asset_id: resolvedWorkflowId,
                 workflow_id: resolvedWorkflowId,
                 media_id: newMediaId,
+                serverAssetId: resolvedWorkflowId,
                 serverWorkflowId: resolvedWorkflowId,
                 serverMediaIds,
                 serverProjectId: workflow.project_id,
@@ -1092,6 +1201,7 @@ export class GenerationRequestService {
                     useCaseId: resolvedUseCaseId,
                     runtimeInput,
                     userId,
+                    assetId: resolvedWorkflowId,
                     workflowId: resolvedWorkflowId,
                     mediaId: newMediaId,
                     serverMediaIds,
@@ -1099,6 +1209,16 @@ export class GenerationRequestService {
                     label: "image edit workflow",
                     logMeta: { editType },
                 });
+
+            const resolvedSourceType = (workflow.source_type || workflow.sourceType || (workflowType || "GENERATION").toLowerCase()).toLowerCase();
+            const resolvedCompatWorkflowType = workflow.workflow_type || resolvedSourceType.toUpperCase();
+            const containerSummary = {
+                id: resolvedWorkflowId,
+                primary_media_id: newMediaId,
+                media_ids: serverMediaIds,
+                source_type: resolvedSourceType,
+                workflow_type: resolvedCompatWorkflowType,
+            };
 
             // 7. Return DTO
             return {
@@ -1109,19 +1229,18 @@ export class GenerationRequestService {
                     ? (resolvedDefaultMessages.started || `Image ${editType} started.`)
                     : (creditErrorMsg || resolvedDefaultMessages.addCredits || `Add credits to ${editType} your image.`),
                 cost: calculatedCost,
+                assetId: resolvedWorkflowId,
                 workflowId: resolvedWorkflowId,
                 mediaId: newMediaId,
                 sourceMediaId,
+                parentMediaId,
+                versionNumber,
                 mediaIds: serverMediaIds,
                 taskId,
                 project_id: workflow.project_id,
                 session_id: null,
-                workflow: {
-                    id: resolvedWorkflowId,
-                    primary_media_id: newMediaId,
-                    media_ids: serverMediaIds,
-                    workflow_type: workflow.workflow_type || "GENERATION",
-                },
+                asset: containerSummary,
+                workflow: containerSummary,
             };
         } catch (err) {
             if (err.code !== "QUEUE_DISPATCH_FAILED") {

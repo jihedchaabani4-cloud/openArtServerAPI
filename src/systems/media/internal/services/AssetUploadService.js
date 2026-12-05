@@ -79,13 +79,17 @@ export class AssetUploadService {
             source,
             userId,
             projectId = null,
-            workflowId = null,
+            assetId: explicitAssetId = null,
+            asset_id: explicitAssetIdSnake = null,
+            workflowId: explicitWorkflowId = null,
+            workflow_id: explicitWorkflowIdSnake = null,
             stepId = null,
             folder = null,
             displayName = null,
             req = null,
             imageUrl = null,
         } = options;
+        const workflowId = explicitAssetId || explicitAssetIdSnake || explicitWorkflowId || explicitWorkflowIdSnake || null;
 
         const traceId = randomUUID();
         const start = Date.now();
@@ -245,7 +249,12 @@ export class AssetUploadService {
                     media: existingMedia,
                     isNew: false,
                     mediaId: existingMedia.id,
+                    assetId: workflowId || null,
+                    parent_asset_id: workflowId || null,
+                    parentAssetId: workflowId || null,
+                    asset_id: existingMedia.id,
                     workflowId: workflowId || null,
+                    workflow_id: workflowId || null,
                     url: existingMedia.url,
                     type: existingType,
                     width: existingWidth,
@@ -311,11 +320,16 @@ export class AssetUploadService {
                         targetProjectId = existingWf.project_id;
                     }
                 } else {
-                    // Auto-create an UPLOAD workflow container so workflow_media relation is linked
-                    containerWf = await this.db.workflows.createWorkflow({
+                    // Auto-create an upload asset container so asset_media relation is linked
+                    const assetsRepo = this.db?.assets || this.db?.workflows;
+                    const createContainerFn =
+                        typeof assetsRepo?.createAsset === "function"
+                            ? assetsRepo.createAsset.bind(assetsRepo)
+                            : assetsRepo.createWorkflow.bind(assetsRepo);
+                    containerWf = await createContainerFn({
                         project_id: targetProjectId,
                         display_name: displayName || uploadItem.originalName || "Ingested Asset",
-                        workflow_type: "UPLOAD",
+                        source_type: "upload",
                         folder_id: validatedFolderId,
                         user_id: userId,
                     });
@@ -411,7 +425,13 @@ export class AssetUploadService {
                     media: mediaRecord,
                     isNew: true,
                     mediaId: mediaRecord.id,
+                    assetId: targetWorkflowId,
+                    parent_asset_id: targetWorkflowId,
+                    parentAssetId: targetWorkflowId,
+                    asset_id: mediaRecord.id,
                     workflowId: targetWorkflowId,
+                    workflow_id: targetWorkflowId,
+                    source_type: "upload",
                     folderId: validatedFolderId,
                     folder_id: validatedFolderId,
                     url: uploadItem.url,

@@ -1,8 +1,22 @@
 /**
  * System 8: Workspace — Trash Database Repository (Internal)
- * Scoped persistence for `public.trash`.
+ * Scoped persistence for `public.trash` (keyed on `asset_id`).
  */
 import { getWorkspaceDbClient } from "./workspaceClient.js";
+
+function cleanAssetId(rawId) {
+    return String(rawId || "").replace(/^(?:workflows|assets)\//, "").trim();
+}
+
+function normalizeTrashRow(row) {
+    if (!row || typeof row !== "object") return row;
+    const resolvedAssetId = row.asset_id || row.workflow_id || null;
+    return {
+        ...row,
+        asset_id: resolvedAssetId,
+        workflow_id: resolvedAssetId,
+    };
+}
 
 export class TrashRepository {
     client() {
@@ -10,97 +24,106 @@ export class TrashRepository {
     }
 
     /**
-     * Inserts a trash row if the workflow is not already in trash:
-     * INSERT INTO public.trash (workflow_id, user_id, deleted_by)
-     * VALUES (...) ON CONFLICT (workflow_id) DO NOTHING RETURNING *
+     * Inserts a trash row if the asset is not already in trash:
+     * INSERT INTO public.trash (asset_id, user_id, deleted_by)
+     * VALUES (...) ON CONFLICT (asset_id) DO NOTHING RETURNING *
      *
      * @returns {Promise<Object|null>} The inserted row when newly trashed, or null on conflict.
      */
-    async insertIfAbsent({ workflowId, userId, deletedBy = userId }) {
+    async insertIfAbsent({ assetId, workflowId, userId, deletedBy = userId }) {
+        const resolvedAssetId = cleanAssetId(assetId || workflowId);
+        if (!resolvedAssetId || !userId) return null;
+
         const { data, error } = await this.client()
             .from("trash")
             .upsert(
                 {
-                    workflow_id: workflowId,
+                    asset_id: resolvedAssetId,
                     user_id: userId,
                     deleted_by: deletedBy ?? userId,
                 },
-                { onConflict: "workflow_id", ignoreDuplicates: true }
+                { onConflict: "asset_id", ignoreDuplicates: true }
             )
             .select();
 
         if (error) throw error;
         if (Array.isArray(data) && data.length > 0) {
-            return data[0];
+            return normalizeTrashRow(data[0]);
         }
         return null;
     }
 
     /**
-     * Bulk-inserts trash rows for workflows not already in trash:
-     * INSERT INTO public.trash (workflow_id, user_id, deleted_by)
-     * VALUES (...) ON CONFLICT (workflow_id) DO NOTHING RETURNING *
+     * Bulk-inserts trash rows for assets not already in trash:
+     * INSERT INTO public.trash (asset_id, user_id, deleted_by)
+     * VALUES (...) ON CONFLICT (asset_id) DO NOTHING RETURNING *
      *
      * Existing rows in public.trash are left untouched (preserving original deleted_at).
      * @returns {Promise<Array<Object>>} The newly inserted trash rows.
      */
-    async insertManyIfAbsent({ workflowIds = [], userId, deletedBy = userId } = {}) {
-        const cleanIds = Array.isArray(workflowIds)
-            ? [...new Set(workflowIds.map((id) => String(id || "").trim()).filter(Boolean))]
-            : [];
+    async insertManyIfAbsent({ assetIds, workflowIds, userId, deletedBy = userId } = {}) {
+        const rawIds = Array.isArray(assetIds) ? assetIds : (Array.isArray(workflowIds) ? workflowIds : []);
+        const cleanIds = [...new Set(rawIds.map(cleanAssetId).filter(Boolean))];
         if (!cleanIds.length || !userId) return [];
 
-        const rows = cleanIds.map((workflowId) => ({
-            workflow_id: workflowId,
+        const rows = cleanIds.map((id) => ({
+            asset_id: id,
             user_id: userId,
             deleted_by: deletedBy ?? userId,
         }));
 
         const { data, error } = await this.client()
             .from("trash")
-            .upsert(rows, { onConflict: "workflow_id", ignoreDuplicates: true })
+            .upsert(rows, { onConflict: "asset_id", ignoreDuplicates: true })
             .select();
 
         if (error) throw error;
-        return Array.isArray(data) ? data : [];
+        return Array.isArray(data) ? data.map(normalizeTrashRow) : [];
     }
 
     /**
-     * Returns a Map of workflow_id -> { workflow_id, deleted_at, deleted_by } for candidate workflow IDs.
+     * Returns a Map of asset_id -> { asset_id, workflow_id, deleted_at, deleted_by } for candidate asset IDs.
      */
-    async getTrashedDetailsMap({ workflowIds = null, client = null } = {}) {
-        const cleanIds = Array.isArray(workflowIds)
-            ? [...new Set(workflowIds.filter(Boolean))]
+    async getTrashedDetailsMap({ assetIds = null, workflowIds = null, client = null } = {}) {
+        const rawIds = Array.isArray(assetIds) ? assetIds : workflowIds;
+        const cleanIds = Array.isArray(rawIds)
+            ? [...new Set(rawIds.map(cleanAssetId).filter(Boolean))]
             : null;
         if (!cleanIds || !cleanIds.length) return new Map();
 
         const dbClient = client || this.client();
         const { data, error } = await dbClient
             .from("trash")
-            .select("workflow_id, deleted_at, deleted_by")
-            .in("workflow_id", cleanIds);
+            .select("asset_id, deleted_at, deleted_by")
+            .in("asset_id", cleanIds);
 
         if (error) throw error;
         const map = new Map();
         for (const row of data || []) {
-            if (row?.workflow_id) {
-                map.set(row.workflow_id, row);
+            const normalized = normalizeTrashRow(row);
+            if (normalized?.asset_id) {
+                map.set(normalized.asset_id, normalized);
             }
         }
         return map;
     }
 
+    async deleteByAssetAndUser(params) {
+        return this.deleteByWorkflowAndUser(params);
+    }
+
     /**
-     * Deletes a trash row scoped to both workflow_id and user_id.
+     * Deletes a trash row scoped to both asset_id and user_id.
      * @returns {Promise<boolean>} true if a row was deleted, false if 0 rows matched.
      */
-    async deleteByWorkflowAndUser({ workflowId, userId }) {
-        if (!workflowId || !userId) return false;
+    async deleteByWorkflowAndUser({ assetId, workflowId, userId }) {
+        const resolvedAssetId = cleanAssetId(assetId || workflowId);
+        if (!resolvedAssetId || !userId) return false;
 
         const { data, error } = await this.client()
             .from("trash")
             .delete()
-            .eq("workflow_id", workflowId)
+            .eq("asset_id", resolvedAssetId)
             .eq("user_id", userId)
             .select("id");
 
@@ -109,14 +132,15 @@ export class TrashRepository {
     }
 
     /**
-     * Deletes trash rows scoped to user_id, optionally filtered by workflowIds.
-     * @returns {Promise<Array<string>>} Array of restored workflow_ids.
+     * Deletes trash rows scoped to user_id, optionally filtered by assetIds/workflowIds.
+     * @returns {Promise<Array<string>>} Array of restored asset_ids.
      */
-    async deleteManyByUser({ userId, workflowIds = null, client = null }) {
+    async deleteManyByUser({ userId, assetIds = null, workflowIds = null, client = null }) {
         if (!userId) return [];
 
-        const cleanIds = Array.isArray(workflowIds)
-            ? [...new Set(workflowIds.map((id) => String(id || "").replace(/^workflows\//, "").trim()).filter(Boolean))]
+        const rawIds = Array.isArray(assetIds) ? assetIds : workflowIds;
+        const cleanIds = Array.isArray(rawIds)
+            ? [...new Set(rawIds.map(cleanAssetId).filter(Boolean))]
             : null;
 
         if (cleanIds && cleanIds.length === 0) return [];
@@ -128,29 +152,34 @@ export class TrashRepository {
             .eq("user_id", userId);
 
         if (cleanIds && cleanIds.length > 0) {
-            query = query.in("workflow_id", cleanIds);
+            query = query.in("asset_id", cleanIds);
         }
 
-        const { data, error } = await query.select("workflow_id");
+        const { data, error } = await query.select("asset_id");
         if (error) throw error;
-        return (data || []).map((row) => row.workflow_id).filter(Boolean);
+        return (data || []).map((row) => row.asset_id || row.workflow_id).filter(Boolean);
+    }
+
+    async listAssetIds(options = {}) {
+        return this.listWorkflowIds(options);
     }
 
     /**
-     * Returns trashed workflow_ids scoped to workflowIds and/or userId.
+     * Returns trashed asset_ids scoped to assetIds/workflowIds and/or userId.
      */
-    async listWorkflowIds({ workflowIds = null, userId = null, client = null } = {}) {
-        const cleanIds = Array.isArray(workflowIds)
-            ? [...new Set(workflowIds.filter(Boolean))]
+    async listWorkflowIds({ assetIds = null, workflowIds = null, userId = null, client = null } = {}) {
+        const rawIds = Array.isArray(assetIds) ? assetIds : workflowIds;
+        const cleanIds = Array.isArray(rawIds)
+            ? [...new Set(rawIds.map(cleanAssetId).filter(Boolean))]
             : null;
         if (cleanIds && !cleanIds.length) return [];
         if (!cleanIds && !userId) return [];
 
         const dbClient = client || this.client();
-        let query = dbClient.from("trash").select("workflow_id");
+        let query = dbClient.from("trash").select("asset_id");
 
         if (cleanIds) {
-            query = query.in("workflow_id", cleanIds);
+            query = query.in("asset_id", cleanIds);
         }
 
         if (userId) {
@@ -159,29 +188,38 @@ export class TrashRepository {
 
         const { data, error } = await query;
         if (error) throw error;
-        return (data || []).map((row) => row.workflow_id).filter(Boolean);
+        return (data || []).map((row) => row.asset_id || row.workflow_id).filter(Boolean);
+    }
+
+    async findTrashedAssetIds(options = {}) {
+        return this.findTrashedWorkflowIds(options);
     }
 
     /**
-     * Returns trashed workflow_ids owned by userId, optionally filtered to a candidate list.
+     * Returns trashed asset_ids owned by userId, optionally filtered to a candidate list.
      * Always requires userId for tenant isolation.
      */
-    async findTrashedWorkflowIds({ userId, workflowIds = null, client = null } = {}) {
+    async findTrashedWorkflowIds({ userId, assetIds = null, workflowIds = null, client = null } = {}) {
         if (!userId) return [];
 
-        if (workflowIds !== null && workflowIds !== undefined) {
-            const cleanIds = Array.isArray(workflowIds)
-                ? [...new Set(workflowIds.map((id) => String(id || "").replace(/^workflows\//, "").trim()).filter(Boolean))]
+        const rawIds = assetIds !== null && assetIds !== undefined ? assetIds : workflowIds;
+        if (rawIds !== null && rawIds !== undefined) {
+            const cleanIds = Array.isArray(rawIds)
+                ? [...new Set(rawIds.map(cleanAssetId).filter(Boolean))]
                 : [];
             if (!cleanIds.length) return [];
-            return this.listWorkflowIds({ workflowIds: cleanIds, userId, client });
+            return this.listWorkflowIds({ assetIds: cleanIds, userId, client });
         }
 
         return this.listWorkflowIds({ userId, client });
     }
 
+    async getTrashedAssetIdSet(options = {}) {
+        return this.getTrashedWorkflowIdSet(options);
+    }
+
     /**
-     * Returns a Set of trashed workflow_ids for fast reader exclusion.
+     * Returns a Set of trashed asset_ids for fast reader exclusion.
      */
     async getTrashedWorkflowIdSet(options = {}) {
         const ids = await this.listWorkflowIds(options);

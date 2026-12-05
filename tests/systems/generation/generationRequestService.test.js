@@ -236,10 +236,15 @@ describe("GenerationRequestService unit tests", () => {
         const mockDb = {
             rpc: async (fnName, params) => {
                 rpcCalls.push({ fnName, params });
-                assert.equal(fnName, "create_generation_placeholder_atomic");
+                assert.ok(
+                    fnName === "create_asset_placeholder_atomic" || fnName === "create_generation_placeholder_atomic",
+                    `Expected atomic placeholder RPC, got ${fnName}`
+                );
+                const resolvedId = params.p_asset_id || params.p_workflow_id;
                 return {
                     data: {
-                        workflow_id: params.p_workflow_id,
+                        asset_id: resolvedId,
+                        workflow_id: resolvedId,
                         media_id: params.p_media_id,
                         role: params.p_role,
                     },
@@ -303,7 +308,10 @@ describe("GenerationRequestService unit tests", () => {
         assert.equal(rpcCalls[0].params.p_user_id, "user-atomic-1");
         assert.equal(rpcCalls[0].params.p_folder_id, "folder-atomic-1");
         assert.equal(rpcCalls[0].params.p_step_id, "video_generation");
-        assert.equal(rpcCalls[0].params.p_workflow_type, "GENERATION");
+        assert.ok(
+            rpcCalls[0].params.p_source_type === "generation" || rpcCalls[0].params.p_workflow_type === "GENERATION",
+            "Expected generation source/workflow type"
+        );
         assert.equal(rpcCalls[0].params.p_role, "output");
         assert.equal(rpcCalls[0].params.p_width, 1280);
         assert.equal(rpcCalls[0].params.p_height, 720);
@@ -311,7 +319,9 @@ describe("GenerationRequestService unit tests", () => {
         assert.equal(fallbackWorkflowCalled, false);
         assert.equal(fallbackMediaCalled, false);
         assert.equal(fallbackLinkCalled, false);
-        assert.equal(launchedArgs.serverContext.workflowId, result.workflowId);
+        assert.equal(launchedArgs.serverContext.assetId, result.assetId);
+        assert.equal(launchedArgs.serverContext.assetId, result.workflowId);
+        assert.equal(launchedArgs.serverContext.workflowId, undefined);
         assert.deepEqual(launchedArgs.serverContext.mediaIds, [result.mediaId]);
     });
 
@@ -476,12 +486,167 @@ describe("GenerationRequestService unit tests", () => {
             ownershipCalls.map((c) => `${c.fn}:${c.type || c.types.join("|")}:${c.id}`),
             [
                 "assertOwns:project:proj-1",
-                "assertOwnsAny:workflow|character|element|media:wf-ref-1",
-                "assertOwnsAny:character|workflow:char-1",
-                "assertOwnsAny:element|workflow:elem-1",
-                "assertOwnsAny:workflow|media:media-in-1",
+                "assertOwnsAny:asset|character|element|media:wf-ref-1",
+                "assertOwnsAny:character|asset:char-1",
+                "assertOwnsAny:element|asset:elem-1",
+                "assertOwnsAny:asset|media:media-in-1",
             ]
         );
+    });
+
+    it("T7: resolves and persists source_asset_id lineage on derived generation (Image-to-Video) and keeps serverContext.assetId distinct from DAG workflowId", async () => {
+        const placeholderCalls = [];
+        let dispatchedArgs = null;
+
+        const mockDb = {
+            assets: {
+                findById: async (id) => (id === "asset-img-source-1" ? { id: "asset-img-source-1", project_id: "proj-1", source_type: "generation" } : null),
+            },
+            workflows: {
+                findById: async (id) => (id === "asset-img-source-1" ? { id: "asset-img-source-1", project_id: "proj-1", source_type: "generation" } : null),
+            },
+            assetMedia: {
+                findByMedia: async () => [],
+            },
+            media: {
+                updateMedia: async () => {},
+            },
+        };
+
+        const service = new GenerationRequestService({
+            db: mockDb,
+            workflowDispatcher: {
+                dispatch: async (args) => {
+                    dispatchedArgs = args;
+                    return { jobId: "job-i2v-1", executionId: args.executionId, cost: { totalCredits: 10 } };
+                },
+            },
+            folderService: { validateAndAssertUsable: async (id) => id },
+            assertOwns: async () => true,
+            assertOwnsAny: async () => true,
+            createPlaceholder: async (_db, params) => {
+                placeholderCalls.push(params);
+                return {
+                    assetId: params.assetId,
+                    workflowId: params.workflowId,
+                    mediaId: params.mediaId,
+                    sourceAssetId: params.sourceAssetId ?? null,
+                    versionNumber: 1,
+                    atomic: true,
+                };
+            },
+        });
+
+        const result = await service.requestGeneration({
+            userId: "user-1",
+            mediaType: "video",
+            body: {
+                prompt: "Camera slowly pans across the portrait",
+                model: "seedance_2_5",
+                project_id: "proj-1",
+                parameters: { input_image: "asset-img-source-1" },
+            },
+        });
+
+        assert.equal(result.ok, true);
+        assert.equal(result.assetId, result.workflowId);
+        assert.equal(result.sourceAssetId, "asset-img-source-1");
+        assert.equal(result.asset.source_type, "generation");
+        assert.equal(result.asset.source_asset_id, "asset-img-source-1");
+        assert.equal(result.workflow.workflow_type, "GENERATION");
+        assert.equal(placeholderCalls.length, 1);
+        assert.equal(placeholderCalls[0].sourceType, "generation");
+        assert.equal(placeholderCalls[0].sourceAssetId, "asset-img-source-1");
+        assert.equal(dispatchedArgs.useCaseId, "video-generation-v3");
+        assert.equal(dispatchedArgs.serverContext.assetId, result.assetId);
+        assert.equal(dispatchedArgs.serverContext.workflowId, undefined);
+        assert.equal(dispatchedArgs.input.serverAssetId, result.assetId);
+        assert.equal(dispatchedArgs.input.asset_id, result.assetId);
+    });
+
+    it("T7: requestImageEdit accepts asset_id, passes role:'edit' + parentMediaId to appendMediaToWorkflow, and returns versionNumber + dual compat fields", async () => {
+        const appendCalls = [];
+        let dispatchedArgs = null;
+
+        const mockDb = {
+            workflows: {
+                findById: async (id) => ({
+                    id,
+                    project_id: "proj-edit-1",
+                    user_id: "user-1",
+                    source_type: "upload",
+                    workflow_type: "UPLOAD",
+                }),
+            },
+            workflowMedia: {
+                getPrimaryMedia: async () => ({
+                    id: "media-v1-orig",
+                    url: "https://cdn.example.com/v1.png",
+                    status: "success",
+                    width: 1024,
+                    height: 1024,
+                    generation_config: { aspect_ratio: "1:1" },
+                }),
+            },
+            trash: { getTrashedWorkflowIdSet: async () => new Set() },
+            media: { updateMedia: async () => {} },
+        };
+
+        const service = new GenerationRequestService({
+            db: mockDb,
+            workflowDispatcher: {
+                dispatch: async (args) => {
+                    dispatchedArgs = args;
+                    return { jobId: "job-edit-v2", executionId: args.executionId, cost: { totalCredits: 5 } };
+                },
+            },
+            folderService: {},
+            assertOwns: async (type, id) => {
+                assert.equal(type, "asset");
+                return { id, project_id: "proj-edit-1", user_id: "user-1", source_type: "upload" };
+            },
+            assertOwnsAny: async () => true,
+            appendMedia: async (_db, params) => {
+                appendCalls.push(params);
+                return {
+                    id: params.mediaData.id,
+                    media_id: params.mediaData.id,
+                    version_number: 2,
+                    parent_media_id: params.parentMediaId,
+                    role: params.role,
+                };
+            },
+        });
+
+        const res = await service.requestImageEdit({
+            userId: "user-1",
+            editType: "relight",
+            body: {
+                asset_id: "asset-edit-target-1",
+                light_type: "soft",
+                brightness: 75,
+            },
+        });
+
+        assert.equal(res.ok, true);
+        assert.equal(res.assetId, "asset-edit-target-1");
+        assert.equal(res.workflowId, "asset-edit-target-1");
+        assert.equal(res.sourceMediaId, "media-v1-orig");
+        assert.equal(res.parentMediaId, "media-v1-orig");
+        assert.equal(res.versionNumber, 2);
+        assert.equal(res.asset.source_type, "upload");
+        assert.equal(res.workflow.workflow_type, "UPLOAD");
+
+        assert.equal(appendCalls.length, 1);
+        assert.equal(appendCalls[0].assetId, "asset-edit-target-1");
+        assert.equal(appendCalls[0].role, "edit");
+        assert.equal(appendCalls[0].parentMediaId, "media-v1-orig");
+        assert.equal(appendCalls[0].setAsPrimary, true);
+
+        assert.equal(dispatchedArgs.useCaseId, "image-relight-v3");
+        assert.equal(dispatchedArgs.serverContext.assetId, "asset-edit-target-1");
+        assert.equal(dispatchedArgs.serverContext.workflowId, undefined);
+        assert.equal(dispatchedArgs.input.serverAssetId, "asset-edit-target-1");
     });
 
     it("rejects systemOnly models (gemini_2_0_flash) and cross-task models (topaz_upscale_video_creative, ads_studio) at intake before creating placeholders", async () => {

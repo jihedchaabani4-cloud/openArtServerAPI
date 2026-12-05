@@ -19,7 +19,8 @@ export function sendGenerationControllerError(res, err, { logger, actionName, fa
       status: "failed",
       code: "QUEUE_DISPATCH_FAILED",
       message: "Generation service is temporarily unavailable. Please try again shortly.",
-      workflowId: err.workflowId,
+      assetId: err.assetId || err.workflowId,
+      workflowId: err.workflowId || err.assetId,
       mediaId: err.mediaId,
       mediaIds: err.mediaIds,
     });
@@ -27,7 +28,7 @@ export function sendGenerationControllerError(res, err, { logger, actionName, fa
 
   const statusCode = err?.statusCode || 500;
   logger.error({ err, statusCode }, `${actionName} error: ${err?.message || String(err)}`);
-  const traceId = err?.workflowId || randomUUID();
+  const traceId = err?.assetId || err?.workflowId || randomUUID();
   return res.status(statusCode).json({
     ok: false,
     code: statusCode >= 500 ? "INTERNAL_ERROR" : (err?.code || "REQUEST_FAILED"),

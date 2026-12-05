@@ -355,7 +355,6 @@ describe("PaymentsUtils — toPublicPackage Allowlist (Commit 1a-3)", () => {
         credits: 100,
         price: 9.99,
         currency: "USD",
-        yearly_price: null,
         variant_id: "var_12345",
         checkout_url: "https://lemon.squeezy/checkout/123",
         popular: false,

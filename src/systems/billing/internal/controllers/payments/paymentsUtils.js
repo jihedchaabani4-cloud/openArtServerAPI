@@ -17,7 +17,6 @@ export const PUBLIC_PACKAGE_FIELDS = Object.freeze([
     "credits",
     "price",
     "currency",
-    "yearly_price",
     "popular",
     "is_trial",
     "is_active",

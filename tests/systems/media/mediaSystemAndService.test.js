@@ -204,12 +204,13 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
     });
 
     describe("4. Media Public API & Tools Sealed Surface (#media/api, #media/tools)", () => {
-        it("seals #media/api to exact production surface (assetsRouter, mediaIngestRouter, createUploadMiddleware)", () => {
+        it("seals #media/api to exact production surface (assetsRouter, charactersRouter, mediaIngestRouter, createUploadMiddleware)", () => {
             assert.deepEqual(
                 Object.keys(mediaApiNamespace).sort(),
-                ["assetsRouter", "createUploadMiddleware", "mediaIngestRouter"]
+                ["assetsRouter", "charactersRouter", "createUploadMiddleware", "mediaIngestRouter"]
             );
             assert.equal(typeof assetsRouter, "function");
+            assert.equal(typeof mediaApiNamespace.charactersRouter, "function");
             assert.equal(typeof mediaIngestRouter, "function");
             assert.equal(typeof createUploadMiddleware, "function");
 
@@ -230,6 +231,15 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "AssetUploadService",
                 "CHARACTER_DETAIL_UPLOAD_POLICY",
                 "CHARACTER_SHEET_UPLOAD_POLICY",
+                "CharacterMediaRepository",
+                "CharacterMediaService",
+                "CharacterRepository",
+                "CharacterService",
+                "CharactersConflictError",
+                "CharactersError",
+                "CharactersNotFoundError",
+                "CharactersUnauthorizedError",
+                "CharactersValidationError",
                 "ELEMENT_REFERENCE_UPLOAD_POLICY",
                 "ELEMENT_SHEET_UPLOAD_POLICY",
                 "MEDIA_WORKFLOW_STATUS",
@@ -252,6 +262,7 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "appendMediaToWorkflow",
                 "areAllWorkflowMediaFailed",
                 "completeMedia",
+                "configureCharacters",
                 "configureMedia",
                 "createAssetPlaceholderAtomic",
                 "createGenerationPlaceholderAtomic",
@@ -259,6 +270,7 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "createPendingMedia",
                 "deleteMedia",
                 "getAssetPrimaryMedia",
+                "getCharacterPromptContext",
                 "getMediaById",
                 "getMediaRepository",
                 "getMediaUrls",
@@ -273,6 +285,7 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "markMediaFailed",
                 "persistExternalMedia",
                 "resolveMediaMetadata",
+                "validateCharacterExists",
             ].sort();
 
             assert.deepEqual(Object.keys(mediaToolsNamespace).sort(), expectedToolsExports);

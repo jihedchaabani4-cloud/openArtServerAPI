@@ -13,7 +13,7 @@ import { validateModelInputs } from "#models/tools";
 import { AppError } from "#shared";
 import { redisConnection, workerRedisConnection, rateLimitRedisConnection } from "#shared/redis";
 import { randomUUID } from "node:crypto";
-import * as characterController from "../../../src/systems/characters/internal/controllers/characterController.js";
+import * as characterController from "../../../src/systems/media/internal/characters/controllers/characterController.js";
 import { InMemoryWalletService } from "../../helpers/inMemoryWalletService.js";
 import express from "express";
 import http from "node:http";

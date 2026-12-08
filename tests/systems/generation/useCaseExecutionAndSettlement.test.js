@@ -14,7 +14,7 @@ import { randomUUID } from "node:crypto";
 import { InMemoryWalletService } from "../../helpers/inMemoryWalletService.js";
 import { generateImage } from "../../../src/systems/generation/internal/controllers/imageController.js";
 import { generateVideo } from "../../../src/systems/generation/internal/controllers/videoController.js";
-import { generateCharacterSheet, createCharacter } from "../../../src/systems/characters/internal/controllers/characterController.js";
+import { generateCharacterSheet, createCharacter } from "../../../src/systems/media/internal/characters/controllers/characterController.js";
 
 after(async () => {
   try {

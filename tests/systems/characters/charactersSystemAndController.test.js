@@ -17,9 +17,9 @@ import {
     CharactersUnauthorizedError,
 } from "#characters/tools";
 import { charactersRouter } from "#characters/api";
-import { characterRepository } from "../../../src/systems/characters/internal/db/CharacterRepository.js";
-import { CHARACTER_MAX_DETAIL_MEDIA } from "../../../src/systems/characters/internal/services/CharacterMediaService.js";
-import { CharacterGenerationService } from "../../../src/systems/characters/internal/services/CharacterGenerationService.js";
+import { characterRepository } from "../../../src/systems/media/internal/characters/db/CharacterRepository.js";
+import { CHARACTER_MAX_DETAIL_MEDIA } from "../../../src/systems/media/internal/characters/services/CharacterMediaService.js";
+import { CharacterGenerationService } from "../../../src/systems/media/internal/characters/services/CharacterGenerationService.js";
 import {
     createCharacter,
     generateCharacterSheet,
@@ -30,7 +30,7 @@ import {
     removeMediaFromCharacter,
     setCharacterSheetMedia,
     uploadCharacterMedia,
-} from "../../../src/systems/characters/internal/controllers/characterController.js";
+} from "../../../src/systems/media/internal/characters/controllers/characterController.js";
 import { characterService } from "../../../src/container.js";
 import { safePublicRouteError } from "#shared";
 import { randomUUID } from "node:crypto";

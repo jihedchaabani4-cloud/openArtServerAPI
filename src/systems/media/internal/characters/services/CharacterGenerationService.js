@@ -10,8 +10,9 @@
 import { randomUUID } from "node:crypto";
 import { executeLLM } from "#models/tools";
 import { crudOperationLog, CrudServiceError } from "#shared";
-import { createPendingMedia, markMediaFailed } from "#media/tools";
 import { toMediaIdList } from "#identity/tools";
+import { getMediaRepository } from "../../core/services/serviceAccessor.js";
+import { MEDIA_WORKFLOW_STATUS } from "../../core/services/mediaStatus.js";
 import { characterMediaRepository } from "../db/CharacterMediaRepository.js";
 import { CharactersError } from "../errors.js";
 
@@ -60,7 +61,26 @@ export class CharacterGenerationService {
             return;
         }
         if (status === "failed") {
-            await markMediaFailed({ mediaId, errorMessage }).catch(() => {});
+            try {
+                const repo = getMediaRepository();
+                const finalMessage = errorMessage || "MEDIA_FAILED";
+                if (typeof repo?.findById === "function") {
+                    const existing = await repo.findById(mediaId).catch(() => null);
+                    if (existing?.status === MEDIA_WORKFLOW_STATUS.SUCCESS) {
+                        return;
+                    }
+                }
+                if (typeof repo?.failMediaIfNotSuccess === "function") {
+                    await repo.failMediaIfNotSuccess(mediaId, finalMessage).catch(() => {});
+                } else if (typeof repo?.updateFields === "function") {
+                    await repo.updateFields(mediaId, {
+                        status: "failed",
+                        error_message: finalMessage,
+                    }).catch(() => {});
+                }
+            } catch {
+                // Best-effort placeholder failure update
+            }
         }
     }
 
@@ -103,21 +123,23 @@ export class CharacterGenerationService {
                         height: 768,
                     });
                 } else {
-                    const pending = await createPendingMedia({
-                        userId: userId || "system",
-                        projectId,
-                        stepId: "image_generation",
+                    const repo = getMediaRepository();
+                    const created = await repo.createMedia({
+                        project_id: projectId,
+                        step_id: "image_generation",
+                        status: "processing",
+                        url: null,
                         width: 1344,
                         height: 768,
                     });
                     placeholderMedia = {
-                        id: pending.mediaId,
-                        project_id: pending.projectId,
-                        step_id: pending.stepId,
-                        status: pending.status,
+                        id: created.id,
+                        project_id: created.project_id || projectId,
+                        step_id: created.step_id || "image_generation",
+                        status: created.status || "processing",
                         url: null,
-                        width: pending.width,
-                        height: pending.height,
+                        width: created.width || 1344,
+                        height: created.height || 768,
                     };
                 }
 

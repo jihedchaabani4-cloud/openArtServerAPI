@@ -1,14 +1,19 @@
 /**
  * System 4: Media & Storage — Public HTTP Gateway (Rule 1, Rule 3, Rule 4, Rule 13)
  *
- * Sealed gateway exposing ONLY mediaIngestRouter, assetsRouter, and createUploadMiddleware.
+ * Sealed gateway exposing ONLY mediaIngestRouter, assetsRouter, charactersRouter, and createUploadMiddleware.
  */
 
 import { Router } from "express";
 import multer from "multer";
 import { createLogger } from "#shared";
-import { requireAuth } from "#identity/tools";
-import { DEFAULT_UPLOAD_POLICY, resolveMiddlewarePolicy } from "../internal/core/ingestion/UploadPolicy.js";
+import { requireAuth, rateLimit } from "#identity/tools";
+import {
+    DEFAULT_UPLOAD_POLICY,
+    CHARACTER_SHEET_UPLOAD_POLICY,
+    CHARACTER_DETAIL_UPLOAD_POLICY,
+    resolveMiddlewarePolicy,
+} from "../internal/core/ingestion/UploadPolicy.js";
 import { createSizeLimitedMemoryStorage } from "../internal/core/ingestion/sizeLimitedStorage.js";
 import { ValidationError } from "../internal/errors.js";
 import {
@@ -17,6 +22,7 @@ import {
     handleDeleteMedia,
     handleMoveToFolder,
 } from "../internal/core/controllers/mediaController.js";
+import * as characterController from "../internal/characters/controllers/characterController.js";
 
 const uploadMiddlewareLogger = createLogger("upload-middleware");
 
@@ -159,3 +165,50 @@ assetsRouter.delete("/:id", handleDeleteMedia);
 mediaIngestRouter.use(requireAuth);
 mediaIngestRouter.post("/ingest", upload, handleMediaIngest);
 mediaIngestRouter.delete("/:id", handleDeleteMedia);
+
+// /api/characters
+const uploadCharacterSheet = createUploadMiddleware(CHARACTER_SHEET_UPLOAD_POLICY);
+const uploadCharacterDetail = createUploadMiddleware(CHARACTER_DETAIL_UPLOAD_POLICY);
+
+export const charactersRouter = Router();
+
+charactersRouter.use(requireAuth);
+
+/**
+ * @route POST /api/characters/create
+ * @route POST /api/characters
+ */
+charactersRouter.post("/create", uploadCharacterSheet, characterController.createCharacter);
+charactersRouter.post("/", uploadCharacterSheet, characterController.createCharacter);
+charactersRouter.post("/character", uploadCharacterSheet, characterController.createCharacter);
+
+/**
+ * @route POST /api/characters/generate-description
+ */
+charactersRouter.post(
+    "/generate-description",
+    rateLimit("characterDescription"),
+    characterController.generateCharacterDescription
+);
+
+/**
+ * @route PATCH /api/characters/:characterId
+ */
+charactersRouter.patch("/:characterId", characterController.updateCharacter);
+charactersRouter.delete("/:characterId", characterController.deleteCharacter);
+
+/**
+ * @route POST /api/characters/:characterId/generate-sheet
+ */
+charactersRouter.post("/:characterId/generate-sheet", characterController.generateCharacterSheet);
+
+/**
+ * @route POST   /api/characters/:characterId/media
+ * @route DELETE /api/characters/:characterId/media/:mediaId
+ * @route POST   /api/characters/:characterId/sheet-media
+ * @route POST   /api/characters/:characterId/upload
+ */
+charactersRouter.post("/:characterId/media", uploadCharacterDetail, characterController.addMediaToCharacter);
+charactersRouter.delete("/:characterId/media/:mediaId", characterController.removeMediaFromCharacter);
+charactersRouter.post("/:characterId/sheet-media", uploadCharacterSheet, characterController.setCharacterSheetMedia);
+charactersRouter.post("/:characterId/upload", uploadCharacterSheet, characterController.uploadCharacterMedia);

@@ -17,7 +17,7 @@ import { crudOperationLog, CrudServiceError, envConfig } from "#shared";
 import {
     CHARACTER_SHEET_UPLOAD_POLICY,
     CHARACTER_DETAIL_UPLOAD_POLICY,
-} from "#media/tools";
+} from "../../core/ingestion/UploadPolicy.js";
 import { assertOwns as defaultAssertOwns } from "#identity/tools";
 import { characterMediaRepository } from "../db/CharacterMediaRepository.js";
 import { CharactersError, isCharacterMediaQuotaError } from "../errors.js";

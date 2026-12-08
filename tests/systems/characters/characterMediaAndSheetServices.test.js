@@ -1,8 +1,8 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { CharacterMediaService, CharacterMediaRepository } from "#characters/tools";
-import { CHARACTER_MAX_DETAIL_MEDIA } from "../../../src/systems/characters/internal/services/CharacterMediaService.js";
-import { CharacterGenerationService } from "../../../src/systems/characters/internal/services/CharacterGenerationService.js";
+import { CHARACTER_MAX_DETAIL_MEDIA } from "../../../src/systems/media/internal/characters/services/CharacterMediaService.js";
+import { CharacterGenerationService } from "../../../src/systems/media/internal/characters/services/CharacterGenerationService.js";
 import { CrudServiceError } from "#shared";
 import { CHARACTER_SHEET_UPLOAD_POLICY, CHARACTER_DETAIL_UPLOAD_POLICY, WorkflowMediaRepository, configureMedia, getMediaRepository } from "#media/tools";
 import { WorkflowDispatchService } from "#generation/tools";

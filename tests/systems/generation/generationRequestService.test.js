@@ -9,7 +9,7 @@ import apiRouter from "../../../src/api/routes.js";
 import { db, walletService, workflowDispatcher, folderService, workflowService } from "../../../src/container.js";
 import { createWorkflowEngine } from "#workflow-engine/tools";
 import { supabase } from "#shared/db/supabase.js";
-import { CharacterGenerationService } from "../../../src/systems/characters/internal/services/CharacterGenerationService.js";
+import { CharacterGenerationService } from "../../../src/systems/media/internal/characters/services/CharacterGenerationService.js";
 import { generateImage } from "../../../src/systems/generation/internal/controllers/imageController.js";
 import { generateVideo } from "../../../src/systems/generation/internal/controllers/videoController.js";
 

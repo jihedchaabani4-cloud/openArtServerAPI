@@ -6,10 +6,13 @@ import { AppError } from "#shared";
 export class MediaError extends AppError {
     constructor(code, message, {
         statusCode = 500,
+        status = statusCode,
         category = "SERVER_FAULT",
         type = "OPERATIONAL",
         retryable = false,
         billingAction = "NONE",
+        userMessage = null,
+        isInternal = undefined,
         context = {},
     } = {}) {
         super(code, message, {
@@ -21,36 +24,42 @@ export class MediaError extends AppError {
             context,
         });
         this.name = this.constructor.name;
+        this.errorCode = code;
+        this.status = status;
+        if (userMessage !== null) this.userMessage = userMessage;
+        if (isInternal !== undefined) this.isInternal = isInternal;
     }
 }
 
 export class MediaValidationError extends MediaError {
-    constructor(message, { context = {} } = {}) {
+    constructor(message, { field = null, context = {} } = {}) {
         super("MEDIA_VALIDATION_ERROR", message, {
             statusCode: 400,
             category: "USER_FAULT",
             type: "OPERATIONAL",
             retryable: false,
             billingAction: "NONE",
-            context,
+            context: field ? { field, ...context } : context,
         });
         this.errorCode = "VALIDATION_ERROR";
         this.safeMessage = message;
+        this.field = field;
     }
 }
 
 export class MediaNotFoundError extends MediaError {
-    constructor(message = "Media not found", { context = {} } = {}) {
+    constructor(message = "Media not found", { resourceId = null, context = {} } = {}) {
         super("NOT_FOUND", message, {
             statusCode: 404,
             category: "USER_FAULT",
             type: "OPERATIONAL",
             retryable: false,
             billingAction: "NONE",
-            context,
+            context: resourceId ? { resourceId, ...context } : context,
         });
         this.errorCode = "NOT_FOUND";
         this.safeMessage = message;
+        this.resourceId = resourceId;
     }
 }
 

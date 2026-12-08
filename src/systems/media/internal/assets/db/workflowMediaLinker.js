@@ -1,6 +1,6 @@
 import { crudOperationLog } from "#shared";
 import { WorkflowMediaRepository } from "./WorkflowMediaRepository.js";
-import { getMediaDb } from "../core/services/serviceAccessor.js";
+import { getMediaDb } from "../../core/services/serviceAccessor.js";
 
 let defaultRepo = null;
 

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as container from "../../src/container.js";
 import { db, workflowService, projectReadService } from "../../src/container.js";
 import { WorkflowService, WorkflowDispatchService } from "#generation/tools";
-import { WorkflowMediaService } from "../../src/systems/generation/internal/services/WorkflowMediaService.js";
+import { WorkflowMediaService } from "../../src/systems/media/internal/assets/services/WorkflowMediaService.js";
 import { MediaUploadService, MediaService, MediaWorkflowLifecycleService } from "#media/tools";
 import { ElementService, ElementMediaService, ElementMediaRepository } from "#elements/tools";
 import { CharacterService, CharacterMediaService, CharacterMediaRepository } from "#characters/tools";

@@ -1,7 +1,7 @@
 /**
- * System 1: Generation & Workflows — Base Repository (Internal)
+ * System 4: Media & Storage — Assets Base Repository (Internal)
  */
-import { supabase, supabaseAdmin } from "./generationClient.js";
+import { supabase, supabaseAdmin } from "../../core/db/mediaClient.js";
 
 export class BaseRepository {
     constructor(tableName, client = null) {

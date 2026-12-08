@@ -40,7 +40,7 @@ import {
   createOwnershipResolvers,
 } from "../../../src/container.js";
 import { supabase } from "#shared/db/supabase.js";
-import { WorkflowAuthorizationService } from "../../../src/systems/generation/internal/services/WorkflowAuthorizationService.js";
+import { WorkflowAuthorizationService } from "../../../src/systems/media/internal/assets/services/WorkflowAuthorizationService.js";
 import { ProjectReadService } from "#workspace/tools";
 
 // ─── Source: identitySystem.test.js ───

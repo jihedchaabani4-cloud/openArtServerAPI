@@ -2,7 +2,7 @@ import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { AssetUploadService, MediaService, WorkflowMediaRepository } from "#media/tools";
 import { DEFAULT_UPLOAD_POLICY } from "../../../src/systems/media/internal/core/ingestion/UploadPolicy.js";
-import { WorkflowMediaService } from "../../../src/systems/generation/internal/services/WorkflowMediaService.js";
+import { WorkflowMediaService } from "../../../src/systems/media/internal/assets/services/WorkflowMediaService.js";
 
 // ─── Source: assetUploadServiceMigrated.test.js ───
 {
@@ -450,7 +450,7 @@ describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaS
     });
 
     it("10. Integrated 4-step rollback with real WorkflowMediaService: executes unlink -> delete media -> discard -> delete containerWf", async () => {
-        const { WorkflowMediaService } = await import("../../../src/systems/generation/internal/services/WorkflowMediaService.js");
+        const { WorkflowMediaService } = await import("../../../src/systems/media/internal/assets/services/WorkflowMediaService.js");
 
         const orderEvents = [];
         const discarded = [];

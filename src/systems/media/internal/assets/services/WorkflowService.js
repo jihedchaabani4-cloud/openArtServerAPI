@@ -1,6 +1,6 @@
 /**
  * WorkflowService
- * @owns System 1: Generation & Workflows
+ * @owns System 4: Media & Storage — Assets
  * Platform Service — owns workflow entity lifecycle, metadata mutation,
  * moving workflows across folders/projects, cascading deletion,
  * and entity synchronization.
@@ -25,8 +25,9 @@ import { crudOperationLog, CrudServiceError, AppError, createLogger, safePublicR
 import { toAssetDto } from "./assetDto.js";
 import { WorkflowAuthorizationService } from "./WorkflowAuthorizationService.js";
 import { WorkflowMediaService } from "./WorkflowMediaService.js";
+import { hasInFlightMedia } from "../../core/services/MediaLifecycleService.js";
+import { MediaConflictError } from "../../errors.js";
 import { assertOwns } from "#identity/tools";
-import { hasInFlightMedia, MediaConflictError } from "#media/tools";
 
 const workflowServiceLogger = createLogger("workflow");
 

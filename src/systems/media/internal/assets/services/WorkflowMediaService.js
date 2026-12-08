@@ -1,6 +1,6 @@
 /**
  * WorkflowMediaService
- * @owns System 1: Generation & Workflows
+ * @owns System 4: Media & Storage — Assets
  * Dedicated Platform Service owning workflow media associations:
  * - Setting and switching primary media for a workflow
  * - Detaching media variations into independent workflow containers
@@ -21,17 +21,19 @@
 
 import { randomUUID } from "node:crypto";
 import { assertMediaUsable } from "./mediaGuards.js";
-import { GenerationError } from "../errors.js";
-import { crudOperationLog, CrudServiceError, createLogger } from "#shared";
+import { createMediaInWorkflow } from "../db/workflowMediaLinker.js";
 import {
-    createMediaInWorkflow,
+    isMediaInFlight,
+    hasInFlightMedia,
+} from "../../core/services/MediaLifecycleService.js";
+import {
+    MediaError,
     QuotaError,
     ValidationError,
     MediaConflictError,
-    isMediaInFlight,
-    hasInFlightMedia,
     isWorkflowReferenceQuotaError,
-} from "#media/tools";
+} from "../../errors.js";
+import { crudOperationLog, CrudServiceError, createLogger } from "#shared";
 
 const logger = createLogger("database");
 
@@ -45,22 +47,22 @@ export class WorkflowMediaService {
      */
     constructor({ db, storageService, authService, mediaUploadService = null } = {}) {
         if (!authService || typeof authService.verifyWorkflowOwnership !== "function") {
-            throw new GenerationError(
-                "GENERATION_CONFIGURATION_ERROR",
+            throw new MediaError(
+                "MEDIA_CONFIGURATION_ERROR",
                 "WorkflowMediaService requires authService with verifyWorkflowOwnership method.",
                 { statusCode: 500 }
             );
         }
         if (!mediaUploadService || typeof mediaUploadService.discard !== "function") {
-            throw new GenerationError(
-                "GENERATION_CONFIGURATION_ERROR",
+            throw new MediaError(
+                "MEDIA_CONFIGURATION_ERROR",
                 "WorkflowMediaService requires mediaUploadService with a discard method.",
                 { statusCode: 500 }
             );
         }
         if (!db?.workflowMedia || typeof db.workflowMedia.findByMedia !== "function") {
-            throw new GenerationError(
-                "GENERATION_CONFIGURATION_ERROR",
+            throw new MediaError(
+                "MEDIA_CONFIGURATION_ERROR",
                 "WorkflowMediaService requires db.workflowMedia with findByMedia method.",
                 { statusCode: 500 }
             );

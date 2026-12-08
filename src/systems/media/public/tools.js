@@ -9,18 +9,25 @@ import { createLogger, envConfig, calculateAspectRatio } from "#shared";
 import * as identityTools from "#identity/tools";
 import { saveTypeRegistry } from "../internal/core/services/saveTypes.js";
 import { MediaRepository } from "../internal/core/db/MediaRepository.js";
-import { WorkflowMediaRepository, AssetMediaRepository } from "../internal/db/WorkflowMediaRepository.js";
-import { createMediaInWorkflow } from "../internal/db/workflowMediaLinker.js";
+import { WorkflowRepository } from "../internal/assets/db/WorkflowRepository.js";
+import { WorkflowMediaRepository, AssetMediaRepository } from "../internal/assets/db/WorkflowMediaRepository.js";
+import { createMediaInWorkflow } from "../internal/assets/db/workflowMediaLinker.js";
 import {
     markMediaFailed as internalMarkMediaFailed,
     createGenerationPlaceholderAtomic,
     createAssetPlaceholderAtomic,
     appendMediaToWorkflow,
     appendMediaToAsset,
-} from "../internal/db/workflowMediaOps.js";
+} from "../internal/assets/db/workflowMediaOps.js";
 import { createDefaultStorageService } from "../internal/core/storage/storageFactory.js";
 import { MediaUploadService } from "../internal/core/services/MediaUploadService.js";
-import { AssetUploadService } from "../internal/services/AssetUploadService.js";
+import { AssetUploadService } from "../internal/assets/services/AssetUploadService.js";
+import { WorkflowService } from "../internal/assets/services/WorkflowService.js";
+import { WorkflowMediaService } from "../internal/assets/services/WorkflowMediaService.js";
+import { WorkflowAuthorizationService } from "../internal/assets/services/WorkflowAuthorizationService.js";
+import { toAssetDto } from "../internal/assets/services/assetDto.js";
+import { assertMediaUsable, assertAllowedMediaType } from "../internal/assets/services/mediaGuards.js";
+import { setAssetsServices } from "../internal/assets/services/serviceAccessor.js";
 import {
     GENERATED_OUTPUT_UPLOAD_POLICY,
     ELEMENT_REFERENCE_UPLOAD_POLICY,
@@ -89,6 +96,17 @@ let _storageService = null;
 let _mediaUploadService = null;
 let _assetUploadService = null;
 
+export function configureAssets(services = {}) {
+    setAssetsServices(services);
+    const mediaBridge = {};
+    if (services.assetUploadService) mediaBridge.assetUploadService = services.assetUploadService;
+    if (services.workflowService) mediaBridge.workflowService = services.workflowService;
+    if (services.db) mediaBridge.db = services.db;
+    if (Object.keys(mediaBridge).length > 0) {
+        setMediaServices(mediaBridge);
+    }
+}
+
 export function configureMedia(services = {}) {
     if (services.assetUploadService) _assetUploadService = services.assetUploadService;
     if (services.storageService) _storageService = services.storageService;
@@ -101,6 +119,7 @@ export function configureMedia(services = {}) {
         setElementServices(services);
     }
     setMediaServices(services);
+    setAssetsServices(services);
 }
 
 export function configureElements(services = {}) {
@@ -1487,6 +1506,7 @@ export async function validateElementsExist({ elementIds = [], userId = null } =
 export {
     // Composition & Domain Service Exports
     MediaRepository,
+    WorkflowRepository,
     WorkflowMediaRepository,
     AssetMediaRepository,
     MediaService,
@@ -1502,6 +1522,14 @@ export {
     ElementAnalysisService,
     ElementRepository,
     ElementMediaRepository,
+    WorkflowService,
+    WorkflowMediaService,
+    WorkflowAuthorizationService,
+
+    // Asset DTO & Media Guard Helpers
+    toAssetDto,
+    assertMediaUsable,
+    assertAllowedMediaType,
 
     // Asset/Workflow-Media Lifecycle & Status Helpers
     createMediaInWorkflow,

@@ -16,7 +16,7 @@
 
 import { randomUUID } from "node:crypto";
 import { calculateAspectRatio, AppError, createLogger, envConfig } from "#shared";
-import { toAssetDto } from "./assetDto.js";
+import { toAssetDto } from "#media/tools";
 import { GenerationNotFoundError } from "../errors.js";
 
 function indexFolderChildren(folders = []) {

@@ -8,12 +8,19 @@
 import { WorkflowDispatchService } from "../internal/services/WorkflowDispatchService.js";
 import { GenerationService } from "../internal/services/GenerationService.js";
 import { GenerationRequestService } from "../internal/services/GenerationRequestService.js";
-import { WorkflowService } from "../internal/services/WorkflowService.js";
-import { WorkflowRepository } from "../internal/db/WorkflowRepository.js";
+import { WorkflowService, WorkflowRepository, configureAssets } from "#media/tools";
 import { setGenerationServices } from "../internal/services/serviceAccessor.js";
 
 export function configureGeneration(services = {}) {
   setGenerationServices(services);
+  const assetServices = {};
+  if ("workflowService" in services) assetServices.workflowService = services.workflowService;
+  if ("trashService" in services) assetServices.trashService = services.trashService;
+  if ("projectReadService" in services) assetServices.projectReadService = services.projectReadService;
+  if ("db" in services) assetServices.db = services.db;
+  if (Object.keys(assetServices).length > 0) {
+    configureAssets(assetServices);
+  }
 }
 
 /**

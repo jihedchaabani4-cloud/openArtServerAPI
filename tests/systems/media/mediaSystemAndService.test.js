@@ -204,15 +204,16 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
     });
 
     describe("4. Media Public API & Tools Sealed Surface (#media/api, #media/tools)", () => {
-        it("seals #media/api to exact production surface (assetsRouter, charactersRouter, elementRoutes, mediaIngestRouter, createUploadMiddleware)", () => {
+        it("seals #media/api to exact production surface (assetsRouter, charactersRouter, elementRoutes, mediaIngestRouter, workflowsRouter, createUploadMiddleware)", () => {
             assert.deepEqual(
                 Object.keys(mediaApiNamespace).sort(),
-                ["assetsRouter", "charactersRouter", "createUploadMiddleware", "elementRoutes", "mediaIngestRouter"]
+                ["assetsRouter", "charactersRouter", "createUploadMiddleware", "elementRoutes", "mediaIngestRouter", "workflowsRouter"]
             );
             assert.equal(typeof assetsRouter, "function");
             assert.equal(typeof mediaApiNamespace.charactersRouter, "function");
             assert.equal(typeof mediaIngestRouter, "function");
             assert.equal(typeof elementRoutes, "function");
+            assert.equal(typeof mediaApiNamespace.workflowsRouter, "function");
             assert.equal(typeof createUploadMiddleware, "function");
 
             for (const forbidden of [
@@ -268,11 +269,18 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "QuotaError",
                 "UploadError",
                 "ValidationError",
+                "WorkflowAuthorizationService",
                 "WorkflowMediaRepository",
+                "WorkflowMediaService",
+                "WorkflowRepository",
+                "WorkflowService",
                 "appendMediaToAsset",
                 "appendMediaToWorkflow",
                 "areAllWorkflowMediaFailed",
+                "assertAllowedMediaType",
+                "assertMediaUsable",
                 "completeMedia",
+                "configureAssets",
                 "configureCharacters",
                 "configureElements",
                 "configureMedia",
@@ -298,6 +306,7 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "markMediaFailed",
                 "persistExternalMedia",
                 "resolveMediaMetadata",
+                "toAssetDto",
                 "validateCharacterExists",
                 "validateElementsExist",
             ].sort();

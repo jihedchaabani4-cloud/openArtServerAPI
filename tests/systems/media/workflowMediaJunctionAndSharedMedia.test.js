@@ -1,10 +1,10 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { MediaRepository, WorkflowMediaRepository } from "#media/tools";
-import { inferWorkflowMediaRole, WORKFLOW_MEDIA_ROLES } from "../../../src/systems/media/internal/db/workflowMediaRole.js";
+import { inferWorkflowMediaRole, WORKFLOW_MEDIA_ROLES } from "../../../src/systems/media/internal/assets/db/workflowMediaRole.js";
 import { supabase } from "#shared/db/supabase.js";
 import { WorkflowRepository, GenerationService } from "#generation/tools";
-import { WorkflowMediaService } from "../../../src/systems/generation/internal/services/WorkflowMediaService.js";
+import { WorkflowMediaService } from "../../../src/systems/media/internal/assets/services/WorkflowMediaService.js";
 import { ProjectReadService } from "#workspace/tools";
 import { CharacterMediaService, CharacterMediaRepository } from "#characters/tools";
 import { ElementMediaService, ElementService, ElementMediaRepository } from "#elements/tools";
@@ -1218,7 +1218,7 @@ describe("Generic Workflow Primary Media — Centralize and Reuse Canonical Cont
     });
 
     it("11. Controller PATCH /api/workflows/:id/primary-media supports primaryMediaId in req.body", async () => {
-        const { setPrimaryMedia } = await import("../../../src/systems/generation/internal/controllers/workflowsController.js");
+        const { setPrimaryMedia } = await import("../../../src/systems/media/internal/assets/controllers/workflowsController.js");
         const { workflowService } = await import("../../../src/container.js");
 
         let invokedParams = null;

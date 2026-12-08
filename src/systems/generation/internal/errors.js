@@ -5,6 +5,7 @@
  * Standard code, statusCode, category, and safe public messages.
  */
 import { AppError, scrubSensitiveText, sanitizePublicError } from "#shared";
+import { MediaValidationError, MediaNotFoundError } from "#media/tools";
 
 // ─── Error codes ─────────────────────────────────────────────────────────────
 export const ERROR_CODES = {
@@ -237,6 +238,11 @@ export function parseProviderError(err) {
 }
 
 export class GenerationValidationError extends GenerationError {
+    static [Symbol.hasInstance](instance) {
+        return Function.prototype[Symbol.hasInstance].call(this, instance)
+            || (this === GenerationValidationError && instance instanceof MediaValidationError);
+    }
+
     constructor(message = "Invalid generation parameters", { field = null, context = {} } = {}) {
         super("GENERATION_VALIDATION_ERROR", message, {
             type: "OPERATIONAL",
@@ -254,6 +260,11 @@ export class GenerationValidationError extends GenerationError {
 }
 
 export class GenerationNotFoundError extends GenerationError {
+    static [Symbol.hasInstance](instance) {
+        return Function.prototype[Symbol.hasInstance].call(this, instance)
+            || (this === GenerationNotFoundError && instance instanceof MediaNotFoundError);
+    }
+
     constructor(message = "Workflow or generation resource not found", { resourceId = null, context = {} } = {}) {
         super("GENERATION_NOT_FOUND", message, {
             type: "OPERATIONAL",

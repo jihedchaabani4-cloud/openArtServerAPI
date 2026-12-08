@@ -6,7 +6,7 @@ import { assertOwns, configureOwnershipResolvers } from "#identity/tools";
 import { resetLimitersForTest } from "../../../src/systems/identity/internal/middleware/rateLimit.js";
 import { supabase, supabaseAdmin } from "#shared/db/supabase.js";
 import { WorkflowRepository, WorkflowService } from "#generation/tools";
-import { WorkflowAuthorizationService } from "../../../src/systems/generation/internal/services/WorkflowAuthorizationService.js";
+import { WorkflowAuthorizationService } from "../../../src/systems/media/internal/assets/services/WorkflowAuthorizationService.js";
 import { ElementRepository } from "#elements/tools";
 import { CharacterRepository } from "#characters/tools";
 import express from "express";

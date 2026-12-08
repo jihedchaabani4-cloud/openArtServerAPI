@@ -12,7 +12,7 @@ import { resetActiveUploadsForTest, resetInFlightBytesForTest } from "../../../s
 import { StorageService } from "../../../src/systems/media/internal/core/storage/StorageService.js";
 import { InMemoryStorageProvider } from "../../../src/systems/media/internal/core/storage/providers/InMemoryStorageProvider.js";
 import { createUploadMiddleware, assetsRouter, mediaIngestRouter } from "#media/api";
-import { WorkflowMediaService } from "../../../src/systems/generation/internal/services/WorkflowMediaService.js";
+import { WorkflowMediaService } from "../../../src/systems/media/internal/assets/services/WorkflowMediaService.js";
 import dns from "node:dns/promises";
 import http from "node:http";
 import express from "express";

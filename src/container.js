@@ -534,7 +534,16 @@ export const projectService = new ProjectService({ projectRepo: db.projects, med
 export const generationService = new GenerationService({ db });
 export const generationRequestService = new GenerationRequestService({ db, workflowDispatcher, folderService });
 configureCharacters({ characterService, characterMediaService });
-configureMedia({ db, assetUploadService, workflowService, storageService, mediaUploadService, mediaService });
+configureMedia({
+    db,
+    assetUploadService,
+    workflowService,
+    trashService,
+    projectReadService,
+    storageService,
+    mediaUploadService,
+    mediaService,
+});
 configureWorkspace({ trashService, projectService, folderService, projectReadService, generationService });
 configureGeneration({
     generationService,

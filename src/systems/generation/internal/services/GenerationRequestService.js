@@ -15,10 +15,10 @@ import {
     createGenerationPlaceholderAtomic,
     appendMediaToWorkflow,
     resolveMediaMetadata,
+    assertAllowedMediaType,
 } from "#media/tools";
 import { assertOwns, assertOwnsAny, toMediaIdList } from "#identity/tools";
 import { validateModelInputs, getModelSchema } from "#models/tools";
-import { assertAllowedMediaType } from "./mediaGuards.js";
 import {
     IMAGE_EDIT_MODELS,
     extractInlineEntityIds,

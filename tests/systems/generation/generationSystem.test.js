@@ -319,7 +319,7 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
     });
 
     it("T7: toAssetDto and GenerationService.getWorkflowDetail/getAssetVersions expose ordered version history and lineage", async () => {
-        const { toAssetDto } = await import("../../../src/systems/generation/internal/services/assetDto.js");
+        const { toAssetDto } = await import("../../../src/systems/media/internal/assets/services/assetDto.js");
         const dto = toAssetDto({
             id: "asset-dto-1",
             project_id: "proj-1",

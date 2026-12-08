@@ -5,7 +5,7 @@ import * as videoController from "../../../src/systems/generation/internal/contr
 import { generateImage } from "../../../src/systems/generation/internal/controllers/imageController.js";
 import { generateVideo } from "../../../src/systems/generation/internal/controllers/videoController.js";
 import { deleteItem, toggleLike } from "../../../src/systems/generation/internal/controllers/generationsMutationController.js";
-import { deleteWorkflow, bulkDeleteWorkflows, deleteMedia } from "../../../src/systems/generation/internal/controllers/workflowsController.js";
+import { deleteWorkflow, bulkDeleteWorkflows, deleteMedia } from "../../../src/systems/media/internal/assets/controllers/workflowsController.js";
 import { imagesRouter, workflowsRouter } from "#generation/api";
 import { generationRequestService, db, workflowService, workflowDispatcher, characterService, folderService, trashService } from "../../../src/container.js";
 import { MediaConflictError } from "#media/tools";

@@ -1,4 +1,4 @@
-import { getGenerationServices } from "../services/serviceAccessor.js";
+import { getAssetsServices } from "../services/serviceAccessor.js";
 import { createLogger, safePublicRouteError } from "#shared";
 
 const controllerLogger = createLogger("controller");
@@ -15,7 +15,7 @@ export const patchWorkflow = async (req, res) => {
     controllerLogger.debug({ assetId: cleanId, workflowId: cleanId, userId }, `PATCH /api/workflows/${cleanId}`);
 
     try {
-        const { workflowService } = getGenerationServices();
+        const { workflowService } = getAssetsServices();
         const result = await workflowService.patchWorkflow({
             id: cleanId,
             userId,
@@ -43,7 +43,7 @@ export const deleteWorkflow = async (req, res) => {
     const trash = req.query?.trash ?? req.body?.trash;
 
     try {
-        const { trashService } = getGenerationServices();
+        const { trashService } = getAssetsServices();
         const result = await trashService.requestDelete({ kind: "workflow", id, userId, trash, req });
 
         return res.json({
@@ -72,7 +72,7 @@ export const bulkDeleteWorkflows = async (req, res) => {
     const trash = req.query?.trash ?? req.body?.trash;
 
     try {
-        const { trashService } = getGenerationServices();
+        const { trashService } = getAssetsServices();
         const result = await trashService.requestDeleteMany({
             ids: targetIds,
             userId,
@@ -105,7 +105,7 @@ export const toggleLike = async (req, res) => {
         const { id } = req.params;
         const userId = req.user.id;
 
-        const { workflowService } = getGenerationServices();
+        const { workflowService } = getAssetsServices();
         const result = await workflowService.toggleLike({ assetId: id, workflowId: id, userId, req });
         return res.json({ ok: true, favorited: result.favorited });
     } catch (err) {
@@ -121,7 +121,7 @@ export const bulkToggleLike = async (req, res) => {
         const userId = req.user.id;
         const rawIds = req.body?.asset_ids ?? req.body?.assetIds ?? req.body?.workflow_ids ?? req.body?.workflowIds;
 
-        const { workflowService } = getGenerationServices();
+        const { workflowService } = getAssetsServices();
         const result = await workflowService.bulkToggleLike({
             assetIds:    rawIds,
             workflowIds: rawIds,
@@ -156,7 +156,7 @@ export const setPrimaryMedia = async (req, res) => {
             : (req.body?.media_id ?? req.body?.mediaId);
         const userId = req.user.id;
 
-        const { workflowService } = getGenerationServices();
+        const { workflowService } = getAssetsServices();
         const result = await workflowService.setPrimaryMedia({
             assetId:    id,
             workflowId: id,
@@ -184,7 +184,7 @@ export const getWorkflowByMedia = async (req, res) => {
         const { media_id } = req.params;
         const userId = req.user.id;
 
-        const { projectReadService } = getGenerationServices();
+        const { projectReadService } = getAssetsServices();
         const result = await projectReadService.getWorkflowByMedia({ mediaId: media_id, userId, req });
         return res.json({ ok: true, workflow: result.workflow, items: result.items });
     } catch (err) {
@@ -200,7 +200,7 @@ export const detachMediaToNewWorkflow = async (req, res) => {
         const { media_id, project_id, display_name } = req.body || {};
         const userId = req.user.id;
 
-        const { workflowService } = getGenerationServices();
+        const { workflowService } = getAssetsServices();
         const result = await workflowService.detachMedia({
             mediaId:     media_id,
             projectId:   project_id,
@@ -235,7 +235,7 @@ export const deleteMedia = async (req, res) => {
             null;
         const userId = req.user.id;
 
-        const { workflowService } = getGenerationServices();
+        const { workflowService } = getAssetsServices();
         const result = await workflowService.deleteMedia({ mediaId: media_id, assetId: workflowId, workflowId, userId, req });
 
         return res.json({

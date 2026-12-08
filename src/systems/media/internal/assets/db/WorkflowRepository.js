@@ -1,5 +1,5 @@
 import { BaseRepository } from "./BaseRepository.js";
-import { GenerationValidationError, GenerationNotFoundError } from "../errors.js";
+import { MediaValidationError, MediaNotFoundError } from "../../errors.js";
 
 const SAFE_ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})$/i;
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -394,7 +394,7 @@ export class WorkflowRepository extends BaseRepository {
      */
     async updateFolderId(workflowId, folderId, userId, projectId) {
         if (!workflowId || !userId || !projectId) {
-            throw new GenerationValidationError("workflowId, userId, and projectId are required to update folderId");
+            throw new MediaValidationError("workflowId, userId, and projectId are required to update folderId");
         }
 
         const query = this.client()
@@ -406,7 +406,7 @@ export class WorkflowRepository extends BaseRepository {
         const { data, error } = await query.select().single();
         if (error) {
             if (error.code === "PGRST116") {
-                const notFoundErr = new GenerationNotFoundError(`Workflow ${workflowId} not found in project ${projectId}`, {
+                const notFoundErr = new MediaNotFoundError(`Workflow ${workflowId} not found in project ${projectId}`, {
                     resourceId: workflowId,
                 });
                 notFoundErr.code = "PGRST116";
@@ -415,7 +415,7 @@ export class WorkflowRepository extends BaseRepository {
                 throw notFoundErr;
             }
             if (error.code === "23503") {
-                const fkErr = new GenerationNotFoundError(`Folder ${folderId} not found in project ${projectId}`, {
+                const fkErr = new MediaNotFoundError(`Folder ${folderId} not found in project ${projectId}`, {
                     resourceId: folderId,
                 });
                 fkErr.code = "23503";
@@ -488,7 +488,7 @@ export class WorkflowRepository extends BaseRepository {
 
         if (cursor !== null && cursor !== undefined) {
             if (typeof cursor !== "object" || Array.isArray(cursor)) {
-                throw new GenerationValidationError("Invalid cursor format", { field: "cursor" });
+                throw new MediaValidationError("Invalid cursor format", { field: "cursor" });
             }
             if (cursor.createTime !== undefined || cursor.id !== undefined) {
                 const safeTime = typeof cursor.createTime === "string" ? cursor.createTime.trim() : "";
@@ -498,7 +498,7 @@ export class WorkflowRepository extends BaseRepository {
                     Number.isNaN(Date.parse(safeTime)) ||
                     !SAFE_ID_RE.test(safeId)
                 ) {
-                    throw new GenerationValidationError("Invalid cursor format", { field: "cursor" });
+                    throw new MediaValidationError("Invalid cursor format", { field: "cursor" });
                 }
                 query = query.or(`create_time.lt.${safeTime},and(create_time.eq.${safeTime},id.lt.${safeId})`);
             }

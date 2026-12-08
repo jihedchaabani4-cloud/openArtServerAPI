@@ -4,8 +4,8 @@ const authLogger = createLogger("workflow_auth");
 
 /**
  * WorkflowAuthorizationService
- * @owns System 1: Generation & Workflows
- * Dedicated security and ownership verification service for workflows and media assets.
+ * @owns System 4: Media & Storage — Assets
+ * Dedicated security and ownership verification service for assets and media.
  */
 export class WorkflowAuthorizationService {
     /**

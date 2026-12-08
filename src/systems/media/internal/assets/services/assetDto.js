@@ -1,6 +1,6 @@
 /**
  * Maps an asset container database row to a product asset DTO.
- * Owned by System 1 (Generation & Workflows).
+ * Owned by System 4: Media & Storage — Assets.
  *
  * @param {Object} asset - Raw row or asset container record
  * @returns {Object|null}

@@ -1,7 +1,7 @@
 /**
  * System 4: Media & Storage — Public HTTP Gateway (Rule 1, Rule 3, Rule 4, Rule 13)
  *
- * Sealed gateway exposing ONLY mediaIngestRouter, assetsRouter, charactersRouter, elementRoutes, and createUploadMiddleware.
+ * Sealed gateway exposing ONLY mediaIngestRouter, assetsRouter, workflowsRouter, charactersRouter, elementRoutes, and createUploadMiddleware.
  */
 
 import { Router } from "express";
@@ -38,6 +38,7 @@ import {
     buildPrompt,
 } from "../internal/elements/controllers/elementController.js";
 import { preUploadElementCapacityGuard } from "../internal/elements/middleware/elementUploadGuard.js";
+import * as workflowsController from "../internal/assets/controllers/workflowsController.js";
 
 const uploadMiddlewareLogger = createLogger("upload-middleware");
 
@@ -166,6 +167,7 @@ export function createUploadMiddleware(policyOrPurpose = "default", fieldName = 
 
 export const assetsRouter = Router();
 export const mediaIngestRouter = Router();
+export const workflowsRouter = Router();
 
 const upload = createUploadMiddleware(DEFAULT_UPLOAD_POLICY);
 
@@ -244,3 +246,17 @@ elementRoutes.patch("/:id/primary-media", setElementPrimaryMedia);
 elementRoutes.get("/:id", getElementById);
 elementRoutes.patch("/:id", updateElement);
 elementRoutes.delete("/:id", deleteElement);
+
+// /api/workflows (Assets CRUD & asset-media mutations)
+workflowsRouter.use(requireAuth);
+workflowsRouter.get("/workflow-by-media/:media_id", workflowsController.getWorkflowByMedia);
+workflowsRouter.post("/detach-media", workflowsController.detachMediaToNewWorkflow);
+workflowsRouter.patch("/workflows/like", workflowsController.bulkToggleLike);
+workflowsRouter.delete("/workflows", workflowsController.bulkDeleteWorkflows);
+workflowsRouter.patch("/workflows/:id", workflowsController.patchWorkflow);
+workflowsRouter.patch("/:id", workflowsController.patchWorkflow);
+workflowsRouter.patch("/workflows/:id/like", workflowsController.toggleLike);
+workflowsRouter.patch("/workflows/:id/primary-media", workflowsController.setPrimaryMedia);
+workflowsRouter.delete("/workflows/:id", workflowsController.deleteWorkflow);
+workflowsRouter.delete("/:id", workflowsController.deleteWorkflow);
+workflowsRouter.delete("/media/:media_id", workflowsController.deleteMedia);

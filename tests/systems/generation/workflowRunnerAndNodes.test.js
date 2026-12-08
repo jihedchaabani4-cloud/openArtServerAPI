@@ -28,7 +28,7 @@ import {
 import { getModelBindings } from "../../../src/systems/models/internal/registry/modelRegistry.js";
 import { randomUUID } from "node:crypto";
 import * as imageController from "../../../src/systems/generation/internal/controllers/imageController.js";
-import { failWorkflowPendingMedia } from "../../../src/systems/media/internal/services/MediaLifecycleService.js";
+import { failWorkflowPendingMedia } from "../../../src/systems/media/internal/core/services/MediaLifecycleService.js";
 
 after(async () => {
   try {

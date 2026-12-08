@@ -12,7 +12,7 @@
 
 import { randomUUID } from "node:crypto";
 import { AppError, createLogger } from "#shared";
-import { MediaNotFoundError, MediaValidationError } from "../errors.js";
+import { MediaNotFoundError, MediaValidationError } from "../../errors.js";
 
 const mediaLogger = createLogger("media_service");
 

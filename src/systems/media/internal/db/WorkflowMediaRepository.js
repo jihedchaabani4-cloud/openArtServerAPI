@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { supabase, supabaseAdmin } from "./mediaClient.js";
+import { supabase, supabaseAdmin } from "../core/db/mediaClient.js";
 import { inferAssetMediaRole } from "./workflowMediaRole.js";
 import { MediaError } from "../errors.js";
 import { envConfig } from "#shared";

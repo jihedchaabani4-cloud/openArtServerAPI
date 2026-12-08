@@ -1,7 +1,7 @@
 import { IStorageProvider } from "../IStorageProvider.js";
 import { isStream } from "../streamUtils.js";
 import { createLogger } from "#shared";
-import { StorageValidationError } from "../../errors.js";
+import { StorageValidationError } from "../../../errors.js";
 
 const storageLogger = createLogger("storage");
 

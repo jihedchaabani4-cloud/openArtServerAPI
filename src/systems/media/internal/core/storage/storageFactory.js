@@ -8,7 +8,7 @@ import { StorageService } from "./StorageService.js";
 import { IStorageProvider } from "./IStorageProvider.js";
 import { InMemoryStorageProvider } from "./providers/InMemoryStorageProvider.js";
 import { SupabaseStorageProvider } from "./providers/SupabaseStorageProvider.js";
-import { StorageError } from "../errors.js";
+import { StorageError } from "../../errors.js";
 import { getMediaSupabaseAdminClient } from "../db/mediaClient.js";
 
 /**

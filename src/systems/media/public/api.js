@@ -8,15 +8,15 @@ import { Router } from "express";
 import multer from "multer";
 import { createLogger } from "#shared";
 import { requireAuth } from "#identity/tools";
-import { DEFAULT_UPLOAD_POLICY, resolveMiddlewarePolicy } from "../internal/ingestion/UploadPolicy.js";
-import { createSizeLimitedMemoryStorage } from "../internal/ingestion/sizeLimitedStorage.js";
+import { DEFAULT_UPLOAD_POLICY, resolveMiddlewarePolicy } from "../internal/core/ingestion/UploadPolicy.js";
+import { createSizeLimitedMemoryStorage } from "../internal/core/ingestion/sizeLimitedStorage.js";
 import { ValidationError } from "../internal/errors.js";
 import {
     handleMediaIngest,
     handleAssetUpload,
     handleDeleteMedia,
     handleMoveToFolder,
-} from "../internal/controllers/mediaController.js";
+} from "../internal/core/controllers/mediaController.js";
 
 const uploadMiddlewareLogger = createLogger("upload-middleware");
 

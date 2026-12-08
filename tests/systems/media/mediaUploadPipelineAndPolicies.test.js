@@ -3,14 +3,14 @@ import assert from "node:assert/strict";
 import { PassThrough, Readable } from "node:stream";
 import sharp from "sharp";
 import { ELEMENT_REFERENCE_UPLOAD_POLICY, ELEMENT_SHEET_UPLOAD_POLICY, CHARACTER_SHEET_UPLOAD_POLICY, CHARACTER_DETAIL_UPLOAD_POLICY, ValidationError, UploadError, QuotaError, MediaUploadService, AssetUploadService, MediaService, WorkflowMediaRepository } from "#media/tools";
-import { DEFAULT_UPLOAD_POLICY, GENERATED_OUTPUT_UPLOAD_POLICY, AUDIO_UPLOAD_POLICY, CLIP_VIDEO_UPLOAD_POLICY, ELEMENT_SOURCES_UPLOAD_POLICY, resolveMiddlewarePolicy } from "../../../src/systems/media/internal/ingestion/UploadPolicy.js";
-import { MediaInspector } from "../../../src/systems/media/internal/ingestion/MediaInspector.js";
-import { extractAudioMetadata, extractMediaMetadata } from "../../../src/systems/media/internal/ingestion/MediaMetadataExtractor.js";
-import { SourceReader } from "../../../src/systems/media/internal/ingestion/SourceReader.js";
-import { SourcePolicy } from "../../../src/systems/media/internal/ingestion/SourcePolicy.js";
-import { resetActiveUploadsForTest, resetInFlightBytesForTest } from "../../../src/systems/media/internal/ingestion/sizeLimitedStorage.js";
-import { StorageService } from "../../../src/systems/media/internal/storage/StorageService.js";
-import { InMemoryStorageProvider } from "../../../src/systems/media/internal/storage/providers/InMemoryStorageProvider.js";
+import { DEFAULT_UPLOAD_POLICY, GENERATED_OUTPUT_UPLOAD_POLICY, AUDIO_UPLOAD_POLICY, CLIP_VIDEO_UPLOAD_POLICY, ELEMENT_SOURCES_UPLOAD_POLICY, resolveMiddlewarePolicy } from "../../../src/systems/media/internal/core/ingestion/UploadPolicy.js";
+import { MediaInspector } from "../../../src/systems/media/internal/core/ingestion/MediaInspector.js";
+import { extractAudioMetadata, extractMediaMetadata } from "../../../src/systems/media/internal/core/ingestion/MediaMetadataExtractor.js";
+import { SourceReader } from "../../../src/systems/media/internal/core/ingestion/SourceReader.js";
+import { SourcePolicy } from "../../../src/systems/media/internal/core/ingestion/SourcePolicy.js";
+import { resetActiveUploadsForTest, resetInFlightBytesForTest } from "../../../src/systems/media/internal/core/ingestion/sizeLimitedStorage.js";
+import { StorageService } from "../../../src/systems/media/internal/core/storage/StorageService.js";
+import { InMemoryStorageProvider } from "../../../src/systems/media/internal/core/storage/providers/InMemoryStorageProvider.js";
 import { createUploadMiddleware, assetsRouter, mediaIngestRouter } from "#media/api";
 import { WorkflowMediaService } from "../../../src/systems/generation/internal/services/WorkflowMediaService.js";
 import dns from "node:dns/promises";
@@ -633,7 +633,7 @@ describe("MediaUploadService Seam 1 Contract", () => {
     });
 
     it("discard() logs and throws UploadError when Supabase remove() returns { error } through StorageService.deleteFiles", async () => {
-        const { StorageService } = await import("../../../src/systems/media/internal/storage/StorageService.js");
+        const { StorageService } = await import("../../../src/systems/media/internal/core/storage/StorageService.js");
         const mockProvider = {
             async deleteFiles(paths) {
                 // Simulate SupabaseStorageProvider receiving an error from supabase.storage.from().remove()

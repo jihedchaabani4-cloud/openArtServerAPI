@@ -5,7 +5,7 @@
 
 import dns from "node:dns/promises";
 import net from "node:net";
-import { ValidationError, createPayloadTooLargeError } from "../errors.js";
+import { ValidationError, createPayloadTooLargeError } from "../../errors.js";
 
 function resolveInspectedType(inspected) {
     return inspected.type || inspected.mediaType || null;

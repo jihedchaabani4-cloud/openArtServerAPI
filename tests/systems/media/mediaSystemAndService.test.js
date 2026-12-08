@@ -25,14 +25,14 @@ import {
     areAllWorkflowMediaFailed,
 } from "#media/tools";
 import { assetsRouter, mediaIngestRouter, createUploadMiddleware } from "#media/api";
-import { saveTypeRegistry, SAVE_TYPES, RETENTION_POLICIES } from "../../../src/systems/media/internal/services/saveTypes.js";
-import { StorageService } from "../../../src/systems/media/internal/storage/StorageService.js";
-import { StoragePathResolver } from "../../../src/systems/media/internal/storage/StoragePathResolver.js";
-import { InMemoryStorageProvider } from "../../../src/systems/media/internal/storage/providers/InMemoryStorageProvider.js";
+import { saveTypeRegistry, SAVE_TYPES, RETENTION_POLICIES } from "../../../src/systems/media/internal/core/services/saveTypes.js";
+import { StorageService } from "../../../src/systems/media/internal/core/storage/StorageService.js";
+import { StoragePathResolver } from "../../../src/systems/media/internal/core/storage/StoragePathResolver.js";
+import { InMemoryStorageProvider } from "../../../src/systems/media/internal/core/storage/providers/InMemoryStorageProvider.js";
 import { StorageValidationError } from "../../../src/systems/media/internal/errors.js";
-import { getMediaService } from "../../../src/systems/media/internal/services/serviceAccessor.js";
-import { MEDIA_IN_FLIGHT_STATUSES, isMediaFailed } from "../../../src/systems/media/internal/services/MediaLifecycleService.js";
-import { handleDeleteMedia, handleGetMedia } from "../../../src/systems/media/internal/controllers/mediaController.js";
+import { getMediaService } from "../../../src/systems/media/internal/core/services/serviceAccessor.js";
+import { MEDIA_IN_FLIGHT_STATUSES, isMediaFailed } from "../../../src/systems/media/internal/core/services/MediaLifecycleService.js";
+import { handleDeleteMedia, handleGetMedia } from "../../../src/systems/media/internal/core/controllers/mediaController.js";
 import { assertOwns, IdentityForbiddenError, configureOwnershipResolvers } from "#identity/tools";
 import { createOwnershipResolvers } from "../../../src/container.js";
 const setIdentityDb = (targetDb) => configureOwnershipResolvers(createOwnershipResolvers(targetDb));

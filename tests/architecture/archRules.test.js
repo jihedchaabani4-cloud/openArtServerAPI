@@ -327,6 +327,67 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
       );
       assert.equal(checkRuleR10(engineFile).length, 1);
     });
+
+    it("enforces sibling module isolation inside src/systems/media/internal/", () => {
+      const crossSibling = makeFile(
+        "src/systems/media/internal/characters/services/CharacterService.js",
+        `import { ElementService } from "../../elements/services/ElementService.js";\n`
+      );
+      assert.equal(checkRuleR10(crossSibling).length, 1);
+
+      const crossSiblingDirect = makeFile(
+        "src/systems/media/internal/characters/CharacterService.js",
+        `import { ElementService } from "../elements/ElementService.js";\n`
+      );
+      assert.equal(checkRuleR10(crossSiblingDirect).length, 1);
+
+      const coreToFeature = makeFile(
+        "src/systems/media/internal/core/services/MediaService.js",
+        `import { CharacterService } from "../../characters/services/CharacterService.js";\n`
+      );
+      assert.equal(checkRuleR10(coreToFeature).length, 1);
+
+      const allowedCoreAndOwnAndGateways = makeFile(
+        "src/systems/media/internal/characters/services/CharacterService.js",
+        [
+          `import { MediaUploadService } from "../../core/services/MediaUploadService.js";`,
+          `import { CharacterRepository } from "../db/CharacterRepository.js";`,
+          `import { MediaValidationError } from "../../errors.js";`,
+          `import { createLogger } from "#shared";`,
+          `import { getProjectById } from "#workspace/tools";`,
+        ].join("\n")
+      );
+      assert.equal(checkRuleR10(allowedCoreAndOwnAndGateways).length, 0);
+
+      const allowedDirectToCore = makeFile(
+        "src/systems/media/internal/characters/CharacterService.js",
+        `import { MediaUploadService } from "../core/services/MediaUploadService.js";\n`
+      );
+      assert.equal(checkRuleR10(allowedDirectToCore).length, 0);
+
+      const allowedPublicGateway = makeFile(
+        "src/systems/media/public/tools.js",
+        [
+          `import { CharacterService } from "../internal/characters/services/CharacterService.js";`,
+          `import { ElementService } from "../internal/elements/services/ElementService.js";`,
+        ].join("\n")
+      );
+      assert.equal(checkRuleR10(allowedPublicGateway).length, 0);
+    });
+
+    it("allows #shared/db/supabase.js inside nested internal/<module>/db/ and blocks it in internal/<module>/services/", () => {
+      const nestedDb = makeFile(
+        "src/systems/media/internal/core/db/mediaClient.js",
+        `import { supabase } from "#shared/db/supabase.js";\n`
+      );
+      assert.equal(checkRuleR10(nestedDb).length, 0);
+
+      const nestedService = makeFile(
+        "src/systems/media/internal/characters/services/CharacterService.js",
+        `import { supabase } from "#shared/db/supabase.js";\n`
+      );
+      assert.equal(checkRuleR10(nestedService).length, 1);
+    });
   });
 
   describe("Rule R11: Internal cannot import own public gateways", () => {
@@ -376,6 +437,40 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
       );
       const hits = checkRuleR12(file);
       assert.equal(hits.length, 0);
+    });
+
+    it("allows supabase and storage SDK imports inside nested internal/<module>/db/ and internal/<module>/storage/", () => {
+      const nestedDb = makeFile(
+        "src/systems/media/internal/characters/db/CharacterRepository.js",
+        `import { supabase } from "#shared/db/supabase.js";\nimport { createClient } from "@supabase/supabase-js";\n`
+      );
+      assert.equal(checkRuleR12(nestedDb).length, 0);
+
+      const nestedStorage = makeFile(
+        "src/systems/media/internal/core/storage/providers/SupabaseStorageProvider.js",
+        `import { createClient } from "@supabase/supabase-js";\n`
+      );
+      assert.equal(checkRuleR12(nestedStorage).length, 0);
+    });
+
+    it("flags supabase/DB client imports inside nested internal/<module>/services/ and controllers/", () => {
+      const nestedService = makeFile(
+        "src/systems/media/internal/characters/services/CharacterService.js",
+        `import { supabase } from "#shared/db/supabase.js";\n`
+      );
+      assert.equal(checkRuleR12(nestedService).length, 1);
+
+      const nestedController = makeFile(
+        "src/systems/media/internal/core/controllers/mediaController.js",
+        `import { mediaClient } from "../db/mediaClient.js";\n`
+      );
+      assert.equal(checkRuleR12(nestedController).length, 1);
+
+      const sneakyServicesDb = makeFile(
+        "src/systems/media/internal/services/db/sneakyRepo.js",
+        `import { supabase } from "#shared/db/supabase.js";\n`
+      );
+      assert.equal(checkRuleR12(sneakyServicesDb).length, 1);
     });
   });
 

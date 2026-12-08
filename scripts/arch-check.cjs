@@ -112,6 +112,44 @@ function isExempt(exceptions, ruleId, fRel, spec, targetRel) {
   });
 }
 
+const NON_MODULE_INTERNAL_DIRS = new Set([
+  'services',
+  'controllers',
+  'db',
+  'storage',
+  'ingestion',
+  'workers',
+  'middleware',
+]);
+
+function isSystemInternalDb(relPath) {
+  if (/^src\/systems\/[^/]+\/internal\/db\//.test(relPath)) return true;
+  const nested = relPath.match(/^src\/systems\/[^/]+\/internal\/([^/]+)\/db\//);
+  return Boolean(nested && !NON_MODULE_INTERNAL_DIRS.has(nested[1]));
+}
+
+function isSystemInternalStorage(relPath) {
+  if (/^src\/systems\/[^/]+\/internal\/storage\//.test(relPath)) return true;
+  const nested = relPath.match(/^src\/systems\/[^/]+\/internal\/([^/]+)\/storage\//);
+  return Boolean(nested && !NON_MODULE_INTERNAL_DIRS.has(nested[1]));
+}
+
+function isMediaSiblingModuleViolation(fromRel, targetRel) {
+  if (!fromRel || !targetRel) return false;
+  const fromMatch = fromRel.match(/^src\/systems\/media\/internal\/([^/]+)\//);
+  if (!fromMatch) return false;
+  const fromMod = fromMatch[1];
+
+  const toMatch = targetRel.match(/^src\/systems\/media\/internal\/([^/]+)(?:\/|$)/);
+  if (!toMatch) return false;
+  const toMod = toMatch[1];
+  const hasSubpath = targetRel.length > `src/systems/media/internal/${toMod}`.length;
+  if (!hasSubpath && /\.(c|m)?js$/i.test(toMod)) return false;
+
+  if (toMod === fromMod || toMod === 'core') return false;
+  return true;
+}
+
 function checkRuleR10(f, exceptions = loadExceptions()) {
   const fromSysMatch = f.rel.match(/^src\/systems\/([^/]+)\//);
   const fromSys = fromSysMatch ? fromSysMatch[1] : null;
@@ -131,7 +169,7 @@ function checkRuleR10(f, exceptions = loadExceptions()) {
       if (isKnownSystem(aliasSys)) {
         targetSys = aliasSys;
         if (aliasSys === 'shared') {
-          const isInternalDb = (f.rel.startsWith('src/systems/') && f.rel.includes('/internal/db/')) || f.rel === 'lib/supabase.js';
+          const isInternalDb = isSystemInternalDb(f.rel) || f.rel === 'lib/supabase.js';
           const isAllowedShared = subpath === '' || subpath === 'index' || subpath === 'index.js' ||
                                   (isInternalDb && subpath === 'db/supabase.js') ||
                                   (subpath === 'redis' && fromSys !== 'workflow-engine');
@@ -145,6 +183,11 @@ function checkRuleR10(f, exceptions = loadExceptions()) {
                            subpath === '' || subpath === 'index' || subpath === 'index.js';
           if (!isPublic && fromSys !== targetSys) {
             isDeep = true;
+          } else if (fromSys === 'media' && targetSys === 'media' && subpath) {
+            targetRel = `src/systems/media/${subpath}`;
+            if (isMediaSiblingModuleViolation(f.rel, targetRel)) {
+              isDeep = true;
+            }
           }
         }
       }
@@ -168,6 +211,8 @@ function checkRuleR10(f, exceptions = loadExceptions()) {
                            subpath === 'public/api' || subpath === 'public/tools' ||
                            subpath === '' || subpath === 'index' || subpath === 'index.js';
           if (!isPublic && fromSys !== targetSys) {
+            isDeep = true;
+          } else if (fromSys === 'media' && targetSys === 'media' && isMediaSiblingModuleViolation(f.rel, targetRel)) {
             isDeep = true;
           }
         }
@@ -202,9 +247,9 @@ function checkRuleR11(f) {
 function checkRuleR12(f) {
   // R12: database & external storage SDK isolation across ALL code directories
   // DB clients (supabase, prisma, pg, mongoose) and cloud storage SDKs (S3, R2)
-  // may only be imported inside src/systems/<name>/internal/db/, dedicated storage adapter, or src/shared/db/supabase.js
+  // may only be imported inside src/systems/<name>/internal/(<module>/)?db/, dedicated storage adapter, or src/shared/db/supabase.js
   if (f.rel === 'lib/supabase.js' || f.rel === 'src/shared/db/supabase.js') return [];
-  if (f.rel.startsWith('src/systems/') && (f.rel.includes('/internal/db/') || f.rel.includes('/internal/storage/'))) return [];
+  if (isSystemInternalDb(f.rel) || isSystemInternalStorage(f.rel)) return [];
 
   const hits = [];
   for (const s of specifiers(f)) {
@@ -259,7 +304,7 @@ function checkRuleR16(f) {
   // No file in src/systems/** or src/shared/** may import from legacy folders or legacy #aliases
   if (!f.rel.startsWith('src/systems/') && !f.rel.startsWith('src/shared/')) return [];
 
-  const isInternalDb = f.rel.startsWith('src/systems/') && f.rel.includes('/internal/db/');
+  const isInternalDb = isSystemInternalDb(f.rel);
   const hits = [];
 
   for (const s of specifiers(f)) {
@@ -585,7 +630,7 @@ const RULES = [
     id: 'R1',
     desc: 'routes/ and controllers/ must not import repositories, db, supabase or StorageService',
     run(f) {
-      if (!/^(src\/)?(routes|controllers)\/|^src\/systems\/[^/]+\/internal\/controllers\//.test(f.rel)) return [];
+      if (!/^(src\/)?(routes|controllers)\/|^src\/systems\/[^/]+\/internal\/(?:[^/]+\/)?controllers\//.test(f.rel)) return [];
       return specifiers(f).filter((s) =>
         /(^|\/)(db|repositories|repository)(\/|$)|Repository(\.c?js)?$|(^|\/)supabase(\/|$)|@supabase\/|StorageService/i.test(s.spec));
     },
@@ -637,7 +682,7 @@ const RULES = [
   },
   {
     id: 'R10',
-    desc: 'outside src/systems/<name>/, only public/api.js, public/tools.js, or index.js may be imported',
+    desc: 'outside src/systems/<name>/, only public/api.js, public/tools.js, or index.js may be imported; sibling modules in media/internal/ cannot cross-import',
     run: (f) => checkRuleR10(f),
   },
   {
@@ -647,7 +692,7 @@ const RULES = [
   },
   {
     id: 'R12',
-    desc: 'database and storage clients isolated strictly to internal/db/ or internal/storage/',
+    desc: 'database and storage clients isolated strictly to internal/(<module>/)?db/ or internal/(<module>/)?storage/',
     run: (f) => checkRuleR12(f),
   },
   {
@@ -852,6 +897,9 @@ if (require.main === module) {
     isKnownSystem,
     loadExceptions,
     isExempt,
+    isSystemInternalDb,
+    isSystemInternalStorage,
+    isMediaSiblingModuleViolation,
     checkRuleR10,
     checkRuleR11,
     checkRuleR12,

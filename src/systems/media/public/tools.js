@@ -6,8 +6,8 @@
  */
 
 import { createLogger, envConfig, calculateAspectRatio } from "#shared";
-import { saveTypeRegistry } from "../internal/services/saveTypes.js";
-import { MediaRepository } from "../internal/db/MediaRepository.js";
+import { saveTypeRegistry } from "../internal/core/services/saveTypes.js";
+import { MediaRepository } from "../internal/core/db/MediaRepository.js";
 import { WorkflowMediaRepository, AssetMediaRepository } from "../internal/db/WorkflowMediaRepository.js";
 import { createMediaInWorkflow } from "../internal/db/workflowMediaLinker.js";
 import {
@@ -17,8 +17,8 @@ import {
     appendMediaToWorkflow,
     appendMediaToAsset,
 } from "../internal/db/workflowMediaOps.js";
-import { createDefaultStorageService } from "../internal/storage/storageFactory.js";
-import { MediaUploadService } from "../internal/services/MediaUploadService.js";
+import { createDefaultStorageService } from "../internal/core/storage/storageFactory.js";
+import { MediaUploadService } from "../internal/core/services/MediaUploadService.js";
 import { AssetUploadService } from "../internal/services/AssetUploadService.js";
 import {
     GENERATED_OUTPUT_UPLOAD_POLICY,
@@ -26,8 +26,8 @@ import {
     ELEMENT_SHEET_UPLOAD_POLICY,
     CHARACTER_SHEET_UPLOAD_POLICY,
     CHARACTER_DETAIL_UPLOAD_POLICY,
-} from "../internal/ingestion/UploadPolicy.js";
-import { MediaService } from "../internal/services/MediaService.js";
+} from "../internal/core/ingestion/UploadPolicy.js";
+import { MediaService } from "../internal/core/services/MediaService.js";
 import {
     MediaWorkflowLifecycleService,
     MEDIA_WORKFLOW_STATUS,
@@ -35,12 +35,12 @@ import {
     hasInFlightMedia,
     areAllWorkflowMediaFailed,
     extractOptionalMediaMetadata,
-} from "../internal/services/MediaLifecycleService.js";
-import { resolveMediaMetadata } from "../internal/services/mediaMetadataResolver.js";
+} from "../internal/core/services/MediaLifecycleService.js";
+import { resolveMediaMetadata } from "../internal/core/services/mediaMetadataResolver.js";
 import {
     setMediaServices,
     getMediaRepository as getAccessorMediaRepository,
-} from "../internal/services/serviceAccessor.js";
+} from "../internal/core/services/serviceAccessor.js";
 import {
     MediaError,
     MediaValidationError,

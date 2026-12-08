@@ -11,7 +11,7 @@
 
 import { envConfig } from "#shared";
 import { MediaInspector } from "./MediaInspector.js";
-import { MediaValidationError } from "../errors.js";
+import { MediaValidationError } from "../../errors.js";
 
 const DEFAULT_MAX_CONCURRENT_UPLOADS = 3;
 const activeUploadsByUser = new Map();

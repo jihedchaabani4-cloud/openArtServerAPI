@@ -5,7 +5,7 @@
  * max size limits, storage bucket folders, and retention policies.
  */
 
-import { MediaValidationError } from "../errors.js";
+import { MediaValidationError } from "../../errors.js";
 
 const MB = 1024 * 1024;
 

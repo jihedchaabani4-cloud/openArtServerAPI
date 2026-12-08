@@ -7,8 +7,8 @@ import { WorkflowExecutor } from "../../../src/systems/workflow-engine/internal/
 import { GraphCompiler } from "../../../src/systems/workflow-engine/internal/core/GraphCompiler.js";
 import { db } from "../../../src/container.js";
 import { MediaRepository, MediaWorkflowLifecycleService, MediaUploadService, persistExternalMedia, markMediaFailed } from "#media/tools";
-import { StorageService } from "../../../src/systems/media/internal/storage/StorageService.js";
-import { InMemoryStorageProvider } from "../../../src/systems/media/internal/storage/providers/InMemoryStorageProvider.js";
+import { StorageService } from "../../../src/systems/media/internal/core/storage/StorageService.js";
+import { InMemoryStorageProvider } from "../../../src/systems/media/internal/core/storage/providers/InMemoryStorageProvider.js";
 import { runReservationReaper } from "#billing/tools";
 
 // ─── Source: mediaPersistenceFailureBoundary.test.js ───

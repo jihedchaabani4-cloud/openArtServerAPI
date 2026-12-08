@@ -15,7 +15,6 @@ import * as projectController from "../internal/controllers/projectController.js
 import * as generationsMutation from "../internal/controllers/generationsMutationController.js";
 
 import { requireAuth, rateLimit } from "#identity/tools";
-import { workflowsRouter as mediaWorkflowsRouter } from "#media/api";
 
 // ── Images Router ──────────────────────────────────────────────────
 export const imagesRouter = express.Router();
@@ -39,7 +38,7 @@ v2WorkflowsRouter.post("/run", requireAuth, (_req, res) =>
     })
 );
 
-// ── Workflows Router (V1 Library + temporary re-export shim for Assets CRUD) ──
+// ── Workflows Router (V1 Library, Project Data & Items — Assets CRUD lives in #media/api) ──
 export const workflowsRouter = express.Router();
 workflowsRouter.use(requireAuth);
 
@@ -49,4 +48,3 @@ workflowsRouter.get("/assets/:project_id", generationsQuery.getAssets);
 workflowsRouter.get("/project-data/:project_id", projectController.getProjectData);
 workflowsRouter.patch("/items/:id/like", generationsMutation.toggleLike);
 workflowsRouter.delete("/items/:id", generationsMutation.deleteItem);
-workflowsRouter.use(mediaWorkflowsRouter);

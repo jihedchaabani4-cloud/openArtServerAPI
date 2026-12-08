@@ -597,7 +597,7 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
       const badNode = makeFile(
         "src/systems/workflow-engine/internal/nodes/base/resolveRefsNode.js",
         [
-          `import { getCharacterPromptContext } from "#characters/tools";`,
+          `import { getCharacterPromptContext } from "#media/tools";`,
           `import { Redis } from "@upstash/redis";`,
           `import OpenAI from "openai";`,
         ].join("\n")

@@ -1,14 +1,14 @@
 # GLOSSARY.md — Canonical Domain & Architectural Vocabulary (`apiOpenArt`)
 
 > **Canonical Location:** `docs/agents/GLOSSARY.md`  
-> This glossary defines the authoritative domain and architectural terminology across all 9 Business Systems in `apiOpenArt`.
+> This glossary defines the authoritative domain and architectural terminology across all 7 Business Systems in `apiOpenArt`.
 
 ---
 
 ## 1. Architectural Concepts
 
 ### Business System
-A self-contained black-box module located in `src/systems/<system>/` (`generation`, `models`, `billing`, `media`, `identity`, `characters`, `elements`, `workspace`, `workflow-engine`). Exposes functionality exclusively via `public/api.js` (HTTP Web Gateway, for systems with HTTP routes) and `public/tools.js` (System Tools Interface). All implementation details live strictly inside `internal/`.
+A self-contained black-box module located in `src/systems/<system>/` (`generation`, `models`, `billing`, `media`, `identity`, `workspace`, `workflow-engine`). Exposes functionality exclusively via `public/api.js` (HTTP Web Gateway, for systems with HTTP routes) and `public/tools.js` (System Tools Interface). All implementation details live strictly inside `internal/`.
 
 ### Web Gateway (`public/api.js`)
 An Express router exposing HTTP endpoints (`req, res`) mounted by the Main Router (`src/api/routes.js`). Responsible for route definitions, attaching auth/rate-limit/upload middlewares, and delegating to `internal/controllers/`.
@@ -23,7 +23,7 @@ Strictly private controllers (`internal/controllers/`), services (`internal/serv
 Pure technical utilities with zero domain business logic: validated environment config (`src/shared/config/env.js`), raw Supabase factory (`src/shared/db/supabase.js`), base error classes and neutral public sanitization (`src/shared/errors/AppError.js`, `src/shared/errors/sanitizeError.js`), structured Pino logging (`src/shared/logger/index.js`), pure helpers (`pathUtils.js`, `templateUtils.js`, `mediaTypeUtils.js`, `ratioUtils.js`, `assetDto.js`), and lazy-connected Redis singletons segmented behind `#shared/redis` (`src/shared/redis/index.js`, `lazyConnect: true`) so pure systems like `workflow-engine` and `models` never load `ioredis`.
 
 ### Main API Router (`src/api/routes.js`)
-The single HTTP entry point mounting all 8 `#<system>/api` routers plus health/readiness probes (`src/api/probes/health.js`, `src/api/probes/ready.js`).
+The single HTTP entry point mounting all 6 `#<system>/api` routers (`generation`, `models`, `billing`, `media`, `identity`, `workspace`) plus health/readiness probes (`src/api/probes/health.js`, `src/api/probes/ready.js`).
 
 ---
 
@@ -40,7 +40,7 @@ The mandatory financial safety protocol for billable AI operations enforced at t
 - **Workflow & Workflow Run**: A compiled V3 DAG blueprint in `workflow-engine` (e.g., `image-generation-v3`, `video-generation-v3`) and its ephemeral in-memory/queued execution instance identified by `runId` / `executionId` inside an isolated `JobExecutionContext` (`JobExecutionContext.js`, separating `identity.blueprintId` from target `identity.assetId`) and orchestrated by `WorkflowExecutor.js`.
 
 ### Standalone Workflow Engine (`workflow-engine`)
-System 9 (`src/systems/workflow-engine/`): a standalone, 100% queue-free, DB-free, and domain-agnostic DAG execution system exposing a sealed 11-export Tools Interface (`#workflow-engine/tools`: `verifyInput`, `calculateCost`, `createWorkflowEngine`, `runWorkflow`, `configureWorkflowAdapters`, and the 6 neutral `Workflow*Error` classes). Enforced by `Rule R18`, it knows nothing about Redis, BullMQ, workers, multi-job concurrency, Supabase, or HTTP controllers; peer domain capabilities (`characters`, `elements`, `media`, `identity`) are injected via a 9-key adapter seam wired in `src/container.js`. Lifecycle hooks (`onSuccess`, `onFailure`) are strictly instance-scoped or per-run.
+System 7 (`src/systems/workflow-engine/`): a standalone, 100% queue-free, DB-free, and domain-agnostic DAG execution system exposing a sealed 11-export Tools Interface (`#workflow-engine/tools`: `verifyInput`, `calculateCost`, `createWorkflowEngine`, `runWorkflow`, `configureWorkflowAdapters`, and the 6 neutral `Workflow*Error` classes). Enforced by `Rule R18`, it knows nothing about Redis, BullMQ, workers, multi-job concurrency, Supabase, or HTTP controllers; peer domain capabilities (`media` — covering core media, assets, characters, and elements — plus `identity`) are injected via a 9-key adapter seam wired in `src/container.js`. Lifecycle hooks (`onSuccess`, `onFailure`) are strictly instance-scoped or per-run.
 
 ### Declarative Workflow Rules
 The workflow-level governance contract declared as an immutable `rules` object on every V3 workflow blueprint in `src/systems/workflow-engine/internal/workflows/` (`imageGenerationV3.js`, `videoGenerationV3.js`, `characterSheetV3.js`, `imageRelightV3.js`, `imageAnglesV3.js`, `imageEditV3.js`, `imageRemoveBackgroundV3.js`; documented in `docs/adr/0008-declarative-workflow-rules-and-media-resolution.md`):
@@ -70,7 +70,7 @@ The 100% frontend-agnostic classification model inside System 2 (`src/systems/mo
 - **Axis 3 — Auto-Derived `modalities` & `requiredInputs`**: Input/output modalities (`text`, `image`, `video`, `audio`) and required parameter keys derived automatically from `domain` and canonical `parameters`, paired with uppercase-normalized `badge` (`PRO`, `FAST`, `ULTRA`, `RECOMMENDED`), `status`, and cached `defaultCost`.
 
 ### Media & Save Types
-Multimodal (`image`, `video`, `audio`) raw files stored and tracked by `src/systems/media/` (`public.media` plus junction tables `public.asset_media`, `public.character_media`, `public.element_media`; documented in `docs/adr/0009-multimodal-media-audio-and-metadata.md` and `docs/adr/0010-decoupled-entities-and-versioned-asset-containers.md`) with declarative retention, quota, and storage bucket policies defined in `src/systems/media/internal/core/services/saveTypes.js`, folder allowlists in `src/systems/media/internal/core/storage/StoragePathResolver.js`, and 3-table cross-junction orphan reaping (`unlink_asset_media_and_reap_orphan`, `unlink_character_media_and_reap_orphan`, `unlink_element_media_and_reap_orphan`) so shared `public.media` rows are preserved until their final link across all three tables is removed.
+Multimodal (`image`, `video`, `audio`) raw files and media-bearing entity modules (`internal/core/`, `internal/assets/`, `internal/characters/`, `internal/elements/`, with sibling module isolation enforced by `Rule R10`; documented in `docs/adr/0009-multimodal-media-audio-and-metadata.md`, `docs/adr/0010-decoupled-entities-and-versioned-asset-containers.md`, and `docs/adr/0012-consolidate-media-bearing-entities-into-media-system.md`) stored and tracked by `src/systems/media/` (`public.media` plus `public.assets`, `public.asset_media`, `public.characters`, `public.character_media`, `public.elements`, `public.element_media`) with declarative retention, quota, and storage bucket policies defined in `src/systems/media/internal/core/services/saveTypes.js`, folder allowlists in `src/systems/media/internal/core/storage/StoragePathResolver.js`, and 3-table cross-junction orphan reaping (`unlink_asset_media_and_reap_orphan`, `unlink_character_media_and_reap_orphan`, `unlink_element_media_and_reap_orphan`) so shared `public.media` rows are preserved until their final link across all three tables is removed.
 - **Pure-JS Ingestion & Metadata Persistence**: `src/systems/media/internal/core/ingestion/MediaInspector.js` and `MediaMetadataExtractor.js` perform zero-binary magic-byte sniffing and container parsing across image, video, and audio formats, persisting universal columns (`media_type`, `mime_type`, `file_size`) and modality-specific technical attributes (`width`, `height`, `duration_ms`, `fps`, `has_audio`, `codec`, `sample_rate`, `channels`, `thumbnail_url`) inside `public.media.metadata` (`jsonb`, `supabase/migrations/20261205081500_baseline.sql`).
 - **Modality-Aware Metadata & Terminal-Success Safety**: `MediaRepository.js` packs modality attributes into `metadata jsonb` on writes (without fabricating `width`/`height` for audio) and hydrates normalized DTO fields on reads; `markMediaFailed` refuses to overwrite terminal `status = 'success'` rows to protect multi-output and chained workflows.
 
@@ -84,10 +84,10 @@ A single-output image transformation (`Relighting` or `Camera Angles`) targeting
 - **Camera Angles**: Re-renders the workflow's primary image from a new virtual camera pose defined by `rotation`, `tilt`, and `zoom` while preserving subject, scene, and lighting continuity. Rendered once in `imageEditContract.js` and executed as a 3-node zero-LLM DAG (`resolve_refs -> generate_image -> save_media`).
 
 ### Character
-A standalone persistent AI persona managed by `src/systems/characters/` (`public.characters` with consolidated `profile jsonb` + `public.character_media` via `CharacterMediaRepository.js`) with turnaround sheets, detail references, and direct ownership (`user_id`, `project_id`), completely decoupled from `public.assets`.
+A standalone persistent AI persona managed by `src/systems/media/internal/characters/` (exposed via `#media/api` and `#media/tools`; backed by `public.characters` with consolidated `profile jsonb` + `public.character_media` via `CharacterMediaRepository.js`) with turnaround sheets, detail references, and direct ownership (`user_id`, `project_id`), completely decoupled from `public.assets`.
 
 ### Element
-A standalone reusable visual reference entity (outfit, prop, style, background) managed by `src/systems/elements/` (`public.elements` with `user_id`, `project_id`, `is_favorited` + `public.element_media` via `ElementMediaRepository.js`) with consistency guidelines, native cover/favorite endpoints, and `@Element` prompt token resolution, completely decoupled from `public.assets`.
+A standalone reusable visual reference entity (outfit, prop, style, background) managed by `src/systems/media/internal/elements/` (exposed via `#media/api` and `#media/tools`; backed by `public.elements` with `user_id`, `project_id`, `is_favorited` + `public.element_media` via `ElementMediaRepository.js`) with consistency guidelines, native cover/favorite endpoints, and `@Element` prompt token resolution, completely decoupled from `public.assets`.
 
 ### Workspace (Projects, Folders, Trash)
 Organizational hierarchy managed by `src/systems/workspace/`, providing project containers (`ProjectService.js`), cycle-safe nested folders (`FolderService.js`, `folderTree.js`), and a two-stage soft-delete trash lifecycle (`TrashService.js`) stored directly on `public.assets.deleted_at`:

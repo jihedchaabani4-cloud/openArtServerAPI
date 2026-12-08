@@ -1,6 +1,6 @@
 # Generation & Workflow Engine — Complete Architecture Blueprint (`apiOpenArt`)
 
-> **Scope:** Complete technical map of **System 1: Generation & Workflows** (`src/systems/generation/`), **System 9: Standalone Workflow Engine** (`src/systems/workflow-engine/`), the two-process runtime (`index.js` + `worker.js`), and the decoupled queue/worker vs. black-box engine boundaries (`docs/adr/0006-standalone-queue-free-workflow-engine.md`).
+> **Scope:** Complete technical map of **System 1: Generation & Workflows** (`src/systems/generation/`), **System 7: Standalone Workflow Engine** (`src/systems/workflow-engine/`), the two-process runtime (`index.js` + `worker.js`), and the decoupled queue/worker vs. black-box engine boundaries (`docs/adr/0006-standalone-queue-free-workflow-engine.md`).
 
 ---
 
@@ -27,9 +27,9 @@ flowchart TD
 
     subgraph API_PROC["Process 0: HTTP API Server (node index.js)"]
         IndexBoot["index.js"]
-        ContainerAPI["src/container.js (Wires All 9 Systems + 9-Key workflowAdapters)"]
+        ContainerAPI["src/container.js (Wires All 7 Systems + 9-Key workflowAdapters)"]
         Routes["src/api/routes.js + generation/public/api.js"]
-        Controllers["Thin Controllers: imageController / videoController / workflowsController"]
+        Controllers["Thin Controllers: imageController / videoController / generationsQueryController / generationsMutationController"]
         ReqSvc["GenerationRequestService (1x Fail-Fast Gate)"]
         Dispatcher["WorkflowDispatchService.dispatch()"]
         CronAPI["Stale Holds Cron"]
@@ -50,7 +50,7 @@ flowchart TD
 
     subgraph WORKER_PROC["Process 1: Generation Worker (node worker.js)"]
         WorkerBoot["worker.js"]
-        ContainerW["src/container.js (Wires All 9 Systems + 9-Key workflowAdapters)"]
+        ContainerW["src/container.js (Wires All 7 Systems + 9-Key workflowAdapters)"]
         GenToolsStart["#generation/tools: startGenerationWorker()"]
         UseCaseW["useCaseWorker.js (concurrency: 6, maxStalledCount: 0, createGenerationFailureHandler)"]
         ReaperW["worker.js: Reservation Reaper (every 5m)"]
@@ -72,10 +72,8 @@ flowchart TD
     subgraph PEER_SYSTEMS["Peer Business Systems (Rule R10: Public #tools ONLY)"]
         Identity["#identity/tools (requireAuth, rateLimit, assertOwns, assertOwnsAny)"]
         Billing["#billing/tools (Two-Phase Credit Holds + runReservationReaper)"]
-        Media["#media/tools (createGenerationPlaceholderAtomic, appendMediaToWorkflow, persistExternalMedia, completeMedia, markMediaFailed)"]
+        Media["#media/tools (core media, assets CRUD, getCharacterPromptContext, getElementPromptContext, persistExternalMedia, completeMedia, markMediaFailed)"]
         Models["#models/tools (validateModelInputs, getModelSchema, calculateCost, executeLLM, executeGeneration)"]
-        Characters["#characters/tools (getCharacterPromptContext, CharacterService)"]
-        Elements["#elements/tools (getElementPromptContext)"]
         Workspace["#workspace/tools (FolderService, ProjectReadService)"]
     end
 
@@ -101,7 +99,7 @@ flowchart TD
 
 ### Why Root `worker.js` Exists (Peer of `index.js`)
 - Under **Rule R16** (`scripts/arch-check.cjs`), files inside `src/systems/**` cannot import `src/container.js` directly.
-- Root `worker.js` mirrors `index.js`: it boots `src/container.js` first (wiring all 9 systems and configuring `workflowAdapters` via `configureWorkflowAdapters`), then calls `startGenerationWorker()` from `#generation/tools` (lazy dynamic import so `index.js` never starts BullMQ workers).
+- Root `worker.js` mirrors `index.js`: it boots `src/container.js` first (wiring all 7 systems and configuring `workflowAdapters` via `configureWorkflowAdapters`), then calls `startGenerationWorker()` from `#generation/tools` (lazy dynamic import so `index.js` never starts BullMQ workers).
 - `useCaseWorker.js` calls `assertWorkerConfigured()` before instantiating the BullMQ `Worker` in non-test environments, verifying both `markMediaFailed` and all 9 `workflowAdapters` keys are wired.
 
 ---
@@ -185,19 +183,18 @@ apiOpenArt/
 ├── index.js                                             # Process 0: API Server bootstrap
 ├── worker.js                                            # Process 1: Generation Worker bootstrap
 └── src/
-    ├── container.js                                     # Composition root wiring all 9 systems + 9-key workflowAdapters
+    ├── container.js                                     # Composition root wiring all 7 systems + 9-key workflowAdapters
     └── systems/
         ├── generation/                                  # System 1: API Intake, Queue Dispatch & BullMQ Worker
         │   ├── public/
         │   │   ├── api.js                               # Express routers mounted by src/api/routes.js (Rule R13)
-        │   │   └── tools.js                             # Sealed 7-export gateway (#generation/tools)
+        │   │   └── tools.js                             # Sealed 5-export gateway (#generation/tools)
         │   └── internal/
         │       ├── errors.js                            # GenerationError subclasses + sanitizeClientError()
         │       ├── controllers/                         # Thin HTTP request/response adapters ONLY
         │       │   ├── imageController.js               # POST /api/images/{generated,relight,angles,remove-background,edit}
         │       │   ├── videoController.js               # POST /api/video/generated
         │       │   ├── generationControllerHelpers.js   # Shared HTTP error serialization
-        │       │   ├── workflowsController.js           # Prompt optimize, health, workflow CRUD
         │       │   ├── generationsQueryController.js    # Library & assets queries
         │       │   ├── generationsMutationController.js # Item likes & deletes
         │       │   └── projectController.js             # Project aggregated data
@@ -206,19 +203,13 @@ apiOpenArt/
         │       │   ├── WorkflowDispatchService.js       # Consolidated BullMQ producer (workflow-jobs) + verifyInput()
         │       │   ├── imageEditContract.js             # Edit contract parsers, raw-URL guard, single-source relight/angles templates
         │       │   ├── GenerationService.js             # Library/generation read & domain operations
-        │       │   ├── WorkflowService.js               # Workflow CRUD + entity sync handlers
-        │       │   ├── WorkflowAuthorizationService.js  # Ownership verification helpers
-        │       │   ├── WorkflowMediaService.js          # Media attachment & ordering inside workflows
-        │       │   ├── mediaGuards.js                   # Media-type & safety guards (reuses #shared inferMediaType)
         │       │   └── serviceAccessor.js               # DI holder configured by src/container.js
-        │       ├── db/                                  # Exclusive table owners (Rule R12)
-        │       │   ├── generationClient.js              # Supabase client wrapper
-        │       │   ├── BaseRepository.js                # Shared CRUD helpers
-        │       │   └── WorkflowRepository.js            # public.workflow owner
+        │       ├── db/                                  # Isolated DB client wrapper (Rule R12)
+        │       │   └── generationClient.js              # Supabase client wrapper
         │       └── workers/                             # BullMQ consumers
         │           ├── worker.js                        # Starts useCaseWorker + 5m ReservationReaper
         │           └── useCaseWorker.js                 # Fresh createWorkflowEngine() per job + createGenerationFailureHandler
-        └── workflow-engine/                             # System 9: Standalone Queue-Free Black-Box DAG Engine (Rule R18)
+        └── workflow-engine/                             # System 7: Standalone Queue-Free Black-Box DAG Engine (Rule R18)
             ├── public/
             │   └── tools.js                             # Sealed 11-export gateway (#workflow-engine/tools)
             └── internal/
@@ -271,13 +262,12 @@ apiOpenArt/
 | `/api/images` | `POST /remove-background` | `requireAuth`, `rateLimit("imageGeneration")` | `imageController.removeImageBackground` | Enqueue in-place background removal (`image-remove-background-v3`) |
 | `/api/images` | `POST /edit` | `requireAuth`, `rateLimit("imageGeneration")` | `imageController.editImage` | Enqueue general in-place image edit (`image-edit-v3`) |
 | `/api/video` | `POST /generated` | `requireAuth`, `rateLimit("videoGeneration")` | `videoController.generateVideo` | Enqueue video generation (`video-generation-v3`) |
-| `/api/prompt` | `POST /optimize` | `requireAuth`, `rateLimit("promptOptimization")` | `workflowsController.optimizePrompt` | Synchronous LLM prompt optimization |
-| `/api/v2/workflows` | `GET /health` | — | `workflowsController.getWorkflowHealth` | Workflow engine health |
-| `/api/v2/workflows` | `POST /run` | `requireAuth` | `workflowsController.runWorkflowDisabled` | Disabled direct arbitrary run endpoint |
-| `/api/workflows` | `GET /library`, `GET /library/:workflow_id`, `GET /assets/:project_id`, `GET /project-data/:project_id`, `GET /workflow-by-media/:media_id` | `requireAuth` | Query & project controllers | Read library, assets, and project canvas data |
-| `/api/workflows` | `POST /detach-media`, `PATCH /workflows/*`, `PATCH /items/:id/like`, `DELETE /workflows/*`, `DELETE /items/:id`, `DELETE /media/:media_id` | `requireAuth` | Mutation & workflow controllers | Workflow/media mutations, likes, primary media, soft/hard delete |
+| `/api/v2/workflows` | `GET /health` | — | `v2WorkflowsRouter` inline handler | Workflow engine health |
+| `/api/v2/workflows` | `POST /run` | `requireAuth` | `v2WorkflowsRouter` inline handler | Disabled direct arbitrary run endpoint |
+| `/api/workflows` | `GET /library`, `GET /library/:workflow_id`, `GET /assets/:project_id`, `GET /project-data/:project_id` | `requireAuth` | `generationsQueryController`, `projectController` | Read library, assets, and project canvas data |
+| `/api/workflows` | `PATCH /items/:id/like`, `DELETE /items/:id` | `requireAuth` | `generationsMutationController` | Legacy item likes & deletes (Assets CRUD lives on `#media/api`) |
 
-*(Note: Character sheet generation enters via System 6 `#characters/api` -> `CharacterGenerationService` -> `workflowDispatcher.dispatch({ useCaseId: "character-sheet-v3" })` with `verify_ownership: false` after upfront ownership verification.)*
+*(Note: Character sheet generation enters via System 4 `#media/api` -> `CharacterGenerationService` -> `workflowDispatcher.dispatch({ useCaseId: "character-sheet-v3" })` with `verify_ownership: false` after upfront ownership verification.)*
 
 ---
 
@@ -293,7 +283,7 @@ All 5 files inside `src/systems/workflow-engine/internal/core/` are **100% domai
 | `calculateCost(workflowOrId, input = {})` | **None** (100% pure dry-run) | **Fail-closed** | Evaluates `def.estimateCost(plannedInputs)` across active nodes; returns `{ totalCredits, breakdown }`. |
 | `createWorkflowEngine(opts?)` | **None** | — | Returns a **fresh isolated `ExecutionEngine`** instance sharing the frozen singleton `NodeRegistry`, cached `GraphCompiler`, and configured adapter defaults, plus optional instance-scoped `adapters`, `onSuccess`, `onFailure`. |
 | `runWorkflow(workflowOrId, input = {}, opts = {})` | Executes DAG in-process | Throws typed `Workflow*Error` & fires per-run/instance `onFailure` | Convenience helper creating a fresh engine and running the DAG immediately in-process inside an isolated `JobExecutionContext` (disposed in `finally`). |
-| `configureWorkflowAdapters(adapters)` | Wires global adapter defaults | Throws `403 WORKFLOW_ADAPTERS_LOCKED` if re-called in non-test mode | Called once in `src/container.js` to inject the 9 peer-domain adapters (`characters`, `elements`, `media`, `identity`). |
+| `configureWorkflowAdapters(adapters)` | Wires global adapter defaults | Throws `403 WORKFLOW_ADAPTERS_LOCKED` if re-called in non-test mode | Called once in `src/container.js` to inject the 9 peer-domain adapters from `#media/tools` and `#identity/tools`. |
 | `WorkflowEngineError`, `WorkflowValidationError`, `WorkflowCompilationError`, `WorkflowUpstreamError`, `WorkflowNotFoundError`, `WorkflowSafetyError` | — | Neutral `AppError` subclasses | Domain-agnostic error hierarchy free of billing/refund phrasing. |
 
 ### 6.2 Worker Concurrency, Locks & Scoped Failure Cleanup (`useCaseWorker.js`)

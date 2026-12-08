@@ -18,7 +18,7 @@ apiOpenArt/
 ├── CLAUDE.md / AGENTS.md             # This file — Master Agent Instructions
 ├── docs/
 │   ├── architecture/
-│   │   ├── SYSTEMS_ARCHITECTURE.md   # Deep guide to the 9 Business Systems & internal services
+│   │   ├── SYSTEMS_ARCHITECTURE.md   # Deep guide to the 7 Business Systems & internal services
 │   │   └── ARCHITECTURE_RULES.md     # Complete specification of Rules R1–R18 & protocols
 │   └── agents/
 │       ├── GLOSSARY.md               # Canonical domain & architectural vocabulary
@@ -35,16 +35,14 @@ apiOpenArt/
     │   ├── logger/                   # Pino structured logger + AsyncLocalStorage context
     │   ├── redis/                    # Lazy Redis connections (#shared/redis, lazyConnect: true)
     │   └── utils/                    # Pure helpers (pathUtils, templateUtils, mediaTypeUtils, ratioUtils, assetDto)
-    └── systems/                      # The 9 Isolated Black-Box Business Systems
+    └── systems/                      # The 7 Isolated Black-Box Business Systems
         ├── generation/               # System 1: Generation Intake, Queue Dispatch & BullMQ Worker
         ├── models/                   # System 2: Models Management (pure stateless provider/pricing kernel)
         ├── billing/                  # System 3: Billing & Wallet
-        ├── media/                    # System 4: Media & Storage
+        ├── media/                    # System 4: Media, Storage & Media-Bearing Entities (core, assets, characters, elements)
         ├── identity/                 # System 5: Identity & Security
-        ├── characters/               # System 6: Characters
-        ├── elements/                 # System 7: Elements
-        ├── workspace/                # System 8: Workspace (Projects, Folders, Trash)
-        └── workflow-engine/          # System 9: Standalone Queue-Free Black-Box DAG Engine (Rule R18)
+        ├── workspace/                # System 6: Workspace (Projects, Folders, Trash)
+        └── workflow-engine/          # System 7: Standalone Queue-Free Black-Box DAG Engine (Rule R18)
 ```
 
 ---
@@ -65,18 +63,18 @@ src/systems/<system>/
     └── errors.js         # Single unified file for all system-specific AppError subclasses
 ```
 
-*(Systems with specialized engines include dedicated internal subfolders such as `workflow-engine/internal/{core,nodes,skills,workflows}`, `generation/internal/workers`, `models/internal/{registry,execution,runtime,manifests,pricing,mapping,schema}`, `media/internal/{ingestion,storage}`, `billing/internal/workers`, or `identity/internal/middleware`.)*
+*(Systems with specialized engines or nested feature modules include dedicated internal subfolders such as `workflow-engine/internal/{core,nodes,skills,workflows}`, `generation/internal/workers`, `models/internal/{registry,execution,runtime,manifests,pricing,mapping,schema}`, `media/internal/{core,assets,characters,elements}`, `billing/internal/workers`, or `identity/internal/middleware`.)*
 
 ---
 
 ## 3. The 10 Golden Rules for Coding Agents
 
-1. **Never Bypass `public/tools.js` (`Rule R10`):**
-   When System A needs data or actions from System B, import **exclusively** from `#<system_b>/tools`. Never import anything from `src/systems/<system_b>/internal/**`.
+1. **Never Bypass `public/tools.js` & Media Sibling Isolation (`Rule R10`):**
+   When System A needs data or actions from System B, import **exclusively** from `#<system_b>/tools`. Never import anything from `src/systems/<system_b>/internal/**`. Inside `src/systems/media/internal/`, feature modules (`assets`, `characters`, `elements`) may import `src/systems/media/internal/core/**` and `src/systems/media/internal/errors.js`, but must **never** cross-import another sibling module.
 2. **Never Import Your Own Public Barrel (`Rule R11`):**
    Files inside `src/systems/<system>/internal/**` must use relative imports (`../services/...`, `../db/...`) and must **never** import from their own `public/api.js` or `public/tools.js`.
 3. **Database & Supabase Isolation (`Rule R12`):**
-   `@supabase/supabase-js` and `#shared/db/supabase.js` may **only** be imported inside `src/systems/*/internal/db/**` and `src/systems/media/internal/storage/**`. Controllers and services must call repository methods—never raw Supabase queries.
+   `@supabase/supabase-js` and `#shared/db/supabase.js` may **only** be imported inside `src/systems/*/internal/(<module>/)?db/**` and `src/systems/*/internal/(<module>/)?storage/**`. Controllers and services must call repository methods—never raw Supabase queries.
 4. **Express Confinement (`Rule R13`):**
    `express` and HTTP `req`/`res` objects are confined to `src/api/`, `public/api.js`, `internal/controllers/`, and `internal/middleware/`. Never pass `req`, `res`, or raw DB clients into `public/tools.js` or `internal/services/`.
 5. **Zero Circular Dependencies (`Rule R14`):**
@@ -99,7 +97,7 @@ src/systems/<system>/
 Tests mirror `src/` 1:1. Never create flat micro-ticket test files or `fs.readFileSync` source-inspection tests:
 - `tests/architecture/` — Tests for `scripts/arch-check.cjs` (`archRules.test.js`) and DI/route table audits (`containerAndRoutesAudit.test.js`).
 - `tests/shared/` — Tests for `#shared` and `#shared/redis` (`sharedKernel.test.js`).
-- `tests/systems/{generation,workflow-engine,models,billing,media,identity,characters,elements,workspace}/` — Consolidated behavioral & boundary tests importing from `#<system>/tools` and `#<system>/api`.
+- `tests/systems/{generation,workflow-engine,models,billing,media,identity,workspace}/` — Consolidated behavioral & boundary tests importing from `#<system>/tools` and `#<system>/api`.
 - `tests/helpers/` — Shared test doubles (`inMemoryWalletService.js`).
 
 ---

@@ -52,8 +52,6 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
             "GenerationRequestService",
             "GenerationService",
             "WorkflowDispatchService",
-            "WorkflowRepository",
-            "WorkflowService",
             "configureGeneration",
             "startGenerationWorker",
         ].sort();
@@ -94,6 +92,13 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
             "WorkflowExecutor",
             "NodeRegistry",
             "workflowRepository",
+            "WorkflowRepository",
+            "WorkflowService",
+            "WorkflowMediaService",
+            "WorkflowAuthorizationService",
+            "toAssetDto",
+            "assertMediaUsable",
+            "configureAssets",
             "default",
         ]) {
             assert.equal(
@@ -126,6 +131,22 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
         assert.ok(Array.isArray(videoRouter.stack));
         assert.ok(Array.isArray(v2WorkflowsRouter.stack));
         assert.ok(Array.isArray(workflowsRouter.stack));
+
+        // Verify Generation's workflowsRouter exposes ONLY Generation's 6 routes and zero nested #media/api Asset CRUD routers
+        const nestedRouters = workflowsRouter.stack.filter((layer) => layer.name === "router");
+        assert.equal(nestedRouters.length, 0, "#generation/api workflowsRouter must not re-mount #media/api workflowsRouter");
+        const generationWorkflowPaths = workflowsRouter.stack
+            .filter((layer) => layer.route)
+            .map((layer) => layer.route.path)
+            .sort();
+        assert.deepEqual(generationWorkflowPaths, [
+            "/assets/:project_id",
+            "/items/:id",
+            "/items/:id/like",
+            "/library",
+            "/library/:workflow_id",
+            "/project-data/:project_id",
+        ]);
     });
 
     it("rejects malformed or PostgREST-injection cursor values in WorkflowRepository.listProjectAssets", async () => {

@@ -1,7 +1,7 @@
 # apiOpenArt — Business Systems & Internal Services Reference (`SYSTEMS_ARCHITECTURE.md`)
 
 > **Canonical Location:** `docs/architecture/SYSTEMS_ARCHITECTURE.md`  
-> **Architecture:** 9 Self-Contained Business Systems + 1 Segmented Shared Technical Kernel (`#shared` & `#shared/redis`) + 1 Main API Router (`src/api/`).
+> **Architecture:** 7 Self-Contained Business Systems + 1 Segmented Shared Technical Kernel (`#shared` & `#shared/redis`) + 1 Main API Router (`src/api/`).
 
 ---
 
@@ -30,23 +30,23 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 
 ---
 
-## 2. Detailed Specification of the 9 Business Systems
+## 2. Detailed Specification of the 7 Business Systems
 
 ### System 1: Generation & Workflows (`src/systems/generation/`)
 - **Import Aliases:** `#generation/api`, `#generation/tools`
-- **Role:** Generation API, 1x fail-fast domain intake guards, BullMQ queue dispatching (`workflow-jobs`), and background worker execution delegating DAG runs to System 9 (`#workflow-engine/tools`) as a pure black box.
+- **Role:** Generation API, 1x fail-fast domain intake guards, BullMQ queue dispatching (`workflow-jobs`), and background worker execution delegating DAG runs to System 7 (`#workflow-engine/tools`) as a pure black box. Asset CRUD, repositories, and storage live in System 4 (`#media/api`, `#media/tools`).
 - **Directory Structure & Internal Services:**
-  - `public/api.js`: Sealed gateway exporting ONLY the 4 mounted routers: `imagesRouter` (`/api/images/*`), `videoRouter` (`/api/video/*`), `workflowsRouter` (`/api/workflows/*`), and `v2WorkflowsRouter` (`/api/v2/workflows/*`).
-  - `public/tools.js`: Sealed 7-export surface exposing `configureGeneration`, `startGenerationWorker`, `WorkflowDispatchService`, `GenerationService`, `GenerationRequestService`, `WorkflowService`, and `WorkflowRepository`.
-  - `internal/controllers/`: `imageController.js`, `videoController.js`, `generationControllerHelpers.js`, `workflowsController.js`, `generationsQueryController.js`, `generationsMutationController.js`, `projectController.js`.
+  - `public/api.js`: Sealed gateway exporting ONLY the 4 mounted routers: `imagesRouter` (`/api/images/*`), `videoRouter` (`/api/video/*`), `workflowsRouter` (`/api/workflows/{library,library/:workflow_id,assets/:project_id,project-data/:project_id,items/:id,items/:id/like}`), and `v2WorkflowsRouter` (`/api/v2/workflows/*`).
+  - `public/tools.js`: Sealed 5-export surface exposing `configureGeneration`, `startGenerationWorker`, `WorkflowDispatchService`, `GenerationService`, and `GenerationRequestService`.
+  - `internal/controllers/`: `imageController.js`, `videoController.js`, `generationControllerHelpers.js`, `generationsQueryController.js`, `generationsMutationController.js`, `projectController.js`.
   - `internal/services/`:
-    - `GenerationService.js` & `GenerationRequestService.js`: 1x fail-fast intake gate, ownership checks, edit locks, placeholder persistence, and dispatch compensation.
+    - `GenerationService.js` & `GenerationRequestService.js`: 1x fail-fast intake gate, ownership checks, edit locks, placeholder persistence via `#media/tools`, and dispatch compensation.
     - `imageEditContract.js`: In-place image edit validation, raw-URL ban, inline entity extraction, and single-source relight/angles prompt templates.
     - `WorkflowDispatchService.js`: Consolidated BullMQ queue producer (`workflow-jobs`) with upfront `#workflow-engine/tools` `verifyInput()` validation and 3-attempt enqueue backoff.
-    - `WorkflowService.js`, `WorkflowMediaService.js`, `WorkflowAuthorizationService.js`, `mediaGuards.js`, `serviceAccessor.js`: Workflow state transitions, media-type guards, and DI wiring.
+    - `serviceAccessor.js`: DI wiring configured by `src/container.js`.
   - `internal/workers/`: `useCaseWorker.js` (BullMQ consumer spawning one fresh `createWorkflowEngine({ adapters, onFailure })` per job + `createGenerationFailureHandler`) and `worker.js` (starts `useCaseWorker` + 5m Reservation Reaper).
-  - `internal/db/`: `generationClient.js`, `BaseRepository.js`, `WorkflowRepository.js`.
-- **Owned Database Tables:** `workflows`, `workflow_runs`, `node_runs`, `generation_configs`.
+  - `internal/db/`: `generationClient.js`.
+- **Owned Database Tables:** None directly (persists placeholders and assets exclusively via System 4 `#media/tools`).
 
 ---
 
@@ -82,19 +82,36 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 
 ---
 
-### System 4: Media & Storage (`src/systems/media/`)
+### System 4: Media, Storage & Media-Bearing Entities (`src/systems/media/`)
 - **Import Aliases:** `#media/api`, `#media/tools`
-- **Role:** Exclusive owner of all media assets, declarative save types & quota policies, upload MIME/resolution inspection (`sharp`), cloud storage buckets (Supabase Storage / S3 / R2), and workflow-media linking.
-- **Directory Structure & Internal Services:**
-  - `public/api.js`: Sealed gateway mounting `/api/media/*` (`mediaIngestRouter`), `/api/assets/*` (`assetsRouter`), and `createUploadMiddleware`.
-  - `public/tools.js`: Sealed surface exposing DTO media tools (`createPendingMedia`, `persistExternalMedia`, `completeMedia`, `markMediaFailed`, `linkMediaToEntity`, `getMediaUrls`, `getMediaById`, `getWorkflowVisualMedia`, `getWorkflowPrimaryMedia`, `deleteMedia`), composition/lifecycle services, upload policies, and typed `Media*Error` classes.
-  - `internal/controllers/`: `mediaController.js`.
-  - `internal/services/`: `MediaService.js`, `MediaLifecycleService.js`, `AssetUploadService.js`, `MediaUploadService.js`, `mediaMetadataResolver.js`, `saveTypes.js`, `serviceAccessor.js`.
-  - `internal/ingestion/`: `MediaInspector.js` (`sharp`), `MediaMetadataExtractor.js`, `SourcePolicy.js` (SSRF protection), `SourceReader.js`, `SourceResolver.js`, `UploadPolicy.js`, `sizeLimitedStorage.js`.
-  - `internal/storage/`: `StorageService.js`, `StoragePathResolver.js`, `storageFactory.js`, `IStorageProvider.js`, `streamUtils.js`, `providers/SupabaseStorageProvider.js`, `providers/InMemoryStorageProvider.js`.
-  - `internal/db/`: `mediaClient.js`, `MediaRepository.js`, `WorkflowMediaRepository.js`, `workflowMediaLinker.js`, `workflowMediaOps.js`, `workflowMediaRole.js`.
-  - `internal/errors.js`: Unified `MediaError`, `UploadError`, `QuotaError`, `StorageError`, `StorageValidationError`.
-- **Owned Database Tables:** `media`, `workflow_media`.
+- **Role:** Exclusive owner of raw media files, cloud storage, ingestion/quota policies, and the three isolated media-bearing domain entity modules (`assets`, `characters`, `elements`), consolidated under `docs/adr/0012-consolidate-media-bearing-entities-into-media-system.md`.
+- **Sibling Module Isolation (`Rule R10`):** Feature modules (`internal/assets/`, `internal/characters/`, `internal/elements/`) may import `src/systems/media/internal/core/**` and `src/systems/media/internal/errors.js`, but are mechanically forbidden from cross-importing each other.
+- **Directory Structure & Internal Modules:**
+  - `public/api.js`: Sealed gateway exporting `mediaIngestRouter` (`/api/media/*`), `assetsRouter` (`/api/assets/*`), `workflowsRouter` (`/api/workflows/*` Assets CRUD), `charactersRouter` (`/api/characters/*`), `elementRoutes` (`/api/v2/elements/*`), and `createUploadMiddleware`.
+  - `public/tools.js`: Unified public surface exposing DTO media tools (`createPendingMedia`, `persistExternalMedia`, `completeMedia`, `markMediaFailed`, `linkMediaToEntity`, `getMediaUrls`, `getMediaById`, `getWorkflowVisualMedia`, `getWorkflowPrimaryMedia`, `getAssetPrimaryMedia`, `deleteMedia`), Assets CRUD & composition exports (`WorkflowService`, `WorkflowMediaService`, `WorkflowAuthorizationService`, `WorkflowRepository`, `WorkflowMediaRepository`, `AssetUploadService`, `toAssetDto`, `assertMediaUsable`, `configureAssets`), Characters exports (`CharacterService`, `CharacterMediaService`, `CharacterRepository`, `CharacterMediaRepository`, `configureCharacters`, `getCharacterPromptContext`, `validateCharacterExists`, `Characters*Error`), Elements exports (`ElementService`, `ElementMediaService`, `ElementAnalysisService`, `ElementRepository`, `ElementMediaRepository`, `configureElements`, `getElementPromptContext`, `validateElementsExist`, `Elements*Error`), upload policies, and typed `Media*Error` classes.
+  - `internal/core/`: Shared media platform kernel (may be imported by sibling modules):
+    - `controllers/`: `mediaController.js`.
+    - `services/`: `MediaService.js`, `MediaLifecycleService.js`, `MediaUploadService.js`, `mediaMetadataResolver.js`, `mediaStatus.js`, `saveTypes.js`, `serviceAccessor.js`.
+    - `ingestion/`: `MediaInspector.js` (`sharp`), `MediaMetadataExtractor.js`, `SourcePolicy.js` (SSRF protection), `SourceReader.js`, `SourceResolver.js`, `UploadPolicy.js`, `sizeLimitedStorage.js`.
+    - `storage/`: `StorageService.js`, `StoragePathResolver.js`, `storageFactory.js`, `IStorageProvider.js`, `streamUtils.js`, `providers/SupabaseStorageProvider.js`, `providers/InMemoryStorageProvider.js`.
+    - `db/`: `mediaClient.js`, `MediaRepository.js`.
+  - `internal/assets/`: Versioned asset containers & workflow-media CRUD:
+    - `controllers/`: `workflowsController.js`.
+    - `services/`: `WorkflowService.js`, `WorkflowMediaService.js`, `WorkflowAuthorizationService.js`, `AssetUploadService.js`, `assetDto.js`, `mediaGuards.js`, `serviceAccessor.js`.
+    - `db/`: `BaseRepository.js`, `WorkflowRepository.js`, `WorkflowMediaRepository.js`, `workflowMediaLinker.js`, `workflowMediaOps.js`, `workflowMediaRole.js`.
+  - `internal/characters/`: Persistent AI character personas, traits, and multi-view reference media (dispatches character sheet generation via `WorkflowDispatchService` from `#generation/tools`):
+    - `controllers/`: `characterController.js`.
+    - `services/`: `CharacterService.js`, `CharacterMediaService.js`, `CharacterGenerationService.js`, `serviceAccessor.js`.
+    - `db/`: `characterClient.js`, `CharacterRepository.js`, `CharacterMediaRepository.js`.
+    - `errors.js`: `CharactersError`, `CharactersValidationError`, `CharactersNotFoundError`, `CharactersConflictError`, `CharactersUnauthorizedError`.
+  - `internal/elements/`: Reusable visual reference elements (outfits, props, styles, backgrounds), consistency guidelines, and `@Element` prompt token resolution:
+    - `controllers/`: `elementController.js`.
+    - `middleware/`: `elementUploadGuard.js`.
+    - `services/`: `ElementService.js`, `ElementMediaService.js`, `ElementAnalysisService.js`, `promptBuilderProService.js`, `serviceAccessor.js`.
+    - `db/`: `elementClient.js`, `ElementRepository.js`, `ElementMediaRepository.js`.
+    - `errors.js`: `ElementsError`, `ElementsValidationError`, `ElementsNotFoundError`, `ElementsConflictError`, `ElementsUnauthorizedError`.
+  - `internal/errors.js`: Unified `MediaError`, `MediaValidationError`, `MediaNotFoundError`, `MediaConflictError`, `MediaStorageError`, `MediaUploadError`, `MediaQuotaError`, `UploadError`, `QuotaError`, `StorageError`, `StorageValidationError`.
+- **Owned Database Tables:** `media`, `assets`, `asset_media`, `characters`, `character_media`, `elements`, `element_media`.
 
 ---
 
@@ -113,36 +130,7 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 
 ---
 
-### System 6: Characters (`src/systems/characters/`)
-- **Import Aliases:** `#characters/api`, `#characters/tools`
-- **Role:** Manages persistent AI character personas, traits, and multi-view reference media links. Dispatches character sheet generation via `WorkflowDispatchService` (`#generation/tools`) and delegates media storage to `#media/tools`.
-- **Directory Structure & Internal Services:**
-  - `public/api.js`: Sealed gateway exporting ONLY `charactersRouter` (`/api/characters/*`).
-  - `public/tools.js`: Sealed surface exposing `CharacterService`, `CharacterMediaService`, `CharacterRepository`, `configureCharacters`, `getCharacterPromptContext`, `validateCharacterExists`, and canonical `Characters*Error` classes (`CharactersError`, `CharactersValidationError`, `CharactersNotFoundError`, `CharactersConflictError`, `CharactersUnauthorizedError`).
-  - `internal/controllers/`: `characterController.js`.
-  - `internal/services/`: `CharacterService.js`, `CharacterMediaService.js`, `CharacterGenerationService.js`, `serviceAccessor.js`.
-  - `internal/db/`: `characterClient.js`, `CharacterRepository.js`.
-  - `internal/errors.js`: `CharactersError`, `CharactersValidationError`, `CharactersNotFoundError`, `CharactersConflictError`, `CharactersUnauthorizedError`.
-- **Owned Database Tables:** `characters`, `character_media`.
-
----
-
-### System 7: Elements (`src/systems/elements/`)
-- **Import Aliases:** `#elements/api`, `#elements/tools`
-- **Role:** Manages reusable visual elements (outfits, props, styles, backgrounds), consistency guidelines, and `@Element` prompt token resolution.
-- **Directory Structure & Internal Services:**
-  - `public/api.js`: Sealed gateway exporting ONLY `elementRoutes` (`/api/v2/elements/*`).
-  - `public/tools.js`: Sealed surface exposing `ElementService`, `ElementMediaService`, `ElementAnalysisService`, `ElementRepository`, `configureElements`, `getElementPromptContext`, `validateElementsExist`, and canonical `Elements*Error` classes (`ElementsError`, `ElementsValidationError`, `ElementsNotFoundError`, `ElementsConflictError`, `ElementsUnauthorizedError`).
-  - `internal/controllers/`: `elementController.js`.
-  - `internal/services/`: `ElementService.js`, `ElementMediaService.js`, `ElementAnalysisService.js`, `promptBuilderProService.js`, `serviceAccessor.js`.
-  - `internal/middleware/`: `elementUploadGuard.js`.
-  - `internal/db/`: `elementClient.js`, `ElementRepository.js`.
-  - `internal/errors.js`: `ElementsError`, `ElementsValidationError`, `ElementsNotFoundError`, `ElementsConflictError`, `ElementsUnauthorizedError`.
-- **Owned Database Tables:** `elements`, `element_media`.
-
----
-
-### System 8: Workspace (`src/systems/workspace/`)
+### System 6: Workspace (`src/systems/workspace/`)
 - **Import Aliases:** `#workspace/api`, `#workspace/tools`
 - **Role:** Organizes user projects, cycle-safe hierarchical folder trees, and two-stage soft-delete trash/restore lifecycle.
 - **Directory Structure & Internal Services:**
@@ -156,13 +144,13 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 
 ---
 
-### System 9: Workflow Engine (`src/systems/workflow-engine/`)
+### System 7: Workflow Engine (`src/systems/workflow-engine/`)
 - **Import Aliases:** `#workflow-engine/tools` *(no `public/api.js` — pure internal library system)*
 - **Role:** Standalone, 100% queue-free, Redis-free, DB-free, single-execution DAG runner usable anywhere (inside a BullMQ worker, directly inside an HTTP service, or in a standalone script). Mechanically protected by `Rule R18`.
 - **Directory Structure & Internal Modules:**
   - `public/tools.js`: Sealed **11-export** black-box surface: `verifyInput`, `calculateCost`, `createWorkflowEngine`, `runWorkflow`, `configureWorkflowAdapters`, and the 6 neutral `Workflow*Error` classes.
   - `internal/core/`: `NodeRegistry.js`, `GraphCompiler.js` (instance-scoped `WeakMap` plan cache), `JobExecutionContext.js`, `WorkflowExecutor.js` (reuses engine's `GraphCompiler`), `ExecutionEngine.js` (pure single-execution runner with pre-Wave-1 adapter validation and per-instance/per-run `onSuccess`/`onFailure` hooks).
-  - `internal/adapters.js`: 9-key adapter seam (`getCharacterPromptContext`, `getElementPromptContext`, `getMediaById`, `getMediaUrls`, `getWorkflowPrimaryMedia`, `completeMedia`, `persistExternalMedia`, `assertOwns`, `assertOwnsAny`) wired once in `src/container.js` and locked in non-test environments.
+  - `internal/adapters.js`: 9-key adapter seam (`getCharacterPromptContext`, `getElementPromptContext`, `getMediaById`, `getMediaUrls`, `getWorkflowPrimaryMedia`, `completeMedia`, `persistExternalMedia`, `assertOwns`, `assertOwnsAny`) wired once in `src/container.js` from `#media/tools` and `#identity/tools`, and locked in non-test environments.
   - `internal/nodes/`: `index.js` + 7 pure Base Nodes (`resolveRefsNode.js`, `llmNode.js`, `extractNode.js`, `textTemplateNode.js`, `imageGenerateNode.js`, `videoGenerateNode.js`, `saveMediaNode.js`, `mediaNodeHelpers.js`).
   - `internal/skills/`: `index.js` + 7 active `SKILL.md` skills.
   - `internal/workflows/`: `index.js` + 7 declarative V3 workflow blueprints (`imageGenerationV3.js`, `videoGenerationV3.js`, `characterSheetV3.js`, `imageEditV3.js`, `imageRelightV3.js`, `imageAnglesV3.js`, `imageRemoveBackgroundV3.js`).

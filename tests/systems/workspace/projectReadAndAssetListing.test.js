@@ -1,11 +1,8 @@
 import { describe, it, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { ProjectReadService } from "#workspace/tools";
-import { MediaRepository } from "#media/tools";
+import { MediaRepository, WorkflowRepository, ElementRepository, CharacterRepository } from "#media/tools";
 import { supabase, supabaseAdmin } from "#shared/db/supabase.js";
-import { WorkflowRepository } from "#generation/tools";
-import { ElementRepository } from "#elements/tools";
-import { CharacterRepository } from "#characters/tools";
 import { assertOwns, configureOwnershipResolvers } from "#identity/tools";
 import express from "express";
 import http from "node:http";

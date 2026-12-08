@@ -1325,7 +1325,7 @@ describe("D2.6 — Media Ratio & Dimension Preservation Boundary Tests", () => {
   });
 
   it("TEST 7: CharacterMediaService uploadDetailMedia preserves ingested 16:9 dimensions via resolveMediaMetadata", async () => {
-    const { CharacterMediaService } = await import("#characters/tools");
+    const { CharacterMediaService } = await import("#media/tools");
 
     let createdMediaRow = null;
     const mockDb = {
@@ -1376,7 +1376,7 @@ describe("D2.6 — Media Ratio & Dimension Preservation Boundary Tests", () => {
   });
 
   it("TEST 8: ElementMediaService createMedia preserves ingested non-1024 dimensions", async () => {
-    const { ElementMediaService } = await import("#elements/tools");
+    const { ElementMediaService } = await import("#media/tools");
 
     let createdMediaRow = null;
     const mockDb = {

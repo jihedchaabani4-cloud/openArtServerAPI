@@ -1,13 +1,22 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { CharacterMediaService, CharacterMediaRepository } from "#characters/tools";
+import {
+    CharacterMediaService,
+    CharacterMediaRepository,
+    ElementMediaService,
+    ElementService,
+    ElementMediaRepository,
+    CHARACTER_SHEET_UPLOAD_POLICY,
+    CHARACTER_DETAIL_UPLOAD_POLICY,
+    WorkflowMediaRepository,
+    configureMedia,
+    getMediaRepository,
+} from "#media/tools";
 import { CHARACTER_MAX_DETAIL_MEDIA } from "../../../src/systems/media/internal/characters/services/CharacterMediaService.js";
 import { CharacterGenerationService } from "../../../src/systems/media/internal/characters/services/CharacterGenerationService.js";
 import { CrudServiceError } from "#shared";
-import { CHARACTER_SHEET_UPLOAD_POLICY, CHARACTER_DETAIL_UPLOAD_POLICY, WorkflowMediaRepository, configureMedia, getMediaRepository } from "#media/tools";
 import { WorkflowDispatchService } from "#generation/tools";
 import { createWorkflowEngine } from "#workflow-engine/tools";
-import { ElementMediaService, ElementService, ElementMediaRepository } from "#elements/tools";
 import { supabase } from "#shared/db/supabase.js";
 import { configureOwnershipResolvers } from "#identity/tools";
 import { createOwnershipResolvers } from "../../../src/container.js";

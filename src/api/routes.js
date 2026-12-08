@@ -1,21 +1,19 @@
 /**
  * Main Central Routing Aggregator
  *
- * Exclusively mounts HTTP routers from the 8 Business Systems' public/api.js gateways:
- * 1. #generation/api (images, video, v2/workflows, workflows)
+ * Exclusively mounts HTTP routers from the Business Systems' public/api.js gateways:
+ * 1. #generation/api (images, video, v2/workflows, workflows library/query/items)
  * 2. #models/api (models)
  * 3. #billing/api (payments, wallet)
- * 4. #media/api (media, assets)
+ * 4. #media/api (media, assets, workflows CRUD, characters, v2/elements)
  * 5. #identity/api (auth)
- * 6. #characters/api (characters)
- * 7. #elements/api (v2/elements)
- * 8. #workspace/api (projects, folders, trash)
+ * 6. #workspace/api (projects, folders, trash, workspace)
  *
  * Plus system-wide liveness and readiness probes (/health, /ready).
  *
  * Governed by:
- * - docs/architecture/constitution/01_business_systems_architecture.md
- * - docs/architecture/constitution/02_architecture_rules_and_agent_guardrails.md (Rule 1, Rule 10, Rule 13)
+ * - docs/architecture/SYSTEMS_ARCHITECTURE.md
+ * - docs/architecture/ARCHITECTURE_RULES.md (Rule 1, Rule 10, Rule 13)
  */
 
 import express from 'express';
@@ -25,7 +23,7 @@ import {
     imagesRouter,
     videoRouter,
     v2WorkflowsRouter,
-    workflowsRouter,
+    workflowsRouter as generationWorkflowsRouter,
 } from '#generation/api';
 
 // System 2: Models Management (#models/api)
@@ -37,20 +35,17 @@ import {
     walletRouter,
 } from '#billing/api';
 
-// System 4: Media & Storage (#media/api)
+// System 4: Media & Storage (#media/api — Core, Assets CRUD, Characters, Elements)
 import {
     mediaIngestRouter,
     assetsRouter,
+    workflowsRouter,
+    charactersRouter,
+    elementRoutes,
 } from '#media/api';
 
 // System 5: Identity & Auth (#identity/api)
 import { authRouter } from '#identity/api';
-
-// System 6: Characters (#characters/api)
-import { charactersRouter } from '#characters/api';
-
-// System 7: Elements (#elements/api)
-import { elementRoutes } from '#elements/api';
 
 // System 8: Workspace (#workspace/api)
 import {
@@ -76,12 +71,13 @@ router.use('/auth',         authRouter);
 router.use('/health',       healthRouter);
 router.use('/ready',        readyRouter);
 
-// ── System 1: Generation & Workflows ─────────────────────────────────────────
+// ── System 4: Assets CRUD & System 1: Generation Workflows ─────────────────────
 router.use('/workflows',    workflowsRouter);
+router.use('/workflows',    generationWorkflowsRouter);
 router.use('/images',       imagesRouter);
 router.use('/video',        videoRouter);
 
-// ── System 6: Characters ─────────────────────────────────────────────────────
+// ── System 4: Characters (Media System) ──────────────────────────────────────
 router.use('/characters',   charactersRouter);
 
 // ── System 8: Workspace ──────────────────────────────────────────────────────
@@ -102,7 +98,7 @@ router.use('/wallet',       walletRouter);
 // ── System 1: V2 Workflows (Generation System) ───────────────────────────────
 router.use('/v2/workflows', v2WorkflowsRouter);
 
-// ── System 7: Elements ───────────────────────────────────────────────────────
+// ── System 4: Elements (Media System) ────────────────────────────────────────
 router.use('/v2/elements',  elementRoutes);
 
 // ── System 8: Trash (Workspace System) ───────────────────────────────────────

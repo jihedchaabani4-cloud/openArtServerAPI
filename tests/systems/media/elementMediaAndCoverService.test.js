@@ -1,7 +1,12 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { ElementMediaService, ElementService, ElementMediaRepository } from "#elements/tools";
-import { ELEMENT_REFERENCE_UPLOAD_POLICY, ELEMENT_SHEET_UPLOAD_POLICY } from "#media/tools";
+import {
+    ElementMediaService,
+    ElementService,
+    ElementMediaRepository,
+    ELEMENT_REFERENCE_UPLOAD_POLICY,
+    ELEMENT_SHEET_UPLOAD_POLICY,
+} from "#media/tools";
 import { CrudServiceError } from "#shared";
 import { createPreUploadElementCapacityGuard } from "../../../src/systems/media/internal/elements/middleware/elementUploadGuard.js";
 

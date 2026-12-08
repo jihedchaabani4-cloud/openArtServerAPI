@@ -13,10 +13,8 @@ const systemLogger = createLogger("system");
 // ─── Repositories ───────────────────────────────────────────────────────────
 import { ProjectRepository, FolderRepository, ProjectService, ProjectReadService, FolderService, TrashService, configureWorkspace } from "#workspace/tools";
 import {
-    WorkflowRepository,
     GenerationService,
     GenerationRequestService,
-    WorkflowService,
     WorkflowDispatchService,
     configureGeneration,
 } from "#generation/tools";
@@ -24,38 +22,37 @@ import { configureWorkflowAdapters } from "#workflow-engine/tools";
 import * as mediaTools from "#media/tools";
 const {
     MediaRepository,
+    WorkflowRepository,
     WorkflowMediaRepository,
     MediaService,
     MediaWorkflowLifecycleService,
     MediaUploadService,
     AssetUploadService,
-    getStorageService,
-    configureMedia,
-    getMediaById,
-    getMediaUrls,
-    getWorkflowPrimaryMedia,
-    completeMedia,
-    persistExternalMedia,
-    markMediaFailed,
-} = mediaTools;
-const getAssetPrimaryMedia = mediaTools.getAssetPrimaryMedia || getWorkflowPrimaryMedia;
-import {
+    WorkflowService,
     CharacterRepository,
     CharacterMediaRepository,
     CharacterService,
     CharacterMediaService,
-    getCharacterPromptContext,
-    configureCharacters,
-} from "#characters/tools";
-import {
     ElementRepository,
     ElementMediaRepository,
     ElementService,
     ElementMediaService,
     ElementAnalysisService,
-    getElementPromptContext,
+    getStorageService,
+    configureMedia,
+    configureAssets,
+    configureCharacters,
     configureElements,
-} from "#elements/tools";
+    getMediaById,
+    getMediaUrls,
+    getWorkflowPrimaryMedia,
+    getCharacterPromptContext,
+    getElementPromptContext,
+    completeMedia,
+    persistExternalMedia,
+    markMediaFailed,
+} = mediaTools;
+const getAssetPrimaryMedia = mediaTools.getAssetPrimaryMedia || getWorkflowPrimaryMedia;
 import {
     configureOwnershipResolvers,
     configureIdentityHooks,
@@ -534,6 +531,13 @@ export const projectService = new ProjectService({ projectRepo: db.projects, med
 export const generationService = new GenerationService({ db });
 export const generationRequestService = new GenerationRequestService({ db, workflowDispatcher, folderService });
 configureCharacters({ characterService, characterMediaService });
+configureAssets({
+    db,
+    assetUploadService,
+    workflowService,
+    trashService,
+    projectReadService,
+});
 configureMedia({
     db,
     assetUploadService,

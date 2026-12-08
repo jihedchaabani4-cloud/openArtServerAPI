@@ -1,23 +1,24 @@
 import { describe, it, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { TrashService, FolderRepository, FolderService, ProjectReadService, configureWorkspace } from "#workspace/tools";
-import { MediaConflictError } from "#media/tools";
+import {
+    MediaConflictError,
+    WorkflowRepository,
+    WorkflowService,
+    WorkflowAuthorizationService,
+    ElementRepository,
+    CharacterRepository,
+} from "#media/tools";
 import { assertOwns, configureOwnershipResolvers } from "#identity/tools";
 import { resetLimitersForTest } from "../../../src/systems/identity/internal/middleware/rateLimit.js";
 import { supabase, supabaseAdmin } from "#shared/db/supabase.js";
-import { WorkflowRepository, WorkflowService } from "#generation/tools";
-import { WorkflowAuthorizationService } from "../../../src/systems/media/internal/assets/services/WorkflowAuthorizationService.js";
-import { ElementRepository } from "#elements/tools";
-import { CharacterRepository } from "#characters/tools";
 import express from "express";
 import http from "node:http";
 import apiRouter from "../../../src/api/routes.js";
 import { db, createOwnershipResolvers, workflowService, trashService as containerTrashService } from "../../../src/container.js";
 const setDb = (targetDb) => configureOwnershipResolvers(createOwnershipResolvers(targetDb));
 import { rateLimitRedisConnection, redisConnection, workerRedisConnection } from "#shared/redis";
-import { workflowsRouter } from "#generation/api";
-import { elementRoutes } from "#elements/api";
-import { charactersRouter } from "#characters/api";
+import { workflowsRouter, elementRoutes, charactersRouter } from "#media/api";
 
 // ─── Source: trashMigrationAndService.test.js ───
 {

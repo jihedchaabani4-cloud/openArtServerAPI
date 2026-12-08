@@ -6,7 +6,8 @@ import { generateImage } from "../../../src/systems/generation/internal/controll
 import { generateVideo } from "../../../src/systems/generation/internal/controllers/videoController.js";
 import { deleteItem, toggleLike } from "../../../src/systems/generation/internal/controllers/generationsMutationController.js";
 import { deleteWorkflow, bulkDeleteWorkflows, deleteMedia } from "../../../src/systems/media/internal/assets/controllers/workflowsController.js";
-import { imagesRouter, workflowsRouter } from "#generation/api";
+import { imagesRouter, workflowsRouter as generationWorkflowsRouter } from "#generation/api";
+import { workflowsRouter as mediaWorkflowsRouter } from "#media/api";
 import { generationRequestService, db, workflowService, workflowDispatcher, characterService, folderService, trashService } from "../../../src/container.js";
 import { MediaConflictError } from "#media/tools";
 import { validateModelInputs } from "#models/tools";
@@ -1914,7 +1915,8 @@ describe("Generation Delete Endpoints — 409 MEDIA_PROCESSING Error Propagation
 
     const app = express();
     app.use(express.json());
-    app.use("/api/workflows", workflowsRouter);
+    app.use("/api/workflows", mediaWorkflowsRouter);
+    app.use("/api/workflows", generationWorkflowsRouter);
 
     server = http.createServer(app);
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));

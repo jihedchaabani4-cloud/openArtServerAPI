@@ -31,7 +31,9 @@ import { rateLimitRedisConnection, redisConnection, workerRedisConnection } from
 import { StorageService } from "../../../src/systems/media/internal/core/storage/StorageService.js";
 import http from "node:http";
 import express from "express";
-import { workflowsRouter } from "#generation/api";
+import { workflowsRouter as generationWorkflowsRouter } from "#generation/api";
+import { workflowsRouter as mediaWorkflowsRouter } from "#media/api";
+import { WorkflowAuthorizationService } from "#media/tools";
 import {
   assertSecurityConfiguredForEnvironment,
   workflowService,
@@ -40,7 +42,6 @@ import {
   createOwnershipResolvers,
 } from "../../../src/container.js";
 import { supabase } from "#shared/db/supabase.js";
-import { WorkflowAuthorizationService } from "../../../src/systems/media/internal/assets/services/WorkflowAuthorizationService.js";
 import { ProjectReadService } from "#workspace/tools";
 
 // ─── Source: identitySystem.test.js ───
@@ -1006,7 +1007,8 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
 
       const app = express();
       app.use(express.json());
-      app.use("/api/workflows", workflowsRouter);
+      app.use("/api/workflows", mediaWorkflowsRouter);
+      app.use("/api/workflows", generationWorkflowsRouter);
       app.use((err, req, res, next) => {
         const status = err.statusCode || 500;
         res.status(status).json({ ok: false, message: err.message });
@@ -1288,7 +1290,7 @@ describe("RC1.1-R1 — Internal Secret Security & Timing-Safe Enforcement", () =
 
       const app = express();
       app.use(express.json());
-      app.use("/api/workflows", workflowsRouter);
+      app.use("/api/workflows", mediaWorkflowsRouter);
       app.use((err, req, res, next) => {
         res.status(err.statusCode || 500).json({
           ok: false,

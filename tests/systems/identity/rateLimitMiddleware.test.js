@@ -11,8 +11,7 @@ import { redisConnection, workerRedisConnection } from "#shared/redis";
 import { rateLimit, walletRateLimit } from "#identity/tools";
 import { resetLimitersForTest, setLimiterForTest } from "../../../src/systems/identity/internal/middleware/rateLimit.js";
 import { paymentsRouter } from "#billing/api";
-import { charactersRouter as characterRouter } from "#characters/api";
-import { elementRoutes as elementRouter } from "#elements/api";
+import { charactersRouter as characterRouter, elementRoutes as elementRouter } from "#media/api";
 
 // ─── Source: rateLimitBoundary.test.js ───
 {

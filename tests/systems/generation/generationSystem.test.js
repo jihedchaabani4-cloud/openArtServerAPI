@@ -5,11 +5,10 @@ import {
     WorkflowDispatchService,
     GenerationService,
     GenerationRequestService,
-    WorkflowService,
-    WorkflowRepository,
     configureGeneration,
     startGenerationWorker,
 } from "#generation/tools";
+import { WorkflowService, WorkflowRepository } from "#media/tools";
 import { JobExecutionContext, createJobExecutionContext } from "../../../src/systems/workflow-engine/internal/core/JobExecutionContext.js";
 import { GraphCompiler } from "../../../src/systems/workflow-engine/internal/core/GraphCompiler.js";
 import { WorkflowExecutor } from "../../../src/systems/workflow-engine/internal/core/WorkflowExecutor.js";

@@ -1,7 +1,7 @@
 import { describe, it, before } from "node:test";
 import assert from "node:assert/strict";
-import * as charactersToolsNamespace from "#characters/tools";
-import * as charactersApiNamespace from "#characters/api";
+import * as mediaToolsNamespace from "#media/tools";
+import * as mediaApiNamespace from "#media/api";
 import {
     configureCharacters,
     getCharacterPromptContext,
@@ -15,8 +15,8 @@ import {
     CharactersNotFoundError,
     CharactersConflictError,
     CharactersUnauthorizedError,
-} from "#characters/tools";
-import { charactersRouter } from "#characters/api";
+} from "#media/tools";
+import { charactersRouter } from "#media/api";
 import { characterRepository } from "../../../src/systems/media/internal/characters/db/CharacterRepository.js";
 import { CHARACTER_MAX_DETAIL_MEDIA } from "../../../src/systems/media/internal/characters/services/CharacterMediaService.js";
 import { CharacterGenerationService } from "../../../src/systems/media/internal/characters/services/CharacterGenerationService.js";
@@ -37,10 +37,11 @@ import { randomUUID } from "node:crypto";
 
 // ─── Source: charactersSystem.test.js ───
 {
-describe("System 6: Characters (#characters/tools & #characters/api)", () => {
+describe("Media Characters Module (#media/tools & #media/api)", () => {
     describe("0. Sealed Public Surface Contract", () => {
-        it("seals #characters/api to export ONLY charactersRouter (zero leaked handlers or default export)", () => {
-            assert.deepEqual(Object.keys(charactersApiNamespace).sort(), ["charactersRouter"]);
+        it("exposes charactersRouter on #media/api with zero leaked character handlers or default export", () => {
+            assert.equal(typeof mediaApiNamespace.charactersRouter, "function");
+            assert.equal(mediaApiNamespace.charactersRouter, charactersRouter);
 
             const forbiddenApiExports = [
                 "createCharacter",
@@ -57,15 +58,15 @@ describe("System 6: Characters (#characters/tools & #characters/api)", () => {
 
             for (const name of forbiddenApiExports) {
                 assert.equal(
-                    charactersApiNamespace[name],
+                    mediaApiNamespace[name],
                     undefined,
-                    `#characters/api must not export "${name}"`
+                    `#media/api must not export "${name}"`
                 );
             }
         });
 
-        it("seals #characters/tools to the exact 12 canonical production exports (zero leaked internals or default export)", () => {
-            const expectedToolsExports = [
+        it("exposes the 12 canonical character exports on #media/tools with zero leaked character internals or default export", () => {
+            const expectedCharacterExports = [
                 "CharacterMediaRepository",
                 "CharacterMediaService",
                 "CharacterRepository",
@@ -80,7 +81,13 @@ describe("System 6: Characters (#characters/tools & #characters/api)", () => {
                 "validateCharacterExists",
             ].sort();
 
-            assert.deepEqual(Object.keys(charactersToolsNamespace).sort(), expectedToolsExports);
+            for (const name of expectedCharacterExports) {
+                assert.notEqual(
+                    mediaToolsNamespace[name],
+                    undefined,
+                    `#media/tools must export "${name}"`
+                );
+            }
 
             const forbiddenToolsExports = [
                 "CharacterGenerationService",
@@ -93,9 +100,9 @@ describe("System 6: Characters (#characters/tools & #characters/api)", () => {
 
             for (const name of forbiddenToolsExports) {
                 assert.equal(
-                    charactersToolsNamespace[name],
+                    mediaToolsNamespace[name],
                     undefined,
-                    `#characters/tools must not export "${name}"`
+                    `#media/tools must not export "${name}"`
                 );
             }
         });
@@ -130,7 +137,7 @@ describe("System 6: Characters (#characters/tools & #characters/api)", () => {
         });
     });
 
-    describe("2. Tools Interface (#characters/tools)", () => {
+    describe("2. Tools Interface (#media/tools)", () => {
         it("getCharacterPromptContext throws CharactersValidationError if characterId is missing", async () => {
             await assert.rejects(
                 async () => getCharacterPromptContext({}),
@@ -284,7 +291,7 @@ describe("System 6: Characters (#characters/tools & #characters/api)", () => {
         });
     });
 
-    describe("3. HTTP API Gateway (#characters/api)", () => {
+    describe("3. HTTP API Gateway (#media/api)", () => {
         it("exports an Express router with character routes", () => {
             assert.ok(charactersRouter);
             assert.ok(Array.isArray(charactersRouter.stack));
@@ -863,7 +870,7 @@ describe("T2 Standalone CharacterService — Zero Workflow Coupling & 3-Table Sa
     });
 
     it("Stage 1 slimmed schema: CharacterRepository packs profile JSONB, hydrates DTO aliases, and never queries dropped workflow_id", async () => {
-        const { CharacterRepository } = await import("#characters/tools");
+        const { CharacterRepository } = await import("#media/tools");
         const repo = new CharacterRepository();
         const queries = [];
         let storedRow = null;

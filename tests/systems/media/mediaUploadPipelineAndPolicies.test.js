@@ -11,13 +11,11 @@ import { SourcePolicy } from "../../../src/systems/media/internal/core/ingestion
 import { resetActiveUploadsForTest, resetInFlightBytesForTest } from "../../../src/systems/media/internal/core/ingestion/sizeLimitedStorage.js";
 import { StorageService } from "../../../src/systems/media/internal/core/storage/StorageService.js";
 import { InMemoryStorageProvider } from "../../../src/systems/media/internal/core/storage/providers/InMemoryStorageProvider.js";
-import { createUploadMiddleware, assetsRouter, mediaIngestRouter } from "#media/api";
-import { WorkflowMediaService } from "../../../src/systems/media/internal/assets/services/WorkflowMediaService.js";
+import { createUploadMiddleware, assetsRouter, mediaIngestRouter, elementRoutes, charactersRouter } from "#media/api";
+import { WorkflowMediaService } from "#media/tools";
 import dns from "node:dns/promises";
 import http from "node:http";
 import express from "express";
-import { elementRoutes } from "#elements/api";
-import { charactersRouter } from "#characters/api";
 import { supabase } from "#shared/db/supabase.js";
 import { assetUploadService, elementMediaService, characterService, db } from "../../../src/container.js";
 import { rateLimitRedisConnection, redisConnection, workerRedisConnection } from "#shared/redis";

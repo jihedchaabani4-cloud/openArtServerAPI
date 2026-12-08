@@ -1,13 +1,20 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { MediaRepository, WorkflowMediaRepository } from "#media/tools";
+import {
+    MediaRepository,
+    WorkflowRepository,
+    WorkflowMediaRepository,
+    WorkflowMediaService,
+    CharacterMediaService,
+    CharacterMediaRepository,
+    ElementMediaService,
+    ElementService,
+    ElementMediaRepository,
+} from "#media/tools";
 import { inferWorkflowMediaRole, WORKFLOW_MEDIA_ROLES } from "../../../src/systems/media/internal/assets/db/workflowMediaRole.js";
 import { supabase } from "#shared/db/supabase.js";
-import { WorkflowRepository, GenerationService } from "#generation/tools";
-import { WorkflowMediaService } from "../../../src/systems/media/internal/assets/services/WorkflowMediaService.js";
+import { GenerationService } from "#generation/tools";
 import { ProjectReadService } from "#workspace/tools";
-import { CharacterMediaService, CharacterMediaRepository } from "#characters/tools";
-import { ElementMediaService, ElementService, ElementMediaRepository } from "#elements/tools";
 import { db, createOwnershipResolvers } from "../../../src/container.js";
 import { CrudServiceError } from "#shared";
 import { assertOwns, configureOwnershipResolvers } from "#identity/tools";
@@ -2708,7 +2715,7 @@ describe("attachReferenceMedia — fail-closed when RPC unavailable", () => {
 
 describe("ElementMediaService.addReferenceMedia — uses elementMedia.attachMedia for existing-media attach", () => {
     it("ATTACH-WIRE-1: attach-existing path calls elementMedia.attachMedia and never creates duplicate media", async () => {
-        const { ElementMediaService } = await import("#elements/tools");
+        const { ElementMediaService } = await import("#media/tools");
 
         const attachCalled = [];
         const mediaId = "existing-media-1";
@@ -2749,7 +2756,7 @@ describe("ElementMediaService.addReferenceMedia — uses elementMedia.attachMedi
     });
 
     it("ATTACH-WIRE-2: attach-existing path with RPC unavailable fails closed with 503", async () => {
-        const { ElementMediaService } = await import("#elements/tools");
+        const { ElementMediaService } = await import("#media/tools");
 
         const mediaId = "existing-media-2";
         const elementId = "00000000-0000-0000-0000-000000000098";

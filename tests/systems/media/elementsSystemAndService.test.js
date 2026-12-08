@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import * as elementsToolsNamespace from "#elements/tools";
-import * as elementsApiNamespace from "#elements/api";
+import * as mediaToolsNamespace from "#media/tools";
+import * as mediaApiNamespace from "#media/api";
 import {
     configureElements,
     getElementPromptContext,
@@ -16,8 +16,8 @@ import {
     ElementsNotFoundError,
     ElementsConflictError,
     ElementsUnauthorizedError,
-} from "#elements/tools";
-import { elementRoutes } from "#elements/api";
+} from "#media/tools";
+import { elementRoutes } from "#media/api";
 import { elementRepository } from "../../../src/systems/media/internal/elements/db/ElementRepository.js";
 import promptBuilderProService, {
     extractElementTokens,
@@ -38,7 +38,7 @@ import {
 
 // ─── Source: elementsSystem.test.js ───
 {
-describe("System 7: Elements (#elements/tools & #elements/api)", () => {
+describe("Media Elements Module (#media/tools & #media/api)", () => {
     describe("1. Exported Error Hierarchy", () => {
         it("ElementsError inherits from AppError with 500 status", () => {
             const err = new ElementsError("ELEM_ERR", "Elements system failure");
@@ -69,7 +69,7 @@ describe("System 7: Elements (#elements/tools & #elements/api)", () => {
         });
     });
 
-    describe("2. Tools Interface (#elements/tools)", () => {
+    describe("2. Tools Interface (#media/tools)", () => {
         it("getElementPromptContext returns empty context when elementIds is empty", async () => {
             const res = await getElementPromptContext({ elementIds: [] });
             assert.deepEqual(res, {
@@ -199,9 +199,11 @@ describe("System 7: Elements (#elements/tools & #elements/api)", () => {
             }
         });
 
-        it("seals #elements/api and #elements/tools to exact production surface (zero controller, singleton, prompt-builder, or default leaks)", () => {
-            const expectedApiExports = ["elementRoutes"];
-            const expectedToolsExports = [
+        it("exposes elementRoutes on #media/api and 13 canonical element exports on #media/tools with zero controller, singleton, prompt-builder, or default leaks", () => {
+            assert.equal(typeof mediaApiNamespace.elementRoutes, "function");
+            assert.equal(mediaApiNamespace.elementRoutes, elementRoutes);
+
+            const expectedElementToolsExports = [
                 "ElementAnalysisService",
                 "ElementMediaRepository",
                 "ElementMediaService",
@@ -217,8 +219,9 @@ describe("System 7: Elements (#elements/tools & #elements/api)", () => {
                 "validateElementsExist",
             ].sort();
 
-            assert.deepEqual(Object.keys(elementsApiNamespace).sort(), expectedApiExports);
-            assert.deepEqual(Object.keys(elementsToolsNamespace).sort(), expectedToolsExports);
+            for (const name of expectedElementToolsExports) {
+                assert.notEqual(mediaToolsNamespace[name], undefined, `#media/tools must export ${name}`);
+            }
 
             for (const forbiddenApi of [
                 "createElement",
@@ -236,7 +239,7 @@ describe("System 7: Elements (#elements/tools & #elements/api)", () => {
                 "preUploadElementCapacityGuard",
                 "default",
             ]) {
-                assert.equal(elementsApiNamespace[forbiddenApi], undefined, `#elements/api must not export ${forbiddenApi}`);
+                assert.equal(mediaApiNamespace[forbiddenApi], undefined, `#media/api must not export ${forbiddenApi}`);
             }
 
             for (const forbiddenTool of [
@@ -250,11 +253,11 @@ describe("System 7: Elements (#elements/tools & #elements/api)", () => {
                 "extractValidHttpUrls",
                 "default",
             ]) {
-                assert.equal(elementsToolsNamespace[forbiddenTool], undefined, `#elements/tools must not export ${forbiddenTool}`);
+                assert.equal(mediaToolsNamespace[forbiddenTool], undefined, `#media/tools must not export ${forbiddenTool}`);
             }
         });
 
-        it("exports sealed element services/classes on #elements/tools and keeps internal helpers accessible internally", () => {
+        it("exports sealed element services/classes on #media/tools and keeps internal helpers accessible internally", () => {
             assert.equal(typeof configureElements, "function");
             assert.ok(ElementService);
             assert.ok(ElementMediaService);
@@ -286,7 +289,7 @@ describe("System 7: Elements (#elements/tools & #elements/api)", () => {
         });
     });
 
-    describe("3. HTTP API Gateway (#elements/api)", () => {
+    describe("3. HTTP API Gateway (#media/api)", () => {
         it("exports an Express router with all element endpoints", () => {
             assert.ok(elementRoutes);
             assert.ok(Array.isArray(elementRoutes.stack));
@@ -700,7 +703,7 @@ describe("Ticket 0.2 Unit Test: promptBuilderProService purity and ElementServic
   });
 
   it("ElementService.buildPromptPayload resolves @tokens using instance db and getElementContextForPrompt", async () => {
-    const { ElementService } = await import("#elements/tools");
+    const { ElementService } = await import("#media/tools");
 
     const mockElement = {
       id: "elem-123",

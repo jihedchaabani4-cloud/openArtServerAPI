@@ -7,9 +7,8 @@ import { WalletService } from "../../../src/systems/billing/internal/services/Wa
 import { reconcileExpiredHolds, handleExpireStaleHolds } from "../../../src/systems/billing/internal/services/ReservationReaperService.js";
 import { walletWorker } from "../../../src/systems/billing/internal/workers/walletWorker.js";
 import { SaveMediaNode } from "../../../src/systems/workflow-engine/internal/nodes/index.js";
-import { WorkflowMediaService } from "../../../src/systems/media/internal/assets/services/WorkflowMediaService.js";
 import { db, mediaWorkflowLifecycleService } from "../../../src/container.js";
-import { MediaWorkflowLifecycleService, WorkflowMediaRepository } from "#media/tools";
+import { MediaWorkflowLifecycleService, WorkflowMediaRepository, WorkflowMediaService } from "#media/tools";
 
 // ─── Source: reaperRaceHeartbeatBoundary.test.js ───
 {

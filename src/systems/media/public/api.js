@@ -1,7 +1,7 @@
 /**
  * System 4: Media & Storage — Public HTTP Gateway (Rule 1, Rule 3, Rule 4, Rule 13)
  *
- * Sealed gateway exposing ONLY mediaIngestRouter, assetsRouter, charactersRouter, and createUploadMiddleware.
+ * Sealed gateway exposing ONLY mediaIngestRouter, assetsRouter, charactersRouter, elementRoutes, and createUploadMiddleware.
  */
 
 import { Router } from "express";
@@ -12,6 +12,7 @@ import {
     DEFAULT_UPLOAD_POLICY,
     CHARACTER_SHEET_UPLOAD_POLICY,
     CHARACTER_DETAIL_UPLOAD_POLICY,
+    ELEMENT_REFERENCE_UPLOAD_POLICY,
     resolveMiddlewarePolicy,
 } from "../internal/core/ingestion/UploadPolicy.js";
 import { createSizeLimitedMemoryStorage } from "../internal/core/ingestion/sizeLimitedStorage.js";
@@ -23,6 +24,20 @@ import {
     handleMoveToFolder,
 } from "../internal/core/controllers/mediaController.js";
 import * as characterController from "../internal/characters/controllers/characterController.js";
+import {
+    createElement,
+    listProjectElements,
+    getElementById,
+    deleteElement,
+    addImageToElement,
+    removeImageFromElement,
+    updateElement,
+    toggleElementLike,
+    setElementPrimaryMedia,
+    analyzeElement,
+    buildPrompt,
+} from "../internal/elements/controllers/elementController.js";
+import { preUploadElementCapacityGuard } from "../internal/elements/middleware/elementUploadGuard.js";
 
 const uploadMiddlewareLogger = createLogger("upload-middleware");
 
@@ -212,3 +227,20 @@ charactersRouter.post("/:characterId/media", uploadCharacterDetail, characterCon
 charactersRouter.delete("/:characterId/media/:mediaId", characterController.removeMediaFromCharacter);
 charactersRouter.post("/:characterId/sheet-media", uploadCharacterSheet, characterController.setCharacterSheetMedia);
 charactersRouter.post("/:characterId/upload", uploadCharacterSheet, characterController.uploadCharacterMedia);
+
+// /api/v2/elements
+export const elementRoutes = Router();
+const elementUpload = createUploadMiddleware(ELEMENT_REFERENCE_UPLOAD_POLICY);
+
+elementRoutes.use(requireAuth);
+elementRoutes.post("/", createElement);
+elementRoutes.post("/analyze", rateLimit("elementAnalysis"), analyzeElement);
+elementRoutes.get("/project/:projectId", listProjectElements);
+elementRoutes.post("/build-prompt", buildPrompt);
+elementRoutes.post("/:id/images", preUploadElementCapacityGuard, elementUpload, addImageToElement);
+elementRoutes.delete("/:id/images/:mediaId", removeImageFromElement);
+elementRoutes.patch("/:id/like", toggleElementLike);
+elementRoutes.patch("/:id/primary-media", setElementPrimaryMedia);
+elementRoutes.get("/:id", getElementById);
+elementRoutes.patch("/:id", updateElement);
+elementRoutes.delete("/:id", deleteElement);

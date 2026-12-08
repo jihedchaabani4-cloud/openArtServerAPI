@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { LLMService, llmService } from "../../../src/systems/models/internal/services/LLMService.js";
 import { LlmNode } from "../../../src/systems/workflow-engine/internal/nodes/index.js";
 import { ElementAnalysisService } from "#elements/tools";
-import { createElement, analyzeElement } from "../../../src/systems/elements/internal/controllers/elementController.js";
+import { createElement, analyzeElement } from "../../../src/systems/media/internal/elements/controllers/elementController.js";
 import { elementService, characterService, db } from "../../../src/container.js";
 import { redisConnection, workerRedisConnection } from "#shared/redis";
 

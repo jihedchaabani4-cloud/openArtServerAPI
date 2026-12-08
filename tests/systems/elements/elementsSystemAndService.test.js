@@ -18,13 +18,13 @@ import {
     ElementsUnauthorizedError,
 } from "#elements/tools";
 import { elementRoutes } from "#elements/api";
-import { elementRepository } from "../../../src/systems/elements/internal/db/ElementRepository.js";
+import { elementRepository } from "../../../src/systems/media/internal/elements/db/ElementRepository.js";
 import promptBuilderProService, {
     extractElementTokens,
     stripElementTokens,
     PromptBuilderProService,
-} from "../../../src/systems/elements/internal/services/promptBuilderProService.js";
-import { getElementContextForPrompt } from "../../../src/systems/elements/internal/services/ElementService.js";
+} from "../../../src/systems/media/internal/elements/services/promptBuilderProService.js";
+import { getElementContextForPrompt } from "../../../src/systems/media/internal/elements/services/ElementService.js";
 import {
     createElement,
     listProjectElements,
@@ -34,7 +34,7 @@ import {
     toggleElementLike,
     setElementPrimaryMedia,
     deleteElement,
-} from "../../../src/systems/elements/internal/controllers/elementController.js";
+} from "../../../src/systems/media/internal/elements/controllers/elementController.js";
 
 // ─── Source: elementsSystem.test.js ───
 {

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { ElementMediaService, ElementService, ElementMediaRepository } from "#elements/tools";
 import { ELEMENT_REFERENCE_UPLOAD_POLICY, ELEMENT_SHEET_UPLOAD_POLICY } from "#media/tools";
 import { CrudServiceError } from "#shared";
-import { createPreUploadElementCapacityGuard } from "../../../src/systems/elements/internal/middleware/elementUploadGuard.js";
+import { createPreUploadElementCapacityGuard } from "../../../src/systems/media/internal/elements/middleware/elementUploadGuard.js";
 
 // ─── Source: elementMediaServiceMigrated.test.js ───
 {

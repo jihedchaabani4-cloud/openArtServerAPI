@@ -16,7 +16,7 @@ import { crudOperationLog, CrudServiceError, envConfig } from "#shared";
 import {
     ELEMENT_REFERENCE_UPLOAD_POLICY,
     ELEMENT_SHEET_UPLOAD_POLICY,
-} from "#media/tools";
+} from "../../core/ingestion/UploadPolicy.js";
 import { assertOwns as defaultAssertOwns } from "#identity/tools";
 import { elementMediaRepository } from "../db/ElementMediaRepository.js";
 import { ElementsError, isElementMediaQuotaError } from "../errors.js";

@@ -24,7 +24,7 @@ import {
     hasInFlightMedia,
     areAllWorkflowMediaFailed,
 } from "#media/tools";
-import { assetsRouter, mediaIngestRouter, createUploadMiddleware } from "#media/api";
+import { assetsRouter, mediaIngestRouter, elementRoutes, createUploadMiddleware } from "#media/api";
 import { saveTypeRegistry, SAVE_TYPES, RETENTION_POLICIES } from "../../../src/systems/media/internal/core/services/saveTypes.js";
 import { StorageService } from "../../../src/systems/media/internal/core/storage/StorageService.js";
 import { StoragePathResolver } from "../../../src/systems/media/internal/core/storage/StoragePathResolver.js";
@@ -204,14 +204,15 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
     });
 
     describe("4. Media Public API & Tools Sealed Surface (#media/api, #media/tools)", () => {
-        it("seals #media/api to exact production surface (assetsRouter, charactersRouter, mediaIngestRouter, createUploadMiddleware)", () => {
+        it("seals #media/api to exact production surface (assetsRouter, charactersRouter, elementRoutes, mediaIngestRouter, createUploadMiddleware)", () => {
             assert.deepEqual(
                 Object.keys(mediaApiNamespace).sort(),
-                ["assetsRouter", "charactersRouter", "createUploadMiddleware", "mediaIngestRouter"]
+                ["assetsRouter", "charactersRouter", "createUploadMiddleware", "elementRoutes", "mediaIngestRouter"]
             );
             assert.equal(typeof assetsRouter, "function");
             assert.equal(typeof mediaApiNamespace.charactersRouter, "function");
             assert.equal(typeof mediaIngestRouter, "function");
+            assert.equal(typeof elementRoutes, "function");
             assert.equal(typeof createUploadMiddleware, "function");
 
             for (const forbidden of [
@@ -242,6 +243,16 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "CharactersValidationError",
                 "ELEMENT_REFERENCE_UPLOAD_POLICY",
                 "ELEMENT_SHEET_UPLOAD_POLICY",
+                "ElementAnalysisService",
+                "ElementMediaRepository",
+                "ElementMediaService",
+                "ElementRepository",
+                "ElementService",
+                "ElementsConflictError",
+                "ElementsError",
+                "ElementsNotFoundError",
+                "ElementsUnauthorizedError",
+                "ElementsValidationError",
                 "MEDIA_WORKFLOW_STATUS",
                 "MediaConflictError",
                 "MediaError",
@@ -263,6 +274,7 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "areAllWorkflowMediaFailed",
                 "completeMedia",
                 "configureCharacters",
+                "configureElements",
                 "configureMedia",
                 "createAssetPlaceholderAtomic",
                 "createGenerationPlaceholderAtomic",
@@ -271,6 +283,7 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "deleteMedia",
                 "getAssetPrimaryMedia",
                 "getCharacterPromptContext",
+                "getElementPromptContext",
                 "getMediaById",
                 "getMediaRepository",
                 "getMediaUrls",
@@ -286,6 +299,7 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "persistExternalMedia",
                 "resolveMediaMetadata",
                 "validateCharacterExists",
+                "validateElementsExist",
             ].sort();
 
             assert.deepEqual(Object.keys(mediaToolsNamespace).sort(), expectedToolsExports);

@@ -22,16 +22,16 @@ function requireAssetUploadService() {
     return assetUploadService;
 }
 
-function requireWorkflowService() {
-    const { workflowService } = getAssetsServices();
-    if (!workflowService) {
+function requireAssetService() {
+    const { assetService } = getAssetsServices();
+    if (!assetService) {
         throw new MediaError(
             "MEDIA_CONFIGURATION_ERROR",
-            "WorkflowService is not configured. Call configureAssets() at bootstrap.",
+            "AssetService is not configured. Call configureAssets() at bootstrap.",
             { statusCode: 500 }
         );
     }
-    return workflowService;
+    return assetService;
 }
 
 export async function handleMediaIngest(req, res) {
@@ -179,8 +179,8 @@ export async function handleDeleteMedia(req, res) {
         const { id } = req.params;
         const userId = req.user.id;
 
-        const workflowService = requireWorkflowService();
-        const result = await workflowService.deleteMedia({ mediaId: id, userId, req });
+        const assetService = requireAssetService();
+        const result = await assetService.deleteMedia({ mediaId: id, userId, req });
 
         routeLogger.info({ mediaId: id }, "Deleted media");
         return res.json({ ok: true, ...result });
@@ -204,8 +204,8 @@ export async function handleMoveToFolder(req, res, next) {
 
         routeLogger.debug({ assetId, userId, folderId: rawFolderId }, "PATCH /api/assets/:assetId/folder");
 
-        const workflowService = requireWorkflowService();
-        const asset = await workflowService.moveToFolder({ assetId, folderId: rawFolderId, userId });
+        const assetService = requireAssetService();
+        const asset = await assetService.moveToFolder({ assetId, folderId: rawFolderId, userId });
         return res.status(200).json(asset);
     } catch (err) {
         if (err instanceof AppError) {

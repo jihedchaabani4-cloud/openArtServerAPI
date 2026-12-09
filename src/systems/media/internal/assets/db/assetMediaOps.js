@@ -1,42 +1,13 @@
 import { supabase, supabaseAdmin } from "./assetClient.js";
 import { createLogger } from "#shared";
-import { createMediaInWorkflow, linkWorkflowMediaForCreatedRow } from "./workflowMediaLinker.js";
-import { inferAssetMediaRole } from "./workflowMediaRole.js";
+import { createMediaInAsset } from "./assetMediaLinker.js";
+import { inferAssetMediaRole } from "./assetMediaRole.js";
 
-export { createMediaInWorkflow, linkWorkflowMediaForCreatedRow };
+const assetMediaOpsLogger = createLogger("asset-media-ops");
 
-const workflowMediaOpsLogger = createLogger("workflow-media-ops");
-
-async function safe(fn) {
-    try {
-        return await fn();
-    } catch {
-        return null;
-    }
-}
-
-export async function markMediaStatus(db, media_id, status, error_message = null) {
-    return safe(() => db.media.updateFields(media_id, { status, error_message }));
-}
-
-/**
- * Specifically marks a media as failed and records the error message.
- * Handles both Error objects and string messages.
- */
-export async function markMediaFailed(db, media_id, error) {
-    let message = "sorry famam mouchkla 7awel a fuie momment";
-
-    if (error && typeof error.getDisplayMessage === "function") {
-        message = error.getDisplayMessage();
-    } else if (typeof error === "string") {
-        message = error;
-    }
-
-    if (error?.message) {
-        workflowMediaOpsLogger.error({ mediaId: media_id, message: error.message }, "markMediaFailed technical details");
-    }
-
-    return markMediaStatus(db, media_id, "failed", message);
+function normalizeSourceType(sourceType, workflowType) {
+    const raw = String(sourceType || workflowType || "generation").trim().toLowerCase();
+    return raw === "upload" ? "upload" : "generation";
 }
 
 /**
@@ -105,7 +76,7 @@ export async function appendMediaToAsset(
             metadata: metadata && typeof metadata === "object" ? metadata : {},
         });
     } else {
-        attachResult = await createMediaInWorkflow(db, {
+        attachResult = await createMediaInAsset(db, {
             assetId: resolvedAssetId,
             workflowId: resolvedAssetId,
             mediaId: media?.id,
@@ -137,13 +108,6 @@ export async function appendMediaToAsset(
     };
 }
 
-export const appendMediaToWorkflow = appendMediaToAsset;
-
-function normalizeSourceType(sourceType, workflowType) {
-    const raw = String(sourceType || workflowType || "generation").trim().toLowerCase();
-    return raw === "upload" ? "upload" : "generation";
-}
-
 /**
  * Collapses generation/upload intake placeholder creation (project ownership check + asset insert +
  * placeholder media insert with generation_config + asset_media v1 primary link) into a single
@@ -152,10 +116,6 @@ function normalizeSourceType(sourceType, workflowType) {
  * Safely falls back to the multi-step `db` repository calls when:
  *   - plain mock `db` objects or monkey-patched repository methods are injected in unit tests, OR
  *   - the RPC is not yet present in PostgREST schema cache (PGRST202).
- *
- * @param {Object} db
- * @param {Object} params
- * @returns {Promise<{ assetId: string, workflowId: string, mediaId: string, versionNumber: number, role?: string, sourceType: string, sourceAssetId: string|null, mediaType: string|null, atomic: boolean }>}
  */
 export async function createAssetPlaceholderAtomic(
     db,
@@ -213,8 +173,8 @@ export async function createAssetPlaceholderAtomic(
     const assetsRepo = db?.assets || db?.workflows || null;
     const hasMockedRepos = Boolean(
         (assetsRepo && (
-            Object.prototype.hasOwnProperty.call(assetsRepo, "createWorkflow") ||
             Object.prototype.hasOwnProperty.call(assetsRepo, "createAsset") ||
+            Object.prototype.hasOwnProperty.call(assetsRepo, "createWorkflow") ||
             Object.getPrototypeOf(assetsRepo) === Object.prototype
         )) ||
         (db?.media && (
@@ -272,14 +232,13 @@ export async function createAssetPlaceholderAtomic(
         }
 
         if (isMissingRpc) {
-            workflowMediaOpsLogger.warn(
+            assetMediaOpsLogger.warn(
                 { rpc: "create_asset_placeholder_atomic", err: error.message },
                 "RPC create_asset_placeholder_atomic not found in schema cache, falling back to multi-step persistence"
             );
         }
     }
 
-    // Multi-step fallback (for injected mock db objects in tests or pre-migration environments)
     const createContainerFn =
         typeof assetsRepo?.createAsset === "function"
             ? assetsRepo.createAsset.bind(assetsRepo)
@@ -310,7 +269,7 @@ export async function createAssetPlaceholderAtomic(
         ...(metadata && typeof metadata === "object" ? { metadata } : {}),
     });
 
-    await createMediaInWorkflow(db, {
+    await createMediaInAsset(db, {
         assetId: resolvedAssetId,
         workflowId: resolvedAssetId,
         mediaId,
@@ -334,5 +293,3 @@ export async function createAssetPlaceholderAtomic(
         atomic: false,
     };
 }
-
-export const createGenerationPlaceholderAtomic = createAssetPlaceholderAtomic;

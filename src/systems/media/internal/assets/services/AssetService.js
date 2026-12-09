@@ -1,48 +1,46 @@
 /**
- * WorkflowService
+ * AssetService
  * @owns System 4: Media & Storage — Assets
- * Platform Service — owns workflow entity lifecycle, metadata mutation,
- * moving workflows across folders/projects, cascading deletion,
- * and entity synchronization.
+ * Platform Service — owns asset entity lifecycle, metadata mutation,
+ * moving assets across folders/projects, and cascading deletion.
  *
  * Public methods:
- *   - updateWorkflowMetadata({ workflowId, updates, userId, req })
- *   - patchWorkflow({ id, userId, body, req })
+ *   - updateAssetMetadata({ assetId, updates, userId, req })
+ *   - patchAsset({ id, userId, body, req })
  *   - moveToFolder({ assetId, folderId, userId })
- *   - deleteWorkflow({ workflowId, userId, req })
- *   - bulkDeleteWorkflows({ workflowIds, userId, req })
- *   - listOwnedWorkflowIdsInFolders({ folderIds, userId, projectId, req })
- *   - unlinkWorkflowsFromFolders({ workflowIds, folderIds, userId, projectId, req })
- *   - toggleLike({ workflowId, userId, req })
- *   - bulkToggleLike({ workflowIds, favorited, userId, req })
- *   - setPrimaryMedia({ workflowId, mediaId, userId, req })
- *   - detachMedia({ mediaId, projectId, sessionId, displayName, userId, req })
- *   - deleteMedia({ mediaId, userId, req })
+ *   - deleteAsset({ assetId, userId, req })
+ *   - bulkDeleteAssets({ assetIds, userId, req })
+ *   - listOwnedAssetIdsInFolders({ folderIds, userId, projectId, req })
+ *   - unlinkAssetsFromFolders({ assetIds, folderIds, userId, projectId, req })
+ *   - toggleLike({ assetId, userId, req })
+ *   - bulkToggleLike({ assetIds, favorited, userId, req })
+ *   - clearPrimaryMedia(params)
+ *   - setPrimaryMedia(params)
+ *   - detachMedia(params)
+ *   - deleteMedia(params)
  */
 
 import { randomUUID } from "node:crypto";
-import { crudOperationLog, CrudServiceError, AppError, createLogger, safePublicRouteError } from "#shared";
+import { crudOperationLog, CrudServiceError, AppError, safePublicRouteError } from "#shared";
 import { toAssetDto } from "./assetDto.js";
-import { WorkflowAuthorizationService } from "./WorkflowAuthorizationService.js";
-import { WorkflowMediaService } from "./WorkflowMediaService.js";
+import { AssetAuthorizationService } from "./AssetAuthorizationService.js";
+import { AssetMediaService } from "./AssetMediaService.js";
 import { hasInFlightMedia } from "../../media/tools.js";
 import { MediaConflictError } from "../../errors.js";
 import { assertOwns } from "#identity/tools";
 
-const workflowServiceLogger = createLogger("workflow");
-
-function normalizeWorkflowIds(input) {
+function normalizeAssetIds(input) {
     const values = Array.isArray(input) ? input : [input];
     return [...new Set(values.map((v) => String(v || "").trim()).filter(Boolean))];
 }
 
-export class WorkflowService {
+export class AssetService {
     /**
      * @param {Object} deps
-     * @param {Object} deps.db            - Repository map (db.workflows, db.media, db.projects, db.folders)
+     * @param {Object} deps.db            - Repository map (db.assets, db.assetMedia, db.media, db.projects, db.folders)
      * @param {Object} deps.storageService - StorageService instance
-     * @param {Object} [deps.authService] - Optional pre-configured WorkflowAuthorizationService
-     * @param {Object} [deps.mediaService] - Optional pre-configured WorkflowMediaService
+     * @param {Object} [deps.authService] - Optional pre-configured AssetAuthorizationService
+     * @param {Object} [deps.mediaService] - Optional pre-configured AssetMediaService
      * @param {Object} [deps.folderService] - Optional FolderService instance
      */
     constructor({ db, storageService, authService, mediaService, folderService = null, mediaUploadService = null }) {
@@ -50,8 +48,8 @@ export class WorkflowService {
         this.storageService = storageService;
         this.folderService = folderService;
 
-        this.authService = authService || new WorkflowAuthorizationService({ db });
-        this.mediaService = mediaService || new WorkflowMediaService({
+        this.authService = authService || new AssetAuthorizationService({ db });
+        this.mediaService = mediaService || new AssetMediaService({
             db,
             storageService,
             authService: this.authService,
@@ -59,47 +57,43 @@ export class WorkflowService {
         });
     }
 
-    // ── Backwards-compatible Auth Delegates ───────────────────────────────────
-
-    async _verifyWorkflowOwnership(workflowId, userId, req = null) {
-        return this.authService.verifyWorkflowOwnership(workflowId, userId, req);
+    _assetRepo() {
+        return this.db?.assets || this.db?.workflows;
     }
 
-    async _verifyWorkflowOwnershipBulk(workflowIds, userId, req = null) {
-        return this.authService.verifyWorkflowOwnershipBulk(workflowIds, userId, req);
+    _assetMediaRepo() {
+        return this.db?.assetMedia || this.db?.workflowMedia;
     }
 
-    async _verifyMediaOwnership(mediaId, userId, req = null) {
-        return this.authService.verifyMediaOwnership(mediaId, userId, req);
-    }
+    // ── updateAssetMetadata ──────────────────────────────────────────────────
 
-    // ── updateWorkflowMetadata ───────────────────────────────────────────────
-
-    async updateWorkflowMetadata({ assetId, workflowId, updates, userId, req = null }) {
+    async updateAssetMetadata({ assetId, workflowId, updates, userId, req = null }) {
         const traceId = randomUUID();
         const start = Date.now();
-        const cleanWorkflowId = String(assetId || workflowId || "").replace(/^(?:workflows|assets)\//, "").trim();
+        const cleanAssetId = String(assetId || workflowId || "").replace(/^(?:workflows|assets)\//, "").trim();
+        const assetRepo = this._assetRepo();
+        const assetMediaRepo = this._assetMediaRepo();
 
-        crudOperationLog({ traceId, operation: "updateWorkflowMetadata", workflowId: cleanWorkflowId });
+        crudOperationLog({ traceId, operation: "updateAssetMetadata", assetId: cleanAssetId });
 
         try {
-            const isAuthorized = await this.authService.verifyWorkflowOwnership(cleanWorkflowId, userId, req);
+            const isAuthorized = await this.authService.verifyAssetOwnership(cleanAssetId, userId, req);
             if (!isAuthorized) {
                 crudOperationLog({
                     traceId,
-                    operation: "updateWorkflowMetadata",
+                    operation: "updateAssetMetadata",
                     status: "error",
                     userId,
-                    resourceId: cleanWorkflowId,
-                    resourceType: "workflow",
+                    resourceId: cleanAssetId,
+                    resourceType: "asset",
                     errorCode: "NOT_FOUND",
-                    message: "Workflow not found",
+                    message: "Asset not found",
                 });
-                throw new CrudServiceError("Workflow not found", {
+                throw new CrudServiceError("Asset not found", {
                     statusCode: 404,
                     errorCode: "NOT_FOUND",
                     traceId,
-                    operation: "updateWorkflowMetadata",
+                    operation: "updateAssetMetadata",
                 });
             }
 
@@ -118,50 +112,50 @@ export class WorkflowService {
                 primaryUpdated = true;
                 if (primaryId) {
                     if (this.mediaService?.setPrimaryMedia) {
-                        await this.mediaService.setPrimaryMedia({ workflowId: cleanWorkflowId, mediaId: primaryId, userId, req });
-                    } else if (this.db.workflowMedia?.setPrimaryMedia) {
-                        await this.db.workflowMedia.setPrimaryMedia({ workflowId: cleanWorkflowId, mediaId: primaryId });
+                        await this.mediaService.setPrimaryMedia({ assetId: cleanAssetId, mediaId: primaryId, userId, req });
+                    } else if (assetMediaRepo?.setPrimaryMedia) {
+                        await assetMediaRepo.setPrimaryMedia({ assetId: cleanAssetId, mediaId: primaryId });
                     }
                 } else {
                     if (this.mediaService?.clearPrimaryMedia) {
-                        await this.mediaService.clearPrimaryMedia({ workflowId: cleanWorkflowId, userId, req });
-                    } else if (this.db.workflowMedia?.clearPrimaryMedia) {
-                        await this.db.workflowMedia.clearPrimaryMedia({ workflowId: cleanWorkflowId });
+                        await this.mediaService.clearPrimaryMedia({ assetId: cleanAssetId, userId, req });
+                    } else if (assetMediaRepo?.clearPrimaryMedia) {
+                        await assetMediaRepo.clearPrimaryMedia({ assetId: cleanAssetId });
                     }
                 }
             }
 
             if (Object.keys(allowedFields).length === 0 && !primaryUpdated) {
-                throw new CrudServiceError("No supported workflow fields provided", {
+                throw new CrudServiceError("No supported asset fields provided", {
                     statusCode: 400,
                     errorCode: "VALIDATION_ERROR",
                     traceId,
-                    operation: "updateWorkflowMetadata",
+                    operation: "updateAssetMetadata",
                 });
             }
 
-            const workflow = Object.keys(allowedFields).length > 0
-                ? await this.db.workflows.updateFields(cleanWorkflowId, allowedFields)
-                : { id: cleanWorkflowId };
+            const asset = Object.keys(allowedFields).length > 0
+                ? await assetRepo.updateFields(cleanAssetId, allowedFields)
+                : { id: cleanAssetId };
 
             if (primaryUpdated) {
-                workflow.primary_media_id = primaryId || null;
-                workflow.primaryMediaId = primaryId || null;
+                asset.primary_media_id = primaryId || null;
+                asset.primaryMediaId = primaryId || null;
             }
 
             crudOperationLog({
                 traceId,
-                operation: "updateWorkflowMetadata",
+                operation: "updateAssetMetadata",
                 status: "ok",
                 durationMs: Date.now() - start,
-                workflowId: cleanWorkflowId,
+                assetId: cleanAssetId,
             });
 
-            return { workflow };
+            return { asset, workflow: asset };
         } catch (err) {
             crudOperationLog({
                 traceId,
-                operation: "updateWorkflowMetadata",
+                operation: "updateAssetMetadata",
                 status: "error",
                 durationMs: Date.now() - start,
                 errorCode: err.errorCode || err.statusCode || 500,
@@ -175,7 +169,8 @@ export class WorkflowService {
 
     async toggleLike({ assetId, workflowId, userId, req = null }) {
         const targetId = assetId || workflowId;
-        const isAuthorized = await this.authService.verifyWorkflowOwnership(targetId, userId, req);
+        const assetRepo = this._assetRepo();
+        const isAuthorized = await this.authService.verifyAssetOwnership(targetId, userId, req);
         if (!isAuthorized) {
             crudOperationLog({
                 operation: "toggleLike",
@@ -193,15 +188,15 @@ export class WorkflowService {
             });
         }
 
-        const wf = await this.db.workflows.findById(targetId, "favorited");
-        const nextFavorited = !wf?.favorited;
-        const updated = await this.db.workflows.updateFields(targetId, { favorited: nextFavorited });
+        const asset = await assetRepo.findById(targetId, "favorited");
+        const nextFavorited = !asset?.favorited;
+        const updated = await assetRepo.updateFields(targetId, { favorited: nextFavorited });
 
         return { favorited: updated?.favorited };
     }
 
     async bulkToggleLike({ assetIds, workflowIds = [], favorited, userId, req = null }) {
-        const cleanIds = normalizeWorkflowIds(assetIds !== undefined ? assetIds : workflowIds);
+        const cleanIds = normalizeAssetIds(assetIds !== undefined ? assetIds : workflowIds);
         if (!cleanIds.length) {
             throw new CrudServiceError("asset_ids or workflow_ids is required", {
                 statusCode: 400,
@@ -210,7 +205,7 @@ export class WorkflowService {
             });
         }
 
-        const ownedIds = await this.authService.verifyWorkflowOwnershipBulk(cleanIds, userId, req);
+        const ownedIds = await this.authService.verifyAssetOwnershipBulk(cleanIds, userId, req);
         if (!ownedIds) {
             crudOperationLog({
                 operation: "bulkToggleLike",
@@ -228,34 +223,12 @@ export class WorkflowService {
             });
         }
 
-        const assetRepo = this.db.assets || this.db.workflows;
-        let currentRows;
-        if (typeof assetRepo?.findFavoritedByIds === "function") {
-            currentRows = await assetRepo.findFavoritedByIds(ownedIds);
-        } else {
-            const { data: rows, error: getErr } = await assetRepo.client()
-                .from("assets")
-                .select("id, favorited")
-                .in("id", ownedIds);
-            if (getErr) throw getErr;
-            currentRows = rows;
-        }
-
+        const assetRepo = this._assetRepo();
+        const currentRows = await assetRepo.findFavoritedByIds(ownedIds);
         const allCurrentlyFavorited = (currentRows || []).every((row) => Boolean(row.favorited));
         const nextFavorited = favorited === undefined ? !allCurrentlyFavorited : Boolean(favorited);
 
-        let data;
-        if (typeof assetRepo?.bulkUpdateFavorited === "function") {
-            data = await assetRepo.bulkUpdateFavorited(ownedIds, nextFavorited);
-        } else {
-            const { data: updatedRows, error } = await assetRepo.client()
-                .from("assets")
-                .update({ favorited: nextFavorited })
-                .in("id", ownedIds)
-                .select("id, favorited");
-            if (error) throw error;
-            data = updatedRows;
-        }
+        const data = await assetRepo.bulkUpdateFavorited(ownedIds, nextFavorited);
 
         return {
             asset_ids: ownedIds,
@@ -267,18 +240,18 @@ export class WorkflowService {
         };
     }
 
-    async _assertWorkflowsMediaNotInFlight(workflowIds = []) {
-        const cleanIds = normalizeWorkflowIds(workflowIds);
+    async _assertAssetsMediaNotInFlight(assetIds = []) {
+        const cleanIds = normalizeAssetIds(assetIds);
         if (!cleanIds.length) return;
 
-        const assetMediaRepo = this.db?.assetMedia || this.db?.workflowMedia;
-        if (typeof assetMediaRepo?.findMediaStatusesByWorkflowIds === "function") {
-            const statusMap = await assetMediaRepo.findMediaStatusesByWorkflowIds(cleanIds);
+        const assetMediaRepo = this._assetMediaRepo();
+        if (typeof assetMediaRepo?.findMediaStatusesByAssetIds === "function") {
+            const statusMap = await assetMediaRepo.findMediaStatusesByAssetIds(cleanIds);
             if (statusMap instanceof Map) {
-                for (const wfId of cleanIds) {
-                    if (hasInFlightMedia(statusMap.get(wfId))) {
-                        throw new MediaConflictError("Cannot delete workflow while media is still processing", {
-                            context: { workflowId: wfId },
+                for (const id of cleanIds) {
+                    if (hasInFlightMedia(statusMap.get(id))) {
+                        throw new MediaConflictError("Cannot delete asset while media is still processing", {
+                            context: { assetId: id, workflowId: id },
                         });
                     }
                 }
@@ -286,68 +259,43 @@ export class WorkflowService {
             return;
         }
 
-        if (typeof assetMediaRepo?.findByWorkflow === "function") {
-            for (const wfId of cleanIds) {
-                const rows = await assetMediaRepo.findByWorkflow(wfId);
+        if (typeof assetMediaRepo?.findByAsset === "function") {
+            for (const id of cleanIds) {
+                const rows = await assetMediaRepo.findByAsset(id);
                 if (hasInFlightMedia(rows)) {
-                    throw new MediaConflictError("Cannot delete workflow while media is still processing", {
-                        context: { workflowId: wfId },
-                    });
-                }
-            }
-            return;
-        }
-
-        if (typeof this.db?.media?.findMediaStatusesByWorkflowIds === "function") {
-            const statusMap = await this.db.media.findMediaStatusesByWorkflowIds(cleanIds);
-            if (statusMap instanceof Map) {
-                for (const wfId of cleanIds) {
-                    if (hasInFlightMedia(statusMap.get(wfId))) {
-                        throw new MediaConflictError("Cannot delete workflow while media is still processing", {
-                            context: { workflowId: wfId },
-                        });
-                    }
-                }
-            }
-            return;
-        }
-
-        if (typeof this.db?.media?.findByWorkflow === "function") {
-            for (const wfId of cleanIds) {
-                const rows = await this.db.media.findByWorkflow(wfId);
-                if (hasInFlightMedia(rows)) {
-                    throw new MediaConflictError("Cannot delete workflow while media is still processing", {
-                        context: { workflowId: wfId },
+                    throw new MediaConflictError("Cannot delete asset while media is still processing", {
+                        context: { assetId: id, workflowId: id },
                     });
                 }
             }
         }
     }
 
-    // ── deleteWorkflow ───────────────────────────────────────────────────────
+    // ── deleteAsset ──────────────────────────────────────────────────────────
 
-    async deleteWorkflow({ assetId, workflowId, userId, req = null }) {
+    async deleteAsset({ assetId, workflowId, userId, req = null }) {
         const traceId = randomUUID();
         const start = Date.now();
         const targetId = assetId || workflowId;
+        const assetRepo = this._assetRepo();
 
-        crudOperationLog({ traceId, operation: "deleteWorkflow", assetId: targetId, workflowId: targetId });
+        crudOperationLog({ traceId, operation: "deleteAsset", assetId: targetId });
 
         try {
             if (!targetId) {
-                throw new CrudServiceError("assetId or workflowId is required", {
+                throw new CrudServiceError("assetId is required", {
                     statusCode: 400,
                     errorCode: "VALIDATION_ERROR",
                     traceId,
-                    operation: "deleteWorkflow",
+                    operation: "deleteAsset",
                 });
             }
 
-            const isAuthorized = await this.authService.verifyWorkflowOwnership(targetId, userId, req);
+            const isAuthorized = await this.authService.verifyAssetOwnership(targetId, userId, req);
             if (!isAuthorized) {
                 crudOperationLog({
                     traceId,
-                    operation: "deleteWorkflow",
+                    operation: "deleteAsset",
                     status: "error",
                     userId,
                     resourceId: targetId,
@@ -359,27 +307,26 @@ export class WorkflowService {
                     statusCode: 404,
                     errorCode: "NOT_FOUND",
                     traceId,
-                    operation: "deleteWorkflow",
+                    operation: "deleteAsset",
                 });
             }
 
-            if (typeof this.mediaService?.assertWorkflowMediaNotInFlight === "function") {
-                await this.mediaService.assertWorkflowMediaNotInFlight(targetId);
+            if (typeof this.mediaService?.assertAssetMediaNotInFlight === "function") {
+                await this.mediaService.assertAssetMediaNotInFlight(targetId);
             } else {
-                await this._assertWorkflowsMediaNotInFlight([targetId]);
+                await this._assertAssetsMediaNotInFlight([targetId]);
             }
 
-            const release = await this.mediaService.releaseWorkflowMedia({ assetId: targetId, workflowId: targetId });
+            const release = await this.mediaService.releaseAssetMedia({ assetId: targetId });
 
-            await this.db.workflows.deleteById(targetId);
+            await assetRepo.deleteById(targetId);
 
             crudOperationLog({
                 traceId,
-                operation: "deleteWorkflow",
+                operation: "deleteAsset",
                 status: "ok",
                 durationMs: Date.now() - start,
                 assetId: targetId,
-                workflowId: targetId,
             });
 
             return {
@@ -393,7 +340,7 @@ export class WorkflowService {
         } catch (err) {
             crudOperationLog({
                 traceId,
-                operation: "deleteWorkflow",
+                operation: "deleteAsset",
                 status: "error",
                 durationMs: Date.now() - start,
                 errorCode: err.errorCode || 500,
@@ -403,14 +350,14 @@ export class WorkflowService {
         }
     }
 
-    // ── bulkDeleteWorkflows ──────────────────────────────────────────────────
+    // ── bulkDeleteAssets ─────────────────────────────────────────────────────
 
-    async bulkDeleteWorkflows({ assetIds, workflowIds = [], userId, req = null }) {
+    async bulkDeleteAssets({ assetIds, workflowIds = [], userId, req = null }) {
         const traceId = randomUUID();
         const start = Date.now();
 
-        const cleanIds = normalizeWorkflowIds(assetIds !== undefined ? assetIds : workflowIds);
-        crudOperationLog({ traceId, operation: "bulkDeleteWorkflows", count: cleanIds.length });
+        const cleanIds = normalizeAssetIds(assetIds !== undefined ? assetIds : workflowIds);
+        crudOperationLog({ traceId, operation: "bulkDeleteAssets", count: cleanIds.length });
 
         try {
             if (!cleanIds.length) {
@@ -418,15 +365,15 @@ export class WorkflowService {
                     statusCode: 400,
                     errorCode: "VALIDATION_ERROR",
                     traceId,
-                    operation: "bulkDeleteWorkflows",
+                    operation: "bulkDeleteAssets",
                 });
             }
 
-            const ownedIds = await this.authService.verifyWorkflowOwnershipBulk(cleanIds, userId, req);
+            const ownedIds = await this.authService.verifyAssetOwnershipBulk(cleanIds, userId, req);
             if (!ownedIds) {
                 crudOperationLog({
                     traceId,
-                    operation: "bulkDeleteWorkflows",
+                    operation: "bulkDeleteAssets",
                     status: "error",
                     userId,
                     resourceIds: cleanIds,
@@ -438,14 +385,14 @@ export class WorkflowService {
                     statusCode: 404,
                     errorCode: "NOT_FOUND",
                     traceId,
-                    operation: "bulkDeleteWorkflows",
+                    operation: "bulkDeleteAssets",
                 });
             }
 
-            await this._assertWorkflowsMediaNotInFlight(ownedIds);
+            await this._assertAssetsMediaNotInFlight(ownedIds);
 
             const results = await Promise.allSettled(
-                ownedIds.map((id) => this.deleteWorkflow({ assetId: id, workflowId: id, userId, req }))
+                ownedIds.map((id) => this.deleteAsset({ assetId: id, userId, req }))
             );
 
             const successful = results
@@ -454,7 +401,7 @@ export class WorkflowService {
 
             crudOperationLog({
                 traceId,
-                operation: "bulkDeleteWorkflows",
+                operation: "bulkDeleteAssets",
                 status: "ok",
                 durationMs: Date.now() - start,
                 count: successful.length,
@@ -473,7 +420,7 @@ export class WorkflowService {
         } catch (err) {
             crudOperationLog({
                 traceId,
-                operation: "bulkDeleteWorkflows",
+                operation: "bulkDeleteAssets",
                 status: "error",
                 durationMs: Date.now() - start,
                 errorCode: err.errorCode || 500,
@@ -484,16 +431,17 @@ export class WorkflowService {
     }
 
     /**
-     * Lists every workflow ID (active and already-trashed) whose folder_id is in folderIds
+     * Lists every asset ID (active and already-trashed) whose folder_id is in folderIds
      * and verifies bulk ownership before any folder-deletion mutation runs.
      */
-    async listOwnedWorkflowIdsInFolders({ folderIds = [], userId, projectId, req = null } = {}) {
+    async listOwnedAssetIdsInFolders({ folderIds = [], userId, projectId, req = null } = {}) {
         const uniqueFolderIds = [...new Set((folderIds || []).filter(Boolean))];
         if (!uniqueFolderIds.length || !userId || !projectId) {
             return [];
         }
 
-        const ids = await this.db.workflows.listIdsByFolderIds({
+        const assetRepo = this._assetRepo();
+        const ids = await assetRepo.listIdsByFolderIds({
             folderIds: uniqueFolderIds,
             projectId,
             userId,
@@ -502,12 +450,12 @@ export class WorkflowService {
             return [];
         }
 
-        const ownedIds = await this.authService.verifyWorkflowOwnershipBulk(ids, userId, req);
+        const ownedIds = await this.authService.verifyAssetOwnershipBulk(ids, userId, req);
         if (!ownedIds) {
-            throw new CrudServiceError("Workflow not found", {
+            throw new CrudServiceError("Asset not found", {
                 statusCode: 404,
                 errorCode: "NOT_FOUND",
-                operation: "listOwnedWorkflowIdsInFolders",
+                operation: "listOwnedAssetIdsInFolders",
             });
         }
 
@@ -515,29 +463,27 @@ export class WorkflowService {
     }
 
     /**
-     * Clears folder_id = NULL on owned workflows belonging to the given folders.
-     * FolderService calls this after idempotently moving workflows to Trash and
-     * before permanently deleting the folders deepest-first.
+     * Clears folder_id = NULL on owned assets belonging to the given folders.
      */
-    async unlinkWorkflowsFromFolders({ assetIds, workflowIds = [], folderIds = [], userId, projectId, req = null } = {}) {
-        const cleanWorkflowIds = normalizeWorkflowIds(assetIds !== undefined ? assetIds : workflowIds);
+    async unlinkAssetsFromFolders({ assetIds, workflowIds = [], folderIds = [], userId, projectId, req = null } = {}) {
+        const cleanIds = normalizeAssetIds(assetIds !== undefined ? assetIds : workflowIds);
         const uniqueFolderIds = [...new Set((folderIds || []).filter(Boolean))];
-        if (!cleanWorkflowIds.length || !uniqueFolderIds.length || !userId || !projectId) {
+        if (!cleanIds.length || !uniqueFolderIds.length || !userId || !projectId) {
             return { asset_ids: [], workflow_ids: [], count: 0 };
         }
 
-        const ownedIds = await this.authService.verifyWorkflowOwnershipBulk(cleanWorkflowIds, userId, req);
+        const ownedIds = await this.authService.verifyAssetOwnershipBulk(cleanIds, userId, req);
         if (!ownedIds) {
             throw new CrudServiceError("Asset not found", {
                 statusCode: 404,
                 errorCode: "NOT_FOUND",
-                operation: "unlinkWorkflowsFromFolders",
+                operation: "unlinkAssetsFromFolders",
             });
         }
 
-        const unlinkedIds = await this.db.workflows.clearFolderIds({
+        const assetRepo = this._assetRepo();
+        const unlinkedIds = await assetRepo.clearFolderIds({
             assetIds: ownedIds,
-            workflowIds: ownedIds,
             folderIds: uniqueFolderIds,
             projectId,
         });
@@ -545,14 +491,15 @@ export class WorkflowService {
         return { asset_ids: unlinkedIds, workflow_ids: unlinkedIds, count: unlinkedIds.length };
     }
 
-    // ── Media Delegations to WorkflowMediaService ─────────────────────────────
+    // ── Media Delegations to AssetMediaService ────────────────────────────────
 
     async clearPrimaryMedia(params) {
         if (this.mediaService?.clearPrimaryMedia) {
             return this.mediaService.clearPrimaryMedia(params);
         }
-        if (this.db.workflowMedia?.clearPrimaryMedia) {
-            return this.db.workflowMedia.clearPrimaryMedia(params);
+        const assetMediaRepo = this._assetMediaRepo();
+        if (assetMediaRepo?.clearPrimaryMedia) {
+            return assetMediaRepo.clearPrimaryMedia(params);
         }
     }
 
@@ -571,15 +518,7 @@ export class WorkflowService {
     // ── Folder & Patch Operations ─────────────────────────────────────────────
 
     /**
-     * Moves a workflow asset into a target folder within the same project, or to project root if folderId is null/"none".
-     * Validates folderId format (UUID), enforces workflow ownership, asserts folder usability in the project,
-     * updates workflow folder_id in repository, and returns public Asset DTO.
-     *
-     * @param {Object} params
-     * @param {string} params.assetId
-     * @param {string|null} params.folderId
-     * @param {string} params.userId
-     * @returns {Promise<Object>} Formatted Asset DTO
+     * Moves an asset into a target folder within the same project, or to project root if folderId is null/"none".
      */
     async moveToFolder({ assetId, workflowId, folderId, userId }) {
         const rawTargetId = assetId || workflowId;
@@ -605,22 +544,21 @@ export class WorkflowService {
             targetFolderId = folderId.trim();
         }
 
-        let targetWorkflowId = String(rawTargetId || "").replace(/^(?:workflows|assets)\//, "").trim();
+        const assetRepo = this._assetRepo();
+        const assetMediaRepo = this._assetMediaRepo();
+        let targetAssetId = String(rawTargetId || "").replace(/^(?:workflows|assets)\//, "").trim();
 
-        // Resolve media_id to its parent asset_id if targetWorkflowId is a media record
-        const wfExists = await this.db.workflows?.findById(targetWorkflowId).catch(() => null);
-        if (!wfExists && this.db.workflowMedia?.findByMedia) {
-            const links = await this.db.workflowMedia.findByMedia(targetWorkflowId).catch(() => []);
+        const assetExists = await assetRepo?.findById(targetAssetId).catch(() => null);
+        if (!assetExists && assetMediaRepo?.findByMedia) {
+            const links = await assetMediaRepo.findByMedia(targetAssetId).catch(() => []);
             const linkedAssetId = links?.[0]?.asset_id || links?.[0]?.assetId || links?.[0]?.workflow_id || links?.[0]?.workflowId;
             if (linkedAssetId) {
-                targetWorkflowId = linkedAssetId;
+                targetAssetId = linkedAssetId;
             }
         }
 
-        // 1. Assert asset ownership (returns 404 on missing or foreign asset)
-        const asset = await assertOwns("asset", targetWorkflowId, userId);
+        const asset = await assertOwns("asset", targetAssetId, userId);
 
-        // 2. If targetFolderId is provided, validate folder is usable in this project
         if (targetFolderId !== null) {
             if (this.folderService) {
                 await this.folderService.assertFolderUsable(targetFolderId, userId, asset.project_id);
@@ -634,9 +572,8 @@ export class WorkflowService {
             }
         }
 
-        // 3. Update folder_id in DB scoped by user and project
         try {
-            const updated = await this.db.workflows.updateFolderId(targetWorkflowId, targetFolderId, userId, asset.project_id);
+            const updated = await assetRepo.updateFolderId(targetAssetId, targetFolderId, userId, asset.project_id);
             return toAssetDto(updated || { ...asset, folder_id: targetFolderId });
         } catch (dbErr) {
             if (dbErr.code === "23503" || dbErr.code === "PGRST116" || dbErr.statusCode === 404) {
@@ -649,37 +586,31 @@ export class WorkflowService {
     }
 
     /**
-     * Handles generic workflow update with mass-assignment defense, workflow/media resolution,
-     * metadata update, and optional character/element synchronization.
-     *
-     * @param {Object} params
-     * @param {string} params.id
-     * @param {string} params.userId
-     * @param {Object} params.body
-     * @param {Object} [params.req]
-     * @returns {Promise<{ workflow: Object, displayName: string }>}
+     * Handles generic asset update with mass-assignment defense, asset/media resolution,
+     * and metadata update.
      */
-    async patchWorkflow({ id, userId, body = {}, req = null }) {
+    async patchAsset({ id, userId, body = {}, req = null }) {
         const forbiddenKeys = ["folderId", "folder_id", "projectId", "project_id", "userId", "user_id"];
         for (const key of forbiddenKeys) {
             if (body[key] !== undefined) {
-                const err = new AppError(`Updating '${key}' via generic workflow update is forbidden`, 400);
+                const err = new AppError(`Updating '${key}' via generic asset update is forbidden`, 400);
                 err.code = "MASS_ASSIGNMENT_FORBIDDEN";
                 err.errorCode = "MASS_ASSIGNMENT_FORBIDDEN";
                 throw err;
             }
         }
 
+        const assetRepo = this._assetRepo();
+        const assetMediaRepo = this._assetMediaRepo();
         const cleanId = String(id || "").replace(/^(?:workflows|assets)\//, "").trim();
-        let targetWorkflowId = cleanId;
+        let targetAssetId = cleanId;
 
-        // Resolve media_id to its parent asset_id if cleanId is not directly an asset
-        const wfExists = await this.db.workflows.findById(cleanId).catch(() => null);
-        if (!wfExists && this.db.workflowMedia?.findByMedia) {
-            const links = await this.db.workflowMedia.findByMedia(cleanId).catch(() => []);
+        const assetExists = await assetRepo.findById(cleanId).catch(() => null);
+        if (!assetExists && assetMediaRepo?.findByMedia) {
+            const links = await assetMediaRepo.findByMedia(cleanId).catch(() => []);
             const linkedAssetId = links?.[0]?.asset_id || links?.[0]?.assetId || links?.[0]?.workflow_id || links?.[0]?.workflowId;
             if (linkedAssetId) {
-                targetWorkflowId = linkedAssetId;
+                targetAssetId = linkedAssetId;
             }
         }
 
@@ -690,15 +621,15 @@ export class WorkflowService {
         if (primary_media_id !== undefined) updates.primary_media_id = primary_media_id;
         if (favorited !== undefined) updates.favorited = favorited;
 
-        const result = await this.updateWorkflowMetadata({
-            workflowId: targetWorkflowId,
+        const result = await this.updateAssetMetadata({
+            assetId: targetAssetId,
             updates,
             userId,
             req,
         });
 
-        return { workflow: result.workflow, displayName: targetName };
+        return { asset: result.asset, workflow: result.asset, displayName: targetName };
     }
 }
 
-export default WorkflowService;
+export default AssetService;

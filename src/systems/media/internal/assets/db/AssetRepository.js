@@ -1,4 +1,8 @@
-import { BaseRepository } from "./BaseRepository.js";
+/**
+ * System 4: Media & Storage — Assets Repository (Internal)
+ * Exclusive owner of `public.assets`.
+ */
+import { supabase, supabaseAdmin } from "./assetClient.js";
 import { MediaValidationError, MediaNotFoundError } from "../../errors.js";
 
 const SAFE_ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})$/i;
@@ -36,18 +40,34 @@ function normalizeAssetRow(row) {
     };
 }
 
-export class WorkflowRepository extends BaseRepository {
+export class AssetRepository {
     constructor(client = null) {
-        super("assets", client);
+        this.tableName = "assets";
+        this.dbClient = client && typeof client.from === "function" ? client : null;
+    }
+
+    client() {
+        return this.dbClient || supabaseAdmin || supabase;
     }
 
     async findById(id, select = "*") {
-        const data = await super.findById(id, select);
+        const { data, error } = await this.client()
+            .from(this.tableName)
+            .select(select)
+            .eq("id", id)
+            .maybeSingle();
+        if (error) throw error;
         return normalizeAssetRow(data);
     }
 
     async updateFields(id, fields) {
-        const data = await super.updateFields(id, fields);
+        const { data, error } = await this.client()
+            .from(this.tableName)
+            .update(fields)
+            .eq("id", id)
+            .select()
+            .single();
+        if (error) throw error;
         return normalizeAssetRow(data);
     }
 
@@ -57,7 +77,7 @@ export class WorkflowRepository extends BaseRepository {
      * @param {Object} data - asset fields
      * @param {Object} [options] - extra options (e.g., select)
      */
-    async createWorkflow(data, options = {}) {
+    async createAsset(data, options = {}) {
         const {
             project_id,
             display_name,
@@ -99,24 +119,6 @@ export class WorkflowRepository extends BaseRepository {
 
         if (error) throw error;
         return normalizeAssetRow(created);
-    }
-
-    async createAsset(data, options = {}) {
-        return this.createWorkflow(data, options);
-    }
-
-    async getWorkflow(id) {
-        const { data, error } = await this.client()
-            .from(this.tableName)
-            .select("*")
-            .eq("id", id)
-            .maybeSingle();
-        if (error) throw error;
-        return normalizeAssetRow(data);
-    }
-
-    async getAsset(id) {
-        return this.getWorkflow(id);
     }
 
     async findOwnershipByIds(ids = []) {
@@ -209,7 +211,6 @@ export class WorkflowRepository extends BaseRepository {
         }
     }
 
-
     async findByProject(project_id, options = {}) {
         const { select = "*", order = { column: "create_time", ascending: false }, partitioned = false } = options;
         let query = this.client().from(this.tableName).select(select);
@@ -237,10 +238,10 @@ export class WorkflowRepository extends BaseRepository {
     }
 
     /**
-     * Resolves the primary media URL for a workflow.
+     * Resolves the primary media URL for an asset.
      */
-    async getPrimaryMediaUrl(workflow_id) {
-        const media = await this.getPrimaryMedia(workflow_id);
+    async getPrimaryMediaUrl(asset_id) {
+        const media = await this.getPrimaryMedia(asset_id);
         return media?.url || null;
     }
 
@@ -311,12 +312,10 @@ export class WorkflowRepository extends BaseRepository {
     /**
      * Paginated active asset query scoped to multiple project IDs.
      * Returns { workflows, total } for library listing.
-     * Used by GenerationService.getUserLibrary.
      */
     async findByProjectsPaginated(projectIds, { limit = 30, offset = 0 } = {}) {
         if (!projectIds || projectIds.length === 0) return { workflows: [], total: 0 };
 
-        // Total count (active assets only)
         const { count: total, error: countErr } = await this.client()
             .from(this.tableName)
             .select("id", { count: "exact", head: true })
@@ -324,8 +323,7 @@ export class WorkflowRepository extends BaseRepository {
             .is("deleted_at", null);
         if (countErr) throw countErr;
 
-        // Data page (active assets only)
-        const { data: workflows, error: dataErr } = await this.client()
+        const { data: rows, error: dataErr } = await this.client()
             .from(this.tableName)
             .select("id, project_id, display_name, favorited, source_type, source_asset_id, metadata, create_time")
             .in("project_id", projectIds)
@@ -334,13 +332,11 @@ export class WorkflowRepository extends BaseRepository {
             .range(Number(offset), Number(offset) + Number(limit) - 1);
         if (dataErr) throw dataErr;
 
-        return { workflows: (workflows || []).map(normalizeAssetRow), total: total || 0 };
+        return { workflows: (rows || []).map(normalizeAssetRow), total: total || 0 };
     }
 
     /**
      * Finds a single active asset by ID, enforcing that it belongs to one of the given projectIds.
-     * Ownership-safe single asset lookup.
-     * Used by GenerationService.getWorkflowDetail.
      */
     async findByIdInProjects(assetId, projectIds) {
         if (!projectIds || projectIds.length === 0) return null;
@@ -357,26 +353,24 @@ export class WorkflowRepository extends BaseRepository {
     }
 
     /**
-     * Deletes a workflow by ID.
-     * Used by GenerationService.deleteGeneration.
+     * Deletes an asset by ID.
      */
-    async deleteById(workflowId) {
+    async deleteById(assetId) {
         const { error } = await this.client()
             .from(this.tableName)
             .delete()
-            .eq("id", workflowId);
+            .eq("id", assetId);
         if (error) throw error;
     }
 
     /**
-     * Updates a workflow by ID with the provided patch.
-     * Used by GenerationService.updateGeneration.
+     * Updates an asset by ID with the provided patch.
      */
-    async updateById(workflowId, patch) {
+    async updateById(assetId, patch) {
         const { data, error } = await this.client()
             .from(this.tableName)
             .update(patch)
-            .eq("id", workflowId)
+            .eq("id", assetId)
             .select()
             .single();
         if (error) throw error;
@@ -384,30 +378,25 @@ export class WorkflowRepository extends BaseRepository {
     }
 
     /**
-     * Updates folder_id for a workflow row strictly scoped by project_id and id.
+     * Updates folder_id for an asset row strictly scoped by project_id and id.
      * userId and projectId are required.
-     * @param {string} workflowId
-     * @param {string|null} folderId
-     * @param {string} userId
-     * @param {string} projectId
-     * @returns {Promise<Object>}
      */
-    async updateFolderId(workflowId, folderId, userId, projectId) {
-        if (!workflowId || !userId || !projectId) {
-            throw new MediaValidationError("workflowId, userId, and projectId are required to update folderId");
+    async updateFolderId(assetId, folderId, userId, projectId) {
+        if (!assetId || !userId || !projectId) {
+            throw new MediaValidationError("assetId, userId, and projectId are required to update folderId");
         }
 
         const query = this.client()
             .from(this.tableName)
             .update({ folder_id: folderId, user_id: userId })
-            .eq("id", workflowId)
+            .eq("id", assetId)
             .eq("project_id", projectId);
 
         const { data, error } = await query.select().single();
         if (error) {
             if (error.code === "PGRST116") {
-                const notFoundErr = new MediaNotFoundError(`Workflow ${workflowId} not found in project ${projectId}`, {
-                    resourceId: workflowId,
+                const notFoundErr = new MediaNotFoundError(`Asset ${assetId} not found in project ${projectId}`, {
+                    resourceId: assetId,
                 });
                 notFoundErr.code = "PGRST116";
                 notFoundErr.statusCode = 404;
@@ -429,10 +418,9 @@ export class WorkflowRepository extends BaseRepository {
     }
 
     /**
-     * Lists workflow ids in the given folders, scoped to one project.
-     * Includes both active and already-trashed workflows so folder deletion
-     * can preserve trashed workflows and detach every folder_id before removing folders.
-     * FolderService uses this only through WorkflowService.
+     * Lists asset ids in the given folders, scoped to one project.
+     * Includes both active and already-trashed assets so folder deletion
+     * can preserve trashed assets and detach every folder_id before removing folders.
      */
     async listIdsByFolderIds({ folderIds, projectId, userId } = {}) {
         if (!projectId || !userId || !Array.isArray(folderIds) || folderIds.length === 0) {
@@ -450,14 +438,12 @@ export class WorkflowRepository extends BaseRepository {
     }
 
     /**
-     * Clears folder_id to NULL for the given workflow IDs within a project and folder set.
-     * Used during folder deletion after trashing workflows and before deleting folders so
-     * workflow_folder_same_project_fk stays satisfied and restored workflows return to project root.
+     * Clears folder_id to NULL for the given asset IDs within a project and folder set.
      */
     async clearFolderIds({ assetIds = [], workflowIds = [], folderIds = [], projectId } = {}) {
-        const cleanWorkflowIds = [...new Set([...(assetIds || []), ...(workflowIds || [])].filter(Boolean))];
+        const cleanIds = [...new Set([...(assetIds || []), ...(workflowIds || [])].filter(Boolean))];
         const cleanFolderIds = [...new Set((folderIds || []).filter(Boolean))];
-        if (!projectId || !cleanWorkflowIds.length || !cleanFolderIds.length) {
+        if (!projectId || !cleanIds.length || !cleanFolderIds.length) {
             return [];
         }
 
@@ -465,7 +451,7 @@ export class WorkflowRepository extends BaseRepository {
             .from(this.tableName)
             .update({ folder_id: null })
             .eq("project_id", projectId)
-            .in("id", cleanWorkflowIds)
+            .in("id", cleanIds)
             .in("folder_id", cleanFolderIds)
             .select("id");
 
@@ -516,10 +502,6 @@ export class WorkflowRepository extends BaseRepository {
 
     // ── Soft-Delete Lifecycle (public.assets.deleted_at) ───────────────────────
 
-    /**
-     * Idempotently marks assets as trashed (sets deleted_at ONLY where deleted_at IS NULL).
-     * Returns the newly soft-deleted rows; already-trashed rows keep their original deleted_at.
-     */
     async softDeleteAssets({ assetIds = null, workflowIds = null, userId = null } = {}) {
         const rawIds = Array.isArray(assetIds)
             ? assetIds
@@ -546,10 +528,6 @@ export class WorkflowRepository extends BaseRepository {
         }));
     }
 
-    /**
-     * Idempotently marks a single asset as trashed. Returns the updated row if newly trashed,
-     * or null if it was already trashed (so callers can distinguish first-delete vs second-delete).
-     */
     async softDeleteAsset({ assetId = null, workflowId = null, userId = null } = {}) {
         const targetId = typeof (assetId || workflowId) === "string" ? (assetId || workflowId).trim() : "";
         if (!targetId) return null;
@@ -557,10 +535,6 @@ export class WorkflowRepository extends BaseRepository {
         return rows[0] || null;
     }
 
-    /**
-     * Restores a single trashed asset owned by userId (clears deleted_at = NULL).
-     * Returns the restored row or null if not found / not trashed / not owned by userId.
-     */
     async restoreAsset({ assetId = null, workflowId = null, userId } = {}) {
         const targetId = typeof (assetId || workflowId) === "string" ? (assetId || workflowId).trim() : "";
         if (!targetId || !userId) return null;
@@ -577,10 +551,6 @@ export class WorkflowRepository extends BaseRepository {
         return data ? { ...data, asset_id: data.id, workflow_id: data.id } : null;
     }
 
-    /**
-     * Restores multiple (or all) trashed assets owned by userId.
-     * Returns array of restored asset IDs.
-     */
     async restoreAssets({ assetIds = null, workflowIds = null, userId } = {}) {
         if (!userId) return [];
         const rawIds = Array.isArray(assetIds)
@@ -604,9 +574,6 @@ export class WorkflowRepository extends BaseRepository {
         return (data || []).map((row) => row.id).filter(Boolean);
     }
 
-    /**
-     * Lists IDs of trashed assets (deleted_at IS NOT NULL), optionally scoped by userId and/or candidate IDs.
-     */
     async findTrashedAssetIds({ assetIds = null, workflowIds = null, userId = null } = {}) {
         const rawIds = Array.isArray(assetIds)
             ? assetIds
@@ -631,4 +598,3 @@ export class WorkflowRepository extends BaseRepository {
         return (data || []).map((row) => row.id).filter(Boolean);
     }
 }
-export const workflowRepository = new WorkflowRepository();

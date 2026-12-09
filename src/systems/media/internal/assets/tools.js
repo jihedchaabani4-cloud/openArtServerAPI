@@ -19,55 +19,41 @@ import {
     isCompletedHttpMedia,
     reapOrphanMedia,
 } from "../media/tools.js";
-import { WorkflowRepository } from "./db/WorkflowRepository.js";
-import { WorkflowMediaRepository, AssetMediaRepository } from "./db/WorkflowMediaRepository.js";
-import { createMediaInWorkflow } from "./db/workflowMediaLinker.js";
+import { AssetRepository } from "./db/AssetRepository.js";
+import { AssetMediaRepository } from "./db/AssetMediaRepository.js";
+import { createMediaInAsset } from "./db/assetMediaLinker.js";
 import {
-    createGenerationPlaceholderAtomic,
     createAssetPlaceholderAtomic,
-    appendMediaToWorkflow,
     appendMediaToAsset,
-} from "./db/workflowMediaOps.js";
+} from "./db/assetMediaOps.js";
 import { AssetUploadService } from "./services/AssetUploadService.js";
-import { WorkflowService } from "./services/WorkflowService.js";
-import { WorkflowMediaService } from "./services/WorkflowMediaService.js";
-import { WorkflowAuthorizationService } from "./services/WorkflowAuthorizationService.js";
+import { AssetService } from "./services/AssetService.js";
+import { AssetMediaService } from "./services/AssetMediaService.js";
+import { AssetAuthorizationService } from "./services/AssetAuthorizationService.js";
 import { toAssetDto } from "./services/assetDto.js";
 import { assertMediaUsable, assertAllowedMediaType } from "./services/mediaGuards.js";
 import { setAssetsServices } from "./services/serviceAccessor.js";
 
 const assetsToolsLogger = createLogger("assets-tools");
 
-let _workflowMediaRepo = null;
+let _assetMediaRepo = null;
 
 export function configureAssets(services = {}) {
-    if (services.assetMediaRepository) _workflowMediaRepo = services.assetMediaRepository;
-    else if (services.workflowMediaRepository) _workflowMediaRepo = services.workflowMediaRepository;
-    else if (services.db?.assetMedia) _workflowMediaRepo = services.db.assetMedia;
-    else if (services.db?.workflowMedia) _workflowMediaRepo = services.db.workflowMedia;
+    if (services.assetMediaRepository) _assetMediaRepo = services.assetMediaRepository;
+    else if (services.db?.assetMedia) _assetMediaRepo = services.db.assetMedia;
+    else if (services.db?.workflowMedia) _assetMediaRepo = services.db.workflowMedia;
     setAssetsServices(services);
 }
 
-export function getWorkflowMediaRepository() {
-    if (!_workflowMediaRepo) {
-        _workflowMediaRepo = new WorkflowMediaRepository();
+export function getAssetMediaRepository() {
+    if (!_assetMediaRepo) {
+        _assetMediaRepo = new AssetMediaRepository();
     }
-    return _workflowMediaRepo;
+    return _assetMediaRepo;
 }
 
 /**
  * Links a media item to an asset container in `asset_media`.
- *
- * @param {Object} params
- * @param {string} params.mediaId
- * @param {string} [params.assetId]
- * @param {string} [params.workflowId]
- * @param {string} [params.role="output"]
- * @param {string|null} [params.stepId=null]
- * @param {string|null} [params.parentMediaId=null]
- * @param {boolean} [params.isPrimary=false]
- * @param {Object} [params.metadata={}]
- * @returns {Promise<Object>} Plain link record
  */
 export async function linkMediaToEntity({
     mediaId,
@@ -81,13 +67,12 @@ export async function linkMediaToEntity({
 } = {}) {
     const resolvedAssetId = assetId || workflowId;
     if (!mediaId || !resolvedAssetId) {
-        throw new MediaValidationError("mediaId and assetId/workflowId are required for linkMediaToEntity");
+        throw new MediaValidationError("mediaId and assetId are required for linkMediaToEntity");
     }
 
-    const wfRepo = getWorkflowMediaRepository();
-    const result = await wfRepo.linkMedia({
+    const assetMediaRepo = getAssetMediaRepository();
+    const result = await assetMediaRepo.linkMedia({
         assetId: resolvedAssetId,
-        workflowId: resolvedAssetId,
         mediaId,
         role,
         ...(stepId ? { stepId } : {}),
@@ -107,18 +92,18 @@ export async function linkMediaToEntity({
     };
 }
 
-async function loadHydratedWorkflowMedia(workflowId, { workflowMediaRepository = null, mediaRepository = null } = {}) {
-    if (!workflowId) return [];
+async function loadHydratedAssetMedia(assetId, { assetMediaRepository = null, workflowMediaRepository = null, mediaRepository = null } = {}) {
+    if (!assetId) return [];
 
-    const wfRepo = workflowMediaRepository || getWorkflowMediaRepository();
-    if (!wfRepo || typeof wfRepo.findByWorkflow !== "function") return [];
+    const repo = assetMediaRepository || workflowMediaRepository || getAssetMediaRepository();
+    if (!repo || typeof repo.findByAsset !== "function") return [];
 
     let rawRows = [];
     try {
-        rawRows = (await wfRepo.findByWorkflow(workflowId)) || [];
+        rawRows = (await repo.findByAsset(assetId)) || [];
     } catch (err) {
         assetsToolsLogger.debug(
-            { workflowId, err: err?.message },
+            { assetId, err: err?.message },
             "[AssetsTools] Unable to read asset_media rows for visual lookup"
         );
         return [];
@@ -126,15 +111,15 @@ async function loadHydratedWorkflowMedia(workflowId, { workflowMediaRepository =
 
     if (!Array.isArray(rawRows) || rawRows.length === 0) return [];
 
-    let repo = mediaRepository;
+    let mediaRepo = mediaRepository;
     const getMediaRepoSafe = () => {
-        if (repo) return repo;
+        if (mediaRepo) return mediaRepo;
         try {
-            repo = getMediaRepository();
+            mediaRepo = getMediaRepository();
         } catch {
-            repo = null;
+            mediaRepo = null;
         }
-        return repo;
+        return mediaRepo;
     };
 
     const hydrated = [];
@@ -159,7 +144,7 @@ async function loadHydratedWorkflowMedia(workflowId, { workflowMediaRepository =
     return hydrated;
 }
 
-function toWorkflowVisualDto(item) {
+function toAssetVisualDto(item) {
     const mediaId = item.id || item.media_id || null;
     const stepId = item.step_id || item.stepId || null;
     const mimeType = item.mime_type || item.mimeType || null;
@@ -194,16 +179,18 @@ function toWorkflowVisualDto(item) {
  * Resolves completed (`status === 'success'`), valid HTTP(S) visual media linked to an asset
  * via `asset_media`, prioritizing `is_primary = true` first and then `preferredRoles` order.
  */
-export async function getWorkflowVisualMedia(
-    workflowId,
+export async function getAssetVisualMedia(
+    assetId,
     {
         preferredRoles = ["sheet", "turnaround", "avatar", "detail", "reference", "output", "original"],
         excludeRoles = [],
+        assetMediaRepository = null,
         workflowMediaRepository = null,
         mediaRepository = null,
     } = {}
 ) {
-    const hydrated = await loadHydratedWorkflowMedia(workflowId, {
+    const hydrated = await loadHydratedAssetMedia(assetId, {
+        assetMediaRepository,
         workflowMediaRepository,
         mediaRepository,
     });
@@ -237,7 +224,7 @@ export async function getWorkflowVisualMedia(
     const seenUrls = new Set();
     const results = [];
     for (const item of validItems) {
-        const dto = toWorkflowVisualDto(item);
+        const dto = toAssetVisualDto(item);
         if (seenUrls.has(dto.url)) continue;
         seenUrls.add(dto.url);
         results.push(dto);
@@ -253,15 +240,17 @@ export async function getWorkflowVisualMedia(
  *      `generation_config.source_media_id` on the same asset (if valid `success` and not excluded),
  *      otherwise the latest completed non-excluded media on that asset.
  */
-export async function getWorkflowPrimaryMedia(
-    workflowId,
+export async function getAssetPrimaryMedia(
+    assetId,
     {
         excludeRoles = ["reference"],
+        assetMediaRepository = null,
         workflowMediaRepository = null,
         mediaRepository = null,
     } = {}
 ) {
-    const hydrated = await loadHydratedWorkflowMedia(workflowId, {
+    const hydrated = await loadHydratedAssetMedia(assetId, {
+        assetMediaRepository,
         workflowMediaRepository,
         mediaRepository,
     });
@@ -276,7 +265,7 @@ export async function getWorkflowPrimaryMedia(
 
     const primary = hydrated.find((item) => item.is_primary === true || item.isPrimary === true);
     if (primary && isEligible(primary)) {
-        return toWorkflowVisualDto(primary);
+        return toAssetVisualDto(primary);
     }
 
     const refSourceId =
@@ -295,40 +284,31 @@ export async function getWorkflowPrimaryMedia(
             (item) => (item.id || item.media_id) === refSourceId && isEligible(item)
         );
         if (directSource) {
-            return toWorkflowVisualDto(directSource);
+            return toAssetVisualDto(directSource);
         }
     }
 
     for (let i = hydrated.length - 1; i >= 0; i--) {
         if (isEligible(hydrated[i])) {
-            return toWorkflowVisualDto(hydrated[i]);
+            return toAssetVisualDto(hydrated[i]);
         }
     }
 
     return null;
 }
 
-export const getAssetPrimaryMedia = getWorkflowPrimaryMedia;
-
 /**
- * Deletes a media item from DB and unlinks its asset association (when assetId/workflowId is given).
+ * Deletes a media item from DB and unlinks its asset association (when assetId is given).
  * Enforces the in-flight processing guard via `isMediaInFlight`.
- * Delegates asset-scoped deletes to `WorkflowMediaRepository.deleteByIdAndWorkflow` and
+ * Delegates asset-scoped deletes to `AssetMediaRepository.deleteByIdAndAsset` and
  * asset-less deletes to `reapOrphanMedia` from `../media/tools.js`.
- *
- * @param {Object} params
- * @param {string} params.mediaId
- * @param {string|null} [params.assetId=null]
- * @param {string|null} [params.workflowId=null]
- * @param {Object|null} [params.mediaRepository=null]
- * @param {Object|null} [params.workflowMediaRepository=null]
- * @returns {Promise<{ deleted: boolean, preserved?: boolean, mediaId: string, remainingLinks?: number }>}
  */
 export async function deleteMedia({
     mediaId,
     assetId = null,
     workflowId = null,
     mediaRepository = null,
+    assetMediaRepository = null,
     workflowMediaRepository = null,
 } = {}) {
     if (!mediaId) throw new MediaValidationError("mediaId is required for deleteMedia");
@@ -357,14 +337,15 @@ export async function deleteMedia({
         return { deleted: true, mediaId };
     }
 
+    const injectedAssetMediaRepo = assetMediaRepository || workflowMediaRepository || null;
     let result;
-    if (workflowMediaRepository && typeof workflowMediaRepository.deleteByIdAndWorkflow === "function") {
-        result = await workflowMediaRepository.deleteByIdAndWorkflow(mediaId, resolvedAssetId, { mediaRepo: repo });
-    } else if (typeof repo?.deleteByIdAndWorkflow === "function") {
-        result = await repo.deleteByIdAndWorkflow(mediaId, resolvedAssetId);
+    if (injectedAssetMediaRepo && typeof injectedAssetMediaRepo.deleteByIdAndAsset === "function") {
+        result = await injectedAssetMediaRepo.deleteByIdAndAsset(mediaId, resolvedAssetId, { mediaRepo: repo });
+    } else if (typeof repo?.deleteByIdAndAsset === "function") {
+        result = await repo.deleteByIdAndAsset(mediaId, resolvedAssetId);
     } else {
-        const wfRepo = workflowMediaRepository || getWorkflowMediaRepository();
-        result = await wfRepo.deleteByIdAndWorkflow(mediaId, resolvedAssetId, { mediaRepo: repo });
+        const defaultRepo = injectedAssetMediaRepo || getAssetMediaRepository();
+        result = await defaultRepo.deleteByIdAndAsset(mediaId, resolvedAssetId, { mediaRepo: repo });
     }
 
     if (result && typeof result === "object" && result.deleted === false) {
@@ -383,13 +364,12 @@ export async function deleteMedia({
 
 export {
     // Repositories & Services
-    WorkflowRepository,
-    WorkflowMediaRepository,
+    AssetRepository,
     AssetMediaRepository,
     AssetUploadService,
-    WorkflowService,
-    WorkflowMediaService,
-    WorkflowAuthorizationService,
+    AssetService,
+    AssetMediaService,
+    AssetAuthorizationService,
 
     // DTO & Guard Helpers
     toAssetDto,
@@ -397,9 +377,7 @@ export {
     assertAllowedMediaType,
 
     // Atomic Asset-Media Lifecycle Operations
-    createMediaInWorkflow,
-    createGenerationPlaceholderAtomic,
+    createMediaInAsset,
     createAssetPlaceholderAtomic,
-    appendMediaToWorkflow,
     appendMediaToAsset,
 };

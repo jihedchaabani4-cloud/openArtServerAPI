@@ -4,16 +4,12 @@ export const ASSET_MEDIA_ROLES = Object.freeze([
     "edit",
 ]);
 
-export const WORKFLOW_MEDIA_ROLES = ASSET_MEDIA_ROLES;
-
 const ROLE_SET = new Set(ASSET_MEDIA_ROLES);
 
 export function normalizeAssetMediaRole(role) {
     const normalized = String(role || "").trim().toLowerCase();
     return ROLE_SET.has(normalized) ? normalized : null;
 }
-
-export const normalizeWorkflowMediaRole = normalizeAssetMediaRole;
 
 export function inferAssetMediaRole({
     role,
@@ -50,13 +46,8 @@ export function inferAssetMediaRole({
     return "output";
 }
 
-export const inferWorkflowMediaRole = inferAssetMediaRole;
-
 export default {
     ASSET_MEDIA_ROLES,
-    WORKFLOW_MEDIA_ROLES,
     normalizeAssetMediaRole,
-    normalizeWorkflowMediaRole,
     inferAssetMediaRole,
-    inferWorkflowMediaRole,
 };

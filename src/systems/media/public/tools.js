@@ -20,27 +20,25 @@ export function configureMedia(services = {}) {
     }
 }
 
-function createAssetLinkOnCompleted({ assetId = null, workflowId = null, workflowMediaRepository = null } = {}) {
+function createAssetLinkOnCompleted({ assetId = null, workflowId = null, assetMediaRepository = null, workflowMediaRepository = null } = {}) {
     return async ({ mediaId, existingMedia, role, stepId }) => {
         const parentAssetId = assetId || workflowId || existingMedia?.asset_id || existingMedia?.workflow_id || null;
         if (!parentAssetId || !role) return;
 
-        const wfRepo = workflowMediaRepository || assetsTools.getWorkflowMediaRepository();
-        if (!wfRepo || typeof wfRepo.linkMedia !== "function") return;
+        const assetMediaRepo = assetMediaRepository || workflowMediaRepository || assetsTools.getAssetMediaRepository();
+        if (!assetMediaRepo || typeof assetMediaRepo.linkMedia !== "function") return;
 
         const alreadyLinked =
-            typeof wfRepo.isMediaLinkedToWorkflow === "function"
-                ? await wfRepo.isMediaLinkedToWorkflow({
+            typeof assetMediaRepo.isMediaLinkedToAsset === "function"
+                ? await assetMediaRepo.isMediaLinkedToAsset({
                       assetId: parentAssetId,
-                      workflowId: parentAssetId,
                       mediaId,
                   })
                 : false;
 
         if (!alreadyLinked) {
-            await wfRepo.linkMedia({
+            await assetMediaRepo.linkMedia({
                 assetId: parentAssetId,
-                workflowId: parentAssetId,
                 mediaId,
                 role,
                 stepId: stepId || parentAssetId || "save_media",
@@ -62,10 +60,9 @@ export async function createPendingMedia({
         stepId,
         onCreated: resolvedAssetId
             ? async ({ mediaId }) => {
-                  const wfMediaRepo = assetsTools.getWorkflowMediaRepository();
-                  await wfMediaRepo.linkMedia({
+                  const assetMediaRepo = assetsTools.getAssetMediaRepository();
+                  await assetMediaRepo.linkMedia({
                       assetId: resolvedAssetId,
-                      workflowId: resolvedAssetId,
                       mediaId,
                       role,
                       stepId,
@@ -78,24 +75,26 @@ export async function createPendingMedia({
 export async function completeMedia({
     assetId = null,
     workflowId = null,
+    assetMediaRepository = null,
     workflowMediaRepository = null,
     ...rest
 } = {}) {
     return mediaTools.completeMedia({
         ...rest,
-        onCompleted: createAssetLinkOnCompleted({ assetId, workflowId, workflowMediaRepository }),
+        onCompleted: createAssetLinkOnCompleted({ assetId, workflowId, assetMediaRepository, workflowMediaRepository }),
     });
 }
 
 export async function persistExternalMedia({
     assetId = null,
     workflowId = null,
+    assetMediaRepository = null,
     workflowMediaRepository = null,
     ...rest
 } = {}) {
     return mediaTools.persistExternalMedia({
         ...rest,
-        onCompleted: createAssetLinkOnCompleted({ assetId, workflowId, workflowMediaRepository }),
+        onCompleted: createAssetLinkOnCompleted({ assetId, workflowId, assetMediaRepository, workflowMediaRepository }),
     });
 }
 
@@ -150,26 +149,22 @@ export {
 
 export {
     configureAssets,
-    getWorkflowMediaRepository,
+    getAssetMediaRepository,
     linkMediaToEntity,
-    getWorkflowVisualMedia,
-    getWorkflowPrimaryMedia,
+    getAssetVisualMedia,
     getAssetPrimaryMedia,
     deleteMedia,
-    WorkflowRepository,
-    WorkflowMediaRepository,
+    AssetRepository,
     AssetMediaRepository,
     AssetUploadService,
-    WorkflowService,
-    WorkflowMediaService,
-    WorkflowAuthorizationService,
+    AssetService,
+    AssetMediaService,
+    AssetAuthorizationService,
     toAssetDto,
     assertMediaUsable,
     assertAllowedMediaType,
-    createMediaInWorkflow,
-    createGenerationPlaceholderAtomic,
+    createMediaInAsset,
     createAssetPlaceholderAtomic,
-    appendMediaToWorkflow,
     appendMediaToAsset,
 } from "../internal/assets/tools.js";
 

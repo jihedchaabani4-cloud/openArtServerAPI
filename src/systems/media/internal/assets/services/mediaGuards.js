@@ -1,11 +1,11 @@
 /**
  * Server-side guard to ensure a media can be used as an input
- * (edit / upscale / set primary / reference in workflows context).
+ * (edit / upscale / set primary / reference in assets context).
  *
  * Rules:
  * - Media must exist
  * - Media must be completed and have a URL
- * - If workflow_id is provided, media must belong to that workflow
+ * - If asset_id is provided, media must belong to that asset
  * - If project_id is provided, media must belong to that project
  */
 import { inferMediaType, normalizeAllowedMediaTypes } from "#shared";
@@ -93,7 +93,6 @@ export async function assertMediaUsable({
     const isProcessing = ["processing", "pending", "uploading", "in_progress", "starting", "queued"].includes(status);
     const isRejected = ["rejected", "failed", "error"].includes(status);
 
-    // We treat as completed if status aligns, or if it doesn't match an explicit pending/error state and has a URL.
     const isCompleted = (status === "completed" || status === "success")
         || (hasUrl && !isProcessing && !isRejected);
 
@@ -108,11 +107,9 @@ export async function assertMediaUsable({
 
     if (targetAssetId) {
         let isLinked = false;
-        const assetMediaRepo = db?.assetMedia || db?.workflowMedia;
-        if (assetMediaRepo?.isMediaLinkedToWorkflow) {
-            isLinked = await assetMediaRepo.isMediaLinkedToWorkflow({
+        if (assetMediaRepo?.isMediaLinkedToAsset) {
+            isLinked = await assetMediaRepo.isMediaLinkedToAsset({
                 assetId: targetAssetId,
-                workflowId: targetAssetId,
                 mediaId: targetMediaId,
             }).catch(() => false);
         } else if (assetMediaRepo?.findByMedia) {

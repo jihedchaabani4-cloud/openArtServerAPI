@@ -1,11 +1,10 @@
 /**
  * System 4: Media & Storage — Assets Module Internal Service Accessor
  *
- * Configured by src/container.js at bootstrap via configureMedia() / configureAssets()
- * (and forwarded by configureGeneration() during expand).
+ * Configured by src/container.js at bootstrap via configureMedia() / configureAssets().
  */
 const _services = {
-    workflowService: null,
+    assetService: null,
     assetUploadService: null,
     trashService: null,
     projectReadService: null,

@@ -20,7 +20,7 @@ import {
     handleDeleteMedia,
     handleMoveToFolder,
 } from "../internal/assets/controllers/assetMediaController.js";
-import * as workflowsController from "../internal/assets/controllers/workflowsController.js";
+import * as assetsController from "../internal/assets/controllers/assetsController.js";
 import * as characterController from "../internal/characters/controllers/characterController.js";
 import {
     createElement,
@@ -96,14 +96,14 @@ elementRoutes.delete("/:id", deleteElement);
 
 // /api/workflows (Assets CRUD & asset-media mutations)
 workflowsRouter.use(requireAuth);
-workflowsRouter.get("/workflow-by-media/:media_id", workflowsController.getWorkflowByMedia);
-workflowsRouter.post("/detach-media", workflowsController.detachMediaToNewWorkflow);
-workflowsRouter.patch("/workflows/like", workflowsController.bulkToggleLike);
-workflowsRouter.delete("/workflows", workflowsController.bulkDeleteWorkflows);
-workflowsRouter.patch("/workflows/:id", workflowsController.patchWorkflow);
-workflowsRouter.patch("/:id", workflowsController.patchWorkflow);
-workflowsRouter.patch("/workflows/:id/like", workflowsController.toggleLike);
-workflowsRouter.patch("/workflows/:id/primary-media", workflowsController.setPrimaryMedia);
-workflowsRouter.delete("/workflows/:id", workflowsController.deleteWorkflow);
-workflowsRouter.delete("/:id", workflowsController.deleteWorkflow);
-workflowsRouter.delete("/media/:media_id", workflowsController.deleteMedia);
+workflowsRouter.get("/workflow-by-media/:media_id", assetsController.getAssetByMedia);
+workflowsRouter.post("/detach-media", assetsController.detachMediaToNewAsset);
+workflowsRouter.patch("/workflows/like", assetsController.bulkToggleLike);
+workflowsRouter.delete("/workflows", assetsController.bulkDeleteAssets);
+workflowsRouter.patch("/workflows/:id", assetsController.patchAsset);
+workflowsRouter.patch("/:id", assetsController.patchAsset);
+workflowsRouter.patch("/workflows/:id/like", assetsController.toggleLike);
+workflowsRouter.patch("/workflows/:id/primary-media", assetsController.setPrimaryMedia);
+workflowsRouter.delete("/workflows/:id", assetsController.deleteAsset);
+workflowsRouter.delete("/:id", assetsController.deleteAsset);
+workflowsRouter.delete("/media/:media_id", assetsController.deleteMedia);

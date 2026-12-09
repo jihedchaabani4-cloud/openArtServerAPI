@@ -1,15 +1,15 @@
 /**
  * AssetUploadService
- * @owns Standalone asset upload orchestration, folder assignment, and UPLOAD workflow container creation.
+ * @owns Standalone asset upload orchestration, folder assignment, and UPLOAD asset container creation.
  * Dedicated application service owning standalone asset upload orchestration.
  *
  * Owns:
  * - Standalone asset project and folder authorization & usability
- * - Resolution of existing media assets via WorkflowMediaService
+ * - Resolution of existing media assets via AssetMediaService
  * - Delegation of raw binary ingestion to MediaUploadService.upload()
- * - Auto-creation of UPLOAD workflow containers
- * - Attachment of media and workflows via WorkflowMediaService.attachMediaItems()
- * - Rollback of empty UPLOAD workflow container on attach failure
+ * - Auto-creation of UPLOAD asset containers
+ * - Attachment of media and assets via AssetMediaService.attachMediaItems()
+ * - Rollback of empty UPLOAD asset container on attach failure
  *
  * Public methods:
  * - uploadAsset(options)
@@ -27,17 +27,17 @@ import { MediaValidationError } from "../../errors.js";
 export class AssetUploadService {
     /**
      * @param {Object} deps
-     * @param {Object} deps.db                          - Repositories (db.media, db.workflows, db.projects, db.folders, db.workflowMedia)
-     * @param {Object} deps.mediaUploadService         - MediaUploadService instance (Ticket 01)
-     * @param {Object} deps.workflowMediaService       - WorkflowMediaService instance (Ticket 03)
-     * @param {Object} [deps.authService]              - WorkflowAuthorizationService instance
-     * @param {Object} [deps.mediaService]             - Canonical MediaService instance
-     * @param {Object} [deps.folderService]            - FolderService instance
+     * @param {Object} deps.db                          - Repositories (db.media, db.assets, db.projects, db.folders, db.assetMedia)
+     * @param {Object} deps.mediaUploadService          - MediaUploadService instance
+     * @param {Object} deps.assetMediaService           - AssetMediaService instance
+     * @param {Object} deps.authService                 - AssetAuthorizationService instance
+     * @param {Object} [deps.mediaService]              - Canonical MediaService instance
+     * @param {Object} [deps.folderService]             - FolderService instance
      */
     constructor({
         db,
         mediaUploadService,
-        workflowMediaService,
+        assetMediaService,
         authService,
         mediaService = null,
         folderService = null,
@@ -45,35 +45,26 @@ export class AssetUploadService {
         if (!mediaUploadService || typeof mediaUploadService.upload !== "function") {
             throw new MediaValidationError("AssetUploadService requires mediaUploadService with an upload method.");
         }
-        if (!workflowMediaService || typeof workflowMediaService.attachMediaItems !== "function") {
-            throw new MediaValidationError("AssetUploadService requires workflowMediaService with an attachMediaItems method.");
+        if (!assetMediaService || typeof assetMediaService.attachMediaItems !== "function") {
+            throw new MediaValidationError("AssetUploadService requires assetMediaService with an attachMediaItems method.");
         }
-        if (!authService || typeof authService.verifyWorkflowOwnership !== "function") {
-            throw new MediaValidationError("AssetUploadService requires authService with a verifyWorkflowOwnership method.");
+        if (!authService || typeof authService.verifyAssetOwnership !== "function") {
+            throw new MediaValidationError("AssetUploadService requires authService with a verifyAssetOwnership method.");
         }
         this.db = db;
         this.mediaUploadService = mediaUploadService;
-        this.workflowMediaService = workflowMediaService;
+        this.assetMediaService = assetMediaService;
         this.authService = authService;
         this.mediaService = mediaService;
         this.folderService = folderService;
     }
 
+    _assetRepo() {
+        return this.db?.assets || this.db?.workflows;
+    }
+
     /**
-     * Orchestrates standalone asset upload, workflow container creation, and media row persistence.
-     *
-     * @param {Object} options
-     * @param {any} options.source              - Multipart file, URL, Base64, or existing media_id
-     * @param {string} options.userId           - Authenticated User ID
-     * @param {string} [options.projectId]      - Target project ID
-     * @param {string} [options.sessionId]      - Target session ID
-     * @param {string} [options.workflowId]     - Target workflow ID to attach to
-     * @param {string} [options.purpose]        - Deprecated preset; DEFAULT_UPLOAD_POLICY is enforced unconditionally
-     * @param {string} [options.folder]         - Deprecated folder override; policy.storageFolder is enforced
-     * @param {string} [options.displayName]    - Custom name for the asset
-     * @param {string} [options.folderId]       - Folder/collection ID
-     * @param {Object} [options.req]            - Express request context for bypass checks
-     * @returns {Promise<Object>}
+     * Orchestrates standalone asset upload, asset container creation, and media row persistence.
      */
     async uploadAsset(options) {
         const {
@@ -85,12 +76,10 @@ export class AssetUploadService {
             workflowId: explicitWorkflowId = null,
             workflow_id: explicitWorkflowIdSnake = null,
             stepId = null,
-            folder = null,
             displayName = null,
             req = null,
-            imageUrl = null,
         } = options;
-        const workflowId = explicitAssetId || explicitAssetIdSnake || explicitWorkflowId || explicitWorkflowIdSnake || null;
+        const requestedAssetId = explicitAssetId || explicitAssetIdSnake || explicitWorkflowId || explicitWorkflowIdSnake || null;
 
         const traceId = randomUUID();
         const start = Date.now();
@@ -183,14 +172,14 @@ export class AssetUploadService {
 
             const descriptor = SourceResolver.resolve(source);
 
-            // ── Case 1: Existing Media ID (UUID) or Workflow UUID ─────────────────
+            // ── Case 1: Existing Media ID (UUID) or Asset UUID ───────────────────
             if (descriptor.kind === "media_id") {
-                const assetId = descriptor.value;
+                const sourceId = descriptor.value;
                 let existingMedia = null;
 
                 try {
-                    existingMedia = await this.workflowMediaService.resolveOwnedSourceMedia({
-                        mediaId: assetId,
+                    existingMedia = await this.assetMediaService.resolveOwnedSourceMedia({
+                        mediaId: sourceId,
                         userId,
                         projectId,
                         req,
@@ -203,19 +192,18 @@ export class AssetUploadService {
                     throw resolveErr;
                 }
 
-                // If a target workflowId is provided, verify ownership and attach existing media
-                if (workflowId && this.workflowMediaService?.attachMediaItems) {
-                    const isWfAuthorized = await this.authService.verifyWorkflowOwnership(workflowId, userId, req);
-                    if (!isWfAuthorized) {
-                        throw new CrudServiceError("Workflow not found.", {
+                if (requestedAssetId && this.assetMediaService?.attachMediaItems) {
+                    const isAssetAuthorized = await this.authService.verifyAssetOwnership(requestedAssetId, userId, req);
+                    if (!isAssetAuthorized) {
+                        throw new CrudServiceError("Asset not found.", {
                             statusCode: 404,
                             errorCode: "NOT_FOUND",
                             traceId,
                             operation: "assetUpload",
                         });
                     }
-                    await this.workflowMediaService.attachMediaItems({
-                        workflowId,
+                    await this.assetMediaService.attachMediaItems({
+                        assetId: requestedAssetId,
                         projectId,
                         userId,
                         role: "output",
@@ -250,12 +238,12 @@ export class AssetUploadService {
                     media: existingMedia,
                     isNew: false,
                     mediaId: existingMedia.id,
-                    assetId: workflowId || null,
-                    parent_asset_id: workflowId || null,
-                    parentAssetId: workflowId || null,
+                    assetId: requestedAssetId || null,
+                    parent_asset_id: requestedAssetId || null,
+                    parentAssetId: requestedAssetId || null,
                     asset_id: existingMedia.id,
-                    workflowId: workflowId || null,
-                    workflow_id: workflowId || null,
+                    workflowId: requestedAssetId || null,
+                    workflow_id: requestedAssetId || null,
                     url: existingMedia.url,
                     type: existingType,
                     width: existingWidth,
@@ -268,7 +256,7 @@ export class AssetUploadService {
             // ── Case 2: New Ingestion via pure binary pipeline ───────────────────
             let targetProjectId = projectId || null;
 
-            if (!targetProjectId && !workflowId) {
+            if (!targetProjectId && !requestedAssetId) {
                 const latestProject = await this.db.projects.findMostRecentForUser(userId);
                 if (!latestProject?.id) {
                     throw new CrudServiceError(
@@ -284,7 +272,6 @@ export class AssetUploadService {
                 targetProjectId = latestProject.id;
             }
 
-            // Perform binary upload via MediaUploadService
             const uploadResult = await this.mediaUploadService.upload({
                 files: [source],
                 policy: DEFAULT_UPLOAD_POLICY,
@@ -293,15 +280,15 @@ export class AssetUploadService {
             });
             const uploadItem = uploadResult.uploaded[0];
 
-            // Ensure Workflow container exists
-            let targetWorkflowId = workflowId;
-            let containerWf = null;
+            const assetRepo = this._assetRepo();
+            let targetAssetId = requestedAssetId;
+            let containerAsset = null;
 
             try {
-                if (targetWorkflowId) {
-                    const isWfAuthorized = await this.authService.verifyWorkflowOwnership(targetWorkflowId, userId, req);
-                    if (!isWfAuthorized) {
-                        throw new CrudServiceError("Workflow not found.", {
+                if (targetAssetId) {
+                    const isAssetAuthorized = await this.authService.verifyAssetOwnership(targetAssetId, userId, req);
+                    if (!isAssetAuthorized) {
+                        throw new CrudServiceError("Asset not found.", {
                             statusCode: 404,
                             errorCode: "NOT_FOUND",
                             traceId,
@@ -309,35 +296,28 @@ export class AssetUploadService {
                         });
                     }
                     if (!targetProjectId) {
-                        const existingWf = await this.db.workflows.findById(targetWorkflowId, "project_id");
-                        if (!existingWf?.project_id) {
-                            throw new CrudServiceError("Workflow not found.", {
+                        const existingAsset = await assetRepo.findById(targetAssetId, "project_id");
+                        if (!existingAsset?.project_id) {
+                            throw new CrudServiceError("Asset not found.", {
                                 statusCode: 404,
                                 errorCode: "NOT_FOUND",
                                 traceId,
                                 operation: "assetUpload",
                             });
                         }
-                        targetProjectId = existingWf.project_id;
+                        targetProjectId = existingAsset.project_id;
                     }
                 } else {
-                    // Auto-create an upload asset container so asset_media relation is linked
-                    const assetsRepo = this.db?.assets || this.db?.workflows;
-                    const createContainerFn =
-                        typeof assetsRepo?.createAsset === "function"
-                            ? assetsRepo.createAsset.bind(assetsRepo)
-                            : assetsRepo.createWorkflow.bind(assetsRepo);
-                    containerWf = await createContainerFn({
+                    containerAsset = await assetRepo.createAsset({
                         project_id: targetProjectId,
                         display_name: displayName || uploadItem.originalName || "Ingested Asset",
                         source_type: "upload",
                         folder_id: validatedFolderId,
                         user_id: userId,
                     });
-                    targetWorkflowId = containerWf.id;
+                    targetAssetId = containerAsset.id;
                 }
             } catch (containerErr) {
-                // If workflow verification or container creation failed, discard the uploaded file
                 if (uploadItem.storageKey && this.mediaUploadService?.discard) {
                     await this.mediaUploadService.discard([uploadItem.storageKey]).catch(() => null);
                 }
@@ -348,7 +328,7 @@ export class AssetUploadService {
                 ? stepId
                 : "upload";
 
-            const effectiveRole = containerWf ? "original" : "output";
+            const effectiveRole = containerAsset ? "original" : "output";
 
             const isAudioUpload =
                 (uploadItem.type || uploadItem.mediaType || uploadItem.media_type) === "audio" ||
@@ -367,13 +347,13 @@ export class AssetUploadService {
             };
 
             try {
-                const attachResult = await this.workflowMediaService.attachMediaItems({
-                    workflowId: targetWorkflowId,
+                const attachResult = await this.assetMediaService.attachMediaItems({
+                    assetId: targetAssetId,
                     projectId: targetProjectId,
                     userId,
                     role: effectiveRole,
                     maxAllowed: null,
-                    autoPrimary: Boolean(containerWf),
+                    autoPrimary: Boolean(containerAsset),
                     items: [
                         {
                             kind: "uploaded",
@@ -385,7 +365,6 @@ export class AssetUploadService {
                 });
                 let mediaRecord = attachResult.attached[0].media;
 
-                // Persist extracted rich metadata (and null dimensions for audio) when not already written by attachMediaItems
                 const metadataPatch = {};
                 for (const [key, value] of Object.entries(extractedMeta)) {
                     if (value !== undefined && mediaRecord?.[key] === undefined) {
@@ -426,12 +405,12 @@ export class AssetUploadService {
                     media: mediaRecord,
                     isNew: true,
                     mediaId: mediaRecord.id,
-                    assetId: targetWorkflowId,
-                    parent_asset_id: targetWorkflowId,
-                    parentAssetId: targetWorkflowId,
+                    assetId: targetAssetId,
+                    parent_asset_id: targetAssetId,
+                    parentAssetId: targetAssetId,
                     asset_id: mediaRecord.id,
-                    workflowId: targetWorkflowId,
-                    workflow_id: targetWorkflowId,
+                    workflowId: targetAssetId,
+                    workflow_id: targetAssetId,
                     source_type: "upload",
                     folderId: validatedFolderId,
                     folder_id: validatedFolderId,
@@ -446,30 +425,29 @@ export class AssetUploadService {
                     ...extractedMeta,
                 };
             } catch (attachErr) {
-                // If containerWf was created in this call, clean it up ONLY when rollback complete === true
-                if (containerWf) {
+                if (containerAsset) {
                     const rollbackResult = attachErr?.rollbackResult;
                     if (rollbackResult?.complete === true) {
                         try {
-                            if (this.db?.workflows?.deleteById) {
-                                await this.db.workflows.deleteById(containerWf.id);
+                            if (assetRepo?.deleteById) {
+                                await assetRepo.deleteById(containerAsset.id);
                             }
-                        } catch (deleteWfErr) {
+                        } catch (deleteAssetErr) {
                             crudOperationLog({
                                 traceId,
                                 operation: "assetUpload:containerCleanup",
                                 status: "warning",
-                                message: deleteWfErr?.message,
+                                message: deleteAssetErr?.message,
                             });
                         }
                     } else {
                         crudOperationLog({
                             traceId,
-                            operation: "assetUpload:containerWfPreserved",
+                            operation: "assetUpload:containerAssetPreserved",
                             status: "error",
-                            workflowId: containerWf.id,
+                            assetId: containerAsset.id,
                             skippedStorageKeys: rollbackResult?.skippedStorageKeys || [],
-                            message: "Container workflow preserved because rollback was incomplete (media row or link remains)",
+                            message: "Container asset preserved because rollback was incomplete (media row or link remains)",
                         });
                     }
                 }

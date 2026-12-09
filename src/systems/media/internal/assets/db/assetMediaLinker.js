@@ -1,12 +1,12 @@
 import { crudOperationLog } from "#shared";
-import { WorkflowMediaRepository } from "./WorkflowMediaRepository.js";
+import { AssetMediaRepository } from "./AssetMediaRepository.js";
 import { getAssetsServices } from "../services/serviceAccessor.js";
 
 let defaultRepo = null;
 
 function getDefaultRepo() {
     if (!defaultRepo) {
-        defaultRepo = new WorkflowMediaRepository();
+        defaultRepo = new AssetMediaRepository();
     }
     return defaultRepo;
 }
@@ -33,11 +33,11 @@ async function resolveAssetMediaRepo(db) {
  * Never writes or updates `media.workflow_id`.
  *
  * Supports calling conventions:
- *   - createMediaInWorkflow({ assetId, workflowId, mediaId, role, stepId, sourceType, workflowType, parentMediaId, db, operation })
- *   - createMediaInWorkflow(db, { assetId, workflowId, mediaId, role, stepId, sourceType, workflowType, parentMediaId, operation })
- *   - createMediaInWorkflow(assetId, mediaId, role, db)
+ *   - createMediaInAsset({ assetId, mediaId, role, stepId, sourceType, parentMediaId, db, operation })
+ *   - createMediaInAsset(db, { assetId, mediaId, role, stepId, sourceType, parentMediaId, operation })
+ *   - createMediaInAsset(assetId, mediaId, role, db)
  */
-export async function createMediaInWorkflow(firstArg, secondArg, thirdArg, fourthArg) {
+export async function createMediaInAsset(firstArg, secondArg, thirdArg, fourthArg) {
     let db = null;
     let opts = {};
 
@@ -77,7 +77,7 @@ export async function createMediaInWorkflow(firstArg, secondArg, thirdArg, fourt
         workflow_type,
         parentMediaId,
         parent_media_id,
-        operation = "createMediaInWorkflow",
+        operation = "createMediaInAsset",
     } = opts;
 
     const resolvedAssetId = assetId || asset_id || workflowId || workflow_id;
@@ -120,8 +120,4 @@ export async function createMediaInWorkflow(firstArg, secondArg, thirdArg, fourt
         });
         return null;
     }
-}
-
-export async function linkWorkflowMediaForCreatedRow(db, options = {}) {
-    return createMediaInWorkflow(db, options);
 }

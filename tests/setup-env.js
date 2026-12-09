@@ -18,11 +18,11 @@ process.env.GEMINI_API_KEY = process.env.GEMINI_API_KEY || "placeholder-gemini-t
 process.env.FAL_KEY = process.env.FAL_KEY || "placeholder-fal-test-key";
 process.env.HUGGINGFACE_API_KEY = process.env.HUGGINGFACE_API_KEY || "placeholder-hf-test-key";
 
-// Hermetic In-Memory Storage & WorkflowMedia Mocking
+// Hermetic In-Memory Storage & AssetMedia Mocking
 const { supabase, supabaseAdmin } = await import("#shared/db/supabase.js");
-const { WorkflowMediaRepository } = await import("#media/tools");
+const { AssetMediaRepository } = await import("#media/tools");
 
-WorkflowMediaRepository.enableTestMemoryFallback();
+AssetMediaRepository.enableTestMemoryFallback();
 
 const inMemoryStorage = new Map();
 const mockStorageBucket = {

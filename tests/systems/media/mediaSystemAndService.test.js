@@ -11,10 +11,10 @@ import {
     UploadError,
     QuotaError,
     MediaRepository,
-    WorkflowMediaRepository,
+    AssetMediaRepository,
     configureMedia,
     getMediaRepository,
-    getWorkflowMediaRepository,
+    getAssetMediaRepository,
     getStorageService,
     createPendingMedia,
     markMediaFailed,
@@ -161,8 +161,8 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
 
     describe("3. Media Tools Gateway (#media/tools)", () => {
         beforeEach(() => {
-            WorkflowMediaRepository.enableTestMemoryFallback();
-            WorkflowMediaRepository.clearMemory();
+            AssetMediaRepository.enableTestMemoryFallback();
+            AssetMediaRepository.clearMemory();
         });
 
         it("validates input when creating pending media", async () => {
@@ -233,7 +233,11 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
 
         it("seals #media/tools to exact production surface (zero test hooks, storage internals, ingestion internals, or default bag)", () => {
             const expectedToolsExports = [
+                "AssetAuthorizationService",
                 "AssetMediaRepository",
+                "AssetMediaService",
+                "AssetRepository",
+                "AssetService",
                 "AssetUploadService",
                 "CHARACTER_DETAIL_UPLOAD_POLICY",
                 "CHARACTER_SHEET_UPLOAD_POLICY",
@@ -272,13 +276,7 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "QuotaError",
                 "UploadError",
                 "ValidationError",
-                "WorkflowAuthorizationService",
-                "WorkflowMediaRepository",
-                "WorkflowMediaService",
-                "WorkflowRepository",
-                "WorkflowService",
                 "appendMediaToAsset",
-                "appendMediaToWorkflow",
                 "areAllWorkflowMediaFailed",
                 "assertAllowedMediaType",
                 "assertMediaUsable",
@@ -288,22 +286,20 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "configureElements",
                 "configureMedia",
                 "createAssetPlaceholderAtomic",
-                "createGenerationPlaceholderAtomic",
-                "createMediaInWorkflow",
+                "createMediaInAsset",
                 "createPendingMedia",
                 "deleteMedia",
                 "formatCharacterMediaItem",
                 "formatElementMediaItem",
+                "getAssetMediaRepository",
                 "getAssetPrimaryMedia",
+                "getAssetVisualMedia",
                 "getCharacterPromptContext",
                 "getElementPromptContext",
                 "getMediaById",
                 "getMediaRepository",
                 "getMediaUrls",
                 "getStorageService",
-                "getWorkflowMediaRepository",
-                "getWorkflowPrimaryMedia",
-                "getWorkflowVisualMedia",
                 "hasInFlightMedia",
                 "isMediaInFlight",
                 "isWorkflowReferenceQuotaError",
@@ -321,6 +317,20 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
             assert.deepEqual(Object.keys(mediaToolsNamespace).sort(), expectedToolsExports);
 
             for (const forbidden of [
+                "WorkflowAuthorizationService",
+                "WorkflowMediaRepository",
+                "WorkflowMediaService",
+                "WorkflowRepository",
+                "WorkflowService",
+                "appendMediaToWorkflow",
+                "createGenerationPlaceholderAtomic",
+                "createMediaInWorkflow",
+                "getWorkflowMediaRepository",
+                "getWorkflowPrimaryMedia",
+                "getWorkflowVisualMedia",
+                "ASSET_MEDIA_ROLES",
+                "normalizeAssetMediaRole",
+                "inferAssetMediaRole",
                 "resetActiveUploadsForTest",
                 "resetInFlightBytesForTest",
                 "getActiveUploadsCountForTest",
@@ -546,20 +556,23 @@ describe("MediaService — Canonical public.media Ownership & Error Propagation"
         assert.throws(() => new MediaService({ db: {} }), /mediaRepo|db\.media/);
     });
 
-    it("creates, queries, updates, and deletes public.media records without touching workflow_media", async () => {
+    it("creates, queries, updates, and deletes public.media records without touching asset_media", async () => {
         const { MediaService } = await import("#media/tools");
         const mediaRepo = makeInMemoryMediaRepo();
         let workflowMediaTouched = false;
 
+        const forbidProxy = new Proxy({}, {
+            get() {
+                workflowMediaTouched = true;
+                throw new Error("MediaService must never access db.assetMedia or db.workflowMedia");
+            },
+        });
+
         const service = new MediaService({
             db: {
                 media: mediaRepo,
-                workflowMedia: new Proxy({}, {
-                    get() {
-                        workflowMediaTouched = true;
-                        throw new Error("MediaService must never access db.workflowMedia");
-                    },
-                }),
+                assetMedia: forbidProxy,
+                workflowMedia: forbidProxy,
             },
         });
 
@@ -887,8 +900,8 @@ describe("MediaRepository — Ownership, Listing, and Stale Placeholder Queries"
         ]);
     });
 
-    it("findMediaStatusesByWorkflowIds batch-fetches, groups, deduplicates, and propagates DB errors", async () => {
-        const repo = new WorkflowMediaRepository();
+    it("findMediaStatusesByAssetIds batch-fetches, groups, deduplicates, and propagates DB errors", async () => {
+        const repo = new AssetMediaRepository();
         let queryCount = 0;
         let queriedTable = null;
         let queriedIn = null;
@@ -906,10 +919,10 @@ describe("MediaRepository — Ownership, Listing, and Stale Placeholder Queries"
                             }
                             return {
                                 data: [
-                                    { workflow_id: "wf-1", media_id: "m-1", media: { id: "m-1", status: "processing", url: null } },
-                                    { workflow_id: "wf-1", media_id: "m-1", media: { id: "m-1", status: "processing", url: null } },
-                                    { workflow_id: "wf-2", media_id: "m-2", media: [{ id: "m-2", status: "failed", url: null }] },
-                                    { workflow_id: "wf-2", media_id: "m-3", media: { id: "m-3", status: "success", url: "https://cdn/3.png" } },
+                                    { asset_id: "wf-1", media_id: "m-1", media: { id: "m-1", status: "processing", url: null } },
+                                    { asset_id: "wf-1", media_id: "m-1", media: { id: "m-1", status: "processing", url: null } },
+                                    { asset_id: "wf-2", media_id: "m-2", media: [{ id: "m-2", status: "failed", url: null }] },
+                                    { asset_id: "wf-2", media_id: "m-3", media: { id: "m-3", status: "success", url: "https://cdn/3.png" } },
                                 ],
                                 error: null,
                             };
@@ -919,11 +932,11 @@ describe("MediaRepository — Ownership, Listing, and Stale Placeholder Queries"
             },
         });
 
-        const empty = await repo.findMediaStatusesByWorkflowIds([]);
+        const empty = await repo.findMediaStatusesByAssetIds([]);
         assert.equal(empty.size, 0);
         assert.equal(queryCount, 0);
 
-        const result = await repo.findMediaStatusesByWorkflowIds(["wf-1", "wf-2", "wf-empty", "wf-1"]);
+        const result = await repo.findMediaStatusesByAssetIds(["wf-1", "wf-2", "wf-empty", "wf-1"]);
         assert.equal(queryCount, 1);
         assert.equal(queriedTable, "asset_media");
         assert.deepEqual(queriedIn, { col: "asset_id", vals: ["wf-1", "wf-2", "wf-empty"] });
@@ -934,7 +947,7 @@ describe("MediaRepository — Ownership, Listing, and Stale Placeholder Queries"
         ]);
         assert.deepEqual(result.get("wf-empty"), []);
 
-        await assert.rejects(() => repo.findMediaStatusesByWorkflowIds(["wf-err"]), /batch status failure/);
+        await assert.rejects(() => repo.findMediaStatusesByAssetIds(["wf-err"]), /batch status failure/);
     });
 
     it("MediaRepository.reapIfOrphan uses reap_media_if_orphan RPC, preserves shared rows, and falls back when RPC is missing", async () => {
@@ -1075,9 +1088,9 @@ describe("MediaRepository — Ownership, Listing, and Stale Placeholder Queries"
     });
 });
 
-describe("WorkflowMediaRepository — Batch Media Status Lookup", () => {
-    it("findMediaStatusesByWorkflowIds works in DB mode and in test memory mode", async () => {
-        const dbRepo = new WorkflowMediaRepository();
+describe("AssetMediaRepository — Batch Media Status Lookup", () => {
+    it("findMediaStatusesByAssetIds works in DB mode and in test memory mode", async () => {
+        const dbRepo = new AssetMediaRepository();
         dbRepo.client = () => ({
             from: (table) => {
                 assert.equal(table, "asset_media");
@@ -1101,28 +1114,28 @@ describe("WorkflowMediaRepository — Batch Media Status Lookup", () => {
             },
         });
 
-        const map = await dbRepo.findMediaStatusesByWorkflowIds(["wf-a", "wf-b", "wf-c"]);
+        const map = await dbRepo.findMediaStatusesByAssetIds(["wf-a", "wf-b", "wf-c"]);
         assert.deepEqual(map.get("wf-a"), [{ id: "m-a1", status: "failed", url: null }]);
         assert.deepEqual(map.get("wf-b"), [{ id: "m-b1", status: "queued", url: null }]);
         assert.deepEqual(map.get("wf-c"), []);
-        await assert.rejects(() => dbRepo.findMediaStatusesByWorkflowIds(["wf-db-err"]), /wf status db error/);
+        await assert.rejects(() => dbRepo.findMediaStatusesByAssetIds(["wf-db-err"]), /wf status db error/);
 
         // Test memory mode (preserve prior global test memory mode state)
-        const prevMemoryMode = WorkflowMediaRepository.useMemoryFallback;
-        WorkflowMediaRepository.enableTestMemoryFallback();
-        WorkflowMediaRepository.clearMemory();
+        const prevMemoryMode = AssetMediaRepository.useMemoryFallback;
+        AssetMediaRepository.enableTestMemoryFallback();
+        AssetMediaRepository.clearMemory();
         try {
-            const memRepo = new WorkflowMediaRepository();
-            await memRepo.linkMedia({ workflowId: "wf-mem-1", mediaId: "m-mem-1", role: "output" });
-            await memRepo.linkMedia({ workflowId: "wf-mem-1", mediaId: "m-mem-1", role: "detail" });
-            WorkflowMediaRepository.getMemoryStore()[0].status = "processing";
+            const memRepo = new AssetMediaRepository();
+            await memRepo.linkMedia({ assetId: "wf-mem-1", mediaId: "m-mem-1", role: "output" });
+            await memRepo.linkMedia({ assetId: "wf-mem-1", mediaId: "m-mem-1", role: "detail" });
+            AssetMediaRepository.getMemoryStore()[0].status = "processing";
 
-            const memMap = await memRepo.findMediaStatusesByWorkflowIds(["wf-mem-1", "wf-mem-empty"]);
+            const memMap = await memRepo.findMediaStatusesByAssetIds(["wf-mem-1", "wf-mem-empty"]);
             assert.deepEqual(memMap.get("wf-mem-1"), [{ id: "m-mem-1", status: "processing", url: null }]);
             assert.deepEqual(memMap.get("wf-mem-empty"), []);
         } finally {
-            WorkflowMediaRepository.clearMemory();
-            WorkflowMediaRepository.useMemoryFallback = prevMemoryMode;
+            AssetMediaRepository.clearMemory();
+            AssetMediaRepository.useMemoryFallback = prevMemoryMode;
         }
     });
 });
@@ -1190,7 +1203,7 @@ describe("Media Deletion Status Predicates, MediaConflictError & deleteMedia Gua
 
         // Verify HTTP controller response mapping via #media/api handleDeleteMedia
         configureMedia({
-            workflowService: {
+            assetService: {
                 deleteMedia: async () => {
                     throw new MediaConflictError();
                 },
@@ -1233,8 +1246,8 @@ describe("Media Deletion Status Predicates, MediaConflictError & deleteMedia Gua
         configureMedia({
             mediaRepo: {
                 findById: async (id) => records.get(id) ?? null,
-                deleteByIdAndWorkflow: async (mediaId, workflowId) => {
-                    deletedCalls.push({ mediaId, workflowId });
+                deleteByIdAndAsset: async (mediaId, assetId) => {
+                    deletedCalls.push({ mediaId, assetId });
                 },
             },
         });
@@ -1242,14 +1255,14 @@ describe("Media Deletion Status Predicates, MediaConflictError & deleteMedia Gua
         try {
             for (const id of ["m-processing", "m-pending", "m-queued"]) {
                 await assert.rejects(
-                    () => deleteMedia({ mediaId: id, workflowId: "wf-1" }),
+                    () => deleteMedia({ mediaId: id, assetId: "wf-1" }),
                     (err) => err instanceof MediaConflictError && err.statusCode === 409 && err.errorCode === "MEDIA_PROCESSING"
                 );
             }
-            assert.equal(deletedCalls.length, 0, "deleteByIdAndWorkflow must not be called for in-flight media");
+            assert.equal(deletedCalls.length, 0, "deleteByIdAndAsset must not be called for in-flight media");
 
             for (const id of ["m-failed", "m-success", "m-minimal"]) {
-                const res = await deleteMedia({ mediaId: id, workflowId: "wf-1" });
+                const res = await deleteMedia({ mediaId: id, assetId: "wf-1" });
                 assert.deepEqual(res, { deleted: true, mediaId: id });
             }
             assert.deepEqual(
@@ -1261,10 +1274,10 @@ describe("Media Deletion Status Predicates, MediaConflictError & deleteMedia Gua
             configureMedia({
                 mediaRepo: {
                     findById: async () => ({ id: "m-shared", status: "success", url: "https://cdn/shared.png" }),
-                    deleteByIdAndWorkflow: async () => ({ deleted: false, remainingLinks: 1 }),
+                    deleteByIdAndAsset: async () => ({ deleted: false, remainingLinks: 1 }),
                 },
             });
-            const preservedRes = await deleteMedia({ mediaId: "m-shared", workflowId: "wf-1" });
+            const preservedRes = await deleteMedia({ mediaId: "m-shared", assetId: "wf-1" });
             assert.deepEqual(preservedRes, {
                 deleted: false,
                 preserved: true,
@@ -1288,9 +1301,9 @@ describe("Media Deletion Status Predicates, MediaConflictError & deleteMedia Gua
 // ─── Source: mediaServiceWorkflowMedia.test.js ───
 {
 describe("MediaService — strict public.media ownership boundary", () => {
-  it("persists canonical media rows to public.media and never writes to workflow_media", async () => {
+  it("persists canonical media rows to public.media and never writes to asset_media", async () => {
     const mediaInserts = [];
-    let workflowMediaTouched = false;
+    let assetMediaTouched = false;
     const service = new MediaService({
       db: {
         media: {
@@ -1302,10 +1315,10 @@ describe("MediaService — strict public.media ownership boundary", () => {
             };
           },
         },
-        workflowMedia: {
+        assetMedia: {
           linkMedia: async () => {
-            workflowMediaTouched = true;
-            throw new Error("MediaService must not write to workflow_media");
+            assetMediaTouched = true;
+            throw new Error("MediaService must not write to asset_media");
           },
         },
       },
@@ -1321,7 +1334,7 @@ describe("MediaService — strict public.media ownership boundary", () => {
     });
 
     assert.equal(media.id, "media-1");
-    assert.equal(workflowMediaTouched, false);
+    assert.equal(assetMediaTouched, false);
     assert.equal(mediaInserts.length, 1);
     assert.equal("workflow_id" in mediaInserts[0], false);
     assert.equal("workflowId" in mediaInserts[0], false);

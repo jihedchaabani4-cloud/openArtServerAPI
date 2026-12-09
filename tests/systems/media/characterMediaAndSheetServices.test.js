@@ -8,7 +8,7 @@ import {
     ElementMediaRepository,
     CHARACTER_SHEET_UPLOAD_POLICY,
     CHARACTER_DETAIL_UPLOAD_POLICY,
-    WorkflowMediaRepository,
+    AssetMediaRepository,
     configureMedia,
     getMediaRepository,
     formatCharacterMediaItem,
@@ -676,8 +676,8 @@ describe("Workflow ID resolution to media relation in Character & Element servic
       },
       media: {
         findById: async (id) => (id === "media-uuid-456" ? mockSourceMedia : null),
-        findMediaByIdOrWorkflow: async (id) => (id === "wf-source-123" ? mockSourceMedia : null),
-        findByWorkflow: async (id) => (id === "wf-source-123" ? [mockSourceMedia] : []),
+        findMediaByIdOrAsset: async (id) => (id === "wf-source-123" ? mockSourceMedia : null),
+        findByAsset: async (id) => (id === "wf-source-123" ? [mockSourceMedia] : []),
         createMedia: async () => {
           createMediaCalled = true;
           return { id: "new-media-uuid" };
@@ -735,7 +735,7 @@ describe("Workflow ID resolution to media relation in Character & Element servic
     const mockDb = {
       media: {
         findById: async (id) => (id === "media-uuid-789" ? mockSourceMedia : null),
-        findMediaByIdOrWorkflow: async (id) => (id === "wf-sheet-source" ? mockSourceMedia : null),
+        findMediaByIdOrAsset: async (id) => (id === "wf-sheet-source" ? mockSourceMedia : null),
         createMedia: async () => ({ id: "fail-media" }),
       },
       characters: {
@@ -805,7 +805,7 @@ describe("Workflow ID resolution to media relation in Character & Element servic
       },
       media: {
         findById: async (id) => (id === "media-elem-source-456" ? mockSourceMedia : null),
-        findMediaByIdOrWorkflow: async (id) => (id === "wf-source-prop" ? mockSourceMedia : null),
+        findMediaByIdOrAsset: async (id) => (id === "wf-source-prop" ? mockSourceMedia : null),
         createMedia: async () => ({ id: "fail" }),
       },
       elementMedia: {
@@ -949,7 +949,7 @@ describe("Workflow ID resolution to media relation in Character & Element servic
       },
       media: {
         findById: async (id) => (id === "media-victim-999" ? mockVictimMedia : null),
-        findMediaByIdOrWorkflow: async (id) => (id === "wf-victim-999" ? mockVictimMedia : null),
+        findMediaByIdOrAsset: async (id) => (id === "wf-victim-999" ? mockVictimMedia : null),
       },
       characterMedia: {
         findByCharacter: async () => [],
@@ -996,7 +996,7 @@ describe("Workflow ID resolution to media relation in Character & Element servic
       },
       media: {
         findById: async (id) => (id === "media-other-proj-888" ? mockOtherProjMedia : null),
-        findMediaByIdOrWorkflow: async (id) => (id === "wf-other-proj-888" ? mockOtherProjMedia : null),
+        findMediaByIdOrAsset: async (id) => (id === "wf-other-proj-888" ? mockOtherProjMedia : null),
       },
       characterMedia: {
         findByCharacter: async () => [],
@@ -1041,7 +1041,7 @@ describe("Workflow ID resolution to media relation in Character & Element servic
       },
       media: {
         findById: async (id) => (id === "media-victim-777" ? mockVictimMedia : null),
-        findMediaByIdOrWorkflow: async (id) => (id === "wf-victim-777" ? mockVictimMedia : null),
+        findMediaByIdOrAsset: async (id) => (id === "wf-victim-777" ? mockVictimMedia : null),
       },
       elementMedia: {
         findByElement: async () => [],
@@ -1268,10 +1268,10 @@ describe("Sheet Generation real service layer tests — workflow_media integrity
         },
         findById: async (id) => mediaTable.get(id) || null,
       },
-      workflows: {
-        createWorkflow: async () => {
+      assets: {
+        createAsset: async () => {
           workflowCreated = true;
-          throw new Error("createWorkflow must NOT be called for standalone elements");
+          throw new Error("createAsset must NOT be called for standalone elements");
         },
       },
       elements: {
@@ -1344,33 +1344,33 @@ describe("Sheet Generation real service layer tests — workflow_media integrity
     assert.equal(links[0].is_cover, true);
   });
 
-  it("4. WorkflowMediaRepository production fail-closed: throws if in-memory mode attempted outside test or if DB client not wired", async () => {
+  it("4. AssetMediaRepository production fail-closed: throws if in-memory mode attempted outside test or if DB client not wired", async () => {
     const origEnv = process.env.NODE_ENV;
     try {
       process.env.NODE_ENV = "production";
 
       // A. enableTestMemoryFallback must throw in production
       assert.throws(
-        () => WorkflowMediaRepository.enableTestMemoryFallback(),
+        () => AssetMediaRepository.enableTestMemoryFallback(),
         /prohibited outside NODE_ENV=test/
       );
 
       // B. useMemoryFallback setter must throw in production
       assert.throws(
         () => {
-          WorkflowMediaRepository.useMemoryFallback = true;
+          AssetMediaRepository.useMemoryFallback = true;
         },
         /prohibited outside NODE_ENV=test/
       );
 
       // C. In production, calling linkMedia when DB client is not wired must throw
-      const unconfiguredRepo = new WorkflowMediaRepository();
+      const unconfiguredRepo = new AssetMediaRepository();
       unconfiguredRepo.client = () => null;
 
       await assert.rejects(
         async () => {
           await unconfiguredRepo.linkMedia({
-            workflowId: "wf-prod-fail",
+            assetId: "wf-prod-fail",
             mediaId: "m-prod-fail",
             role: "output",
           });
@@ -1379,7 +1379,7 @@ describe("Sheet Generation real service layer tests — workflow_media integrity
       );
     } finally {
       process.env.NODE_ENV = origEnv || "test";
-      WorkflowMediaRepository.enableTestMemoryFallback();
+      AssetMediaRepository.enableTestMemoryFallback();
     }
   });
 

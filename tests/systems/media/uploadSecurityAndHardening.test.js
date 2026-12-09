@@ -17,7 +17,7 @@ import { Readable } from "node:stream";
 import { registerProviderRunner, unregisterProviderRunner } from "../../../src/systems/models/internal/runtime/providerRuntimeRegistry.js";
 import { resolveBindingForTest } from "../../../src/systems/models/internal/registry/bindingResolver.js";
 import express from "express";
-import { assetUploadService, workflowService } from "../../../src/container.js";
+import { assetUploadService, assetService } from "../../../src/container.js";
 import { assetsRouter, mediaIngestRouter } from "#media/api";
 
 // ─── Source: bodySizeLimitsBoundary.test.js ───
@@ -2005,8 +2005,8 @@ describe("Upload routes — safe public error bodies", () => {
     });
 
     it("masks internal 5xx failure details on DELETE /api/assets/:id", async () => {
-        const origDelete = workflowService.deleteMedia;
-        workflowService.deleteMedia = async () => {
+        const origDelete = assetService.deleteMedia;
+        assetService.deleteMedia = async () => {
             throw Object.assign(new Error(LEAK_EVIDENCE), { statusCode: 500 });
         };
         try {
@@ -2022,13 +2022,13 @@ describe("Upload routes — safe public error bodies", () => {
             assert.ok(!JSON.stringify(body).includes("ECONNREFUSED"));
             assert.ok(!JSON.stringify(body).includes("secret-key"));
         } finally {
-            workflowService.deleteMedia = origDelete;
+            assetService.deleteMedia = origDelete;
         }
     });
 
     it("preserves the 404 contract on DELETE /api/assets/:id", async () => {
-        const origDelete = workflowService.deleteMedia;
-        workflowService.deleteMedia = async () => {
+        const origDelete = assetService.deleteMedia;
+        assetService.deleteMedia = async () => {
             throw Object.assign(new Error("Media not found."), { statusCode: 404, errorCode: "NOT_FOUND" });
         };
         try {
@@ -2042,7 +2042,7 @@ describe("Upload routes — safe public error bodies", () => {
             assert.match(body.error, /not found/i);
             assert.equal(body.errorCode, "NOT_FOUND");
         } finally {
-            workflowService.deleteMedia = origDelete;
+            assetService.deleteMedia = origDelete;
         }
     });
 });

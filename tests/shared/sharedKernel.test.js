@@ -28,7 +28,7 @@ import {
   sanitizePublicError,
 } from "#shared";
 import { redisConnection, workerRedisConnection, rateLimitRedisConnection, waitForRedis, waitForRateLimitRedis } from "#shared/redis";
-import { isProductionEnvironment, assertSecurityConfiguredForEnvironment, assertWalletConfiguredForEnvironment, assertRateLimitConfiguredForEnvironment, workflowService } from "../../src/container.js";
+import { isProductionEnvironment, assertSecurityConfiguredForEnvironment, assertWalletConfiguredForEnvironment, assertRateLimitConfiguredForEnvironment, assetService } from "../../src/container.js";
 import http from "node:http";
 import app from "../../index.js";
 import { _resetReadinessCacheForTest } from "../../src/api/probes/ready.js";
@@ -645,7 +645,7 @@ describe("Boundary — global error handler never leaks internal 5xx messages", 
     });
 
     after(async () => {
-        workflowService.moveToFolder = origMoveToFolder;
+        assetService.moveToFolder = origMoveToFolder;
         if (supabase?.auth && origGetUser) {
             supabase.auth.getUser = origGetUser;
         }
@@ -660,8 +660,8 @@ describe("Boundary — global error handler never leaks internal 5xx messages", 
 
     it("masks an unexpected 5xx passed through next(err): no internal message, generic errorCode", async () => {
         const LEAK_EVIDENCE = 'connect ECONNREFUSED 10.0.0.4:5432 secret-key="sk-internal-77"';
-        origMoveToFolder = workflowService.moveToFolder;
-        workflowService.moveToFolder = async () => {
+        origMoveToFolder = assetService.moveToFolder;
+        assetService.moveToFolder = async () => {
             throw Object.assign(new Error(LEAK_EVIDENCE), { statusCode: 502 });
         };
         const res = await fetch(`${baseUrl}/api/assets/asset-neutral-1/folder`, {
@@ -680,8 +680,8 @@ describe("Boundary — global error handler never leaks internal 5xx messages", 
     });
 
     it("preserves the public 4xx contract through next(err): message and errorCode stay visible", async () => {
-        origMoveToFolder = workflowService.moveToFolder;
-        workflowService.moveToFolder = async () => {
+        origMoveToFolder = assetService.moveToFolder;
+        assetService.moveToFolder = async () => {
             throw Object.assign(new Error("Asset not found."), {
                 statusCode: 404,
                 code: "NOT_FOUND",
@@ -700,8 +700,8 @@ describe("Boundary — global error handler never leaks internal 5xx messages", 
     });
 
     it("preserves the intentional 503 retry contract (message + Retry-After) with a public errorCode", async () => {
-        origMoveToFolder = workflowService.moveToFolder;
-        workflowService.moveToFolder = async () => {
+        origMoveToFolder = assetService.moveToFolder;
+        assetService.moveToFolder = async () => {
             throw Object.assign(
                 new Error("Server upload capacity temporarily exceeded. Please retry shortly."),
                 { statusCode: 503, code: "SERVICE_UNAVAILABLE", retryAfter: 5 }

@@ -1,6 +1,6 @@
 import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { AssetUploadService, MediaService, WorkflowMediaRepository, WorkflowMediaService } from "#media/tools";
+import { AssetUploadService, MediaService, AssetMediaRepository, AssetMediaService } from "#media/tools";
 import { DEFAULT_UPLOAD_POLICY } from "../../../src/systems/media/internal/media/ingestion/UploadPolicy.js";
 
 // ─── Source: assetUploadServiceMigrated.test.js ───
@@ -10,7 +10,7 @@ import { DEFAULT_UPLOAD_POLICY } from "../../../src/systems/media/internal/media
  *
  * Verifies that AssetUploadService:
  * 1. Uses MediaUploadService.upload({ files: [source], policy: DEFAULT_UPLOAD_POLICY, maxFiles: 1, userId })
- * 2. Uses WorkflowMediaService.attachMediaItems for media creation & workflow attachment
+ * 2. Uses AssetMediaService.attachMediaItems for media creation & asset attachment
  * 3. Enforces 4-step rollback order when containerWf was created and attachMediaItems fails:
  *    unlink -> delete media -> discard storageKey -> delete containerWf (when complete === true)
  * 4. Preserves containerWf when rollback is incomplete (complete === false, e.g. primary restore failure)
@@ -27,10 +27,10 @@ const VALID_PNG_1X1 = Buffer.from(
 );
 
 function createHarness({
-    createWorkflowError = null,
+    createAssetError = null,
     attachMediaItemsError = null,
     rollbackComplete = true,
-    workflowOwned = true,
+    assetOwned = true,
     projectOwned = true,
     hasRollbackResult = true,
 } = {}) {
@@ -66,12 +66,13 @@ function createHarness({
         },
     };
 
-    const mockWorkflowMediaService = {
+    const mockAssetMediaService = {
         attachCalls: [],
         rollbackCalls: [],
         async attachMediaItems(params) {
+            const targetAssetId = params.assetId || params.workflowId;
             this.attachCalls.push(params);
-            events.push({ type: "workflowMedia.attachMediaItems", role: params.role, workflowId: params.workflowId });
+            events.push({ type: "assetMedia.attachMediaItems", role: params.role, assetId: targetAssetId });
             if (attachMediaItemsError) {
                 const err = attachMediaItemsError;
                 if (hasRollbackResult) {
@@ -97,21 +98,21 @@ function createHarness({
                             width: 100,
                             height: 100,
                         },
-                        link: { workflow_id: params.workflowId, media_id: "media-migrated-1", role: params.role },
+                        link: { asset_id: targetAssetId, media_id: "media-migrated-1", role: params.role },
                         is_existing: false,
                         is_primary: params.role === "original",
                     },
                 ],
-                rollbackHandle: { workflowId: params.workflowId },
+                rollbackHandle: { assetId: targetAssetId },
             };
         },
         async rollbackAttachedMedia(handle) {
             this.rollbackCalls.push(handle);
-            events.push({ type: "workflowMedia.rollbackAttachedMedia", workflowId: handle?.workflowId });
+            events.push({ type: "assetMedia.rollbackAttachedMedia", assetId: handle?.assetId || handle?.workflowId });
             return { complete: rollbackComplete, skippedStorageKeys: [] };
         },
         async resolveOwnedSourceMedia({ mediaId, userId }) {
-            events.push({ type: "workflowMedia.resolveOwnedSourceMedia", mediaId });
+            events.push({ type: "assetMedia.resolveOwnedSourceMedia", mediaId });
             return {
                 id: mediaId,
                 url: `https://mock-storage.local/existing-${mediaId}.webp`,
@@ -123,27 +124,23 @@ function createHarness({
     };
 
     const mockDb = {
-        workflows: {
+        assets: {
             createCalls: [],
             deleteCalls: [],
-            async createWorkflow(wf) {
-                events.push({ type: "db.workflows.createWorkflow", wf });
-                if (createWorkflowError) throw createWorkflowError;
-                const created = { id: "wf-container-1", ...wf };
+            async createAsset(asset) {
+                events.push({ type: "db.assets.createAsset", asset });
+                if (createAssetError) throw createAssetError;
+                const created = { id: "wf-container-1", ...asset };
                 this.createCalls.push(created);
                 return created;
             },
             async deleteById(id) {
-                events.push({ type: "db.workflows.deleteById", id });
+                events.push({ type: "db.assets.deleteById", id });
                 this.deleteCalls.push(id);
                 return { id };
             },
-            async getWorkflow(id) {
-                if (!workflowOwned) return null;
-                return { id, user_id: "user-1", project_id: "proj-1" };
-            },
             async findById(id) {
-                if (!workflowOwned) return null;
+                if (!assetOwned) return null;
                 return { id, project_id: "proj-1", user_id: "user-1" };
             },
         },
@@ -163,9 +160,9 @@ function createHarness({
         },
     };
 
-    const mockWorkflowAuthService = {
-        async verifyWorkflowOwnership(workflowId, userId) {
-            return workflowOwned;
+    const mockAssetAuthService = {
+        async verifyAssetOwnership(assetId, userId) {
+            return assetOwned;
         },
         async verifyMediaOwnership(mediaId, userId) {
             return true;
@@ -175,21 +172,21 @@ function createHarness({
     const service = new AssetUploadService({
         db: mockDb,
         mediaUploadService: mockMediaUploadService,
-        workflowMediaService: mockWorkflowMediaService,
-        authService: mockWorkflowAuthService,
+        assetMediaService: mockAssetMediaService,
+        authService: mockAssetAuthService,
     });
 
     return {
         service,
         events,
         mockMediaUploadService,
-        mockWorkflowMediaService,
+        mockAssetMediaService,
         mockDb,
     };
 }
 
-describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaService (Ticket 04)", () => {
-    it("0. Constructor fail-fast: throws if mediaUploadService or workflowMediaService is missing", () => {
+describe("AssetUploadService — Migrated to MediaUploadService & AssetMediaService (Ticket 04)", () => {
+    it("0. Constructor fail-fast: throws if mediaUploadService or assetMediaService is missing", () => {
         assert.throws(
             () => new AssetUploadService({ db: {} }),
             /AssetUploadService requires mediaUploadService with an upload method\./
@@ -200,38 +197,38 @@ describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaS
         );
         assert.throws(
             () => new AssetUploadService({ db: {}, mediaUploadService: { upload: async () => {} } }),
-            /AssetUploadService requires workflowMediaService with an attachMediaItems method\./
+            /AssetUploadService requires assetMediaService with an attachMediaItems method\./
         );
         assert.throws(
             () => new AssetUploadService({
                 db: {},
                 mediaUploadService: { upload: async () => {} },
-                workflowMediaService: { attachMediaItems: async () => {} },
+                assetMediaService: { attachMediaItems: async () => {} },
             }),
-            /AssetUploadService requires authService with a verifyWorkflowOwnership method\./
+            /AssetUploadService requires authService with a verifyAssetOwnership method\./
         );
         assert.throws(
             () => new AssetUploadService({
                 db: {},
                 mediaUploadService: { upload: async () => {} },
-                workflowMediaService: { attachMediaItems: async () => {} },
+                assetMediaService: { attachMediaItems: async () => {} },
                 authService: {},
             }),
-            /AssetUploadService requires authService with a verifyWorkflowOwnership method\./
+            /AssetUploadService requires authService with a verifyAssetOwnership method\./
         );
         // Single dependency key: the legacy workflowAuthService alias does not satisfy authService
         assert.throws(
             () => new AssetUploadService({
                 db: {},
                 mediaUploadService: { upload: async () => {} },
-                workflowMediaService: { attachMediaItems: async () => {} },
-                workflowAuthService: { verifyWorkflowOwnership: async () => true },
+                assetMediaService: { attachMediaItems: async () => {} },
+                workflowAuthService: { verifyAssetOwnership: async () => true },
             }),
-            /AssetUploadService requires authService with a verifyWorkflowOwnership method\./
+            /AssetUploadService requires authService with a verifyAssetOwnership method\./
         );
     });
 
-    it("1. Standalone upload: uses DEFAULT_UPLOAD_POLICY, creates UPLOAD containerWf, attaches with role: 'original', returns DTO", async () => {
+    it("1. Standalone upload: uses DEFAULT_UPLOAD_POLICY, creates UPLOAD containerAsset, attaches with role: 'original', returns DTO", async () => {
         const h = createHarness();
         const result = await h.service.uploadAsset({
             source: { buffer: VALID_PNG_1X1, originalname: "photo.png", mimetype: "image/png" },
@@ -248,14 +245,14 @@ describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaS
         assert.equal(uploadCall.userId, "user-1");
 
         // Assert Asset container was created with source_type: "upload"
-        assert.equal(h.mockDb.workflows.createCalls.length, 1);
-        assert.equal(h.mockDb.workflows.createCalls[0].source_type, "upload");
-        assert.equal(h.mockDb.workflows.createCalls[0].project_id, "proj-1");
+        assert.equal(h.mockDb.assets.createCalls.length, 1);
+        assert.equal(h.mockDb.assets.createCalls[0].source_type, "upload");
+        assert.equal(h.mockDb.assets.createCalls[0].project_id, "proj-1");
 
-        // Assert WorkflowMediaService.attachMediaItems was called with role: "original" and maxAllowed: null
-        assert.equal(h.mockWorkflowMediaService.attachCalls.length, 1);
-        const attachCall = h.mockWorkflowMediaService.attachCalls[0];
-        assert.equal(attachCall.workflowId, "wf-container-1");
+        // Assert AssetMediaService.attachMediaItems was called with role: "original" and maxAllowed: null
+        assert.equal(h.mockAssetMediaService.attachCalls.length, 1);
+        const attachCall = h.mockAssetMediaService.attachCalls[0];
+        assert.equal(attachCall.assetId, "wf-container-1");
         assert.equal(attachCall.role, "original");
         assert.strictEqual(attachCall.maxAllowed, null);
         assert.equal(attachCall.items[0].kind, "uploaded");
@@ -270,22 +267,22 @@ describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaS
         assert.equal(result.url, "https://mock-storage.local/migrated.webp");
     });
 
-    it("2. Existing workflow upload: attaches with role: 'output', does NOT create containerWf", async () => {
+    it("2. Existing asset upload: attaches with role: 'output', does NOT create containerAsset", async () => {
         const h = createHarness();
         const result = await h.service.uploadAsset({
             source: { buffer: VALID_PNG_1X1, originalname: "photo.png", mimetype: "image/png" },
             userId: "user-1",
             projectId: "proj-1",
-            workflowId: "wf-existing-42",
+            assetId: "wf-existing-42",
         });
 
-        // Assert no container workflow was created
-        assert.equal(h.mockDb.workflows.createCalls.length, 0);
+        // Assert no container asset was created
+        assert.equal(h.mockDb.assets.createCalls.length, 0);
 
         // Assert attached with role: "output" to wf-existing-42
-        assert.equal(h.mockWorkflowMediaService.attachCalls.length, 1);
-        const attachCall = h.mockWorkflowMediaService.attachCalls[0];
-        assert.equal(attachCall.workflowId, "wf-existing-42");
+        assert.equal(h.mockAssetMediaService.attachCalls.length, 1);
+        const attachCall = h.mockAssetMediaService.attachCalls[0];
+        assert.equal(attachCall.assetId, "wf-existing-42");
         assert.equal(attachCall.role, "output");
         assert.strictEqual(attachCall.maxAllowed, null);
 
@@ -293,7 +290,7 @@ describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaS
         assert.equal(result.isNew, true);
     });
 
-    it("3. Explicit 4-step rollback order: when attachMediaItems fails and complete === true, deletes containerWf", async () => {
+    it("3. Explicit 4-step rollback order: when attachMediaItems fails and complete === true, deletes containerAsset", async () => {
         const attachError = new Error("DB attach failure");
         const h = createHarness({ attachMediaItemsError: attachError, rollbackComplete: true });
 
@@ -306,21 +303,21 @@ describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaS
             /DB attach failure/
         );
 
-        // Verify containerWf was deleted
-        assert.equal(h.mockDb.workflows.deleteCalls.length, 1);
-        assert.equal(h.mockDb.workflows.deleteCalls[0], "wf-container-1");
+        // Verify containerAsset was deleted
+        assert.equal(h.mockDb.assets.deleteCalls.length, 1);
+        assert.equal(h.mockDb.assets.deleteCalls[0], "wf-container-1");
 
-        // Verify event sequence: mediaUpload.upload -> createWorkflow -> attachMediaItems -> deleteById
+        // Verify event sequence: mediaUpload.upload -> createAsset -> attachMediaItems -> deleteById
         const eventTypes = h.events.map((e) => e.type);
         assert.deepEqual(eventTypes, [
             "mediaUpload.upload",
-            "db.workflows.createWorkflow",
-            "workflowMedia.attachMediaItems",
-            "db.workflows.deleteById",
+            "db.assets.createAsset",
+            "assetMedia.attachMediaItems",
+            "db.assets.deleteById",
         ]);
     });
 
-    it("4. Rollback incomplete (complete === false, e.g. primary restore failure): containerWf is NOT deleted", async () => {
+    it("4. Rollback incomplete (complete === false, e.g. primary restore failure): containerAsset is NOT deleted", async () => {
         const attachError = new Error("Primary restore failed");
         const h = createHarness({ attachMediaItemsError: attachError, rollbackComplete: false });
 
@@ -333,11 +330,11 @@ describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaS
             /Primary restore failed/
         );
 
-        // Assert containerWf was NOT deleted because rollback was incomplete
-        assert.equal(h.mockDb.workflows.deleteCalls.length, 0);
+        // Assert containerAsset was NOT deleted because rollback was incomplete
+        assert.equal(h.mockDb.assets.deleteCalls.length, 0);
     });
 
-    it("4b. Rollback undefined (rollbackResult missing or null): containerWf is NOT deleted", async () => {
+    it("4b. Rollback undefined (rollbackResult missing or null): containerAsset is NOT deleted", async () => {
         const attachError = new Error("Infrastructure crash without rollbackResult");
         const h = createHarness({ attachMediaItemsError: attachError, hasRollbackResult: false });
 
@@ -350,12 +347,12 @@ describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaS
             /Infrastructure crash without rollbackResult/
         );
 
-        assert.equal(h.mockDb.workflows.deleteCalls.length, 0);
+        assert.equal(h.mockDb.assets.deleteCalls.length, 0);
     });
 
-    it("5. Container workflow creation failure: discards uploaded storageKey and does not attempt attach", async () => {
-        const wfCreateError = new Error("Workflow insert failed");
-        const h = createHarness({ createWorkflowError: wfCreateError });
+    it("5. Container asset creation failure: discards uploaded storageKey and does not attempt attach", async () => {
+        const assetCreateError = new Error("Asset insert failed");
+        const h = createHarness({ createAssetError: assetCreateError });
 
         await assert.rejects(
             async () => h.service.uploadAsset({
@@ -363,7 +360,7 @@ describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaS
                 userId: "user-1",
                 projectId: "proj-1",
             }),
-            /Workflow insert failed/
+            /Asset insert failed/
         );
 
         // Assert discard was called with the uploaded storageKey
@@ -371,7 +368,7 @@ describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaS
         assert.deepEqual(h.mockMediaUploadService.discardCalls[0], ["user-1/uploads/migrated.webp"]);
 
         // Assert attach was never called
-        assert.equal(h.mockWorkflowMediaService.attachCalls.length, 0);
+        assert.equal(h.mockAssetMediaService.attachCalls.length, 0);
     });
 
     it("6. Pre-flight project authorization fails closed with 404 before calling mediaUploadService.upload", async () => {
@@ -390,7 +387,7 @@ describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaS
         assert.equal(h.mockMediaUploadService.uploadCalls.length, 0);
     });
 
-    it("7. Existing media_id source reuse: resolves via resolveOwnedSourceMedia and attaches to existing workflow", async () => {
+    it("7. Existing media_id source reuse: resolves via resolveOwnedSourceMedia and attaches to existing asset", async () => {
         const h = createHarness();
         const existingUuid = "00000000-0000-0000-0000-000000000099";
 
@@ -398,7 +395,7 @@ describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaS
             source: existingUuid,
             userId: "user-1",
             projectId: "proj-1",
-            workflowId: "wf-existing-42",
+            assetId: "wf-existing-42",
         });
 
         // Verify mediaUploadService was NOT called (no binary upload for existing media_id)
@@ -409,15 +406,15 @@ describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaS
         assert.equal(result.mediaId, existingUuid);
     });
 
-    it("8. Cross-tenant workflow authorization fails closed with 404 and discards uploaded storage key", async () => {
-        const h = createHarness({ workflowOwned: false });
+    it("8. Cross-tenant asset authorization fails closed with 404 and discards uploaded storage key", async () => {
+        const h = createHarness({ assetOwned: false });
 
         await assert.rejects(
             async () => h.service.uploadAsset({
                 source: { buffer: VALID_PNG_1X1 },
                 userId: "user-1",
                 projectId: "proj-1",
-                workflowId: "wf-foreign",
+                assetId: "wf-foreign",
             }),
             (err) => err.statusCode === 404
         );
@@ -448,8 +445,8 @@ describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaS
         );
     });
 
-    it("10. Integrated 4-step rollback with real WorkflowMediaService: executes unlink -> delete media -> discard -> delete containerWf", async () => {
-        const { WorkflowMediaService } = await import("#media/tools");
+    it("10. Integrated 4-step rollback with real AssetMediaService: executes unlink -> delete media -> discard -> delete containerAsset", async () => {
+        const { AssetMediaService } = await import("#media/tools");
 
         const orderEvents = [];
         const discarded = [];
@@ -491,8 +488,8 @@ describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaS
         const createdMedia = [];
         const deletedMediaIds = [];
         const unlinkedItems = [];
-        const workflows = [];
-        const deletedWorkflowIds = [];
+        const assets = [];
+        const deletedAssetIds = [];
 
         const integratedDb = {
             media: {
@@ -507,30 +504,29 @@ describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaS
                     return { id };
                 },
             },
-            workflowMedia: {
-                attachReferenceMedia: async ({ workflowId, mediaId, role }) => {
+            assetMedia: {
+                attachReferenceMedia: async ({ assetId, mediaId, role }) => {
                     orderEvents.push({ step: "attach", mediaId });
                     // Throw to simulate attach failure after media created
                     throw new Error("Simulated RPC attachment error");
                 },
-                unlink: async ({ workflowId, mediaId, role }) => {
+                unlink: async ({ assetId, mediaId, role }) => {
                     orderEvents.push({ step: "unlink", mediaId });
-                    unlinkedItems.push({ workflowId, mediaId, role });
+                    unlinkedItems.push({ assetId, mediaId, role });
                 },
                 findByMedia: async () => [],
             },
-            workflows: {
-                createWorkflow: async (wf) => {
+            assets: {
+                createAsset: async (asset) => {
                     const id = `wf-int-1`;
-                    workflows.push({ id, ...wf });
-                    return { id, ...wf };
+                    assets.push({ id, ...asset });
+                    return { id, ...asset };
                 },
                 deleteById: async (id) => {
-                    orderEvents.push({ step: "deleteContainerWf", id });
-                    deletedWorkflowIds.push(id);
+                    orderEvents.push({ step: "deleteContainerAsset", id });
+                    deletedAssetIds.push(id);
                     return { id };
                 },
-                getWorkflow: async (id) => ({ id, user_id: "user-1", project_id: "proj-1" }),
                 findById: async (id) => ({ id, user_id: "user-1", project_id: "proj-1" }),
             },
             projects: {
@@ -539,23 +535,23 @@ describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaS
             },
         };
 
-        const realWorkflowMediaService = new WorkflowMediaService({
+        const realAssetMediaService = new AssetMediaService({
             db: integratedDb,
             storageService: mockStorageService,
             mediaUploadService: mockMediaUploadService,
             authService: {
-                verifyWorkflowOwnership: async () => true,
+                verifyAssetOwnership: async () => true,
                 verifyMediaOwnership: async () => true,
             },
         });
 
         const integratedService = new AssetUploadService({
             db: integratedDb,
-            workflowMediaService: realWorkflowMediaService,
+            assetMediaService: realAssetMediaService,
             mediaUploadService: mockMediaUploadService,
             storageService: mockStorageService,
             authService: {
-                verifyWorkflowOwnership: async () => true,
+                verifyAssetOwnership: async () => true,
                 verifyMediaOwnership: async () => true,
             },
         });
@@ -569,14 +565,14 @@ describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaS
             /Simulated RPC attachment error/
         );
 
-        // Verify exact 4-step rollback order: deleteMedia -> discard -> deleteContainerWf
-        const rollbackSteps = orderEvents.filter((e) => ["unlink", "deleteMedia", "discard", "deleteContainerWf"].includes(e.step));
+        // Verify exact 4-step rollback order: deleteMedia -> discard -> deleteContainerAsset
+        const rollbackSteps = orderEvents.filter((e) => ["unlink", "deleteMedia", "discard", "deleteContainerAsset"].includes(e.step));
         assert.deepEqual(
             rollbackSteps.map((s) => s.step),
-            ["deleteMedia", "discard", "deleteContainerWf"]
+            ["deleteMedia", "discard", "deleteContainerAsset"]
         );
-        assert.equal(deletedWorkflowIds.length, 1);
-        assert.equal(deletedWorkflowIds[0], "wf-int-1");
+        assert.equal(deletedAssetIds.length, 1);
+        assert.equal(deletedAssetIds[0], "wf-int-1");
     });
 
     it("11. Client-controlled folder isolation: passing folder override to uploadAsset is ignored and never passed to MediaUploadService.upload", async () => {
@@ -616,9 +612,9 @@ describe("AssetUploadService — Migrated to MediaUploadService & WorkflowMediaS
         const service = new AssetUploadService({
             db: h.mockDb,
             mediaUploadService,
-            workflowMediaService: h.mockWorkflowMediaService,
+            assetMediaService: h.mockAssetMediaService,
             authService: {
-                verifyWorkflowOwnership: async () => true,
+                verifyAssetOwnership: async () => true,
                 verifyMediaOwnership: async () => true,
             },
         });
@@ -671,8 +667,8 @@ function makeIngestStub(url = "https://mock-storage.local/uploaded.webp") {
     return { stub, calls };
 }
 
-function baseMockDb({ latestProject = null, latestProjectError = null, workflowDerived = null, workflowDerivedError = null } = {}) {
-    const events = { workflowsCreated: [] };
+function baseMockDb({ latestProject = null, latestProjectError = null, assetDerived = null, assetDerivedError = null } = {}) {
+    const events = { assetsCreated: [] };
     return {
         events,
         db: {
@@ -683,26 +679,25 @@ function baseMockDb({ latestProject = null, latestProjectError = null, workflowD
                 },
                 findByUser: async () => [],
             },
-            workflows: {
-                createWorkflow: async (wfData) => {
-                    events.workflowsCreated.push({ ...wfData });
-                    return { id: `wf-new-${events.workflowsCreated.length}`, ...wfData };
+            assets: {
+                createAsset: async (assetData) => {
+                    events.assetsCreated.push({ ...assetData });
+                    return { id: `wf-new-${events.assetsCreated.length}`, ...assetData };
                 },
                 findById: async () => {
-                    if (workflowDerivedError) throw workflowDerivedError;
-                    return workflowDerived;
+                    if (assetDerivedError) throw assetDerivedError;
+                    return assetDerived;
                 },
-                getWorkflow: async () => null,
                 deleteById: async () => {},
             },
-            workflowMedia: {
-                attachReferenceMedia: async ({ workflowId, mediaId, role }) => ({
+            assetMedia: {
+                attachReferenceMedia: async ({ assetId, mediaId, role }) => ({
                     is_existing: false,
                     is_primary: true,
                     role,
                     media_id: mediaId,
                 }),
-                unlinkWorkflowMedia: async () => ({ unlinked: true }),
+                unlink: async () => ({ unlinked: true }),
                 getPrimaryMedia: async () => null,
                 setPrimaryMedia: async () => {},
                 findByMedia: async () => [],
@@ -741,25 +736,25 @@ function makeService(mockDb, ingest, { storageService = null } = {}) {
         },
     };
 
-    const workflowMediaService = new WorkflowMediaService({
+    const assetMediaService = new AssetMediaService({
         db: mockDb.db,
         storageService,
         mediaUploadService,
         authService: {
             verifyMediaOwnership: async () => true,
-            verifyWorkflowOwnership: async () => true,
+            verifyAssetOwnership: async () => true,
         },
     });
 
     return new AssetUploadService({
         db: mockDb.db,
         mediaUploadService,
-        workflowMediaService,
+        assetMediaService,
         mediaService: new MediaService({ db: mockDb.db }),
         storageService,
         authService: {
             verifyMediaOwnership: async () => true,
-            verifyWorkflowOwnership: async () => true,
+            verifyAssetOwnership: async () => true,
         },
     });
 }
@@ -767,7 +762,7 @@ function makeService(mockDb, ingest, { storageService = null } = {}) {
 describe("AssetUploadService — fail-closed default project resolution", () => {
     let origEnable;
     beforeEach(() => {
-        WorkflowMediaRepository.clearMemory();
+        AssetMediaRepository.clearMemory();
     });
 
     it("rejects with 400 when the user has no project, before ingesting the file", async () => {
@@ -776,7 +771,7 @@ describe("AssetUploadService — fail-closed default project resolution", () => 
         const service = makeService(mockDb, ingest);
         let flowRepo = null;
         try {
-            flowRepo = new WorkflowMediaRepository();
+            flowRepo = new AssetMediaRepository();
         } catch {}
 
         await assert.rejects(
@@ -784,7 +779,7 @@ describe("AssetUploadService — fail-closed default project resolution", () => 
             (err) => err.statusCode === 400 && err.errorCode === "VALIDATION_ERROR"
         );
         assert.equal(ingest.calls.ingestBinary, 0, "file must not be ingested when the default project is absent");
-        assert.equal(mockDb.events.workflowsCreated.length, 0, "no workflow may be created without a project");
+        assert.equal(mockDb.events.assetsCreated.length, 0, "no asset may be created without a project");
     });
 
     it("propagates project repository failures instead of treating them as 'no project'", async () => {
@@ -797,12 +792,12 @@ describe("AssetUploadService — fail-closed default project resolution", () => 
             /supabase connection reset/
         );
         assert.equal(ingest.calls.ingestBinary, 0);
-        assert.equal(mockDb.events.workflowsCreated.length, 0);
+        assert.equal(mockDb.events.assetsCreated.length, 0);
     });
 
     it("uses the most recent project as the default target when no project_id is supplied", async () => {
-        WorkflowMediaRepository.enableTestMemoryFallback?.();
-        WorkflowMediaRepository.clearMemory?.();
+        AssetMediaRepository.enableTestMemoryFallback?.();
+        AssetMediaRepository.clearMemory?.();
 
         const mockDb = baseMockDb({ latestProject: { id: "proj-latest", user_id: "user-123" } });
         const ingest = makeIngestStub();
@@ -814,7 +809,7 @@ describe("AssetUploadService — fail-closed default project resolution", () => 
             displayName: "Default target",
         });
         assert.equal(result.isNew, true);
-        assert.equal(mockDb.events.workflowsCreated[0]?.project_id, "proj-latest");
+        assert.equal(mockDb.events.assetsCreated[0]?.project_id, "proj-latest");
     });
 
     it("deletes the just-uploaded storage object when media persistence fails", async () => {
@@ -841,10 +836,10 @@ describe("AssetUploadService — fail-closed default project resolution", () => 
         assert.deepEqual(deletedUrls, ["https://mock-storage.local/uploaded.webp"]);
     });
 
-    it("deletes the just-uploaded storage object when workflow creation fails", async () => {
+    it("deletes the just-uploaded storage object when asset creation fails", async () => {
         const mockDb = baseMockDb({ latestProject: { id: "proj-latest", user_id: "user-123" } });
-        mockDb.db.workflows.createWorkflow = async () => {
-            throw new Error("workflow insert failed");
+        mockDb.db.assets.createAsset = async () => {
+            throw new Error("asset insert failed");
         };
         const ingest = makeIngestStub();
         const deletedUrls = [];
@@ -854,13 +849,13 @@ describe("AssetUploadService — fail-closed default project resolution", () => 
 
         await assert.rejects(
             async () => service.uploadAsset({ source: { buffer: VALID_PNG_BUFFER }, userId: "user-123" }),
-            /workflow insert failed/
+            /asset insert failed/
         );
         assert.deepEqual(deletedUrls, ["https://mock-storage.local/uploaded.webp"]);
     });
 
-    it("propagates a failing project derivation from the target workflow instead of persisting with no project", async () => {
-        const mockDb = baseMockDb({ workflowDerivedError: new Error("workflow lookup failed") });
+    it("propagates a failing project derivation from the target asset instead of persisting with no project", async () => {
+        const mockDb = baseMockDb({ assetDerivedError: new Error("asset lookup failed") });
         const ingest = makeIngestStub();
         const deletedUrls = [];
         const service = makeService(mockDb, ingest, {
@@ -871,12 +866,12 @@ describe("AssetUploadService — fail-closed default project resolution", () => 
             async () => service.uploadAsset({
                 source: { buffer: VALID_PNG_BUFFER },
                 userId: "user-123",
-                workflowId: "wf-existing",
+                assetId: "wf-existing",
             }),
-            /workflow lookup failed/
+            /asset lookup failed/
         );
         assert.deepEqual(deletedUrls, ["https://mock-storage.local/uploaded.webp"]);
-        assert.equal(mockDb.events.workflowsCreated.length, 0);
+        assert.equal(mockDb.events.assetsCreated.length, 0);
     });
 });
 }

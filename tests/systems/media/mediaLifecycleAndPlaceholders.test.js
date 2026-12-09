@@ -6,7 +6,7 @@ import { ExecutionEngine } from "../../../src/systems/workflow-engine/internal/c
 import { WorkflowExecutor } from "../../../src/systems/workflow-engine/internal/core/WorkflowExecutor.js";
 import { GraphCompiler } from "../../../src/systems/workflow-engine/internal/core/GraphCompiler.js";
 import { db } from "../../../src/container.js";
-import { MediaRepository, WorkflowMediaRepository, MediaWorkflowLifecycleService, MediaUploadService, persistExternalMedia, markMediaFailed } from "#media/tools";
+import { MediaRepository, AssetMediaRepository, MediaWorkflowLifecycleService, MediaUploadService, persistExternalMedia, markMediaFailed } from "#media/tools";
 import { StorageService } from "../../../src/systems/media/internal/media/storage/StorageService.js";
 import { InMemoryStorageProvider } from "../../../src/systems/media/internal/media/storage/providers/InMemoryStorageProvider.js";
 import { runReservationReaper } from "#billing/tools";
@@ -388,7 +388,7 @@ describe("Per-Run Media Cleanup & Cycle Boundary Tests (ExecutionEngine & GraphC
     assert.strictEqual(m3.status, "completed", "Cyclic graph failure must NOT modify completed media");
   });
 
-  it("TEST 4: WorkflowMediaRepository.failPendingMediaByWorkflow constructs atomic SQL query on asset_media with status filter", async () => {
+  it("TEST 4: AssetMediaRepository.failPendingMediaByAsset constructs atomic SQL query on asset_media with status filter", async () => {
     const capturedTables = [];
     let capturedUpdates = null;
     let capturedEq = [];
@@ -429,10 +429,10 @@ describe("Per-Run Media Cleanup & Cycle Boundary Tests (ExecutionEngine & GraphC
       },
     };
 
-    const repo = new WorkflowMediaRepository();
+    const repo = new AssetMediaRepository();
     repo.client = () => mockSupabase;
 
-    const result = await repo.failPendingMediaByWorkflow("wf-atomic-1", "Generation timed out");
+    const result = await repo.failPendingMediaByAsset("wf-atomic-1", "Generation timed out");
 
     assert.deepStrictEqual(capturedTables, ["asset_media", "media"]);
     assert.strictEqual(capturedUpdates.status, "failed");
@@ -584,8 +584,8 @@ describe("Base 2: Audio persistExternalMedia, MediaRepository metadata & markMed
         return { id, ...patch };
       },
     };
-    const mockWfMediaRepo = {
-      async isMediaLinkedToWorkflow() {
+    const mockAssetMediaRepo = {
+      async isMediaLinkedToAsset() {
         return true;
       },
     };
@@ -596,7 +596,7 @@ describe("Base 2: Audio persistExternalMedia, MediaRepository metadata & markMed
       userId: "user-audio-persist",
       saveType: "audio_output",
       mediaRepository: mockMediaRepo,
-      workflowMediaRepository: mockWfMediaRepo,
+      assetMediaRepository: mockAssetMediaRepo,
       uploadService,
     });
 

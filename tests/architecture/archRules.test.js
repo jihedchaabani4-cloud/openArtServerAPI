@@ -345,7 +345,7 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
         "src/systems/media/internal/media/services/MediaService.js",
         [
           `import { CharacterService } from "../../characters/services/CharacterService.js";`,
-          `import { getWorkflowMediaRepository } from "../../assets/tools.js";`,
+          `import { getAssetMediaRepository } from "../../assets/tools.js";`,
         ].join("\n")
       );
       assert.equal(checkRuleR10(mediaToFeature).length, 2);
@@ -363,7 +363,7 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
       assert.equal(checkRuleR10(forbiddenDeepMedia).length, 5);
 
       const forbiddenLegacyCore = makeFile(
-        "src/systems/media/internal/assets/services/WorkflowService.js",
+        "src/systems/media/internal/assets/services/AssetService.js",
         `import { MediaUploadService } from "../../core/services/MediaUploadService.js";\n`
       );
       assert.equal(checkRuleR10(forbiddenLegacyCore).length, 1);

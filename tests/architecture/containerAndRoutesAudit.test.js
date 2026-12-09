@@ -1,11 +1,11 @@
 import { describe, it, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import * as container from "../../src/container.js";
-import { db, workflowService, projectReadService } from "../../src/container.js";
+import { db, assetService, projectReadService } from "../../src/container.js";
 import { WorkflowDispatchService } from "#generation/tools";
 import {
-    WorkflowService,
-    WorkflowMediaService,
+    AssetService,
+    AssetMediaService,
     MediaUploadService,
     MediaService,
     MediaWorkflowLifecycleService,
@@ -30,7 +30,7 @@ import { redisConnection, workerRedisConnection, rateLimitRedisConnection } from
 // ─── Source: containerWiringBoundary.test.js ───
 {
 describe("Container Service Graph & Dependency Wiring Boundary", () => {
-    it("asserts that every WorkflowMediaService reachable from the container holds the exact same mediaUploadService instance", () => {
+    it("asserts that every AssetMediaService reachable from the container holds the exact same mediaUploadService instance", () => {
         // 1. Root MediaUploadService exists in container
         assert.ok(container.mediaUploadService, "container.mediaUploadService must be instantiated");
         assert.ok(container.mediaUploadService instanceof MediaUploadService, "must be instance of MediaUploadService");
@@ -38,44 +38,44 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
 
         const rootUploadService = container.mediaUploadService;
 
-        // 2. WorkflowService and its WorkflowMediaService
-        assert.ok(container.workflowService instanceof WorkflowService, "workflowService must be WorkflowService");
-        assert.ok(container.workflowService.mediaService instanceof WorkflowMediaService, "workflowService.mediaService must be WorkflowMediaService");
+        // 2. AssetService and its AssetMediaService
+        assert.ok(container.assetService instanceof AssetService, "assetService must be AssetService");
+        assert.ok(container.assetService.mediaService instanceof AssetMediaService, "assetService.mediaService must be AssetMediaService");
         assert.equal(
-            container.workflowService.mediaService.mediaUploadService,
+            container.assetService.mediaService.mediaUploadService,
             rootUploadService,
-            "workflowService.mediaService must hold the container's mediaUploadService instance"
+            "assetService.mediaService must hold the container's mediaUploadService instance"
         );
-        assert.ok(container.workflowService.authService, "workflowService must have authService");
+        assert.ok(container.assetService.authService, "assetService must have authService");
         assert.equal(
-            container.workflowService.mediaService.authService,
-            container.workflowService.authService,
-            "workflowService.mediaService must hold workflowService.authService"
+            container.assetService.mediaService.authService,
+            container.assetService.authService,
+            "assetService.mediaService must hold assetService.authService"
         );
         assert.equal(
-            typeof container.workflowService.mediaService.authService.verifyWorkflowOwnership,
+            typeof container.assetService.mediaService.authService.verifyAssetOwnership,
             "function",
-            "authService must provide verifyWorkflowOwnership"
+            "authService must provide verifyAssetOwnership"
         );
 
-        // 3. Container exported workflowMediaService alias
+        // 3. Container exported assetMediaService alias
         assert.equal(
-            container.workflowMediaService,
-            container.workflowService.mediaService,
-            "container.workflowMediaService must be the exact instance on workflowService.mediaService"
+            container.assetMediaService,
+            container.assetService.mediaService,
+            "container.assetMediaService must be the exact instance on assetService.mediaService"
         );
         assert.equal(
-            container.workflowMediaService.mediaUploadService,
+            container.assetMediaService.mediaUploadService,
             rootUploadService,
-            "container.workflowMediaService must hold root mediaUploadService"
+            "container.assetMediaService must hold root mediaUploadService"
         );
         assert.equal(
-            container.workflowMediaService.authService,
-            container.workflowService.authService,
-            "container.workflowMediaService must hold workflowService.authService"
+            container.assetMediaService.authService,
+            container.assetService.authService,
+            "container.assetMediaService must hold assetService.authService"
         );
 
-        // 4. AssetUploadService and its attached WorkflowMediaService
+        // 4. AssetUploadService and its attached AssetMediaService
         assert.ok(container.assetUploadService, "container.assetUploadService must be instantiated");
         assert.equal(
             container.assetUploadService.mediaUploadService,
@@ -83,13 +83,13 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
             "assetUploadService.mediaUploadService must hold root mediaUploadService"
         );
         assert.ok(
-            container.assetUploadService.workflowMediaService instanceof WorkflowMediaService,
-            "assetUploadService.workflowMediaService must be instance of WorkflowMediaService"
+            container.assetUploadService.assetMediaService instanceof AssetMediaService,
+            "assetUploadService.assetMediaService must be instance of AssetMediaService"
         );
         assert.equal(
-            container.assetUploadService.workflowMediaService.mediaUploadService,
+            container.assetUploadService.assetMediaService.mediaUploadService,
             rootUploadService,
-            "assetUploadService.workflowMediaService must hold root mediaUploadService"
+            "assetUploadService.assetMediaService must hold root mediaUploadService"
         );
 
         // 5. ElementMediaService: standalone wiring (decoupled from workflowMediaService & workflow authService)
@@ -101,6 +101,11 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
             "elementMediaService.mediaUploadService must hold root mediaUploadService"
         );
         assert.equal(
+            container.elementMediaService.assetMediaService,
+            undefined,
+            "elementMediaService must be decoupled from assetMediaService"
+        );
+        assert.equal(
             container.elementMediaService.workflowMediaService,
             undefined,
             "elementMediaService must be decoupled from workflowMediaService"
@@ -108,7 +113,7 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
         assert.equal(
             container.elementMediaService.authService,
             undefined,
-            "elementMediaService must be decoupled from workflow authService"
+            "elementMediaService must be decoupled from asset authService"
         );
         assert.equal(
             container.elementMediaService.mediaIngestionService,
@@ -116,14 +121,24 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
             "elementMediaService.mediaIngestionService must be removed"
         );
         assert.equal(
+            container.elementMediaService.assetService,
+            undefined,
+            "elementMediaService must be decoupled from assetService"
+        );
+        assert.equal(
             container.elementMediaService.workflowService,
             undefined,
             "elementMediaService.workflowService must be removed"
         );
 
-        // 6. CharacterService & CharacterMediaService: standalone wiring (decoupled from workflowService)
+        // 6. CharacterService & CharacterMediaService: standalone wiring (decoupled from assetService)
         assert.ok(container.db.characterMedia instanceof CharacterMediaRepository, "container.db.characterMedia must be CharacterMediaRepository");
         assert.ok(container.characterService, "container.characterService must be instantiated");
+        assert.equal(
+            container.characterService.assetService,
+            undefined,
+            "characterService must be decoupled from assetService"
+        );
         assert.equal(
             container.characterService.workflowService,
             undefined,
@@ -144,12 +159,11 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
 
         const originalDbProjectsFindById = container.db.projects.findById;
         const originalDbProjectsFindByUser = container.db.projects.findByUser;
-        const originalDbWorkflowsCreate = container.db.workflows.createWorkflow;
-        const originalDbWorkflowsDeleteById = container.db.workflows.deleteById;
-        const originalDbWorkflowsFindById = container.db.workflows.findById;
-        const originalDbWorkflowsGetWorkflow = container.db.workflows.getWorkflow;
+        const originalDbAssetsCreate = container.db.assets.createAsset;
+        const originalDbAssetsDeleteById = container.db.assets.deleteById;
+        const originalDbAssetsFindById = container.db.assets.findById;
         const originalDbMediaCreate = container.db.media.createMedia;
-        const originalVerifyWorkflowOwnership = container.workflowMediaService.authService.verifyWorkflowOwnership;
+        const originalVerifyAssetOwnership = container.assetMediaService.authService.verifyAssetOwnership;
 
         const VALID_PNG_BUFFER = Buffer.from(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
@@ -169,7 +183,7 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
                 };
             }
 
-            const mockWf = {
+            const mockAsset = {
                 id: "wf-wiring-new",
                 user_id: "user-wiring-1",
                 project_id: "proj-wiring-1",
@@ -177,11 +191,10 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
             };
             container.db.projects.findById = async (id) => ({ id, user_id: "user-wiring-1" });
             container.db.projects.findByUser = async (uid, pid) => [{ id: pid, user_id: uid }];
-            container.db.workflows.createWorkflow = async (data) => ({ ...mockWf, ...data });
-            container.db.workflows.findById = async () => mockWf;
-            container.db.workflows.getWorkflow = async () => mockWf;
-            container.db.workflows.deleteById = async () => ({ deleted: true });
-            container.workflowMediaService.authService.verifyWorkflowOwnership = async (id, uid) => (uid === "user-wiring-1");
+            container.db.assets.createAsset = async (data) => ({ ...mockAsset, ...data });
+            container.db.assets.findById = async () => mockAsset;
+            container.db.assets.deleteById = async () => ({ deleted: true });
+            container.assetMediaService.authService.verifyAssetOwnership = async (id, uid) => (uid === "user-wiring-1");
 
             // Simulate failure inside attachMediaItems (e.g. media insert failure or attach RPC failure)
             container.db.media.createMedia = async () => {
@@ -210,12 +223,11 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
             }
             container.db.projects.findById = originalDbProjectsFindById;
             container.db.projects.findByUser = originalDbProjectsFindByUser;
-            container.db.workflows.createWorkflow = originalDbWorkflowsCreate;
-            container.db.workflows.findById = originalDbWorkflowsFindById;
-            container.db.workflows.getWorkflow = originalDbWorkflowsGetWorkflow;
-            container.db.workflows.deleteById = originalDbWorkflowsDeleteById;
+            container.db.assets.createAsset = originalDbAssetsCreate;
+            container.db.assets.findById = originalDbAssetsFindById;
+            container.db.assets.deleteById = originalDbAssetsDeleteById;
             container.db.media.createMedia = originalDbMediaCreate;
-            container.workflowMediaService.authService.verifyWorkflowOwnership = originalVerifyWorkflowOwnership;
+            container.assetMediaService.authService.verifyAssetOwnership = originalVerifyAssetOwnership;
         }
     });
 
@@ -225,6 +237,11 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
             container.elementService.mediaService,
             container.elementMediaService,
             "container.elementService.mediaService must hold container.elementMediaService"
+        );
+        assert.equal(
+            container.elementService.assetService,
+            undefined,
+            "container.elementService must not depend on assetService"
         );
         assert.equal(
             container.elementService.workflowService,
@@ -263,6 +280,11 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
             "characterMediaService.mediaUploadService must hold container mediaUploadService"
         );
         assert.equal(
+            container.characterMediaService.assetMediaService,
+            undefined,
+            "characterMediaService must not depend on assetMediaService"
+        );
+        assert.equal(
             container.characterMediaService.workflowMediaService,
             undefined,
             "characterMediaService must not depend on workflowMediaService"
@@ -270,7 +292,7 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
         assert.equal(
             container.characterMediaService.authService,
             undefined,
-            "characterMediaService must not depend on workflow authService"
+            "characterMediaService must not depend on asset authService"
         );
 
         assert.ok(container.characterService, "container.characterService must exist");
@@ -278,6 +300,11 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
             container.characterService.mediaService,
             container.characterMediaService,
             "container.characterService.mediaService must hold container.characterMediaService"
+        );
+        assert.equal(
+            container.characterService.assetService,
+            undefined,
+            "container.characterService must not depend on assetService"
         );
         assert.equal(
             container.characterService.workflowService,
@@ -296,14 +323,14 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
         );
     });
 
-    it("TrashService & WorkflowRepository wiring: container exposes db.assets and trashService with shared domain services and zero circular references", () => {
+    it("TrashService & AssetRepository wiring: container exposes db.assets and trashService with shared domain services and zero circular references", () => {
         assert.equal(container.db.trash, undefined, "container.db.trash must be removed (soft-delete lives on assets.deleted_at)");
         assert.ok(container.trashService instanceof TrashService, "container.trashService must be instance of TrashService");
         assert.equal(container.trashService.db, container.db, "trashService.db must hold container.db");
         assert.equal(
-            container.trashService.workflowService,
-            container.workflowService,
-            "trashService.workflowService must hold container.workflowService"
+            container.trashService.assetService,
+            container.assetService,
+            "trashService.assetService must hold container.assetService"
         );
         assert.equal(
             container.trashService.elementService,
@@ -315,11 +342,11 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
             container.characterService,
             "trashService.characterService must hold container.characterService"
         );
-        assert.equal(container.workflowService.trashService, undefined, "workflowService must not depend on trashService");
+        assert.equal(container.assetService.trashService, undefined, "assetService must not depend on trashService");
         assert.equal(container.elementService.trashService, undefined, "elementService must not depend on trashService");
         assert.equal(container.characterService.trashService, undefined, "characterService must not depend on trashService");
         assert.equal(container.folderService.assetRepo, container.db.assets, "folderService.assetRepo must hold container.db.assets");
-        assert.equal(container.folderService.workflowService, container.workflowService, "folderService.workflowService must hold container.workflowService");
+        assert.equal(container.folderService.assetService, container.assetService, "folderService.assetService must hold container.assetService");
     });
 
     it("Media platform wiring: container exposes MediaService & MediaWorkflowLifecycleService and drops legacy ingestion shims", () => {
@@ -431,23 +458,22 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
   };
 
   // Mock repositories to return foreign ownership for test entities
-  let origVerifyWorkflow;
-  let origVerifyWorkflowBulk;
+  let origVerifyAsset;
+  let origVerifyAssetBulk;
   let origVerifyMedia;
   let origProjectReadVerifyMedia;
   let origDbProjectsFindByUser;
   let origDbProjectsFindById;
-  let origDbWfFindByProjectsPaginated;
-  let origDbWfFindByIdInProjects;
-  let origDbWfFindById;
-  let origDbWfGetWorkflow;
+  let origDbAssetsFindByProjectsPaginated;
+  let origDbAssetsFindByIdInProjects;
+  let origDbAssetsFindById;
   let origDbMediaFindById;
   let origDevAuthBypass;
   let origRunRepoGetRun;
   let origDbCollectionItemsFindById;
   let origDbFoldersFindOwned;
   let origDbFoldersListByProject;
-  let origDbTrashDeleteByWorkflowAndUser;
+  let origDbAssetsRestoreAsset;
 
   let origSupabaseFrom;
   let origSupabaseAdminFrom;
@@ -512,14 +538,14 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     supabase.from = mockFrom;
     supabaseAdmin.from = mockFrom;
 
-    if (workflowService?.authService) {
-      origVerifyWorkflow = workflowService.authService.verifyWorkflowOwnership;
-      origVerifyWorkflowBulk = workflowService.authService.verifyWorkflowOwnershipBulk;
-      origVerifyMedia = workflowService.authService.verifyMediaOwnership;
+    if (assetService?.authService) {
+      origVerifyAsset = assetService.authService.verifyAssetOwnership;
+      origVerifyAssetBulk = assetService.authService.verifyAssetOwnershipBulk;
+      origVerifyMedia = assetService.authService.verifyMediaOwnership;
 
-      workflowService.authService.verifyWorkflowOwnership = async () => false;
-      workflowService.authService.verifyWorkflowOwnershipBulk = async () => null;
-      workflowService.authService.verifyMediaOwnership = async () => false;
+      assetService.authService.verifyAssetOwnership = async () => false;
+      assetService.authService.verifyAssetOwnershipBulk = async () => null;
+      assetService.authService.verifyMediaOwnership = async () => false;
     }
 
     if (projectReadService) {
@@ -540,16 +566,14 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       };
     }
 
-    if (db?.workflows) {
-      origDbWfFindByProjectsPaginated = db.workflows.findByProjectsPaginated;
-      origDbWfFindByIdInProjects = db.workflows.findByIdInProjects;
-      origDbWfFindById = db.workflows.findById;
-      origDbWfGetWorkflow = db.workflows.getWorkflow;
+    if (db?.assets) {
+      origDbAssetsFindByProjectsPaginated = db.assets.findByProjectsPaginated;
+      origDbAssetsFindByIdInProjects = db.assets.findByIdInProjects;
+      origDbAssetsFindById = db.assets.findById;
 
-      db.workflows.findByProjectsPaginated = async () => ({ workflows: [], total: 0 });
-      db.workflows.findByIdInProjects = async () => null;
-      db.workflows.findById = async () => null;
-      db.workflows.getWorkflow = async () => null;
+      db.assets.findByProjectsPaginated = async () => ({ workflows: [], total: 0 });
+      db.assets.findByIdInProjects = async () => null;
+      db.assets.findById = async () => null;
     }
 
     if (db?.media) {
@@ -570,18 +594,18 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       db.folders.listByProject = async () => [];
     }
 
-    if (db?.workflows) {
-      origDbTrashDeleteByWorkflowAndUser = db.workflows.restoreAsset;
-      db.workflows.restoreAsset = async () => null;
+    if (db?.assets) {
+      origDbAssetsRestoreAsset = db.assets.restoreAsset;
+      db.assets.restoreAsset = async () => null;
     }
   });
 
   afterEach(() => {
     process.env.DEV_AUTH_BYPASS = origDevAuthBypass;
-    if (workflowService?.authService) {
-      if (origVerifyWorkflow) workflowService.authService.verifyWorkflowOwnership = origVerifyWorkflow;
-      if (origVerifyWorkflowBulk) workflowService.authService.verifyWorkflowOwnershipBulk = origVerifyWorkflowBulk;
-      if (origVerifyMedia) workflowService.authService.verifyMediaOwnership = origVerifyMedia;
+    if (assetService?.authService) {
+      if (origVerifyAsset) assetService.authService.verifyAssetOwnership = origVerifyAsset;
+      if (origVerifyAssetBulk) assetService.authService.verifyAssetOwnershipBulk = origVerifyAssetBulk;
+      if (origVerifyMedia) assetService.authService.verifyMediaOwnership = origVerifyMedia;
     }
     if (projectReadService && origProjectReadVerifyMedia) {
       projectReadService._verifyMediaOwnership = origProjectReadVerifyMedia;
@@ -590,11 +614,10 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       if (origDbProjectsFindByUser) db.projects.findByUser = origDbProjectsFindByUser;
       if (origDbProjectsFindById) db.projects.findById = origDbProjectsFindById;
     }
-    if (db?.workflows) {
-      if (origDbWfFindByProjectsPaginated) db.workflows.findByProjectsPaginated = origDbWfFindByProjectsPaginated;
-      if (origDbWfFindByIdInProjects) db.workflows.findByIdInProjects = origDbWfFindByIdInProjects;
-      if (origDbWfFindById) db.workflows.findById = origDbWfFindById;
-      if (origDbWfGetWorkflow) db.workflows.getWorkflow = origDbWfGetWorkflow;
+    if (db?.assets) {
+      if (origDbAssetsFindByProjectsPaginated) db.assets.findByProjectsPaginated = origDbAssetsFindByProjectsPaginated;
+      if (origDbAssetsFindByIdInProjects) db.assets.findByIdInProjects = origDbAssetsFindByIdInProjects;
+      if (origDbAssetsFindById) db.assets.findById = origDbAssetsFindById;
     }
     if (db?.media && origDbMediaFindById) {
       db.media.findById = origDbMediaFindById;
@@ -606,8 +629,8 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       if (origDbFoldersFindOwned) db.folders.findOwned = origDbFoldersFindOwned;
       if (origDbFoldersListByProject) db.folders.listByProject = origDbFoldersListByProject;
     }
-    if (db?.workflows && origDbTrashDeleteByWorkflowAndUser) {
-      db.workflows.restoreAsset = origDbTrashDeleteByWorkflowAndUser;
+    if (db?.assets && origDbAssetsRestoreAsset) {
+      db.assets.restoreAsset = origDbAssetsRestoreAsset;
     }
     if (origSupabaseFrom) {
       supabase.from = origSupabaseFrom;

@@ -2,7 +2,7 @@ import { describe, it, beforeEach, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { PassThrough, Readable } from "node:stream";
 import sharp from "sharp";
-import { ELEMENT_REFERENCE_UPLOAD_POLICY, CHARACTER_SHEET_UPLOAD_POLICY, CHARACTER_DETAIL_UPLOAD_POLICY, ValidationError, UploadError, QuotaError, MediaUploadService, AssetUploadService, MediaService, WorkflowMediaRepository } from "#media/tools";
+import { ELEMENT_REFERENCE_UPLOAD_POLICY, CHARACTER_SHEET_UPLOAD_POLICY, CHARACTER_DETAIL_UPLOAD_POLICY, ValidationError, UploadError, QuotaError, MediaUploadService, AssetUploadService, MediaService, AssetMediaRepository } from "#media/tools";
 import { DEFAULT_UPLOAD_POLICY, GENERATED_OUTPUT_UPLOAD_POLICY, AUDIO_UPLOAD_POLICY, CLIP_VIDEO_UPLOAD_POLICY, resolveMiddlewarePolicy } from "../../../src/systems/media/internal/media/ingestion/UploadPolicy.js";
 import { MediaInspector } from "../../../src/systems/media/internal/media/ingestion/MediaInspector.js";
 import { extractAudioMetadata, extractMediaMetadata } from "../../../src/systems/media/internal/media/ingestion/MediaMetadataExtractor.js";
@@ -12,7 +12,7 @@ import { resetActiveUploadsForTest, resetInFlightBytesForTest } from "../../../s
 import { StorageService } from "../../../src/systems/media/internal/media/storage/StorageService.js";
 import { InMemoryStorageProvider } from "../../../src/systems/media/internal/media/storage/providers/InMemoryStorageProvider.js";
 import { createUploadMiddleware, assetsRouter, mediaIngestRouter, elementRoutes, charactersRouter } from "#media/api";
-import { WorkflowMediaService } from "#media/tools";
+import { AssetMediaService } from "#media/tools";
 import dns from "node:dns/promises";
 import http from "node:http";
 import express from "express";
@@ -944,25 +944,25 @@ describe("MediaUploadService Stateless Platform Contract", () => {
     });
 });
 
-describe("Canonical Primary-Media Persistence & WorkflowMedia Contract", () => {
-    it("Standalone upload directly persists workflow_media with role: 'original', is_primary: true on insert without redundant secondary call", async () => {
-        WorkflowMediaRepository.enableTestMemoryFallback();
-        WorkflowMediaRepository.clearMemory();
+describe("Canonical Primary-Media Persistence & AssetMedia Contract", () => {
+    it("Standalone upload directly persists asset_media with role: 'original', is_primary: true on insert without redundant secondary call", async () => {
+        AssetMediaRepository.enableTestMemoryFallback();
+        AssetMediaRepository.clearMemory();
 
-        let workflowInsertData = null;
+        let assetInsertData = null;
         let redundantSecondaryCalled = false;
 
-        const mockWorkflowsRepo = {
-            createWorkflow: async (wfData) => {
-                workflowInsertData = { ...wfData };
-                return { id: "wf-canonical-1", ...wfData };
+        const mockAssetsRepo = {
+            createAsset: async (assetData) => {
+                assetInsertData = { ...assetData };
+                return { id: "wf-canonical-1", ...assetData };
             },
             updatePrimaryMedia: async () => {
                 redundantSecondaryCalled = true;
             },
         };
 
-        const workflowMediaRepo = new WorkflowMediaRepository();
+        const assetMediaRepo = new AssetMediaRepository();
         let mediaTableCreatedRow = null;
         const mockMediaRepo = {
             createMedia: async (mediaData) => {
@@ -972,9 +972,9 @@ describe("Canonical Primary-Media Persistence & WorkflowMedia Contract", () => {
         };
 
         const mockDb = {
-            workflows: mockWorkflowsRepo,
+            assets: mockAssetsRepo,
             media: mockMediaRepo,
-            workflowMedia: workflowMediaRepo,
+            assetMedia: assetMediaRepo,
             projects: {
                 findByUser: async () => [{ id: "proj-canonical", user_id: "user-123" }],
             },
@@ -1002,25 +1002,25 @@ describe("Canonical Primary-Media Persistence & WorkflowMedia Contract", () => {
             discard: async () => ({ deletedCount: 0 }),
         };
 
-        const mockWfMediaService = new WorkflowMediaService({
+        const mockAssetMediaService = new AssetMediaService({
             db: mockDb,
             storageService: {},
             authService: {
-                verifyWorkflowOwnership: async () => true,
+                verifyAssetOwnership: async () => true,
                 verifyMediaOwnership: async () => true,
             },
             mediaUploadService: mockUploadService,
         });
 
-        const assetService = new AssetUploadService({
+        const assetUploadSvc = new AssetUploadService({
             db: mockDb,
             mediaUploadService: mockUploadService,
-            workflowMediaService: mockWfMediaService,
-            authService: mockWfMediaService.authService,
+            assetMediaService: mockAssetMediaService,
+            authService: mockAssetMediaService.authService,
             mediaService,
         });
 
-        const result = await assetService.uploadAsset({
+        const result = await assetUploadSvc.uploadAsset({
             source: { buffer: VALID_PNG_BUFFER, originalname: "photo.png", mimetype: "image/png" },
             userId: "user-123",
             projectId: "proj-canonical",
@@ -1033,15 +1033,15 @@ describe("Canonical Primary-Media Persistence & WorkflowMedia Contract", () => {
         assert.equal(result.workflowId, "wf-canonical-1");
 
         // 2. Assert asset creation never wrote to removed primary_media_id column and uses source_type: "upload"
-        assert.strictEqual(workflowInsertData.primary_media_id, undefined, "Must NOT write to assets.primary_media_id");
-        assert.equal(workflowInsertData.source_type, "upload");
+        assert.strictEqual(assetInsertData.primary_media_id, undefined, "Must NOT write to assets.primary_media_id");
+        assert.equal(assetInsertData.source_type, "upload");
 
         // 3. Assert media row never received is_primary (removed column on media table)
         assert.strictEqual(mediaTableCreatedRow.is_primary, undefined, "media table must NOT have is_primary column written");
 
-        // 4. Assert canonical workflow_media relation was persisted directly on createMedia with role: 'original' and is_primary: true
-        const primaryMedia = await workflowMediaRepo.getPrimaryMedia("wf-canonical-1");
-        assert.ok(primaryMedia, "A primary media record must exist in workflow_media");
+        // 4. Assert canonical asset_media relation was persisted directly on createMedia with role: 'original' and is_primary: true
+        const primaryMedia = await assetMediaRepo.getPrimaryMedia("wf-canonical-1");
+        assert.ok(primaryMedia, "A primary media record must exist in asset_media");
         assert.equal(primaryMedia.workflow_id, "wf-canonical-1");
         assert.equal(primaryMedia.media_id, "media-canonical-1");
         assert.equal(primaryMedia.role, "original", "Standalone upload must have role: 'original'");
@@ -1051,14 +1051,14 @@ describe("Canonical Primary-Media Persistence & WorkflowMedia Contract", () => {
         assert.equal(redundantSecondaryCalled, false, "Redundant secondary updatePrimaryMedia must not be called");
     });
 
-    it("WorkflowMediaRepository & all server repositories route to supabaseAdmin to bypass RLS in background operations", async () => {
+    it("AssetMediaRepository & all server repositories route to supabaseAdmin to bypass RLS in background operations", async () => {
         const { supabaseAdmin } = await import("#shared/db/supabase.js");
-        const wfMediaRepo = new WorkflowMediaRepository();
+        const assetMediaRepo = new AssetMediaRepository();
 
-        assert.equal(wfMediaRepo.client(), supabaseAdmin, "WorkflowMediaRepository.client() must return supabaseAdmin");
+        assert.equal(assetMediaRepo.client(), supabaseAdmin, "AssetMediaRepository.client() must return supabaseAdmin");
         assert.equal(db.media.client(), supabaseAdmin, "MediaRepository.client() must return supabaseAdmin");
         assert.equal(db.elements.client(), supabaseAdmin, "ElementRepository.client() must return supabaseAdmin");
-        assert.equal(db.workflows.client(), supabaseAdmin, "WorkflowRepository/BaseRepository.client() must return supabaseAdmin");
+        assert.equal(db.assets.client(), supabaseAdmin, "AssetRepository.client() must return supabaseAdmin");
         assert.equal(db.projects.client(), supabaseAdmin, "ProjectRepository.client() must return supabaseAdmin");
     });
 });

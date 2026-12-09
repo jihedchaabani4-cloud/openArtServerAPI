@@ -527,7 +527,7 @@ function setupBugHarness() {
         },
         media: {
             findById: async (id) => media.get(id) || null,
-            findMediaByIdOrWorkflow: async (id) => {
+            findMediaByIdOrAsset: async (id) => {
                 const m = media.get(id);
                 if (m) return m;
                 const rels = workflowMedia.filter((wm) => wm.workflow_id === id);
@@ -536,7 +536,7 @@ function setupBugHarness() {
                 }
                 return null;
             },
-            findByWorkflow: async (wfId) => {
+            findByAsset: async (wfId) => {
                 const rels = workflowMedia.filter((wm) => wm.workflow_id === wfId);
                 return rels.map((r) => media.get(r.media_id)).filter(Boolean);
             },

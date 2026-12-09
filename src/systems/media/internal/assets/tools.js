@@ -9,7 +9,9 @@
  */
 
 import { createLogger } from "#shared";
+import { assertOwns } from "#identity/tools";
 import {
+    MediaError,
     MediaValidationError,
     MediaConflictError,
 } from "../errors.js";
@@ -32,17 +34,49 @@ import { AssetMediaService } from "./services/AssetMediaService.js";
 import { AssetAuthorizationService } from "./services/AssetAuthorizationService.js";
 import { toAssetDto } from "./services/assetDto.js";
 import { assertMediaUsable, assertAllowedMediaType } from "./services/mediaGuards.js";
-import { setAssetsServices } from "./services/serviceAccessor.js";
+import { setAssetsServices, getAssetsServices } from "./services/serviceAccessor.js";
 
 const assetsToolsLogger = createLogger("assets-tools");
 
+let _assetRepo = null;
 let _assetMediaRepo = null;
 
 export function configureAssets(services = {}) {
-    if (services.assetMediaRepository) _assetMediaRepo = services.assetMediaRepository;
+    if (services.assetRepository !== undefined) _assetRepo = services.assetRepository;
+    else if (services.db?.assets) _assetRepo = services.db.assets;
+    else if (services.db?.workflows) _assetRepo = services.db.workflows;
+
+    if (services.assetMediaRepository !== undefined) _assetMediaRepo = services.assetMediaRepository;
     else if (services.db?.assetMedia) _assetMediaRepo = services.db.assetMedia;
     else if (services.db?.workflowMedia) _assetMediaRepo = services.db.workflowMedia;
+
     setAssetsServices(services);
+}
+
+function resolveAssetRepository(override = null) {
+    if (override) return override;
+    if (_assetRepo) return _assetRepo;
+    const configuredDb = getAssetsServices()?.db;
+    if (configuredDb?.assets) return configuredDb.assets;
+    if (configuredDb?.workflows) return configuredDb.workflows;
+    _assetRepo = new AssetRepository();
+    return _assetRepo;
+}
+
+function resolveAssetService(override = null) {
+    const service = override || getAssetsServices()?.assetService || null;
+    if (!service) {
+        throw new MediaError("MEDIA_CONFIG_ERROR", "AssetService is not configured", { statusCode: 500 });
+    }
+    return service;
+}
+
+function requireNonEmptyString(value, fieldName, operation) {
+    const trimmed = typeof value === "string" ? value.trim() : "";
+    if (!trimmed) {
+        throw new MediaValidationError(`${fieldName} is required for ${operation}`, { field: fieldName });
+    }
+    return trimmed;
 }
 
 export function getAssetMediaRepository() {
@@ -50,6 +84,283 @@ export function getAssetMediaRepository() {
         _assetMediaRepo = new AssetMediaRepository();
     }
     return _assetMediaRepo;
+}
+
+/**
+ * Creates a new versioned Asset container in a project.
+ */
+export async function createAsset({
+    projectId,
+    userId,
+    displayName = null,
+    sourceType = "upload",
+    folderId = null,
+    sourceAssetId = null,
+    metadata = undefined,
+    assetRepository = null,
+} = {}) {
+    const cleanProjectId = requireNonEmptyString(projectId, "projectId", "createAsset");
+    const cleanUserId = requireNonEmptyString(userId, "userId", "createAsset");
+
+    await assertOwns("project", cleanProjectId, cleanUserId);
+
+    const repo = resolveAssetRepository(assetRepository);
+    const created = await repo.createAsset({
+        project_id: cleanProjectId,
+        user_id: cleanUserId,
+        display_name: displayName,
+        source_type: sourceType,
+        folder_id: folderId,
+        source_asset_id: sourceAssetId,
+        ...(metadata !== undefined ? { metadata } : {}),
+    });
+
+    return toAssetDto(created);
+}
+
+function formatAssetMediaEntry(item) {
+    if (!item || typeof item !== "object") return null;
+    const mediaId = item.media_id || item.mediaId || item.id || null;
+    const url = typeof item.url === "string" && item.url.trim() ? item.url.trim() : null;
+    const role = item.role || item.mediaRole || null;
+    const isPrimary = Boolean(item.is_primary === true || item.isPrimary === true);
+    const versionNumber = item.version_number ?? item.versionNumber ?? null;
+    const parentMediaId = item.parent_media_id ?? item.parentMediaId ?? null;
+    const stepId = item.step_id || item.stepId || null;
+    const mimeType = item.mime_type || item.mimeType || null;
+    const mediaType = item.media_type || item.mediaType || null;
+    const mediaMeta =
+        (item.mediaMetadata && typeof item.mediaMetadata === "object" ? item.mediaMetadata : null) ||
+        (item.metadata && typeof item.metadata === "object" ? item.metadata : {});
+    const width = item.width !== undefined ? item.width : (mediaMeta.width ?? null);
+    const height = item.height !== undefined ? item.height : (mediaMeta.height ?? null);
+    const status = item.status || (url ? "success" : "processing");
+
+    return {
+        id: mediaId,
+        media_id: mediaId,
+        mediaId,
+        url,
+        role,
+        is_primary: isPrimary,
+        isPrimary,
+        status,
+        width,
+        height,
+        version_number: versionNumber,
+        versionNumber,
+        parent_media_id: parentMediaId,
+        parentMediaId,
+        ...(stepId ? { step_id: stepId, stepId } : {}),
+        ...(mimeType ? { mime_type: mimeType, mimeType } : {}),
+        ...(mediaType ? { media_type: mediaType, mediaType } : {}),
+        created_at: item.created_at || item.create_time || null,
+    };
+}
+
+function toHydratedAssetDto(asset, rawMediaRows = []) {
+    const base = toAssetDto(asset);
+    if (!base) return null;
+
+    const media = (Array.isArray(rawMediaRows) ? rawMediaRows : [])
+        .map(formatAssetMediaEntry)
+        .filter(Boolean);
+
+    const primaryItem =
+        media.find((item) => item.is_primary === true) ||
+        (base.primaryMediaId ? media.find((item) => item.id === base.primaryMediaId) : null) ||
+        null;
+
+    const primaryMediaId = primaryItem?.id || base.primaryMediaId || null;
+    const primaryMediaUrl = primaryItem?.url || null;
+
+    return {
+        ...base,
+        primaryMediaId,
+        primary_media_id: primaryMediaId,
+        primary_media_url: primaryMediaUrl,
+        media,
+    };
+}
+
+/**
+ * Retrieves a hydrated Asset DTO by ID, enforcing fail-closed ownership when `userId` is provided.
+ * Returns `null` when missing.
+ */
+export async function getAssetById({
+    assetId,
+    userId = null,
+    assetRepository = null,
+    assetMediaRepository = null,
+    mediaRepository = null,
+} = {}) {
+    const cleanAssetId = requireNonEmptyString(assetId, "assetId", "getAssetById");
+
+    if (userId) {
+        await assertOwns("asset", cleanAssetId, userId);
+    }
+
+    const repo = resolveAssetRepository(assetRepository);
+    const asset = await repo.findById(cleanAssetId);
+    if (!asset) return null;
+
+    const hydratedRows = await loadHydratedAssetMedia(asset.id || cleanAssetId, {
+        assetMediaRepository,
+        mediaRepository,
+    });
+
+    return toHydratedAssetDto(asset, hydratedRows);
+}
+
+/**
+ * Lists active project Assets with pagination and optional folder filtering,
+ * hydrated with `media[]`, `primary_media_id`, and `primary_media_url`.
+ */
+export async function listProjectAssets({
+    projectId,
+    userId = null,
+    limit = 50,
+    offset = 0,
+    folderId = undefined,
+    assetRepository = null,
+    assetMediaRepository = null,
+    mediaRepository = null,
+} = {}) {
+    const cleanProjectId = requireNonEmptyString(projectId, "projectId", "listProjectAssets");
+
+    if (userId) {
+        await assertOwns("project", cleanProjectId, userId);
+    }
+
+    const safeLimit = Number.isFinite(Number(limit)) ? Math.max(1, Math.min(200, Math.floor(Number(limit)))) : 50;
+    const safeOffset = Number.isFinite(Number(offset)) ? Math.max(0, Math.floor(Number(offset))) : 0;
+
+    const repo = resolveAssetRepository(assetRepository);
+    const rawAssets = (await repo.findByProject(cleanProjectId)) || [];
+
+    const filtered = rawAssets.filter((row) => {
+        if (!row || row.deleted_at) return false;
+        if (folderId === undefined) return true;
+        const rowFolderId = row.folder_id ?? row.folderId ?? null;
+        if (folderId === null) return rowFolderId === null;
+        return rowFolderId === String(folderId).trim();
+    });
+
+    const page = filtered.slice(safeOffset, safeOffset + safeLimit);
+    if (page.length === 0) return [];
+
+    const mediaRepo = assetMediaRepository || getAssetMediaRepository();
+    const mediaByAssetId = new Map();
+
+    if (mediaRepo && typeof mediaRepo.findByAssetIds === "function") {
+        const pageIds = page.map((a) => a.id).filter(Boolean);
+        let allRows = [];
+        try {
+            allRows = (await mediaRepo.findByAssetIds(pageIds)) || [];
+        } catch (err) {
+            assetsToolsLogger.debug(
+                { projectId: cleanProjectId, err: err?.message },
+                "[AssetsTools] Unable to bulk-load asset_media rows for listProjectAssets"
+            );
+            allRows = [];
+        }
+
+        let activeMediaRepo = mediaRepository;
+        const getMediaRepoSafe = () => {
+            if (activeMediaRepo) return activeMediaRepo;
+            try {
+                activeMediaRepo = getMediaRepository();
+            } catch {
+                activeMediaRepo = null;
+            }
+            return activeMediaRepo;
+        };
+
+        for (const row of allRows) {
+            if (!row) continue;
+            const aid = row.asset_id || row.assetId || row.workflow_id || row.workflowId;
+            if (!aid) continue;
+
+            let hydratedRow = row;
+            if (row.status === undefined && row.url === undefined) {
+                const itemId = row.media_id || row.id;
+                const mRepo = getMediaRepoSafe();
+                if (itemId && typeof mRepo?.findById === "function") {
+                    const full = await mRepo.findById(itemId).catch(() => null);
+                    if (full) {
+                        hydratedRow = { ...row, ...full, id: full.id || itemId };
+                    }
+                }
+            }
+
+            if (!mediaByAssetId.has(aid)) mediaByAssetId.set(aid, []);
+            mediaByAssetId.get(aid).push(hydratedRow);
+        }
+    } else {
+        await Promise.all(
+            page.map(async (asset) => {
+                const rows = await loadHydratedAssetMedia(asset.id, {
+                    assetMediaRepository: mediaRepo,
+                    mediaRepository,
+                });
+                mediaByAssetId.set(asset.id, rows);
+            })
+        );
+    }
+
+    return page.map((asset) => toHydratedAssetDto(asset, mediaByAssetId.get(asset.id) || []));
+}
+
+/**
+ * Updates an Asset's metadata by delegating cleanly to `AssetService.patchAsset` (zero HTTP `req`/`res`).
+ */
+export async function updateAsset({
+    assetId,
+    userId,
+    updates = {},
+    assetService = null,
+} = {}) {
+    const cleanAssetId = requireNonEmptyString(assetId, "assetId", "updateAsset");
+    const cleanUserId = requireNonEmptyString(userId, "userId", "updateAsset");
+    if (!updates || typeof updates !== "object" || Array.isArray(updates)) {
+        throw new MediaValidationError("updates must be a plain object for updateAsset", { field: "updates" });
+    }
+
+    const service = resolveAssetService(assetService);
+    return service.patchAsset({ id: cleanAssetId, userId: cleanUserId, body: updates });
+}
+
+/**
+ * Safely deletes an Asset by delegating cleanly to `AssetService.deleteAsset` (zero HTTP `req`/`res`).
+ */
+export async function deleteAsset({
+    assetId,
+    userId,
+    assetService = null,
+} = {}) {
+    const cleanAssetId = requireNonEmptyString(assetId, "assetId", "deleteAsset");
+    const cleanUserId = requireNonEmptyString(userId, "userId", "deleteAsset");
+
+    const service = resolveAssetService(assetService);
+    return service.deleteAsset({ assetId: cleanAssetId, userId: cleanUserId });
+}
+
+/**
+ * Pins a versioned media item as the Asset's primary media by delegating cleanly
+ * to `AssetService.setPrimaryMedia` (zero HTTP `req`/`res`).
+ */
+export async function setAssetPrimaryMedia({
+    assetId,
+    mediaId,
+    userId,
+    assetService = null,
+} = {}) {
+    const cleanAssetId = requireNonEmptyString(assetId, "assetId", "setAssetPrimaryMedia");
+    const cleanMediaId = requireNonEmptyString(mediaId, "mediaId", "setAssetPrimaryMedia");
+    const cleanUserId = requireNonEmptyString(userId, "userId", "setAssetPrimaryMedia");
+
+    const service = resolveAssetService(assetService);
+    return service.setPrimaryMedia({ assetId: cleanAssetId, mediaId: cleanMediaId, userId: cleanUserId });
 }
 
 /**

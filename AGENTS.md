@@ -39,7 +39,7 @@ apiOpenArt/
         ├── generation/               # System 1: Generation Intake, Queue Dispatch & BullMQ Worker
         ├── models/                   # System 2: Models Management (pure stateless provider/pricing kernel)
         ├── billing/                  # System 3: Billing & Wallet
-        ├── media/                    # System 4: Media, Storage & Media-Bearing Entities (core, assets, characters, elements)
+        ├── media/                    # System 4: Media, Storage & Media-Bearing Entities (media, assets, characters, elements)
         ├── identity/                 # System 5: Identity & Security
         ├── workspace/                # System 6: Workspace (Projects, Folders, Trash)
         └── workflow-engine/          # System 7: Standalone Queue-Free Black-Box DAG Engine (Rule R18)
@@ -63,20 +63,20 @@ src/systems/<system>/
     └── errors.js         # Single unified file for all system-specific AppError subclasses
 ```
 
-*(Systems with specialized engines or nested feature modules include dedicated internal subfolders such as `workflow-engine/internal/{core,nodes,skills,workflows}`, `generation/internal/workers`, `models/internal/{registry,execution,runtime,manifests,pricing,mapping,schema}`, `media/internal/{core,assets,characters,elements}`, `billing/internal/workers`, or `identity/internal/middleware`.)*
+*(Systems with specialized engines or nested feature modules include dedicated internal subfolders such as `workflow-engine/internal/{core,nodes,skills,workflows}`, `generation/internal/workers`, `models/internal/{registry,execution,runtime,manifests,pricing,mapping,schema}`, `media/internal/{media,assets,characters,elements}`, `billing/internal/workers`, or `identity/internal/middleware`.)*
 
 ---
 
 ## 3. The 10 Golden Rules for Coding Agents
 
-1. **Never Bypass `public/tools.js` & Media Sibling Isolation (`Rule R10`):**
-   When System A needs data or actions from System B, import **exclusively** from `#<system_b>/tools`. Never import anything from `src/systems/<system_b>/internal/**`. Inside `src/systems/media/internal/`, feature modules (`assets`, `characters`, `elements`) may import `src/systems/media/internal/core/**` and `src/systems/media/internal/errors.js`, but must **never** cross-import another sibling module.
+1. **Never Bypass `public/tools.js` & Media Peer-Module Black-Box Isolation (`Rule R10`):**
+   When System A needs data or actions from System B, import **exclusively** from `#<system_b>/tools`. Never import anything from `src/systems/<system_b>/internal/**`. Inside `src/systems/media/internal/`, the 4 equal peer modules (`media`, `assets`, `characters`, `elements`) are strictly isolated: `assets`, `characters`, and `elements` may import `internal/media/tools.js` and `internal/errors.js`, but must **never** deep-import `internal/media/*` subpaths or cross-import each other; `internal/media/**` must **never** import peer modules.
 2. **Never Import Your Own Public Barrel (`Rule R11`):**
    Files inside `src/systems/<system>/internal/**` must use relative imports (`../services/...`, `../db/...`) and must **never** import from their own `public/api.js` or `public/tools.js`.
 3. **Database & Supabase Isolation (`Rule R12`):**
    `@supabase/supabase-js` and `#shared/db/supabase.js` may **only** be imported inside `src/systems/*/internal/(<module>/)?db/**` and `src/systems/*/internal/(<module>/)?storage/**`. Controllers and services must call repository methods—never raw Supabase queries.
 4. **Express Confinement (`Rule R13`):**
-   `express` and HTTP `req`/`res` objects are confined to `src/api/`, `public/api.js`, `internal/controllers/`, and `internal/middleware/`. Never pass `req`, `res`, or raw DB clients into `public/tools.js` or `internal/services/`.
+   `express`, `multer`, and `cookie-parser` are confined to `index.js`, `src/api/`, `public/api.js`, and `internal/(<module>/)?middleware/`; HTTP `req`/`res` objects are confined to `src/api/`, `public/api.js`, `internal/(<module>/)?controllers/`, and `internal/(<module>/)?middleware/`. Never pass `req`, `res`, or raw DB clients into `public/tools.js`, `internal/<module>/tools.js`, or `internal/(<module>/)?services/`.
 5. **Zero Circular Dependencies (`Rule R14`):**
    Both static `import`/`require` and dynamic `await import(...)` are scanned by Tarjan's SCC algorithm at both file and system levels. Circular dependencies are strictly prohibited.
 6. **Closed `package.json` `#imports` & `workflow-engine` Allowlist (`Rule R15` & `Rule R18`):**

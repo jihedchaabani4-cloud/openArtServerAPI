@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-08
-- **Supersedes / Updates:** Updates `docs/adr/0010-decoupled-entities-and-versioned-asset-containers.md` and `docs/architecture/SYSTEMS_ARCHITECTURE.md`
+- **Supersedes / Updates:** Updates `docs/adr/0010-decoupled-entities-and-versioned-asset-containers.md` and `docs/architecture/SYSTEMS_ARCHITECTURE.md` (refined by `docs/adr/0014-media-peer-modules-and-media-tools-boundary.md`)
 
 ## Context
 
@@ -45,3 +45,4 @@ We executed an Expand–Contract consolidation reducing `src/systems/` from **9 
 - `src/systems/` contains exactly 7 canonical Business Systems, and `package.json#imports` exposes only those 7 systems plus `#shared`.
 - `generation` is focused cleanly on intake validation, BullMQ dispatch, workers, and read projections; `media` is the single system of record for raw media, storage, and all media-bearing entities (`assets`, `characters`, `elements`).
 - Zero SQL schema changes (`supabase/` untouched) and 100% preserved HTTP endpoints (`/api/media/*`, `/api/assets/*`, `/api/workflows/*`, `/api/characters/*`, `/api/v2/elements/*`).
+- **Refinement (`docs/adr/0014-media-peer-modules-and-media-tools-boundary.md`):** `internal/core/` was subsequently refactored into the pure peer module `internal/media/` with a single black-box `src/systems/media/internal/media/tools.js` boundary enforced by `Rule R10`, moving entity-specific upload policies, asset DB/HTTP concerns, and lifecycle helpers into their respective peer modules (`assets`, `characters`, `elements`) and thinning `public/tools.js` and `public/api.js` into pure composition barrels.

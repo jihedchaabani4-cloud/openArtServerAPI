@@ -207,7 +207,7 @@ export class CharacterMediaService {
     }
 
     /**
-     * Set or upload the primary 3-view turnaround sheet media for a character.
+     * Set or upload the 3-view turnaround sheet media for a character.
      * Uploads via MediaUploadService (CHARACTER_SHEET_UPLOAD_POLICY) and attaches via `db.characterMedia` (role: "sheet").
      */
     async uploadSheetMedia({ characterId, mediaId, imageUrl, file, projectId, userId }) {
@@ -220,8 +220,6 @@ export class CharacterMediaService {
         let createdMediaId = null;
         let attachedMediaId = null;
         let linkCreatedInCall = false;
-        let primaryModified = false;
-        let previousPrimaryId = null;
         let resolvedCharId = characterId;
 
         try {
@@ -260,9 +258,6 @@ export class CharacterMediaService {
             resolvedCharId = charRecord.id || characterId;
             const effectiveProjectId = projectId || charRecord.project_id || null;
             const charMediaRepo = this._getCharMediaRepo();
-
-            const existingPrimary = await charMediaRepo.getPrimaryMedia?.(resolvedCharId).catch(() => null);
-            previousPrimaryId = existingPrimary?.media_id || existingPrimary?.id || null;
 
             let targetMedia = null;
             if (file || imageUrl) {
@@ -304,14 +299,8 @@ export class CharacterMediaService {
                 mediaId: targetMedia.id,
                 role: "sheet",
                 maxAllowed: null,
-                autoPrimary: true,
             });
             linkCreatedInCall = attachRes?.is_existing !== true;
-
-            if (typeof charMediaRepo.setPrimaryMedia === "function") {
-                await charMediaRepo.setPrimaryMedia(resolvedCharId, targetMedia.id);
-                primaryModified = true;
-            }
 
             crudOperationLog({
                 traceId,
@@ -329,8 +318,6 @@ export class CharacterMediaService {
                     characterId: resolvedCharId,
                     role: "sheet",
                     mediaRole: "sheet",
-                    is_primary: true,
-                    isPrimary: true,
                     step_id: targetMedia.step_id || "upload",
                 },
                 ok: true,
@@ -349,15 +336,7 @@ export class CharacterMediaService {
                 }
             }
 
-            if (primaryModified) {
-                if (previousPrimaryId && typeof charMediaRepo.setPrimaryMedia === "function") {
-                    await charMediaRepo.setPrimaryMedia(resolvedCharId, previousPrimaryId).catch(() => null);
-                } else if (typeof charMediaRepo.clearPrimaryMedia === "function") {
-                    await charMediaRepo.clearPrimaryMedia(resolvedCharId).catch(() => null);
-                }
-            }
-
-            if (createdMediaId && typeof this.db.media?.deleteById === "function") {
+            if (createdMediaId && !mediaConfirmedDeleted && typeof this.db.media?.deleteById === "function") {
                 const deletedOk = await this.db.media
                     .deleteById(createdMediaId)
                     .then(() => true)
@@ -386,7 +365,6 @@ export class CharacterMediaService {
     /**
      * Attach a detail reference image to a character (`character_media.role = "detail"`).
      * Enforces CHARACTER_MAX_DETAIL_MEDIA = 5 fail-fast before upload and atomically inside `attach_character_media`.
-     * Never writes to `characters.primary_media_id`.
      */
     async uploadDetailMedia({ characterId, mediaId, imageUrl, file, projectId, userId }) {
         const traceId = randomUUID();
@@ -492,7 +470,6 @@ export class CharacterMediaService {
                     mediaId: targetMedia.id,
                     role: "detail",
                     maxAllowed: CHARACTER_MAX_DETAIL_MEDIA,
-                    autoPrimary: false,
                 });
             } catch (attachErr) {
                 if (isCharacterMediaQuotaError(attachErr)) {
@@ -523,8 +500,6 @@ export class CharacterMediaService {
                     characterId: resolvedCharId,
                     role: "detail",
                     mediaRole: "detail",
-                    is_primary: Boolean(attachRes?.is_primary === true),
-                    isPrimary: Boolean(attachRes?.is_primary === true),
                     step_id: targetMedia.step_id || "upload",
                 },
                 ok: true,

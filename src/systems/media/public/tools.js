@@ -67,6 +67,10 @@ import { CharacterMediaRepository, characterMediaRepository } from "../internal/
 import { CharacterService } from "../internal/characters/services/CharacterService.js";
 import { CharacterMediaService } from "../internal/characters/services/CharacterMediaService.js";
 import {
+    formatCharacterMediaItem,
+    resolveCharacterSheetMedia,
+} from "../internal/characters/services/characterMediaDto.js";
+import {
     CharactersError,
     CharactersValidationError,
     CharactersNotFoundError,
@@ -1137,14 +1141,16 @@ export function configureCharacters(services = {}) {
 
 const CHARACTER_VISUAL_ROLE_PRIORITY = Object.freeze([
     "sheet",
-    "turnaround",
-    "avatar",
     "detail",
-    "reference",
-    "output",
-    "original",
 ]);
-const CHARACTER_SHEET_ROLES = new Set(["sheet", "turnaround", "avatar"]);
+const CHARACTER_SHEET_ROLES = new Set(["sheet"]);
+
+function parseCharacterMediaTimestampMs(item) {
+    const raw = item?.created_at || item?.character_media_created_at || item?.create_time || null;
+    if (!raw) return -Infinity;
+    const ms = Date.parse(raw);
+    return Number.isNaN(ms) ? -Infinity : ms;
+}
 
 async function resolveCharacterVisualMedia(characterId, { charMediaRepo, mediaRepository = null } = {}) {
     const repo = charMediaRepo || characterMediaRepository;
@@ -1173,10 +1179,11 @@ async function resolveCharacterVisualMedia(characterId, { charMediaRepo, mediaRe
     };
 
     const hydrated = [];
-    for (const item of rawRows) {
+    for (let i = 0; i < rawRows.length; i++) {
+        const item = rawRows[i];
         if (!item) continue;
         if (item.status !== undefined || item.url !== undefined) {
-            hydrated.push(item);
+            hydrated.push({ item, index: i });
             continue;
         }
         const itemId = item.media_id || item.id;
@@ -1184,32 +1191,37 @@ async function resolveCharacterVisualMedia(characterId, { charMediaRepo, mediaRe
         if (itemId && typeof mRepo?.findById === "function") {
             const full = await mRepo.findById(itemId).catch(() => null);
             if (full) {
-                hydrated.push({ ...item, ...full, id: full.id || itemId });
+                hydrated.push({ item: { ...item, ...full, id: full.id || itemId }, index: i });
                 continue;
             }
         }
-        hydrated.push(item);
+        hydrated.push({ item, index: i });
     }
 
     const rolePriority = new Map(CHARACTER_VISUAL_ROLE_PRIORITY.map((r, idx) => [r, idx]));
     const defaultRank = rolePriority.size;
 
-    const validItems = hydrated.filter(isCompletedHttpMedia);
-    validItems.sort((a, b) => {
-        const aPrimary = a.is_primary === true || a.isPrimary === true ? 0 : 1;
-        const bPrimary = b.is_primary === true || b.isPrimary === true ? 0 : 1;
-        if (aPrimary !== bPrimary) return aPrimary - bPrimary;
-
-        const aRole = String(a.role || a.mediaRole || "").toLowerCase();
-        const bRole = String(b.role || b.mediaRole || "").toLowerCase();
+    const validEntries = hydrated.filter(({ item }) => isCompletedHttpMedia(item));
+    validEntries.sort((a, b) => {
+        const aRole = String(a.item.role || a.item.mediaRole || "").toLowerCase();
+        const bRole = String(b.item.role || b.item.mediaRole || "").toLowerCase();
         const aRank = rolePriority.has(aRole) ? rolePriority.get(aRole) : defaultRank;
         const bRank = rolePriority.has(bRole) ? rolePriority.get(bRole) : defaultRank;
-        return aRank - bRank;
+        if (aRank !== bRank) return aRank - bRank;
+
+        if (aRole === "sheet" && bRole === "sheet") {
+            const aTs = parseCharacterMediaTimestampMs(a.item);
+            const bTs = parseCharacterMediaTimestampMs(b.item);
+            if (aTs !== bTs) return bTs - aTs;
+            return b.index - a.index;
+        }
+
+        return a.index - b.index;
     });
 
     const seenUrls = new Set();
     const results = [];
-    for (const item of validItems) {
+    for (const { item } of validEntries) {
         const url = item.url.trim();
         if (seenUrls.has(url)) continue;
         seenUrls.add(url);
@@ -1218,7 +1230,6 @@ async function resolveCharacterVisualMedia(characterId, { charMediaRepo, mediaRe
             id: item.media_id || item.id || null,
             url,
             role: item.role || item.mediaRole || null,
-            isPrimary: Boolean(item.is_primary === true || item.isPrimary === true),
             status: item.status,
         });
     }
@@ -1270,7 +1281,7 @@ export async function getCharacterPromptContext({
 
     const referenceMediaUrls = visualMedia.map((m) => m.url);
     const sheetImages = visualMedia
-        .filter((m) => m.isPrimary === true || CHARACTER_SHEET_ROLES.has(String(m.role || "").toLowerCase()))
+        .filter((m) => CHARACTER_SHEET_ROLES.has(String(m.role || "").toLowerCase()))
         .map((m) => m.url);
     const detailImages = visualMedia
         .filter((m) => !sheetImages.includes(m.url))
@@ -1526,8 +1537,10 @@ export {
     WorkflowMediaService,
     WorkflowAuthorizationService,
 
-    // Asset DTO & Media Guard Helpers
+    // Asset & Character DTO / Media Guard Helpers
     toAssetDto,
+    formatCharacterMediaItem,
+    resolveCharacterSheetMedia,
     assertMediaUsable,
     assertAllowedMediaType,
 

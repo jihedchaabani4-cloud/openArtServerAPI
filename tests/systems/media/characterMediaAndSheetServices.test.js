@@ -11,6 +11,8 @@ import {
     WorkflowMediaRepository,
     configureMedia,
     getMediaRepository,
+    formatCharacterMediaItem,
+    resolveCharacterSheetMedia,
 } from "#media/tools";
 import { CHARACTER_MAX_DETAIL_MEDIA } from "../../../src/systems/media/internal/characters/services/CharacterMediaService.js";
 import { CharacterGenerationService } from "../../../src/systems/media/internal/characters/services/CharacterGenerationService.js";
@@ -114,13 +116,21 @@ describe("CharacterMediaService — Standalone character_media & OwnershipServic
             characterMedia: {
                 findByCharacter: async (charId) => charMediaStore.filter((cm) => cm.character_id === charId),
                 findByMedia: async (mediaId) => charMediaStore.filter((cm) => cm.media_id === mediaId),
-                getPrimaryMedia: async (charId) =>
-                    charMediaStore.find((cm) => cm.character_id === charId && cm.is_primary === true) || null,
-                attachMedia: async ({ characterId, mediaId, role = "detail", maxAllowed = null, autoPrimary = false }) => {
+                getLatestSheetMedia: async (charId) => {
+                    const sheets = charMediaStore
+                        .filter((cm) => cm.character_id === charId && cm.role === "sheet")
+                        .sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0));
+                    return sheets[0] || null;
+                },
+                attachMedia: async ({ characterId, mediaId, role = "detail", maxAllowed = null }) => {
                     const existing = charMediaStore.find(
-                        (cm) => cm.character_id === characterId && cm.media_id === mediaId && cm.role === role
+                        (cm) => cm.character_id === characterId && cm.media_id === mediaId
                     );
                     if (existing) {
+                        if (role === "sheet") {
+                            existing.role = "sheet";
+                            existing.created_at = new Date().toISOString();
+                        }
                         return { ...existing, is_existing: true };
                     }
                     const currentRoleLinks = charMediaStore.filter(
@@ -131,46 +141,22 @@ describe("CharacterMediaService — Standalone character_media & OwnershipServic
                         err.code = "P0001";
                         throw err;
                     }
-                    const hasPrimary = charMediaStore.some((cm) => cm.character_id === characterId && cm.is_primary === true);
-                    const isPrimary = Boolean(autoPrimary && !hasPrimary);
                     const link = {
                         character_id: characterId,
                         media_id: mediaId,
                         role,
-                        is_primary: isPrimary,
+                        created_at: new Date().toISOString(),
                         is_existing: false,
                     };
                     charMediaStore.push(link);
-                    if (isPrimary) {
-                        const c = charactersStore.find((ch) => ch.id === characterId);
-                        if (c) c.primary_media_id = mediaId;
-                    }
                     return link;
-                },
-                setPrimaryMedia: async (charId, mediaId) => {
-                    for (const link of charMediaStore) {
-                        if (link.character_id === charId) {
-                            link.is_primary = link.media_id === mediaId;
-                        }
-                    }
-                    const c = charactersStore.find((ch) => ch.id === charId);
-                    if (c) c.primary_media_id = mediaId;
-                    return { character_id: charId, media_id: mediaId, is_primary: true };
-                },
-                clearPrimaryMedia: async (charId) => {
-                    for (const link of charMediaStore) {
-                        if (link.character_id === charId) link.is_primary = false;
-                    }
-                    const c = charactersStore.find((ch) => ch.id === charId);
-                    if (c) c.primary_media_id = null;
-                    return { character_id: charId, cleared: true };
                 },
                 unlinkAndReapOrphan: async (charId, mediaId, role = null) => {
                     const idx = charMediaStore.findIndex(
                         (cm) => cm.character_id === charId && cm.media_id === mediaId && (!role || cm.role === role)
                     );
                     if (idx === -1) return { unlinked: false, is_orphan: false, storage_url: null, remaining_links: 0 };
-                    const [removed] = charMediaStore.splice(idx, 1);
+                    charMediaStore.splice(idx, 1);
                     const remaining = charMediaStore.filter((cm) => cm.media_id === mediaId).length;
                     let storageUrl = null;
                     if (remaining === 0) {
@@ -185,7 +171,6 @@ describe("CharacterMediaService — Standalone character_media & OwnershipServic
                         is_orphan: remaining === 0,
                         storage_url: storageUrl,
                         remaining_links: remaining,
-                        was_primary: Boolean(removed.is_primary),
                     };
                 },
             },
@@ -474,7 +459,7 @@ describe("CharacterMediaService — Standalone character_media & OwnershipServic
         });
     });
 
-    describe("4. Storage Policy & Primary Media Canonical Behavior", () => {
+    describe("4. Storage Policy & Pure Role Media Canonical Behavior", () => {
         it("client folder override ignored (stays character-sheets / character-details)", async () => {
             await service.uploadDetailMedia({
                 characterId: CHARACTER_ID,
@@ -499,7 +484,7 @@ describe("CharacterMediaService — Standalone character_media & OwnershipServic
             assert.ok(uploadCalls[1].policy === CHARACTER_SHEET_UPLOAD_POLICY);
         });
 
-        it("detail upload/attach never writes characters.primary_media_id", async () => {
+        it("detail upload/attach uses pure role='detail' with zero is_primary state and never mutates characters", async () => {
             const char = charactersStore.find((c) => c.id === CHARACTER_ID);
             assert.equal(char.primary_media_id, null);
 
@@ -510,8 +495,13 @@ describe("CharacterMediaService — Standalone character_media & OwnershipServic
                 projectId: PROJECT_ID,
             });
             assert.equal(char.primary_media_id, null, "Detail upload must NEVER write characters.primary_media_id");
+            assert.equal(detailRes.media.role, "detail");
+            assert.equal(detailRes.media.mediaRole, "detail");
+            assert.equal("is_primary" in detailRes.media, false, "Detail DTO must NOT expose is_primary");
+            assert.equal("isPrimary" in detailRes.media, false, "Detail DTO must NOT expose isPrimary");
             const detailLink = charMediaStore.find((cm) => cm.media_id === detailRes.media.id);
-            assert.equal(detailLink.is_primary, false, "Detail link must have is_primary: false");
+            assert.equal(detailLink.role, "detail");
+            assert.equal("is_primary" in detailLink, false);
 
             mockDb.characterMedia.attachMedia = async () => {
                 throw new Error("Simulated mid-way detail attach failure");
@@ -527,22 +517,24 @@ describe("CharacterMediaService — Standalone character_media & OwnershipServic
                 (err) => err.message === "Simulated mid-way detail attach failure"
             );
 
-            assert.equal(char.primary_media_id, null, "Detail mid-way failure must never change primary_media_id");
+            assert.equal(char.primary_media_id, null, "Detail mid-way failure must never mutate characters");
         });
 
-        it("sheet failure mid-way restores previous primary in character_media without writing dropped columns", async () => {
+        it("sheet attach failure mid-way rolls back media/storage and keeps previous latest sheet intact", async () => {
             const sheetRes = await service.uploadSheetMedia({
                 characterId: CHARACTER_ID,
                 file: { buffer: Buffer.from("sheet-bytes"), originalname: "sheet.png" },
                 userId: USER_ID,
                 projectId: PROJECT_ID,
             });
-            const sheetLink = charMediaStore.find((cm) => cm.media_id === sheetRes.media.id);
-            assert.equal(sheetLink.is_primary, true, "Sheet link must have is_primary: true");
+            assert.equal(sheetRes.media.role, "sheet");
+            assert.equal(sheetRes.media.mediaRole, "sheet");
+            assert.equal("is_primary" in sheetRes.media, false, "Sheet DTO must NOT expose is_primary");
+            assert.equal("isPrimary" in sheetRes.media, false, "Sheet DTO must NOT expose isPrimary");
 
-            const establishedPrimary = sheetRes.media.id;
-            mockDb.characterMedia.setPrimaryMedia = async () => {
-                throw new Error("Post-attach setPrimaryMedia failure");
+            const establishedSheetId = sheetRes.media.id;
+            mockDb.characterMedia.attachMedia = async () => {
+                throw new Error("Simulated sheet attach failure");
             };
 
             await assert.rejects(
@@ -552,13 +544,16 @@ describe("CharacterMediaService — Standalone character_media & OwnershipServic
                     userId: USER_ID,
                     projectId: PROJECT_ID,
                 }),
-                (err) => err.message === "Post-attach setPrimaryMedia failure"
+                (err) => err.message === "Simulated sheet attach failure"
             );
 
-            assert.equal(charMediaStore.find((cm) => cm.media_id === establishedPrimary)?.is_primary, true);
+            const latestAfterFailure = await mockDb.characterMedia.getLatestSheetMedia(CHARACTER_ID);
+            assert.equal(latestAfterFailure?.media_id, establishedSheetId, "Previous latest sheet must remain active on rollback");
+            assert.equal(mediaStore.length, 1, "Failed sheet media row must be rolled back");
+            assert.equal(discardCalls.length, 1, "Failed sheet storage object must be discarded");
         });
 
-        it("CharacterMediaService end-to-end integration with real CharacterMediaRepository (in-memory) attaches sheet & detail cleanly", async () => {
+        it("CharacterMediaService end-to-end integration with real CharacterMediaRepository (in-memory) attaches sheet & detail and promotes detail to sheet cleanly", async () => {
             CharacterMediaRepository.enableTestMemoryFallback();
             try {
                 const realRepo = new CharacterMediaRepository();
@@ -610,9 +605,12 @@ describe("CharacterMediaService — Standalone character_media & OwnershipServic
                 });
                 assert.ok(sheetRes.ok);
                 assert.equal(charPrimary, null, "Must not dual-write characters.primary_media_id");
-                const primaryLink = await realRepo.getPrimaryMedia(CHARACTER_ID);
-                assert.equal(primaryLink?.media_id, sheetRes.media.id);
-                assert.equal(primaryLink?.is_primary, true);
+                assert.equal("is_primary" in sheetRes.media, false);
+                assert.equal("isPrimary" in sheetRes.media, false);
+                const latestSheet = await realRepo.getLatestSheetMedia(CHARACTER_ID);
+                assert.equal(latestSheet?.media_id, sheetRes.media.id);
+                assert.equal(latestSheet?.role, "sheet");
+                assert.equal("is_primary" in latestSheet, false);
 
                 const detailRes = await integrationService.uploadDetailMedia({
                     characterId: CHARACTER_ID,
@@ -621,12 +619,32 @@ describe("CharacterMediaService — Standalone character_media & OwnershipServic
                     projectId: PROJECT_ID,
                 });
                 assert.ok(detailRes.ok);
+                assert.equal("is_primary" in detailRes.media, false);
+                assert.equal("isPrimary" in detailRes.media, false);
                 const allLinks = await realRepo.findByCharacter(CHARACTER_ID);
                 const detailLink = allLinks.find((l) => l.media_id === detailRes.media.id);
                 assert.equal(detailLink?.role, "detail");
-                assert.equal(detailLink?.is_primary, false);
-                const primaryAfterDetail = await realRepo.getPrimaryMedia(CHARACTER_ID);
-                assert.equal(primaryAfterDetail?.media_id, sheetRes.media.id, "Detail attach must not alter sheet primary cover");
+                assert.equal("is_primary" in detailLink, false);
+                const latestAfterDetail = await realRepo.getLatestSheetMedia(CHARACTER_ID);
+                assert.equal(latestAfterDetail?.media_id, sheetRes.media.id, "Detail attach must not alter latest sheet");
+
+                // Re-attaching an existing detail mediaId as sheet promotes its role and timestamp
+                const prevDetailCreatedAt = detailLink.created_at;
+                const promotedRes = await integrationService.uploadSheetMedia({
+                    characterId: CHARACTER_ID,
+                    mediaId: detailRes.media.id,
+                    userId: USER_ID,
+                    projectId: PROJECT_ID,
+                });
+                assert.ok(promotedRes.ok);
+                assert.equal(promotedRes.media.role, "sheet");
+                const latestAfterPromote = await realRepo.getLatestSheetMedia(CHARACTER_ID);
+                assert.equal(latestAfterPromote?.media_id, detailRes.media.id, "Promoted detail must become latest sheet");
+                assert.equal(latestAfterPromote?.role, "sheet");
+                assert.ok(
+                    Date.parse(latestAfterPromote.created_at) >= Date.parse(prevDetailCreatedAt),
+                    "Promoted row must update created_at timestamp"
+                );
             } finally {
                 CharacterMediaRepository.disableTestMemoryFallback();
             }
@@ -669,7 +687,7 @@ describe("Workflow ID resolution to media relation in Character & Element servic
         findByCharacter: async () => [],
         attachMedia: async (payload) => {
           attachedPayload = payload;
-          return { ...payload, is_primary: false, is_existing: false };
+          return { ...payload, is_existing: false };
         },
       },
     };
@@ -701,9 +719,8 @@ describe("Workflow ID resolution to media relation in Character & Element servic
     assert.equal(result.media.id, "media-uuid-456");
   });
 
-  it("CharacterMediaService.uploadSheetMedia with workflow ID resolves source media and sets character_media sheet primary", async () => {
+  it("CharacterMediaService.uploadSheetMedia with workflow ID resolves source media and attaches character_media with role='sheet' (no is_primary)", async () => {
     let attachedPayload = null;
-    let primarySet = null;
     let characterFieldsUpdated = null;
 
     const mockSourceMedia = {
@@ -729,14 +746,9 @@ describe("Workflow ID resolution to media relation in Character & Element servic
         },
       },
       characterMedia: {
-        getPrimaryMedia: async () => null,
         attachMedia: async (payload) => {
           attachedPayload = payload;
-          return { ...payload, is_primary: true, is_existing: false };
-        },
-        setPrimaryMedia: async (charId, mediaId) => {
-          primarySet = { charId, mediaId };
-          return { character_id: charId, media_id: mediaId, is_primary: true };
+          return { ...payload, is_existing: false };
         },
       },
     };
@@ -764,7 +776,9 @@ describe("Workflow ID resolution to media relation in Character & Element servic
     assert.equal(attachedPayload.characterId, "char-1");
     assert.equal(attachedPayload.mediaId, "media-uuid-789");
     assert.equal(attachedPayload.role, "sheet");
-    assert.deepEqual(primarySet, { charId: "char-1", mediaId: "media-uuid-789" });
+    assert.equal("autoPrimary" in attachedPayload, false, "Must NOT pass autoPrimary");
+    assert.equal("is_primary" in result.media, false, "Sheet media DTO must NOT expose is_primary");
+    assert.equal("isPrimary" in result.media, false, "Sheet media DTO must NOT expose isPrimary");
     assert.equal(characterFieldsUpdated, null, "Must not write dropped status/primary_media_id columns to characters");
   });
 
@@ -1106,12 +1120,16 @@ describe("Sheet Generation real service layer tests — workflow_media integrity
         },
       },
       characterMedia: {
-        attachMedia: async ({ characterId, mediaId, role, autoPrimary }) => {
-          const link = { character_id: characterId, media_id: mediaId, role, is_primary: Boolean(autoPrimary) };
+        attachMedia: async (payload) => {
+          const link = {
+            character_id: payload.characterId,
+            media_id: payload.mediaId,
+            role: payload.role,
+            hadAutoPrimary: "autoPrimary" in payload,
+          };
           charMediaTable.push(link);
           return link;
         },
-        setPrimaryMedia: async (characterId, mediaId) => ({ character_id: characterId, media_id: mediaId, is_primary: true }),
       },
     };
 
@@ -1147,7 +1165,7 @@ describe("Sheet Generation real service layer tests — workflow_media integrity
     );
     assert.equal(sheetLinks.length, 1, "character_media link must be created for character sheet placeholder");
     assert.equal(sheetLinks[0].role, "sheet");
-    assert.equal(sheetLinks[0].is_primary, true);
+    assert.equal(sheetLinks[0].hadAutoPrimary, false, "Must NOT pass autoPrimary to attachMedia");
     assert.equal(dispatchCalls.length, 1);
     assert.deepEqual(dispatchCalls[0].serverContext, {
       targetType: "character",
@@ -1439,8 +1457,7 @@ describe("Sheet Generation real service layer tests — workflow_media integrity
         },
       },
       characterMedia: {
-        attachMedia: async ({ characterId, mediaId, role }) => ({ character_id: characterId, media_id: mediaId, role, is_primary: true }),
-        setPrimaryMedia: async (characterId, mediaId) => ({ character_id: characterId, media_id: mediaId, is_primary: true }),
+        attachMedia: async ({ characterId, mediaId, role }) => ({ character_id: characterId, media_id: mediaId, role }),
       },
       characters: {
         updateCharacterFields: async () => ({}),
@@ -1546,8 +1563,7 @@ describe("Sheet Generation real service layer tests — workflow_media integrity
         },
       },
       characterMedia: {
-        attachMedia: async ({ characterId, mediaId, role }) => ({ character_id: characterId, media_id: mediaId, role, is_primary: true }),
-        setPrimaryMedia: async (characterId, mediaId) => ({ character_id: characterId, media_id: mediaId, is_primary: true }),
+        attachMedia: async ({ characterId, mediaId, role }) => ({ character_id: characterId, media_id: mediaId, role }),
       },
       characters: { updateCharacterFields: async () => ({}) },
     };
@@ -1581,28 +1597,34 @@ describe("Sheet Generation real service layer tests — workflow_media integrity
 });
 }
 
-// ─── T2: CharacterMediaRepository Shared Contract Tests ───
+// ─── T2: CharacterMediaRepository Pure Role Contract & Black-Box DTO Tests ───
 {
-describe("CharacterMediaRepository — Pinned Shared Contract & RPC Protocol", () => {
+describe("CharacterMediaRepository — Pure Role Contract, RPC Protocol & Black-Box Sheet DTO", () => {
   afterEach(() => {
     CharacterMediaRepository.disableTestMemoryFallback();
   });
 
-  it("exposes all 10 shared-contract methods and enforces production fail-closed memory guard", () => {
+  it("exposes pure role-only methods, removes legacy primary methods, and enforces production fail-closed memory guard", () => {
     const repo = new CharacterMediaRepository();
     for (const method of [
       "findByCharacter",
       "findByCharacterIds",
       "findByMedia",
-      "getPrimaryMedia",
+      "getLatestSheetMedia",
       "attachMedia",
-      "setPrimaryMedia",
-      "setPrimaryMediaIfNone",
-      "clearPrimaryMedia",
       "unlinkAndReapOrphan",
       "countLinksForMedia",
     ]) {
       assert.equal(typeof repo[method], "function", `CharacterMediaRepository.${method} must be a function`);
+    }
+
+    for (const removedMethod of [
+      "getPrimaryMedia",
+      "setPrimaryMedia",
+      "setPrimaryMediaIfNone",
+      "clearPrimaryMedia",
+    ]) {
+      assert.equal(repo[removedMethod], undefined, `CharacterMediaRepository.${removedMethod} must be removed`);
     }
 
     const origEnv = process.env.NODE_ENV;
@@ -1614,9 +1636,8 @@ describe("CharacterMediaRepository — Pinned Shared Contract & RPC Protocol", (
     }
   });
 
-  it("invokes exact T1 Postgres RPCs (attach, setPrimary, setPrimaryIfNone, unlinkAndReapOrphan) and supports positional & object args", async () => {
+  it("invokes exact pure-role Postgres RPCs (attach_character_media without p_auto_primary, unlink_character_media_and_reap_orphan without was_primary) and getLatestSheetMedia", async () => {
     const rpcCalls = [];
-    const updateCalls = [];
     const mockClient = {
       rpc: async (fnName, params) => {
         rpcCalls.push({ fnName, params });
@@ -1626,23 +1647,10 @@ describe("CharacterMediaRepository — Pinned Shared Contract & RPC Protocol", (
               character_id: params.p_character_id,
               media_id: params.p_media_id,
               role: params.p_role,
-              is_primary: true,
               current_count: 1,
               max_allowed: params.p_max_allowed,
               is_existing: false,
             },
-            error: null,
-          };
-        }
-        if (fnName === "set_character_primary_media") {
-          return {
-            data: { character_id: params.p_character_id, media_id: params.p_media_id, is_primary: true },
-            error: null,
-          };
-        }
-        if (fnName === "set_character_primary_media_if_none") {
-          return {
-            data: { character_id: params.p_character_id, media_id: params.p_media_id, is_primary: false, established: false },
             error: null,
           };
         }
@@ -1653,22 +1661,13 @@ describe("CharacterMediaRepository — Pinned Shared Contract & RPC Protocol", (
               is_orphan: true,
               storage_url: "https://storage.test/char-1.png",
               remaining_links: 0,
-              was_primary: true,
             },
             error: null,
           };
         }
         return { data: null, error: null };
       },
-      from: (table) => ({
-        update: (patch) => {
-          updateCalls.push({ table, patch });
-          const chain = {
-            eq: () => chain,
-            then: (resolve) => resolve({ error: null }),
-          };
-          return chain;
-        },
+      from: () => ({
         select: () => ({
           eq: () => ({
             order: async () => ({
@@ -1678,7 +1677,6 @@ describe("CharacterMediaRepository — Pinned Shared Contract & RPC Protocol", (
                   character_id: "char-1",
                   media_id: "media-1",
                   role: "sheet",
-                  is_primary: true,
                   metadata: {},
                   created_at: "2026-12-04T00:00:00Z",
                   media: { id: "media-1", url: "https://storage.test/char-1.png", status: "success", metadata: { width: 1344, height: 768 } },
@@ -1687,20 +1685,28 @@ describe("CharacterMediaRepository — Pinned Shared Contract & RPC Protocol", (
               error: null,
             }),
             eq: () => ({
-              limit: () => ({
-                maybeSingle: async () => ({
-                  data: {
+              order: async () => ({
+                data: [
+                  {
+                    id: "link-failed",
+                    character_id: "char-1",
+                    media_id: "media-failed-newer",
+                    role: "sheet",
+                    metadata: {},
+                    created_at: "2026-12-05T00:00:00Z",
+                    media: { id: "media-failed-newer", url: null, status: "failed", metadata: {} },
+                  },
+                  {
                     id: "link-1",
                     character_id: "char-1",
                     media_id: "media-1",
                     role: "sheet",
-                    is_primary: true,
                     metadata: {},
                     created_at: "2026-12-04T00:00:00Z",
                     media: { id: "media-1", url: "https://storage.test/char-1.png", status: "success", metadata: { width: 1344, height: 768 } },
                   },
-                  error: null,
-                }),
+                ],
+                error: null,
               }),
             }),
             then: (resolve) => resolve({ count: 2, error: null }),
@@ -1713,7 +1719,6 @@ describe("CharacterMediaRepository — Pinned Shared Contract & RPC Protocol", (
                   character_id: "char-1",
                   media_id: "media-1",
                   role: "sheet",
-                  is_primary: true,
                   metadata: {},
                   created_at: "2026-12-04T00:00:00Z",
                   media: { id: "media-1", url: "https://storage.test/char-1.png", status: "success", metadata: { width: 1344, height: 768 } },
@@ -1734,9 +1739,9 @@ describe("CharacterMediaRepository — Pinned Shared Contract & RPC Protocol", (
       mediaId: "media-1",
       role: "sheet",
       maxAllowed: 5,
-      autoPrimary: true,
     });
-    assert.equal(attached.is_primary, true);
+    assert.equal(attached.role, "sheet");
+    assert.equal("is_primary" in attached, false);
     assert.deepEqual(rpcCalls[0], {
       fnName: "attach_character_media",
       params: {
@@ -1744,45 +1749,182 @@ describe("CharacterMediaRepository — Pinned Shared Contract & RPC Protocol", (
         p_media_id: "media-1",
         p_role: "sheet",
         p_max_allowed: 5,
-        p_auto_primary: true,
       },
     });
 
-    const primaryRes = await repo.setPrimaryMedia("char-1", "media-1");
-    assert.equal(primaryRes.is_primary, true);
-    assert.equal(rpcCalls[1].fnName, "set_character_primary_media");
-    assert.deepEqual(rpcCalls[1].params, { p_character_id: "char-1", p_media_id: "media-1" });
-
-    const claimed = await repo.setPrimaryMediaIfNone("char-1", "media-2");
-    assert.equal(claimed, false);
-    assert.equal(rpcCalls[2].fnName, "set_character_primary_media_if_none");
-
-    await repo.clearPrimaryMedia("char-1");
-    assert.ok(updateCalls.some((u) => u.table === "character_media" && u.patch.is_primary === false));
-    assert.equal(updateCalls.some((u) => u.table === "characters"), false, "Must not write dropped characters.primary_media_id");
-
     const reaped = await repo.unlinkAndReapOrphan("char-1", "media-1", "detail");
-    assert.equal(reaped.unlinked, true);
-    assert.equal(reaped.is_orphan, true);
-    assert.equal(reaped.storage_url, "https://storage.test/char-1.png");
-    assert.equal(rpcCalls[3].fnName, "unlink_character_media_and_reap_orphan");
-    assert.deepEqual(rpcCalls[3].params, { p_character_id: "char-1", p_media_id: "media-1", p_role: "detail" });
+    assert.deepEqual(reaped, {
+      unlinked: true,
+      is_orphan: true,
+      storage_url: "https://storage.test/char-1.png",
+      remaining_links: 0,
+    });
+    assert.equal("was_primary" in reaped, false, "unlinkAndReapOrphan must NOT emit was_primary");
+    assert.equal(rpcCalls[1].fnName, "unlink_character_media_and_reap_orphan");
+    assert.deepEqual(rpcCalls[1].params, { p_character_id: "char-1", p_media_id: "media-1", p_role: "detail" });
 
     const rows = await repo.findByCharacter("char-1");
     assert.equal(rows.length, 1);
     assert.equal(rows[0].width, 1344);
     assert.equal(rows[0].height, 768);
     assert.equal(rows[0].character_id, "char-1");
+    assert.equal("is_primary" in rows[0], false, "Hydrated character_media row must NOT have is_primary");
+    assert.equal("isPrimary" in rows[0], false, "Hydrated character_media row must NOT have isPrimary");
 
     const batch = await repo.findByCharacterIds(["char-1", "char-1"]);
     assert.equal(batch.length, 1);
+    assert.equal("is_primary" in batch[0], false);
 
-    const primary = await repo.getPrimaryMedia("char-1");
-    assert.equal(primary.media_id, "media-1");
-    assert.equal(primary.url, "https://storage.test/char-1.png");
+    // getLatestSheetMedia prefers latest non-failed sheet even when a newer sheet failed
+    const latestSheet = await repo.getLatestSheetMedia("char-1");
+    assert.equal(latestSheet.media_id, "media-1");
+    assert.equal(latestSheet.url, "https://storage.test/char-1.png");
+    assert.equal("is_primary" in latestSheet, false);
 
     const count = await repo.countLinksForMedia("media-1");
     assert.equal(count, 2);
+  });
+
+  it("in-memory attachMedia rejects legacy roles and promotes existing detail row to sheet with updated timestamp", async () => {
+    CharacterMediaRepository.enableTestMemoryFallback();
+    const repo = new CharacterMediaRepository();
+
+    for (const legacyRole of ["avatar", "turnaround", "reference"]) {
+      await assert.rejects(
+        () => repo.attachMedia({ characterId: "char-mem-1", mediaId: `m-${legacyRole}`, role: legacyRole }),
+        (err) => err.statusCode === 400 && /Invalid character_media role/.test(err.message)
+      );
+    }
+
+    await repo.attachMedia({ characterId: "char-mem-1", mediaId: "m-sheet-1", role: "sheet" });
+    await repo.attachMedia({ characterId: "char-mem-1", mediaId: "m-detail-1", role: "detail" });
+
+    // Stamp deterministic older timestamps to verify promotion timestamp advance
+    const store = CharacterMediaRepository.getMemoryStore();
+    store[0].created_at = "2026-12-01T10:00:00.000Z";
+    store[1].created_at = "2026-12-01T09:00:00.000Z";
+
+    const beforePromote = await repo.getLatestSheetMedia("char-mem-1");
+    assert.equal(beforePromote.media_id, "m-sheet-1");
+
+    // Re-attaching existing detail mediaId as 'sheet' promotes role and updates created_at
+    const promoted = await repo.attachMedia({ characterId: "char-mem-1", mediaId: "m-detail-1", role: "sheet" });
+    assert.equal(promoted.is_existing, true);
+    assert.equal(promoted.role, "sheet");
+    assert.equal(promoted.current_count, 2);
+    assert.equal("is_primary" in promoted, false);
+
+    const afterPromote = await repo.getLatestSheetMedia("char-mem-1");
+    assert.equal(afterPromote.media_id, "m-detail-1", "Promoted detail row must become the latest sheet");
+    assert.equal(afterPromote.role, "sheet");
+    assert.ok(Date.parse(afterPromote.created_at) > Date.parse("2026-12-01T10:00:00.000Z"));
+  });
+
+  it("black-box DTO helpers (formatCharacterMediaItem & resolveCharacterSheetMedia): zero is_primary and latest non-failed sheet by created_at DESC wins", () => {
+    const olderSuccessDto = formatCharacterMediaItem({
+      row: {
+        character_id: "char-dto-1",
+        media_id: "m-sheet-old",
+        role: "sheet",
+        is_primary: true, // must be ignored & stripped
+        created_at: "2026-12-01T10:00:00.000Z",
+      },
+      mediaRecord: {
+        id: "m-sheet-old",
+        url: "https://cdn.test/sheet-old.png",
+        status: "success",
+        width: 1344,
+        height: 768,
+      },
+      characterId: "char-dto-1",
+      projectId: "proj-dto-1",
+    });
+
+    const latestSuccessDto = formatCharacterMediaItem({
+      row: {
+        character_id: "char-dto-1",
+        media_id: "m-sheet-win",
+        role: "sheet",
+        created_at: "2026-12-02T10:00:00.000Z",
+      },
+      mediaRecord: {
+        id: "m-sheet-win",
+        url: "https://cdn.test/sheet-win.png",
+        status: "success",
+        width: 1344,
+        height: 768,
+      },
+      characterId: "char-dto-1",
+      projectId: "proj-dto-1",
+    });
+
+    const newestFailedDto = formatCharacterMediaItem({
+      row: {
+        character_id: "char-dto-1",
+        media_id: "m-sheet-failed",
+        role: "sheet",
+        created_at: "2026-12-03T10:00:00.000Z",
+      },
+      mediaRecord: {
+        id: "m-sheet-failed",
+        url: null,
+        status: "failed",
+        error_message: "Provider timeout",
+      },
+      characterId: "char-dto-1",
+      projectId: "proj-dto-1",
+    });
+
+    const newestDetailDto = formatCharacterMediaItem({
+      row: {
+        character_id: "char-dto-1",
+        media_id: "m-detail-newest",
+        role: "detail",
+        created_at: "2026-12-04T10:00:00.000Z",
+      },
+      mediaRecord: {
+        id: "m-detail-newest",
+        url: "https://cdn.test/detail-newest.png",
+        status: "success",
+      },
+      characterId: "char-dto-1",
+      projectId: "proj-dto-1",
+    });
+
+    // (c) Zero is_primary / isPrimary on every formatted character media DTO
+    for (const dto of [olderSuccessDto, latestSuccessDto, newestFailedDto, newestDetailDto]) {
+      assert.equal("is_primary" in dto, false, "formatCharacterMediaItem must NOT emit is_primary");
+      assert.equal("isPrimary" in dto, false, "formatCharacterMediaItem must NOT emit isPrimary");
+      assert.ok(dto.role === "sheet" || dto.role === "detail");
+      assert.equal(dto.mediaRole, dto.role);
+    }
+
+    // (a) Latest non-failed sheet by created_at DESC wins even when a newer sheet is failed
+    const resolved = resolveCharacterSheetMedia([
+      olderSuccessDto,
+      newestDetailDto,
+      newestFailedDto,
+      latestSuccessDto,
+    ]);
+    assert.equal(resolved.sheetMediaId, "m-sheet-win");
+    assert.equal(resolved.sheetMediaUrl, "https://cdn.test/sheet-win.png");
+    assert.equal(resolved.sheetMedia.id, "m-sheet-win");
+
+    // Fallback when ALL sheets failed -> returns latest failed sheet
+    const allFailedResolved = resolveCharacterSheetMedia([
+      { ...olderSuccessDto, status: "failed" },
+      newestFailedDto,
+      newestDetailDto,
+    ]);
+    assert.equal(allFailedResolved.sheetMediaId, "m-sheet-failed");
+
+    // When only detail media exist -> returns null sheet
+    const detailOnlyResolved = resolveCharacterSheetMedia([newestDetailDto]);
+    assert.deepEqual(detailOnlyResolved, {
+      sheetMedia: null,
+      sheetMediaId: null,
+      sheetMediaUrl: null,
+    });
   });
 
   it("fails closed with 503 when T1 RPC is missing (42883)", async () => {

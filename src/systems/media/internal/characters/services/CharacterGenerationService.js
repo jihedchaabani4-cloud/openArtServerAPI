@@ -147,7 +147,6 @@ export class CharacterGenerationService {
                     characterId: targetCharId,
                     mediaId: placeholderMedia?.id,
                     role: "sheet",
-                    autoPrimary: true,
                 });
                 if (!linkResult) {
                     throw new CharactersError(
@@ -155,10 +154,6 @@ export class CharacterGenerationService {
                         `Failed to link placeholder media ${placeholderMedia?.id} to character ${targetCharId}`,
                         { context: { mediaId: placeholderMedia?.id, characterId: targetCharId } }
                     );
-                }
-
-                if (placeholderMedia?.id && typeof charMediaRepo.setPrimaryMedia === "function") {
-                    await charMediaRepo.setPrimaryMedia(targetCharId, placeholderMedia.id);
                 }
             } catch (mediaErr) {
                 if (placeholderMedia?.id) {

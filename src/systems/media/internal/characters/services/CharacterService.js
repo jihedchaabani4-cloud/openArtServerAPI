@@ -164,7 +164,7 @@ export class CharacterService {
                     project_id: projectId,
                     character: {
                         ...(char || upsertPayload),
-                        primary_media_id: sheetRes.media?.id || null,
+                        sheet_media_id: sheetRes.media?.id || null,
                         status: "completed",
                     },
                     media: sheetRes.media,
@@ -199,7 +199,7 @@ export class CharacterService {
                 project_id: projectId,
                 character: {
                     ...(char || upsertPayload),
-                    primary_media_id: genResult.placeholderMedia?.id || null,
+                    sheet_media_id: genResult.placeholderMedia?.id || null,
                 },
                 media: genResult.placeholderMedia,
             };

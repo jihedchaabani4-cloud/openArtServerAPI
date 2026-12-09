@@ -65,7 +65,7 @@ describe("Media Characters Module (#media/tools & #media/api)", () => {
             }
         });
 
-        it("exposes the 12 canonical character exports on #media/tools with zero leaked character internals or default export", () => {
+        it("exposes the 14 canonical character exports on #media/tools with zero leaked character internals or default export", () => {
             const expectedCharacterExports = [
                 "CharacterMediaRepository",
                 "CharacterMediaService",
@@ -77,7 +77,9 @@ describe("Media Characters Module (#media/tools & #media/api)", () => {
                 "CharactersUnauthorizedError",
                 "CharactersValidationError",
                 "configureCharacters",
+                "formatCharacterMediaItem",
                 "getCharacterPromptContext",
+                "resolveCharacterSheetMedia",
                 "validateCharacterExists",
             ].sort();
 
@@ -176,8 +178,8 @@ describe("Media Characters Module (#media/tools & #media/api)", () => {
                 findByCharacter: async (charId) => {
                     assert.equal(charId, "char-uuid-001");
                     return [
-                        { id: "m-1", url: "https://storage.cdn/aria-1.png", status: "success", role: "sheet", is_primary: true },
-                        { id: "m-2", url: "https://storage.cdn/aria-2.png", status: "success", role: "detail", is_primary: false },
+                        { id: "m-1", url: "https://storage.cdn/aria-1.png", status: "success", role: "sheet", created_at: "2026-12-01T10:00:00Z" },
+                        { id: "m-2", url: "https://storage.cdn/aria-2.png", status: "success", role: "detail", created_at: "2026-12-01T11:00:00Z" },
                     ];
                 },
             };
@@ -199,7 +201,7 @@ describe("Media Characters Module (#media/tools & #media/api)", () => {
             }
         });
 
-        it("getCharacterPromptContext resolves real visual URLs from character_media prioritizing primary/sheet over detail and filtering non-success rows", async () => {
+        it("getCharacterPromptContext resolves real visual URLs from character_media prioritizing newest sheet (created_at DESC) over older sheets & detail, filtering non-success rows", async () => {
             const mockChar = {
                 id: "char-cm-001",
                 workflow_id: null,
@@ -212,13 +214,13 @@ describe("Media Characters Module (#media/tools & #media/api)", () => {
                 findByCharacter: async (charId) => {
                     assert.equal(charId, "char-cm-001");
                     return [
-                        { id: "m-failed", url: "https://cdn.art/failed.png", status: "failed", role: "sheet", is_primary: false },
-                        { id: "m-proc", url: null, status: "processing", role: "detail", is_primary: false },
-                        { id: "m-bad-scheme", url: "s3://bucket/private.png", status: "success", role: "detail", is_primary: false },
-                        { id: "m-detail-1", url: "https://cdn.art/kaelen-detail-1.png", status: "success", role: "detail", is_primary: false },
-                        { id: "m-ref-1", url: "https://cdn.art/kaelen-ref-1.png", status: "success", role: "reference", is_primary: false },
-                        { id: "m-sheet-primary", url: "https://cdn.art/kaelen-sheet.png", status: "success", role: "sheet", is_primary: true },
-                        { id: "m-dup-sheet", url: "https://cdn.art/kaelen-sheet.png", status: "success", role: "detail", is_primary: false },
+                        { id: "m-sheet-old", url: "https://cdn.art/kaelen-sheet-old.png", status: "success", role: "sheet", created_at: "2026-12-01T08:00:00Z" },
+                        { id: "m-failed", url: "https://cdn.art/failed.png", status: "failed", role: "sheet", created_at: "2026-12-04T08:00:00Z" },
+                        { id: "m-proc", url: null, status: "processing", role: "detail", created_at: "2026-12-02T08:00:00Z" },
+                        { id: "m-bad-scheme", url: "s3://bucket/private.png", status: "success", role: "detail", created_at: "2026-12-02T09:00:00Z" },
+                        { id: "m-detail-1", url: "https://cdn.art/kaelen-detail-1.png", status: "success", role: "detail", created_at: "2026-12-02T10:00:00Z" },
+                        { id: "m-sheet-newest", url: "https://cdn.art/kaelen-sheet.png", status: "success", role: "sheet", created_at: "2026-12-03T10:00:00Z" },
+                        { id: "m-dup-sheet", url: "https://cdn.art/kaelen-sheet.png", status: "success", role: "detail", created_at: "2026-12-03T11:00:00Z" },
                     ];
                 },
             };
@@ -237,13 +239,15 @@ describe("Media Characters Module (#media/tools & #media/api)", () => {
                 assert.equal(context.name, "Kaelen");
                 assert.deepEqual(context.referenceMediaUrls, [
                     "https://cdn.art/kaelen-sheet.png",
+                    "https://cdn.art/kaelen-sheet-old.png",
                     "https://cdn.art/kaelen-detail-1.png",
-                    "https://cdn.art/kaelen-ref-1.png",
                 ]);
-                assert.deepEqual(context.sheetImages, ["https://cdn.art/kaelen-sheet.png"]);
+                assert.deepEqual(context.sheetImages, [
+                    "https://cdn.art/kaelen-sheet.png",
+                    "https://cdn.art/kaelen-sheet-old.png",
+                ]);
                 assert.deepEqual(context.detailImages, [
                     "https://cdn.art/kaelen-detail-1.png",
-                    "https://cdn.art/kaelen-ref-1.png",
                 ]);
             } finally {
                 characterRepository.findByCharacterId = origFind;
@@ -546,24 +550,18 @@ function setupBugHarness() {
         characterMedia: {
             findByCharacter: async (charId) => characterMedia.filter((cm) => cm.character_id === charId),
             findByMedia: async (mediaId) => characterMedia.filter((cm) => cm.media_id === mediaId),
-            getPrimaryMedia: async (charId) => characterMedia.find((cm) => cm.character_id === charId && cm.is_primary === true) || null,
-            attachMedia: async ({ characterId, mediaId, role = "sheet", autoPrimary = true }) => {
+            attachMedia: async ({ characterId, mediaId, role = "sheet" }) => {
                 const existing = characterMedia.find((cm) => cm.character_id === characterId && cm.media_id === mediaId);
                 if (existing) {
-                    return { character_id: characterId, media_id: mediaId, role: existing.role, is_primary: Boolean(existing.is_primary), is_existing: true };
-                }
-                const is_primary = autoPrimary ? !characterMedia.some((cm) => cm.character_id === characterId && cm.is_primary === true) : false;
-                const link = { character_id: characterId, media_id: mediaId, role, is_primary, created_at: new Date().toISOString() };
-                characterMedia.push(link);
-                return { character_id: characterId, media_id: mediaId, role, is_primary, is_existing: false };
-            },
-            setPrimaryMedia: async (characterId, mediaId) => {
-                for (const cm of characterMedia) {
-                    if (cm.character_id === characterId) {
-                        cm.is_primary = cm.media_id === mediaId;
+                    if (role === "sheet") {
+                        existing.role = "sheet";
+                        existing.created_at = new Date().toISOString();
                     }
+                    return { character_id: characterId, media_id: mediaId, role: existing.role, is_existing: true };
                 }
-                return { character_id: characterId, media_id: mediaId, is_primary: true };
+                const link = { character_id: characterId, media_id: mediaId, role, created_at: new Date().toISOString() };
+                characterMedia.push(link);
+                return { character_id: characterId, media_id: mediaId, role, is_existing: false };
             },
         },
     };
@@ -794,8 +792,8 @@ describe("T2 Standalone CharacterService — Zero Workflow Coupling & 3-Table Sa
     it("creates, updates, and directly deletes a standalone character without touching public.workflow, cleaning storage ONLY for true orphans", async () => {
         const characters = new Map();
         const characterMediaLinks = [
-            { character_id: "char-del-1", media_id: "m-orphan", role: "sheet", is_primary: true },
-            { character_id: "char-del-1", media_id: "m-shared", role: "detail", is_primary: false },
+            { character_id: "char-del-1", media_id: "m-orphan", role: "sheet" },
+            { character_id: "char-del-1", media_id: "m-shared", role: "detail" },
         ];
         const deletedStorageUrls = [];
         const unlinkedCalls = [];
@@ -831,9 +829,9 @@ describe("T2 Standalone CharacterService — Zero Workflow Coupling & 3-Table Sa
                 unlinkAndReapOrphan: async (cid, mid, role) => {
                     unlinkedCalls.push({ cid, mid, role });
                     if (mid === "m-orphan") {
-                        return { unlinked: true, is_orphan: true, storage_url: "https://storage.test/orphan.png", remaining_links: 0, was_primary: true };
+                        return { unlinked: true, is_orphan: true, storage_url: "https://storage.test/orphan.png", remaining_links: 0 };
                     }
-                    return { unlinked: true, is_orphan: false, storage_url: null, remaining_links: 1, was_primary: false };
+                    return { unlinked: true, is_orphan: false, storage_url: null, remaining_links: 1 };
                 },
             },
         };
@@ -845,10 +843,40 @@ describe("T2 Standalone CharacterService — Zero Workflow Coupling & 3-Table Sa
         const service = new CharacterService({
             db: mockDb,
             storageService,
-            mediaService: { storageService, uploadSheetMedia: async () => ({ media: { id: "m-new" } }) },
+            mediaService: { storageService, uploadSheetMedia: async () => ({ media: { id: "m-new", role: "sheet" } }) },
+            generationService: {
+                enqueueSheetGeneration: async () => ({
+                    ok: true,
+                    taskId: "task-gen-1",
+                    status: "processing",
+                    needsCredits: false,
+                    message: "Character sheet generation initiated.",
+                    placeholderMedia: { id: "m-placeholder-1", status: "processing" },
+                }),
+            },
             assertOwns: async () => ({ id: "char-del-1" }),
             assertOwnsAny: async () => ({ id: "ref-1" }),
         });
+
+        // Create character via upload emits truthful sheet_media_id (ZERO primary_media_id)
+        const createdUpload = await service.createCharacter({
+            projectId: "proj-1",
+            userId: "user-1",
+            name: "Upload Hero",
+            imageUrl: "https://cdn.test/hero.png",
+        });
+        assert.equal(createdUpload.character.sheet_media_id, "m-new");
+        assert.equal("primary_media_id" in createdUpload.character, false, "createCharacter upload path must NOT emit primary_media_id");
+
+        // Create character via AI generation emits truthful sheet_media_id (ZERO primary_media_id)
+        const createdGen = await service.createCharacter({
+            projectId: "proj-1",
+            userId: "user-1",
+            name: "Gen Hero",
+            prompt: "Cyberpunk knight",
+        });
+        assert.equal(createdGen.character.sheet_media_id, "m-placeholder-1");
+        assert.equal("primary_media_id" in createdGen.character, false, "createCharacter generation path must NOT emit primary_media_id");
 
         // Update standalone character (favoriting & renaming)
         const updated = await service.updateCharacter({

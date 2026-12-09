@@ -1215,9 +1215,8 @@ describe("F2.2-b — Entry Point Wiring & Target Media Propagation Tests", () =>
       characterMedia: {
         attachMedia: async (payload) => {
           capturedCharMediaLink = payload;
-          return { character_id: payload.characterId, media_id: payload.mediaId, role: payload.role, is_primary: true };
+          return { character_id: payload.characterId, media_id: payload.mediaId, role: payload.role };
         },
-        setPrimaryMedia: async (characterId, mediaId) => ({ character_id: characterId, media_id: mediaId, is_primary: true }),
       },
     };
 
@@ -1251,6 +1250,7 @@ describe("F2.2-b — Entry Point Wiring & Target Media Propagation Tests", () =>
     assert.strictEqual(capturedCharMediaLink?.characterId, "char-wf-888", "character_media relation must be created");
     assert.strictEqual(capturedCharMediaLink?.mediaId, "media-char-placeholder-777");
     assert.strictEqual(capturedCharMediaLink?.role, "sheet");
+    assert.strictEqual("autoPrimary" in capturedCharMediaLink, false, "character_media attach must NOT pass autoPrimary");
 
     assert.ok(capturedPrepare, "executionEngine.launch must be called");
     assert.notStrictEqual(capturedPrepare.executionId, "char-wf-888", "H9: executionId must be a fresh UUID, never characterId");
@@ -1430,10 +1430,9 @@ describe("F2.2-b — Entry Point Wiring & Target Media Propagation Tests", () =>
     let prelinkedCharacterMediaId = null;
     const origCharMedia = db.characterMedia;
     db.characterMedia = {
-      attachMedia: async ({ characterId, mediaId, role }) => ({ character_id: characterId, media_id: mediaId, role, is_primary: true }),
-      setPrimaryMedia: async (characterId, mediaId) => {
+      attachMedia: async ({ characterId, mediaId, role }) => {
         prelinkedCharacterMediaId = mediaId;
-        return { character_id: characterId, media_id: mediaId, is_primary: true };
+        return { character_id: characterId, media_id: mediaId, role };
       },
     };
     db.characters = {

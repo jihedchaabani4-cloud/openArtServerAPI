@@ -656,9 +656,8 @@ describe("workflow_media role-based domain resolution", () => {
     db.media = originals.media;
   });
 
-  it("CharacterMediaService.uploadSheetMedia attaches sheet media in character_media and sets primary", async () => {
+  it("CharacterMediaService.uploadSheetMedia attaches sheet media in character_media with pure role='sheet' (no is_primary)", async () => {
     let attached = null;
-    let primarySet = null;
     const service = new CharacterMediaService({
       mediaUploadService: {
         upload: async ({ files }) => ({
@@ -677,14 +676,9 @@ describe("workflow_media role-based domain resolution", () => {
           updateCharacterFields: async () => ({}),
         },
         characterMedia: {
-          getPrimaryMedia: async () => null,
           attachMedia: async (payload) => {
             attached = payload;
-            return { ...payload, is_primary: true, is_existing: false };
-          },
-          setPrimaryMedia: async (charId, mediaId) => {
-            primarySet = { charId, mediaId };
-            return { character_id: charId, media_id: mediaId, is_primary: true };
+            return { ...payload, is_existing: false };
           },
         },
       },
@@ -699,8 +693,12 @@ describe("workflow_media role-based domain resolution", () => {
 
     assert.equal(res.ok, true);
     assert.equal(attached.characterId, "char-1");
+    assert.equal(attached.mediaId, "sheet-media-1");
     assert.equal(attached.role, "sheet");
-    assert.deepEqual(primarySet, { charId: "char-1", mediaId: "sheet-media-1" });
+    assert.equal("autoPrimary" in attached, false);
+    assert.equal(res.media.role, "sheet");
+    assert.equal("is_primary" in res.media, false);
+    assert.equal("isPrimary" in res.media, false);
   });
 
   it("CharacterMediaService.removeDetailMedia accepts detail rows identified by role", async () => {

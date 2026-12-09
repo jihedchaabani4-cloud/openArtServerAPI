@@ -164,8 +164,15 @@ export class CharacterMediaService {
         if (this.db.media?.findById) {
             sourceMedia = await this.db.media.findById(mediaId).catch(() => null);
         }
+        if (!sourceMedia && this.db.media?.findMediaByIdOrAsset) {
+            sourceMedia = await this.db.media.findMediaByIdOrAsset(mediaId).catch(() => null);
+        }
         if (!sourceMedia && this.db.media?.findMediaByIdOrWorkflow) {
             sourceMedia = await this.db.media.findMediaByIdOrWorkflow(mediaId).catch(() => null);
+        }
+        if (!sourceMedia && this.db.media?.findByAsset) {
+            const assetMedia = await this.db.media.findByAsset(mediaId).catch(() => []);
+            sourceMedia = assetMedia.find((m) => m?.url && m.status !== "failed") || assetMedia[0] || null;
         }
         if (!sourceMedia && this.db.media?.findByWorkflow) {
             const wfMedia = await this.db.media.findByWorkflow(mediaId).catch(() => []);

@@ -12,8 +12,8 @@ import { randomUUID } from "node:crypto";
 import { AppError, createLogger, envConfig, calculateAspectRatio } from "#shared";
 import { redisConnection } from "#shared/redis";
 import {
-    createGenerationPlaceholderAtomic,
-    appendMediaToWorkflow,
+    createAssetPlaceholderAtomic,
+    appendMediaToAsset,
     resolveMediaMetadata,
     assertAllowedMediaType,
 } from "#media/tools";
@@ -164,8 +164,8 @@ export class GenerationRequestService {
         redis = undefined,
         assertOwns: assertOwnsFn = assertOwns,
         assertOwnsAny: assertOwnsAnyFn = assertOwnsAny,
-        createPlaceholder = createGenerationPlaceholderAtomic,
-        appendMedia = appendMediaToWorkflow,
+        createPlaceholder = createAssetPlaceholderAtomic,
+        appendMedia = appendMediaToAsset,
     }) {
         this.db = db;
         this.workflowDispatcher = workflowDispatcher;
@@ -787,7 +787,7 @@ export class GenerationRequestService {
 
     /**
      * Checks whether an asset is currently soft-deleted (deleted_at IS NOT NULL).
-     * Prefers canonical `assets.deleted_at` via WorkflowRepository, with legacy mock `db.trash` fallback.
+     * Prefers canonical `assets.deleted_at` via AssetRepository, with legacy mock `db.trash` fallback.
      */
     async _isWorkflowTrashed(workflowId, userId) {
         const assetRepo = this.db?.assets || this.db?.workflows;
@@ -871,8 +871,9 @@ export class GenerationRequestService {
             return item;
         };
 
-        const rawPrimaryMedia = typeof this.db?.workflowMedia?.getPrimaryMedia === "function"
-            ? await this.db.workflowMedia.getPrimaryMedia(workflowId)
+        const assetMediaRepo = this.db?.assetMedia || this.db?.workflowMedia;
+        const rawPrimaryMedia = typeof assetMediaRepo?.getPrimaryMedia === "function"
+            ? await assetMediaRepo.getPrimaryMedia(workflowId)
             : null;
         const primaryMedia = await hydrateItem(rawPrimaryMedia);
 
@@ -892,10 +893,11 @@ export class GenerationRequestService {
             return primaryMedia;
         }
 
-        // Load workflow's media history for safe in-workflow fallback resolution
+        // Load asset's media history for safe in-asset fallback resolution
         let rawWorkflowItems = null;
-        const assetMediaRepo = this.db?.assetMedia || this.db?.workflowMedia;
-        if (typeof assetMediaRepo?.findByWorkflow === "function") {
+        if (typeof assetMediaRepo?.findByAsset === "function") {
+            rawWorkflowItems = await assetMediaRepo.findByAsset(workflowId);
+        } else if (typeof assetMediaRepo?.findByWorkflow === "function") {
             rawWorkflowItems = await assetMediaRepo.findByWorkflow(workflowId);
         } else if (typeof this.db?.media?.findByWorkflow === "function") {
             rawWorkflowItems = await this.db.media.findByWorkflow(workflowId);
@@ -1035,14 +1037,15 @@ export class GenerationRequestService {
             elements: normalizedElements,
         });
 
-        // 2. Workflow lookup (reuses ownedWorkflow when available) & Trash check
+        // 2. Asset lookup (reuses ownedWorkflow when available) & Trash check
+        const assetRepo = this.db?.assets || this.db?.workflows;
         const workflow =
             ownedWorkflow && typeof ownedWorkflow === "object" && ownedWorkflow.project_id
                 ? ownedWorkflow
-                : (typeof this.db?.workflows?.findById === "function"
-                    ? await this.db.workflows.findById(resolvedWorkflowId)
-                    : (typeof this.db?.workflows?.getWorkflow === "function"
-                        ? await this.db.workflows.getWorkflow(resolvedWorkflowId)
+                : (typeof assetRepo?.findById === "function"
+                    ? await assetRepo.findById(resolvedWorkflowId)
+                    : (typeof assetRepo?.getWorkflow === "function"
+                        ? await assetRepo.getWorkflow(resolvedWorkflowId)
                         : null));
 
         if (!workflow) {

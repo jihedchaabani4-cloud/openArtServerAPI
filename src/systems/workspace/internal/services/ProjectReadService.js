@@ -6,7 +6,7 @@ import { ProjectRepository } from "../db/ProjectRepository.js";
 import { FolderRepository } from "../db/FolderRepository.js";
 import {
     getMediaRepository,
-    getWorkflowMediaRepository,
+    getAssetMediaRepository,
     formatCharacterMediaItem,
     resolveCharacterSheetMedia,
     formatElementMediaItem,
@@ -256,7 +256,7 @@ export class ProjectReadService {
         const primaryMediaByWorkflowId = new Map();
         const relationsByMediaId = new Map();
 
-        const assetMediaRepo = this.db?.assetMedia || this.db?.workflowMedia || getWorkflowMediaRepository();
+        const assetMediaRepo = this.db?.assetMedia || this.db?.workflowMedia || getAssetMediaRepository();
         const findRelationsFn =
             typeof assetMediaRepo?.findRelationsByAssetIds === "function"
                 ? (ids) => assetMediaRepo.findRelationsByAssetIds(ids)
@@ -810,18 +810,26 @@ export class ProjectReadService {
         }
 
         const assetsRepo = this.db?.assets || this.db?.workflows;
-        const workflow = workflowId ? await assetsRepo.getWorkflow(workflowId) : null;
-        const workflowMediaRepo = assetMediaRepo || getWorkflowMediaRepository();
+        const workflow = workflowId
+            ? (typeof assetsRepo?.findById === "function"
+                ? await assetsRepo.findById(workflowId)
+                : (typeof assetsRepo?.getWorkflow === "function"
+                    ? await assetsRepo.getWorkflow(workflowId)
+                    : null))
+            : null;
+        const resolvedAssetMediaRepo = assetMediaRepo || getAssetMediaRepository();
         let items = [];
         if (workflowId) {
-            if (typeof workflowMediaRepo?.findByWorkflow === "function") {
-                items = await workflowMediaRepo.findByWorkflow(workflowId);
+            if (typeof resolvedAssetMediaRepo?.findByAsset === "function") {
+                items = await resolvedAssetMediaRepo.findByAsset(workflowId);
+            } else if (typeof resolvedAssetMediaRepo?.findByWorkflow === "function") {
+                items = await resolvedAssetMediaRepo.findByWorkflow(workflowId);
             } else if (typeof this.db?.media?.findByWorkflow === "function") {
                 items = await this.db.media.findByWorkflow(workflowId);
             } else {
-                const defaultWorkflowMediaRepo = getWorkflowMediaRepository();
-                if (typeof defaultWorkflowMediaRepo?.findByWorkflow === "function") {
-                    items = await defaultWorkflowMediaRepo.findByWorkflow(workflowId);
+                const defaultAssetMediaRepo = getAssetMediaRepository();
+                if (typeof defaultAssetMediaRepo?.findByAsset === "function") {
+                    items = await defaultAssetMediaRepo.findByAsset(workflowId);
                 }
             }
         }

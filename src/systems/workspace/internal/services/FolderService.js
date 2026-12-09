@@ -33,8 +33,10 @@ export class FolderService {
     projectRepo = null,
     assetRepo = null,
     trashRepo = null,
+    assetService = null,
     workflowService = null,
     mediaRepo = null,
+    assetMediaRepo = null,
     workflowMediaRepo = null,
     permanentDeleteWorkflow = null,
     maxDepth = envConfig.folderMaxDepth,
@@ -44,9 +46,9 @@ export class FolderService {
     this.projectRepo = projectRepo;
     this.assetRepo = assetRepo;
     this.trashRepo = trashRepo;
-    this.workflowService = workflowService;
+    this.assetService = assetService || workflowService;
     this.mediaRepo = mediaRepo;
-    this.workflowMediaRepo = workflowMediaRepo;
+    this.assetMediaRepo = assetMediaRepo || workflowMediaRepo;
     this.permanentDeleteWorkflow = permanentDeleteWorkflow;
     this.maxDepth = Number.isFinite(maxDepth) && maxDepth > 0 ? maxDepth : 3;
     this.maxFoldersPerProject =
@@ -56,11 +58,11 @@ export class FolderService {
   }
 
   /**
-   * Late-bind WorkflowService to avoid a constructor cycle
-   * (WorkflowService already depends on FolderService for moveToFolder).
+   * Late-bind AssetService to avoid a constructor cycle
+   * (AssetService already depends on FolderService for moveToFolder).
    */
-  setWorkflowService(workflowService) {
-    this.workflowService = workflowService || null;
+  setAssetService(assetService) {
+    this.assetService = assetService || null;
   }
 
   /**
@@ -410,9 +412,16 @@ export class FolderService {
     const children = indexChildren(projectFolders);
     const treeIds = [...collectDescendantIds(children, folderId)];
 
-    if (this.workflowService?.listOwnedWorkflowIdsInFolders) {
-      // 1. Collect and verify ownership of ALL workflows in the folder tree before any mutation.
-      const ownedWorkflowIds = await this.workflowService.listOwnedWorkflowIdsInFolders({
+    const listOwnedAssetsInFolders =
+      typeof this.assetService?.listOwnedAssetIdsInFolders === "function"
+        ? (params) => this.assetService.listOwnedAssetIdsInFolders(params)
+        : typeof this.assetService?.listOwnedWorkflowIdsInFolders === "function"
+          ? (params) => this.assetService.listOwnedWorkflowIdsInFolders(params)
+          : null;
+
+    if (listOwnedAssetsInFolders) {
+      // 1. Collect and verify ownership of ALL assets in the folder tree before any mutation.
+      const ownedWorkflowIds = await listOwnedAssetsInFolders({
         folderIds: treeIds,
         userId,
         projectId: folder.project_id,
@@ -420,12 +429,12 @@ export class FolderService {
 
       if (ownedWorkflowIds.length > 0) {
         // 1b. Inspect media statuses upfront (before any mutations):
-        //     - Reject with 409 MEDIA_PROCESSING if any workflow has in-flight media
-        //     - Partition failed-only workflows for direct permanent delete (never trashed)
+        //     - Reject with 409 MEDIA_PROCESSING if any asset has in-flight media
+        //     - Partition failed-only assets for direct permanent delete (never trashed)
         const mediaStatusMap = await getMediaStatusesByWorkflowIds({
           workflowIds: ownedWorkflowIds,
-          mediaRepo: this.mediaRepo || this.workflowService?.db?.media || null,
-          workflowMediaRepo: this.workflowMediaRepo || this.workflowService?.db?.assetMedia || this.workflowService?.db?.workflowMedia || null,
+          mediaRepo: this.mediaRepo || this.assetService?.db?.media || null,
+          assetMediaRepo: this.assetMediaRepo || this.assetService?.db?.assetMedia || this.assetService?.db?.workflowMedia || null,
         });
 
         const inFlightWorkflowIds = ownedWorkflowIds.filter((wfId) =>
@@ -444,11 +453,20 @@ export class FolderService {
         const trashableWorkflowIds = ownedWorkflowIds.filter((wfId) => !failedOnlySet.has(wfId));
 
         // 1c. Pre-flight collaborator checks upfront before ANY DB mutation (all-or-nothing atomicity)
-        const deleteWorkflowFn =
+        const deleteAssetFn =
           typeof this.permanentDeleteWorkflow === "function"
             ? this.permanentDeleteWorkflow
-            : typeof this.workflowService?.deleteWorkflow === "function"
-              ? (params) => this.workflowService.deleteWorkflow(params)
+            : typeof this.assetService?.deleteAsset === "function"
+              ? (params) => this.assetService.deleteAsset(params)
+              : typeof this.assetService?.deleteWorkflow === "function"
+                ? (params) => this.assetService.deleteWorkflow(params)
+                : null;
+
+        const unlinkAssetsFromFoldersFn =
+          typeof this.assetService?.unlinkAssetsFromFolders === "function"
+            ? (params) => this.assetService.unlinkAssetsFromFolders(params)
+            : typeof this.assetService?.unlinkWorkflowsFromFolders === "function"
+              ? (params) => this.assetService.unlinkWorkflowsFromFolders(params)
               : null;
 
         const softDeleteStore = this.assetRepo || this.trashRepo;
@@ -461,7 +479,7 @@ export class FolderService {
               "TRASH_REPO_UNAVAILABLE"
             );
           }
-          if (typeof this.workflowService.unlinkWorkflowsFromFolders !== "function") {
+          if (!unlinkAssetsFromFoldersFn) {
             throw new FolderError(
               "Workflow unlinking service is unavailable",
               500,
@@ -470,7 +488,7 @@ export class FolderService {
           }
         }
 
-        if (failedOnlyWorkflowIds.length > 0 && !deleteWorkflowFn) {
+        if (failedOnlyWorkflowIds.length > 0 && !deleteAssetFn) {
           throw new FolderError(
             "Workflow deletion service is unavailable",
             500,
@@ -505,8 +523,9 @@ export class FolderService {
             }
           }
 
-          // 3. Unlink trashed workflows from deleted folders (SET folder_id = NULL) before removing folders.
-          await this.workflowService.unlinkWorkflowsFromFolders({
+          // 3. Unlink trashed assets from deleted folders (SET folder_id = NULL) before removing folders.
+          await unlinkAssetsFromFoldersFn({
+            assetIds: trashableWorkflowIds,
             workflowIds: trashableWorkflowIds,
             folderIds: treeIds,
             userId,
@@ -514,11 +533,11 @@ export class FolderService {
           });
         }
 
-        // 3b. Permanently delete failed-only workflows directly (via canonical owner when wired, bypassing trash)
+        // 3b. Permanently delete failed-only assets directly (via canonical owner when wired, bypassing trash)
         //     before removing folders.
         if (failedOnlyWorkflowIds.length > 0) {
-          for (const workflowId of failedOnlyWorkflowIds) {
-            await deleteWorkflowFn({ workflowId, userId });
+          for (const assetId of failedOnlyWorkflowIds) {
+            await deleteAssetFn({ assetId, workflowId: assetId, userId });
           }
         }
       }

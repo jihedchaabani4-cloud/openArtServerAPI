@@ -7,7 +7,7 @@
  * Clean Architecture Boundary:
  *   - Represents the canonical Media entity in the database (`public.media` table).
  *   - Encapsulates media record creation, lookup, status updates, and field mutations.
- *   - Strictly independent of `public.workflow_media` (owned by WorkflowMediaService) and physical object storage (StorageService).
+ *   - Strictly independent of `public.asset_media` (owned by AssetMediaService) and physical object storage (StorageService).
  */
 
 import { randomUUID } from "node:crypto";
@@ -35,7 +35,7 @@ export class MediaService {
 
     /**
      * Create a canonical media record in `public.media`.
-     * Does NOT write to `public.workflow_media` (workflow linking belongs to WorkflowMediaService).
+     * Does NOT write to `public.asset_media` (asset linking belongs to AssetMediaService).
      *
      * @param {Object} params
      * @param {string} [params.projectId]

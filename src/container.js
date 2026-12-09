@@ -22,13 +22,13 @@ import { configureWorkflowAdapters } from "#workflow-engine/tools";
 import * as mediaTools from "#media/tools";
 const {
     MediaRepository,
-    WorkflowRepository,
-    WorkflowMediaRepository,
+    AssetRepository,
+    AssetMediaRepository,
     MediaService,
     MediaWorkflowLifecycleService,
     MediaUploadService,
     AssetUploadService,
-    WorkflowService,
+    AssetService,
     CharacterRepository,
     CharacterMediaRepository,
     CharacterService,
@@ -45,14 +45,13 @@ const {
     configureElements,
     getMediaById,
     getMediaUrls,
-    getWorkflowPrimaryMedia,
+    getAssetPrimaryMedia,
     getCharacterPromptContext,
     getElementPromptContext,
     completeMedia,
     persistExternalMedia,
     markMediaFailed,
 } = mediaTools;
-const getAssetPrimaryMedia = mediaTools.getAssetPrimaryMedia || getWorkflowPrimaryMedia;
 import {
     configureOwnershipResolvers,
     configureIdentityHooks,
@@ -167,33 +166,17 @@ if (failedOpsService) {
 }
 
 // ─── DB (decoupled entity & media repository map) ───────────────────────────
-const _assetRepo = new WorkflowRepository();
-const _assetMediaRepo = new WorkflowMediaRepository();
 export const db = {
     projects:       new ProjectRepository(),
-    workflows:      _assetRepo,
+    assets:         new AssetRepository(),
     media:          new MediaRepository(),
-    workflowMedia:  _assetMediaRepo,
+    assetMedia:     new AssetMediaRepository(),
     characters:     new CharacterRepository(),
     characterMedia: new CharacterMediaRepository(),
     elements:       new ElementRepository(),
     elementMedia:   new ElementMediaRepository(),
     folders:        new FolderRepository(),
 };
-Object.defineProperties(db, {
-    assets: {
-        get() { return db.workflows; },
-        set(v) { db.workflows = v; },
-        enumerable: true,
-        configurable: true,
-    },
-    assetMedia: {
-        get() { return db.workflowMedia; },
-        set(v) { db.workflowMedia = v; },
-        enumerable: true,
-        configurable: true,
-    },
-});
 /**
  * Builds the inverted per-resource-type ownership resolvers wired at the composition root.
  * Keeps System 5 (Identity) completely decoupled from foreign repositories and table schemas.
@@ -313,7 +296,11 @@ export function createOwnershipResolvers(targetDb) {
                 mediaRecord = await d.media.findById(id).catch(() => null);
             }
             if (!mediaRecord) {
-                if (typeof assetMediaRepo?.findLatestByWorkflow === "function") {
+                if (typeof assetMediaRepo?.findLatestByAsset === "function") {
+                    mediaRecord = await assetMediaRepo.findLatestByAsset(id).catch(() => null);
+                } else if (typeof assetMediaRepo?.findMediaByIdOrAsset === "function") {
+                    mediaRecord = await assetMediaRepo.findMediaByIdOrAsset(id, d.media).catch(() => null);
+                } else if (typeof assetMediaRepo?.findLatestByWorkflow === "function") {
                     mediaRecord = await assetMediaRepo.findLatestByWorkflow(id).catch(() => null);
                 } else if (typeof assetMediaRepo?.findMediaByIdOrWorkflow === "function") {
                     mediaRecord = await assetMediaRepo.findMediaByIdOrWorkflow(id, d.media).catch(() => null);
@@ -454,7 +441,6 @@ export const workflowAdapters = Object.freeze({
     getMediaById,
     getMediaUrls,
     getAssetPrimaryMedia,
-    getWorkflowPrimaryMedia,
     completeMedia,
     persistExternalMedia,
     assertOwns,
@@ -473,18 +459,18 @@ export const folderService = new FolderService({
     projectRepo: db.projects,
     assetRepo: db.assets,
     mediaRepo: db.media,
-    workflowMediaRepo: db.workflowMedia,
+    assetMediaRepo: db.assetMedia,
 });
-export const workflowService = new WorkflowService({ db, storageService, folderService, mediaUploadService });
-folderService.setWorkflowService(workflowService);
-export const workflowMediaService = workflowService.mediaService;
+export const assetService = new AssetService({ db, storageService, folderService, mediaUploadService });
+folderService.setAssetService(assetService);
+export const assetMediaService = assetService.mediaService;
 export const mediaService = new MediaService({ db });
 
 export const assetUploadService = new AssetUploadService({
     db,
     mediaUploadService,
-    workflowMediaService,
-    authService: workflowService.authService,
+    assetMediaService,
+    authService: assetService.authService,
     mediaService,
     folderService,
 });
@@ -522,12 +508,12 @@ configureElements({ elementService, elementMediaService });
 
 export const trashService = new TrashService({
     db,
-    workflowService,
+    assetService,
     elementService,
     characterService,
 });
-folderService.setPermanentDeleteWorkflow(({ workflowId, userId, req = null }) =>
-    trashService.permanentlyDeleteByWorkflowOwner({ workflowId, userId, req })
+folderService.setPermanentDeleteWorkflow(({ assetId, workflowId, userId, req = null }) =>
+    trashService.permanentlyDeleteByWorkflowOwner({ workflowId: assetId || workflowId, userId, req })
 );
 
 export const projectReadService = new ProjectReadService({ db, folderService });
@@ -538,14 +524,14 @@ configureCharacters({ characterService, characterMediaService });
 configureAssets({
     db,
     assetUploadService,
-    workflowService,
+    assetService,
     trashService,
     projectReadService,
 });
 configureMedia({
     db,
     assetUploadService,
-    workflowService,
+    assetService,
     trashService,
     projectReadService,
     storageService,
@@ -556,7 +542,7 @@ configureWorkspace({ trashService, projectService, folderService, projectReadSer
 configureGeneration({
     generationService,
     generationRequestService,
-    workflowService,
+    assetService,
     projectReadService,
     characterService,
     elementService,

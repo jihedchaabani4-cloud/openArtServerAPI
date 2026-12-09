@@ -130,13 +130,13 @@ async function failPendingMediaList(mediaRepo, list, message) {
 }
 
 /**
- * Atomically marks all pending and processing media records for a given workflow as failed.
+ * Atomically marks all pending and processing media records for a given asset/workflow as failed.
  * Guaranteed to NEVER overwrite records in terminal statuses ('completed', 'failed', 'success').
- * Prefers `db.workflowMedia.findByWorkflow` + `db.media.failPendingMediaByIds`, with safe
- * fallbacks to legacy mock methods (`db.media.failPendingMediaByWorkflow`, `db.media.findByWorkflow`).
+ * Prefers `db.assetMedia` (`failPendingMediaByAsset` / `findByAsset`) + `db.media.failPendingMediaByIds`,
+ * with safe fallbacks to legacy mock methods (`db.workflowMedia.findByWorkflow`, `db.media.failPendingMediaByWorkflow`, `db.media.findByWorkflow`).
  *
- * @param {Object} db - Database container or { media: ..., workflowMedia?: ... }
- * @param {string} workflowId - Target workflow ID
+ * @param {Object} db - Database container or { media: ..., assetMedia?: ... }
+ * @param {string} workflowId - Target asset/workflow ID
  * @param {string|Error} error - Error message or object
  * @returns {Promise<Array>}
  */
@@ -144,10 +144,30 @@ export async function failWorkflowPendingMedia(db, workflowId, error) {
   if (!workflowId || !db?.media) return [];
   const message = normalizeError(error);
 
-  const wfMediaRepo = db.workflowMedia || db.assetMedia || null;
-  if (typeof wfMediaRepo?.findByWorkflow === "function") {
+  const assetMediaRepo = db.assetMedia || db.workflowMedia || null;
+  if (
+    typeof assetMediaRepo?.failPendingMediaByAsset === "function" &&
+    (typeof db.media.failPendingMediaByIds === "function" ||
+      typeof db.media.failMediaIfNotSuccess === "function" ||
+      typeof assetMediaRepo.findByAsset !== "function")
+  ) {
     try {
-      const links = await wfMediaRepo.findByWorkflow(workflowId);
+      return await assetMediaRepo.failPendingMediaByAsset(workflowId, message, db.media);
+    } catch {
+      // Fallback below
+    }
+  }
+
+  const findAssetMedia =
+    typeof assetMediaRepo?.findByAsset === "function"
+      ? (id) => assetMediaRepo.findByAsset(id)
+      : typeof assetMediaRepo?.findByWorkflow === "function"
+        ? (id) => assetMediaRepo.findByWorkflow(id)
+        : null;
+
+  if (findAssetMedia) {
+    try {
+      const links = await findAssetMedia(workflowId);
       const mediaIds = [...new Set((links || []).map((row) => row?.media_id || row?.id).filter(Boolean))];
       if (mediaIds.length === 0) return [];
 
@@ -256,10 +276,12 @@ export class MediaWorkflowLifecycleService {
       }
 
       if (resolvedAssetId) {
-        const wfMediaRepo = this.db.workflowMedia || this.db.assetMedia || null;
+        const assetMediaRepo = this.db.assetMedia || this.db.workflowMedia || null;
         let list = [];
-        if (typeof wfMediaRepo?.findByWorkflow === "function") {
-          list = await wfMediaRepo.findByWorkflow(resolvedAssetId).catch(() => []);
+        if (typeof assetMediaRepo?.findByAsset === "function") {
+          list = await assetMediaRepo.findByAsset(resolvedAssetId).catch(() => []);
+        } else if (typeof assetMediaRepo?.findByWorkflow === "function") {
+          list = await assetMediaRepo.findByWorkflow(resolvedAssetId).catch(() => []);
         } else if (typeof this.db.media.findByWorkflow === "function") {
           list = await this.db.media.findByWorkflow(resolvedAssetId).catch(() => []);
         }

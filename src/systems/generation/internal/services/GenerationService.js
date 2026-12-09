@@ -68,15 +68,24 @@ function log(operation, status, meta = {}) {
 export class GenerationService {
     /**
      * @param {Object} deps
-     * @param {import("../../db/ProjectRepository.js").ProjectRepository}          deps.db.projects
-     * @param {import("../../db/WorkflowRepository.js").WorkflowRepository}        deps.db.workflows
-     * @param {import("../../db/MediaRepository.js").MediaRepository}              deps.db.media
+     * @param {Object} deps.db.projects
+     * @param {Object} deps.db.assets
+     * @param {Object} deps.db.assetMedia
+     * @param {Object} deps.db.media
      */
     constructor({ db }) {
         this.db = db;
     }
 
     // ── Private helpers ───────────────────────────────────────────────────────
+
+    #assetRepo() {
+        return this.db.assets || this.db.workflows;
+    }
+
+    #assetMediaRepo() {
+        return this.db.assetMedia || this.db.workflowMedia;
+    }
 
     /**
      * Returns all project IDs owned by userId.
@@ -97,8 +106,15 @@ export class GenerationService {
 
         let relationMediaRows = [];
         if (workflowIds.length > 0) {
-            const assetMediaRepo = this.db.assetMedia || this.db.workflowMedia;
-            if (typeof assetMediaRepo?.findByWorkflowIds === "function") {
+            const assetMediaRepo = this.#assetMediaRepo();
+            if (typeof assetMediaRepo?.findByAssetIds === "function") {
+                relationMediaRows = (await assetMediaRepo.findByAssetIds(workflowIds)) || [];
+            } else if (typeof assetMediaRepo?.findByAsset === "function") {
+                const perAsset = await Promise.all(
+                    workflowIds.map((assetId) => assetMediaRepo.findByAsset(assetId))
+                );
+                relationMediaRows = perAsset.flat().filter(Boolean);
+            } else if (typeof assetMediaRepo?.findByWorkflowIds === "function") {
                 relationMediaRows = (await assetMediaRepo.findByWorkflowIds(workflowIds)) || [];
             } else if (typeof assetMediaRepo?.findByWorkflow === "function") {
                 const perWf = await Promise.all(
@@ -396,7 +412,7 @@ export class GenerationService {
             return { data: [], total: 0, hasMore: false };
         }
 
-        const { workflows, total } = await this.db.workflows.findByProjectsPaginated(projectIds, {
+        const { workflows, total } = await this.#assetRepo().findByProjectsPaginated(projectIds, {
             limit: parsedLimit, offset: parsedOffset,
         });
 
@@ -431,7 +447,7 @@ export class GenerationService {
             throw new GenerationNotFoundError("Workflow not found", { resourceId: workflowId });
         }
 
-        const workflow = await this.db.workflows.findByIdInProjects(workflowId, projectIds);
+        const workflow = await this.#assetRepo().findByIdInProjects(workflowId, projectIds);
         if (!workflow) {
             throw new GenerationNotFoundError("Workflow not found", { resourceId: workflowId });
         }
@@ -461,18 +477,19 @@ export class GenerationService {
         const traceId = randomUUID();
         const start = Date.now();
 
+        const assetRepo = this.#assetRepo();
         if (userId) {
             const projectIds = await this.#getOwnedProjectIds(userId);
             if (projectIds.length === 0) {
                 throw new GenerationNotFoundError("Workflow not found", { resourceId: workflowId });
             }
-            const workflow = await this.db.workflows.findByIdInProjects(workflowId, projectIds);
+            const workflow = await assetRepo.findByIdInProjects(workflowId, projectIds);
             if (!workflow) {
                 throw new GenerationNotFoundError("Workflow not found", { resourceId: workflowId });
             }
         }
 
-        await this.db.workflows.deleteById(workflowId);
+        await assetRepo.deleteById(workflowId);
 
         log("deleteGeneration", "success", { traceId, durationMs: Date.now() - start, userId, workflowId });
         return { ok: true };
@@ -486,7 +503,7 @@ export class GenerationService {
         const traceId = randomUUID();
         const start = Date.now();
 
-        const updated = await this.db.workflows.updateById(workflowId, patch);
+        const updated = await this.#assetRepo().updateById(workflowId, patch);
 
         log("updateGeneration", "success", { traceId, durationMs: Date.now() - start, userId, workflowId });
         return { ok: true, data: updated };
@@ -575,7 +592,7 @@ export class GenerationService {
         const parsedLimit = Number(limit) || 50;
         const clampedLimit = Math.min(Math.max(1, parsedLimit), maxLimit);
 
-        const rawItems = await this.db.workflows.listProjectAssets(projectId, {
+        const rawItems = await this.#assetRepo().listProjectAssets(projectId, {
             folderIds: targetFolderIds,
             folderIdNull,
             limit: clampedLimit,
@@ -596,22 +613,30 @@ export class GenerationService {
 
         const workflowIds = items.map((it) => it.id).filter(Boolean);
         if (workflowIds.length > 0) {
-            if (typeof this.db.workflowMedia?.findByWorkflowIds !== "function") {
+            const assetMediaRepo = this.#assetMediaRepo();
+            const findRelations =
+                typeof assetMediaRepo?.findByAssetIds === "function"
+                    ? (ids) => assetMediaRepo.findByAssetIds(ids)
+                    : typeof assetMediaRepo?.findByWorkflowIds === "function"
+                        ? (ids) => assetMediaRepo.findByWorkflowIds(ids)
+                        : null;
+
+            if (!findRelations) {
                 genLogger.error(
                     {
                         operation: "GenerationService.listProjectAssets",
                         projectId,
-                        workflowCount: workflowIds.length,
+                        assetCount: workflowIds.length,
                     },
-                    "WorkflowMedia repository is required for primary media resolution but is not available"
+                    "AssetMedia repository is required for primary media resolution but is not available"
                 );
-                const err = new AppError("WorkflowMedia repository is unavailable", 500);
+                const err = new AppError("AssetMedia repository is unavailable", 500);
                 err.errorCode = "DEPENDENCY_ERROR";
                 throw err;
             }
 
             try {
-                const relations = await this.db.workflowMedia.findByWorkflowIds(workflowIds);
+                const relations = await findRelations(workflowIds);
                 const primaryByAssetId = new Map();
                 for (const r of relations || []) {
                     const wfId = r.assetId || r.asset_id || r.workflowId || r.workflow_id;

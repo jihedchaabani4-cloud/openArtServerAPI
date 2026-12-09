@@ -100,18 +100,20 @@ function buildEmptyDeleteResult(workflowId, extra = {}) {
 export class TrashService {
     constructor({
         db,
-        workflowService,
+        assetService = null,
+        workflowService = null,
         elementService,
         characterService,
         authService = null,
         deleteCharacter = null,
         deleteElement = null,
     } = {}) {
+        const resolvedAssetService = assetService || workflowService;
         if (!db?.assets && !db?.workflows && !db?.trash) {
-            throw new WorkspaceError("WORKSPACE_CONFIGURATION_ERROR", "TrashService requires db.assets (WorkflowRepository) for soft-delete lifecycle", { statusCode: 500 });
+            throw new WorkspaceError("WORKSPACE_CONFIGURATION_ERROR", "TrashService requires db.assets (AssetRepository) for soft-delete lifecycle", { statusCode: 500 });
         }
-        if (!workflowService) {
-            throw new WorkspaceError("WORKSPACE_CONFIGURATION_ERROR", "TrashService requires workflowService", { statusCode: 500 });
+        if (!resolvedAssetService) {
+            throw new WorkspaceError("WORKSPACE_CONFIGURATION_ERROR", "TrashService requires assetService", { statusCode: 500 });
         }
         if (!elementService) {
             throw new WorkspaceError("WORKSPACE_CONFIGURATION_ERROR", "TrashService requires elementService", { statusCode: 500 });
@@ -121,12 +123,39 @@ export class TrashService {
         }
 
         this.db = db;
-        this.workflowService = workflowService;
+        this.assetService = resolvedAssetService;
         this.elementService = elementService;
         this.characterService = characterService;
-        this.authService = authService || workflowService.authService;
+        this.authService = authService || resolvedAssetService.authService;
         this.deleteCharacterHandler = typeof deleteCharacter === "function" ? deleteCharacter : null;
         this.deleteElementHandler = typeof deleteElement === "function" ? deleteElement : null;
+    }
+
+    async _verifyAssetOwnership(assetId, userId, req = null) {
+        if (typeof this.authService?.verifyAssetOwnership === "function") {
+            return this.authService.verifyAssetOwnership(assetId, userId, req);
+        }
+        if (typeof this.authService?.verifyWorkflowOwnership === "function") {
+            return this.authService.verifyWorkflowOwnership(assetId, userId, req);
+        }
+        return false;
+    }
+
+    async _verifyAssetOwnershipBulk(assetIds, userId, req = null) {
+        if (typeof this.authService?.verifyAssetOwnershipBulk === "function") {
+            return this.authService.verifyAssetOwnershipBulk(assetIds, userId, req);
+        }
+        if (typeof this.authService?.verifyWorkflowOwnershipBulk === "function") {
+            return this.authService.verifyWorkflowOwnershipBulk(assetIds, userId, req);
+        }
+        return null;
+    }
+
+    async _deleteAssetDirectly({ assetId, userId, req = null }) {
+        if (typeof this.assetService?.deleteAsset === "function") {
+            return this.assetService.deleteAsset({ assetId, workflowId: assetId, userId, req });
+        }
+        return this.assetService.deleteWorkflow({ assetId, workflowId: assetId, userId, req });
     }
 
     async _deleteCharacterDirectly({ characterId, userId, req = null }) {
@@ -154,7 +183,7 @@ export class TrashService {
                     operation: "requestDelete",
                 });
             }
-            const isOwned = await this.authService.verifyWorkflowOwnership(cleanId, userId, req);
+            const isOwned = await this._verifyAssetOwnership(cleanId, userId, req);
             if (!isOwned) {
                 throw new CrudServiceError("Workflow not found", {
                     statusCode: 404,
@@ -202,8 +231,8 @@ export class TrashService {
         });
     }
 
-    async permanentlyDeleteByWorkflowOwner({ workflowId, userId, req = null }) {
-        return this.workflowService.deleteWorkflow({ workflowId, userId, req });
+    async permanentlyDeleteByWorkflowOwner({ assetId, workflowId, userId, req = null }) {
+        return this._deleteAssetDirectly({ assetId: assetId || workflowId, userId, req });
     }
 
     _getAssetRepo() {
@@ -290,9 +319,10 @@ export class TrashService {
 
     async _getMediaStatusesByWorkflowIds(workflowIds = []) {
         return getMediaStatusesByWorkflowIds({
+            assetIds: workflowIds,
             workflowIds,
             mediaRepo: this.db?.media || null,
-            workflowMediaRepo: this.db?.assetMedia || this.db?.workflowMedia || null,
+            assetMediaRepo: this.db?.assetMedia || this.db?.workflowMedia || null,
         });
     }
 
@@ -430,8 +460,15 @@ export class TrashService {
                     const uniqueTreeIds = [...uniqueTreeIdsSet];
                     let ownedFolderWorkflowIds = [];
 
-                    if (this.workflowService?.listOwnedWorkflowIdsInFolders) {
-                        ownedFolderWorkflowIds = await this.workflowService.listOwnedWorkflowIdsInFolders({
+                    const listOwnedAssetsInFolders =
+                        typeof this.assetService?.listOwnedAssetIdsInFolders === "function"
+                            ? (params) => this.assetService.listOwnedAssetIdsInFolders(params)
+                            : typeof this.assetService?.listOwnedWorkflowIdsInFolders === "function"
+                                ? (params) => this.assetService.listOwnedWorkflowIdsInFolders(params)
+                                : null;
+
+                    if (listOwnedAssetsInFolders) {
+                        ownedFolderWorkflowIds = await listOwnedAssetsInFolders({
                             folderIds: uniqueTreeIds,
                             userId,
                             projectId,
@@ -453,7 +490,7 @@ export class TrashService {
 
             // 1b. Explicit workflow_ids: verify bulk ownership upfront
             if (workflowsParsed.uniqueIds.length > 0) {
-                const ownedWorkflowIds = await this.authService.verifyWorkflowOwnershipBulk(
+                const ownedWorkflowIds = await this._verifyAssetOwnershipBulk(
                     workflowsParsed.uniqueIds,
                     userId,
                     req
@@ -550,10 +587,17 @@ export class TrashService {
                 alreadyTrashedWorkflowIds = trashableWorkflowIds.filter((id) => !newlyTrashedSet.has(id));
             }
 
-            // 3. Unlink workflows in deleted folder subtrees (folder_id = NULL) before folder deletion
+            // 3. Unlink assets in deleted folder subtrees (folder_id = NULL) before folder deletion
+            const unlinkAssetsFromFolders =
+                typeof this.assetService?.unlinkAssetsFromFolders === "function"
+                    ? (params) => this.assetService.unlinkAssetsFromFolders(params)
+                    : typeof this.assetService?.unlinkWorkflowsFromFolders === "function"
+                        ? (params) => this.assetService.unlinkWorkflowsFromFolders(params)
+                        : null;
+
             for (const plan of projectFolderPlans) {
                 if (plan.workflowIds.length > 0) {
-                    if (typeof this.workflowService?.unlinkWorkflowsFromFolders !== "function") {
+                    if (!unlinkAssetsFromFolders) {
                         throw new CrudServiceError("Workflow unlinking service is unavailable", {
                             statusCode: 500,
                             errorCode: "WORKFLOW_UNLINK_UNAVAILABLE",
@@ -561,7 +605,8 @@ export class TrashService {
                             operation,
                         });
                     }
-                    await this.workflowService.unlinkWorkflowsFromFolders({
+                    await unlinkAssetsFromFolders({
+                        assetIds: plan.workflowIds,
                         workflowIds: plan.workflowIds,
                         folderIds: plan.uniqueTreeIds,
                         userId,
@@ -608,8 +653,8 @@ export class TrashService {
                 await runWithConcurrency(
                     failedOnlyWorkflowIds,
                     async (wfId) => {
-                        await this.workflowService.deleteWorkflow({
-                            workflowId: wfId,
+                        await this._deleteAssetDirectly({
+                            assetId: wfId,
                             userId,
                             req,
                         });
@@ -865,7 +910,7 @@ export class TrashService {
                     );
                 }
 
-                const ownedIds = await this.authService.verifyWorkflowOwnershipBulk(
+                const ownedIds = await this._verifyAssetOwnershipBulk(
                     parsed.uniqueIds,
                     userId,
                     req
@@ -917,7 +962,7 @@ export class TrashService {
 
             const perWorkflowResults = await runWithConcurrency(
                 targetWorkflowIds,
-                (workflowId) => this.workflowService.deleteWorkflow({ workflowId, userId, req }),
+                (workflowId) => this._deleteAssetDirectly({ assetId: workflowId, userId, req }),
                 { concurrency: effectiveConcurrency }
             );
 
@@ -1036,7 +1081,7 @@ export class TrashService {
                 }
             }
 
-            const result = await this.workflowService.deleteWorkflow({ workflowId, userId, req });
+            const result = await this._deleteAssetDirectly({ assetId: workflowId, userId, req });
             crudOperationLog({
                 traceId,
                 operation: isFailedOnlyWorkflow ? "requestDelete:failedDirectPermanent" : "requestDelete:permanent",
@@ -1075,7 +1120,7 @@ export class TrashService {
                 });
             }
 
-            const ownedIds = await this.authService.verifyWorkflowOwnershipBulk(cleanIds, userId, req);
+            const ownedIds = await this._verifyAssetOwnershipBulk(cleanIds, userId, req);
             if (!ownedIds) {
                 throw new CrudServiceError("Workflow not found", {
                     statusCode: 404,

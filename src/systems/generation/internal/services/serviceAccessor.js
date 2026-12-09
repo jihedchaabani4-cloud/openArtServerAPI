@@ -6,7 +6,7 @@
 const _services = {
   generationService: null,
   generationRequestService: null,
-  workflowService: null,
+  assetService: null,
   projectReadService: null,
   characterService: null,
   elementService: null,

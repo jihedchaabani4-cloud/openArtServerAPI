@@ -26,7 +26,7 @@ export const deleteItem = async (req, res) => {
         const userId = req.user?.id;
 
         // In legacy test harness where collection_items is mocked:
-        const { workflowService, db } = getGenerationServices();
+        const { assetService, db } = getGenerationServices();
         if (db?.collection_items?.findById) {
             await assertOwns("collection_item", itemId, userId);
             if (typeof db.collection_items.delete === "function") {
@@ -35,8 +35,8 @@ export const deleteItem = async (req, res) => {
             }
         }
 
-        // Canonical domain operation: delete media item via WorkflowService
-        const result = await workflowService.deleteMedia({ mediaId: itemId, userId, req });
+        // Canonical domain operation: delete media item via AssetService
+        const result = await assetService.deleteMedia({ mediaId: itemId, userId, req });
         return res.json({ ok: true, deleted: result?.deleted ?? true, workflow_deleted: result?.workflow_deleted ?? false });
     } catch (err) {
         const { statusCode, errorCode, publicMessage } = safePublicRouteError(err);

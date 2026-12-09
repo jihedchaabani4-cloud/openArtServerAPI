@@ -6,9 +6,9 @@ import { ExecutionEngine } from "../../../src/systems/workflow-engine/internal/c
 import { WorkflowExecutor } from "../../../src/systems/workflow-engine/internal/core/WorkflowExecutor.js";
 import { GraphCompiler } from "../../../src/systems/workflow-engine/internal/core/GraphCompiler.js";
 import { db } from "../../../src/container.js";
-import { MediaRepository, MediaWorkflowLifecycleService, MediaUploadService, persistExternalMedia, markMediaFailed } from "#media/tools";
-import { StorageService } from "../../../src/systems/media/internal/core/storage/StorageService.js";
-import { InMemoryStorageProvider } from "../../../src/systems/media/internal/core/storage/providers/InMemoryStorageProvider.js";
+import { MediaRepository, WorkflowMediaRepository, MediaWorkflowLifecycleService, MediaUploadService, persistExternalMedia, markMediaFailed } from "#media/tools";
+import { StorageService } from "../../../src/systems/media/internal/media/storage/StorageService.js";
+import { InMemoryStorageProvider } from "../../../src/systems/media/internal/media/storage/providers/InMemoryStorageProvider.js";
 import { runReservationReaper } from "#billing/tools";
 
 // ─── Source: mediaPersistenceFailureBoundary.test.js ───
@@ -388,7 +388,7 @@ describe("Per-Run Media Cleanup & Cycle Boundary Tests (ExecutionEngine & GraphC
     assert.strictEqual(m3.status, "completed", "Cyclic graph failure must NOT modify completed media");
   });
 
-  it("TEST 4: MediaRepository.failPendingMediaByWorkflow constructs atomic SQL query on asset_media with status filter", async () => {
+  it("TEST 4: WorkflowMediaRepository.failPendingMediaByWorkflow constructs atomic SQL query on asset_media with status filter", async () => {
     const capturedTables = [];
     let capturedUpdates = null;
     let capturedEq = [];
@@ -429,7 +429,7 @@ describe("Per-Run Media Cleanup & Cycle Boundary Tests (ExecutionEngine & GraphC
       },
     };
 
-    const repo = new MediaRepository();
+    const repo = new WorkflowMediaRepository();
     repo.client = () => mockSupabase;
 
     const result = await repo.failPendingMediaByWorkflow("wf-atomic-1", "Generation timed out");
@@ -443,6 +443,46 @@ describe("Per-Run Media Cleanup & Cycle Boundary Tests (ExecutionEngine & GraphC
       { inCol: "status", inVals: ["processing", "pending"] },
     ]);
     assert.strictEqual(result.length, 2);
+  });
+
+  it("TEST 5: MediaRepository.failPendingMediaByIds atomically fails only processing/pending rows in public.media", async () => {
+    let capturedTable = null;
+    let capturedUpdates = null;
+    const capturedIn = [];
+
+    const repo = new MediaRepository({
+      from: (table) => {
+        capturedTable = table;
+        return {
+          update: (fields) => {
+            capturedUpdates = fields;
+            const chain = {
+              in: (inCol, inVals) => {
+                capturedIn.push({ inCol, inVals });
+                return chain;
+              },
+              select: async () => ({
+                data: [{ id: "m1", status: "failed", error_message: "Timed out" }],
+                error: null,
+              }),
+            };
+            return chain;
+          },
+        };
+      },
+    });
+
+    assert.deepStrictEqual(await repo.failPendingMediaByIds([]), []);
+    assert.strictEqual(capturedTable, null);
+
+    const updated = await repo.failPendingMediaByIds(["m1", "m2", "m1"], "Timed out");
+    assert.strictEqual(capturedTable, "media");
+    assert.deepStrictEqual(capturedUpdates, { status: "failed", error_message: "Timed out" });
+    assert.deepStrictEqual(capturedIn, [
+      { inCol: "id", inVals: ["m1", "m2"] },
+      { inCol: "status", inVals: ["processing", "pending"] },
+    ]);
+    assert.strictEqual(updated.length, 1);
   });
 });
 }

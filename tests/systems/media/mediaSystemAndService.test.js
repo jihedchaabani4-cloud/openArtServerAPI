@@ -7,6 +7,9 @@ import {
     MediaValidationError,
     MediaNotFoundError,
     MediaConflictError,
+    ValidationError,
+    UploadError,
+    QuotaError,
     MediaRepository,
     WorkflowMediaRepository,
     configureMedia,
@@ -25,14 +28,15 @@ import {
     areAllWorkflowMediaFailed,
 } from "#media/tools";
 import { assetsRouter, mediaIngestRouter, elementRoutes, createUploadMiddleware } from "#media/api";
-import { saveTypeRegistry, SAVE_TYPES, RETENTION_POLICIES } from "../../../src/systems/media/internal/core/services/saveTypes.js";
-import { StorageService } from "../../../src/systems/media/internal/core/storage/StorageService.js";
-import { StoragePathResolver } from "../../../src/systems/media/internal/core/storage/StoragePathResolver.js";
-import { InMemoryStorageProvider } from "../../../src/systems/media/internal/core/storage/providers/InMemoryStorageProvider.js";
+import { saveTypeRegistry, SAVE_TYPES, RETENTION_POLICIES } from "../../../src/systems/media/internal/media/services/saveTypes.js";
+import { StorageService } from "../../../src/systems/media/internal/media/storage/StorageService.js";
+import { StoragePathResolver } from "../../../src/systems/media/internal/media/storage/StoragePathResolver.js";
+import { InMemoryStorageProvider } from "../../../src/systems/media/internal/media/storage/providers/InMemoryStorageProvider.js";
 import { StorageValidationError } from "../../../src/systems/media/internal/errors.js";
-import { getMediaService } from "../../../src/systems/media/internal/core/services/serviceAccessor.js";
-import { MEDIA_IN_FLIGHT_STATUSES, isMediaFailed } from "../../../src/systems/media/internal/core/services/MediaLifecycleService.js";
-import { handleDeleteMedia, handleGetMedia } from "../../../src/systems/media/internal/core/controllers/mediaController.js";
+import { getMediaService } from "../../../src/systems/media/internal/media/services/serviceAccessor.js";
+import { MEDIA_IN_FLIGHT_STATUSES, isMediaFailed } from "../../../src/systems/media/internal/media/services/MediaLifecycleService.js";
+import { handleGetMedia } from "../../../src/systems/media/internal/media/controllers/mediaController.js";
+import { handleDeleteMedia } from "../../../src/systems/media/internal/assets/controllers/assetMediaController.js";
 import { assertOwns, IdentityForbiddenError, configureOwnershipResolvers } from "#identity/tools";
 import { createOwnershipResolvers } from "../../../src/container.js";
 const setIdentityDb = (targetDb) => configureOwnershipResolvers(createOwnershipResolvers(targetDb));
@@ -884,7 +888,7 @@ describe("MediaRepository — Ownership, Listing, and Stale Placeholder Queries"
     });
 
     it("findMediaStatusesByWorkflowIds batch-fetches, groups, deduplicates, and propagates DB errors", async () => {
-        const repo = new MediaRepository();
+        const repo = new WorkflowMediaRepository();
         let queryCount = 0;
         let queriedTable = null;
         let queriedIn = null;
@@ -931,6 +935,88 @@ describe("MediaRepository — Ownership, Listing, and Stale Placeholder Queries"
         assert.deepEqual(result.get("wf-empty"), []);
 
         await assert.rejects(() => repo.findMediaStatusesByWorkflowIds(["wf-err"]), /batch status failure/);
+    });
+
+    it("MediaRepository.reapIfOrphan uses reap_media_if_orphan RPC, preserves shared rows, and falls back when RPC is missing", async () => {
+        const rpcCalls = [];
+        let directDeleteId = null;
+
+        const repoPreserve = new MediaRepository({
+            rpc: async (fn, params) => {
+                rpcCalls.push({ fn, params });
+                return { data: { is_orphan: false, remaining_links: 2, storage_url: null }, error: null };
+            },
+            from: () => {
+                throw new Error("must not call direct delete when RPC succeeds");
+            },
+        });
+        const preserved = await repoPreserve.reapIfOrphan("m-shared");
+        assert.deepEqual(rpcCalls, [{ fn: "reap_media_if_orphan", params: { p_media_id: "m-shared" } }]);
+        assert.deepEqual(preserved, { deleted: false, remainingLinks: 2, storageUrl: null });
+
+        const repoOrphan = new MediaRepository({
+            rpc: async () => ({
+                data: { is_orphan: true, remaining_links: 0, storage_url: "https://cdn/orphan.png" },
+                error: null,
+            }),
+            from: () => {
+                throw new Error("must not call direct delete when RPC succeeds");
+            },
+        });
+        const reaped = await repoOrphan.reapIfOrphan("m-orphan");
+        assert.deepEqual(reaped, { deleted: true, remainingLinks: 0, storageUrl: "https://cdn/orphan.png" });
+
+        const repoFallback = new MediaRepository({
+            rpc: async () => ({ data: null, error: { code: "PGRST202", message: "Could not find the function reap_media_if_orphan" } }),
+            from: (table) => {
+                assert.equal(table, "media");
+                return {
+                    delete: () => ({
+                        eq: async (col, val) => {
+                            assert.equal(col, "id");
+                            directDeleteId = val;
+                            return { error: null };
+                        },
+                    }),
+                };
+            },
+        });
+        const fallbackRes = await repoFallback.reapIfOrphan("m-fallback");
+        assert.equal(directDeleteId, "m-fallback");
+        assert.deepEqual(fallbackRes, { deleted: true, remainingLinks: 0, storageUrl: null });
+    });
+
+    it("ValidationError, UploadError, and QuotaError inherit from MediaError and AppError while preserving error contract", () => {
+        const valErr = new ValidationError("Bad payload", { statusCode: 415, code: "UNSUPPORTED_MEDIA_TYPE", field: "file" });
+        assert.ok(valErr instanceof ValidationError);
+        assert.ok(valErr instanceof MediaError);
+        assert.ok(valErr instanceof AppError);
+        assert.equal(valErr.name, "ValidationError");
+        assert.equal(valErr.statusCode, 415);
+        assert.equal(valErr.code, "UNSUPPORTED_MEDIA_TYPE");
+        assert.equal(valErr.errorCode, "UNSUPPORTED_MEDIA_TYPE");
+        assert.equal(valErr.safeMessage, "Bad payload");
+        assert.equal(valErr.field, "file");
+
+        const upErr = new UploadError("Storage down", { statusCode: 502, code: "STORAGE_UPLOAD_ERROR", key: "k-1" });
+        assert.ok(upErr instanceof UploadError);
+        assert.ok(upErr instanceof MediaError);
+        assert.ok(upErr instanceof AppError);
+        assert.equal(upErr.name, "UploadError");
+        assert.equal(upErr.statusCode, 502);
+        assert.equal(upErr.code, "STORAGE_UPLOAD_ERROR");
+        assert.equal(upErr.errorCode, "STORAGE_UPLOAD_ERROR");
+        assert.equal(upErr.key, "k-1");
+
+        const quotaErr = new QuotaError("Too many refs", { statusCode: 400, code: "LIMIT_EXCEEDED", maxAllowed: 6 });
+        assert.ok(quotaErr instanceof QuotaError);
+        assert.ok(quotaErr instanceof MediaError);
+        assert.ok(quotaErr instanceof AppError);
+        assert.equal(quotaErr.name, "QuotaError");
+        assert.equal(quotaErr.statusCode, 400);
+        assert.equal(quotaErr.code, "LIMIT_EXCEEDED");
+        assert.equal(quotaErr.errorCode, "LIMIT_EXCEEDED");
+        assert.equal(quotaErr.maxAllowed, 6);
     });
 
     it("hasInFlightMediaByProjectId queries in-flight statuses with limit(1) and propagates errors", async () => {

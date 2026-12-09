@@ -35,7 +35,7 @@ import {
 import { WorkflowMediaRepository, getWorkflowPrimaryMedia, persistExternalMedia, completeMedia, MediaUploadService } from "#media/tools";
 import { configureWorkflowAdapters } from "#workflow-engine/tools";
 configureWorkflowAdapters({ completeMedia, persistExternalMedia });
-import { GENERATED_OUTPUT_UPLOAD_POLICY } from "../../../src/systems/media/internal/core/ingestion/UploadPolicy.js";
+import { GENERATED_OUTPUT_UPLOAD_POLICY } from "../../../src/systems/media/internal/media/ingestion/UploadPolicy.js";
 
 describe("V3 Base Nodes Suite", () => {
   it("registers the 7 pure base.* nodes and 0 custom.* nodes into a frozen registry", () => {

@@ -328,7 +328,7 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
       assert.equal(checkRuleR10(engineFile).length, 1);
     });
 
-    it("enforces sibling module isolation inside src/systems/media/internal/", () => {
+    it("enforces peer-module black-box isolation inside src/systems/media/internal/", () => {
       const crossSibling = makeFile(
         "src/systems/media/internal/characters/services/CharacterService.js",
         `import { ElementService } from "../../elements/services/ElementService.js";\n`
@@ -341,35 +341,57 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
       );
       assert.equal(checkRuleR10(crossSiblingDirect).length, 1);
 
-      const coreToFeature = makeFile(
-        "src/systems/media/internal/core/services/MediaService.js",
-        `import { CharacterService } from "../../characters/services/CharacterService.js";\n`
+      const mediaToFeature = makeFile(
+        "src/systems/media/internal/media/services/MediaService.js",
+        [
+          `import { CharacterService } from "../../characters/services/CharacterService.js";`,
+          `import { getWorkflowMediaRepository } from "../../assets/tools.js";`,
+        ].join("\n")
       );
-      assert.equal(checkRuleR10(coreToFeature).length, 1);
+      assert.equal(checkRuleR10(mediaToFeature).length, 2);
 
-      const allowedCoreAndOwnAndGateways = makeFile(
+      const forbiddenDeepMedia = makeFile(
         "src/systems/media/internal/characters/services/CharacterService.js",
         [
-          `import { MediaUploadService } from "../../core/services/MediaUploadService.js";`,
+          `import { MediaUploadService } from "../../media/services/MediaUploadService.js";`,
+          `import { MediaRepository } from "../../media/db/MediaRepository.js";`,
+          `import { DEFAULT_UPLOAD_POLICY } from "../../media/ingestion/UploadPolicy.js";`,
+          `import { StorageService } from "../../media/storage/StorageService.js";`,
+          `import { createUploadMiddleware } from "../../media/middleware/uploadMiddleware.js";`,
+        ].join("\n")
+      );
+      assert.equal(checkRuleR10(forbiddenDeepMedia).length, 5);
+
+      const forbiddenLegacyCore = makeFile(
+        "src/systems/media/internal/assets/services/WorkflowService.js",
+        `import { MediaUploadService } from "../../core/services/MediaUploadService.js";\n`
+      );
+      assert.equal(checkRuleR10(forbiddenLegacyCore).length, 1);
+
+      const allowedMediaToolsAndOwnAndGateways = makeFile(
+        "src/systems/media/internal/characters/services/CharacterService.js",
+        [
+          `import { MediaUploadService } from "../../media/tools.js";`,
           `import { CharacterRepository } from "../db/CharacterRepository.js";`,
           `import { MediaValidationError } from "../../errors.js";`,
           `import { createLogger } from "#shared";`,
           `import { getProjectById } from "#workspace/tools";`,
         ].join("\n")
       );
-      assert.equal(checkRuleR10(allowedCoreAndOwnAndGateways).length, 0);
+      assert.equal(checkRuleR10(allowedMediaToolsAndOwnAndGateways).length, 0);
 
-      const allowedDirectToCore = makeFile(
+      const allowedDirectToMediaTools = makeFile(
         "src/systems/media/internal/characters/CharacterService.js",
-        `import { MediaUploadService } from "../core/services/MediaUploadService.js";\n`
+        `import { MediaUploadService } from "../media/tools.js";\n`
       );
-      assert.equal(checkRuleR10(allowedDirectToCore).length, 0);
+      assert.equal(checkRuleR10(allowedDirectToMediaTools).length, 0);
 
       const allowedPublicGateway = makeFile(
         "src/systems/media/public/tools.js",
         [
-          `import { CharacterService } from "../internal/characters/services/CharacterService.js";`,
-          `import { ElementService } from "../internal/elements/services/ElementService.js";`,
+          `import { MediaRepository } from "../internal/media/tools.js";`,
+          `import { CharacterService } from "../internal/characters/tools.js";`,
+          `import { ElementService } from "../internal/elements/tools.js";`,
         ].join("\n")
       );
       assert.equal(checkRuleR10(allowedPublicGateway).length, 0);
@@ -377,7 +399,7 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
 
     it("allows #shared/db/supabase.js inside nested internal/<module>/db/ and blocks it in internal/<module>/services/", () => {
       const nestedDb = makeFile(
-        "src/systems/media/internal/core/db/mediaClient.js",
+        "src/systems/media/internal/media/db/mediaClient.js",
         `import { supabase } from "#shared/db/supabase.js";\n`
       );
       assert.equal(checkRuleR10(nestedDb).length, 0);
@@ -447,7 +469,7 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
       assert.equal(checkRuleR12(nestedDb).length, 0);
 
       const nestedStorage = makeFile(
-        "src/systems/media/internal/core/storage/providers/SupabaseStorageProvider.js",
+        "src/systems/media/internal/media/storage/providers/SupabaseStorageProvider.js",
         `import { createClient } from "@supabase/supabase-js";\n`
       );
       assert.equal(checkRuleR12(nestedStorage).length, 0);
@@ -461,7 +483,7 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
       assert.equal(checkRuleR12(nestedService).length, 1);
 
       const nestedController = makeFile(
-        "src/systems/media/internal/core/controllers/mediaController.js",
+        "src/systems/media/internal/media/controllers/mediaController.js",
         `import { mediaClient } from "../db/mediaClient.js";\n`
       );
       assert.equal(checkRuleR12(nestedController).length, 1);
@@ -491,6 +513,32 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
       );
       const hits = checkRuleR13(file);
       assert.equal(hits.length, 0);
+    });
+
+    it("allows multer/express in internal/(<module>/)?middleware/ and blocks them in tools.js and services/", () => {
+      const nestedMiddleware = makeFile(
+        "src/systems/media/internal/media/middleware/uploadMiddleware.js",
+        `import multer from "multer";\n`
+      );
+      assert.equal(checkRuleR13(nestedMiddleware).length, 0);
+
+      const directMiddleware = makeFile(
+        "src/systems/identity/internal/middleware/authMiddleware.js",
+        `import express from "express";\n`
+      );
+      assert.equal(checkRuleR13(directMiddleware).length, 0);
+
+      const peerTools = makeFile(
+        "src/systems/media/internal/media/tools.js",
+        `import multer from "multer";\n`
+      );
+      assert.equal(checkRuleR13(peerTools).length, 1);
+
+      const peerService = makeFile(
+        "src/systems/media/internal/media/services/MediaUploadService.js",
+        `import multer from "multer";\n`
+      );
+      assert.equal(checkRuleR13(peerService).length, 1);
     });
   });
 

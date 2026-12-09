@@ -28,7 +28,7 @@ import {
 import healthRouter from "../../../src/api/probes/health.js";
 import readyRouter, { _resetReadinessCacheForTest } from "../../../src/api/probes/ready.js";
 import { rateLimitRedisConnection, redisConnection, workerRedisConnection } from "#shared/redis";
-import { StorageService } from "../../../src/systems/media/internal/core/storage/StorageService.js";
+import { StorageService } from "../../../src/systems/media/internal/media/storage/StorageService.js";
 import http from "node:http";
 import express from "express";
 import { workflowsRouter as generationWorkflowsRouter } from "#generation/api";

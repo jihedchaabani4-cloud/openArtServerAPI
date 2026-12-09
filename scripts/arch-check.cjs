@@ -144,9 +144,14 @@ function isMediaSiblingModuleViolation(fromRel, targetRel) {
   if (!toMatch) return false;
   const toMod = toMatch[1];
   const hasSubpath = targetRel.length > `src/systems/media/internal/${toMod}`.length;
-  if (!hasSubpath && /\.(c|m)?js$/i.test(toMod)) return false;
+  if (!hasSubpath && (/\.(c|m)?js$/i.test(toMod) || toMod === 'errors')) return false;
 
-  if (toMod === fromMod || toMod === 'core') return false;
+  if (toMod === fromMod) return false;
+  if (fromMod === 'media') return true;
+  if (toMod === 'media') {
+    return targetRel !== 'src/systems/media/internal/media/tools.js' &&
+           targetRel !== 'src/systems/media/internal/media/tools';
+  }
   return true;
 }
 
@@ -264,9 +269,10 @@ function checkRuleR12(f) {
 }
 
 function checkRuleR13(f) {
-  // R13: express and web middleware isolated to src/app.js and src/systems/<name>/public/api.js
+  // R13: express and web middleware isolated to src/app.js, public/api.js, and internal/(<module>/)?middleware/
   if (!f.rel.startsWith('src/systems/')) return [];
   if (f.rel.endsWith('/public/api.js') || f.rel.endsWith('/public/api')) return [];
+  if (/^src\/systems\/[^/]+\/internal\/(?:[^/]+\/)?middleware\//.test(f.rel)) return [];
 
   const hits = [];
   for (const s of specifiers(f)) {
@@ -682,7 +688,7 @@ const RULES = [
   },
   {
     id: 'R10',
-    desc: 'outside src/systems/<name>/, only public/api.js, public/tools.js, or index.js may be imported; sibling modules in media/internal/ cannot cross-import',
+    desc: 'outside src/systems/<name>/, only public/api.js, public/tools.js, or index.js may be imported; media peer modules (assets, characters, elements) cannot cross-import and may only import internal/media/tools.js & internal/errors.js; internal/media/** cannot import peer modules',
     run: (f) => checkRuleR10(f),
   },
   {
@@ -697,7 +703,7 @@ const RULES = [
   },
   {
     id: 'R13',
-    desc: 'express and web frameworks isolated strictly to public/api.js',
+    desc: 'express and web frameworks isolated strictly to public/api.js and internal/(<module>/)?middleware/',
     run: (f) => checkRuleR13(f),
   },
   {

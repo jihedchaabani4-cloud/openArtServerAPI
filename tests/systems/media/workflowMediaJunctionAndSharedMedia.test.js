@@ -39,8 +39,8 @@ function makeQuery(result, onCall = () => {}) {
 }
 
 describe("B3: workflow_media junction readers, tenant isolation & candidate library payload", () => {
-  it("MediaRepository.findByWorkflow queries asset_media exclusively and preserves response fields", async () => {
-    const repo = new MediaRepository();
+  it("WorkflowMediaRepository.findByWorkflow queries asset_media exclusively and preserves response fields", async () => {
+    const repo = new WorkflowMediaRepository();
     repo.client = () => ({
       from(table) {
         if (table === "asset_media") {
@@ -48,6 +48,7 @@ describe("B3: workflow_media junction readers, tenant isolation & candidate libr
             data: [
               {
                 asset_id: "wf-1",
+                media_id: "media-1",
                 version_number: 1,
                 parent_media_id: null,
                 role: "output",
@@ -69,7 +70,26 @@ describe("B3: workflow_media junction readers, tenant isolation & candidate libr
 
     const rows = await repo.findByWorkflow("wf-1");
 
-    assert.deepEqual(rows, [
+    assert.equal(rows.length, 1);
+    assert.deepEqual(
+      {
+        id: rows[0].id,
+        asset_id: rows[0].asset_id,
+        assetId: rows[0].assetId,
+        workflow_id: rows[0].workflow_id,
+        workflowId: rows[0].workflowId,
+        version_number: rows[0].version_number,
+        versionNumber: rows[0].versionNumber,
+        parent_media_id: rows[0].parent_media_id,
+        parentMediaId: rows[0].parentMediaId,
+        step_id: rows[0].step_id,
+        url: rows[0].url,
+        role: rows[0].role,
+        mediaRole: rows[0].mediaRole,
+        is_primary: rows[0].is_primary,
+        isPrimary: rows[0].isPrimary,
+        workflow_media_created_at: rows[0].workflow_media_created_at,
+      },
       {
         id: "media-1",
         asset_id: "wf-1",
@@ -87,13 +107,13 @@ describe("B3: workflow_media junction readers, tenant isolation & candidate libr
         is_primary: true,
         isPrimary: true,
         workflow_media_created_at: "2026-01-01T00:00:00Z",
-      },
-    ]);
+      }
+    );
   });
 
-  it("MediaRepository.findByWorkflow returns empty array when asset_media has no rows and does NOT fall back to media.workflow_id", async () => {
+  it("WorkflowMediaRepository.findByWorkflow returns empty array when asset_media has no rows and does NOT fall back to media.workflow_id", async () => {
     const calls = [];
-    const repo = new MediaRepository();
+    const repo = new WorkflowMediaRepository();
     repo.client = () => ({
       from(table) {
         calls.push(table);
@@ -129,9 +149,9 @@ describe("B3: workflow_media junction readers, tenant isolation & candidate libr
     assert.deepEqual(calls, ["asset_media"]);
   });
 
-  it("MediaRepository.findLatestByWorkflow and findMediaByIdOrWorkflow query asset_media without media.workflow_id", async () => {
+  it("WorkflowMediaRepository.findLatestByWorkflow and findMediaByIdOrWorkflow query asset_media without media.workflow_id", async () => {
     const ops = [];
-    const repo = new MediaRepository();
+    const repo = new WorkflowMediaRepository();
     repo.client = () => ({
       from(table) {
         if (table === "media") {
@@ -495,10 +515,11 @@ describe("workflow media role inference", () => {
 });
 
 describe("3-Table Cross-Junction Media Safety (MediaRepository & WorkflowMediaRepository)", () => {
-  it("MediaRepository.deleteByIdAndWorkflow uses 3-table unlink_asset_media_and_reap_orphan RPC when assetId + rpc available and preserves shared media", async () => {
+  it("WorkflowMediaRepository.deleteByIdAndWorkflow uses 3-table unlink_asset_media_and_reap_orphan RPC when assetId + rpc available and preserves shared media", async () => {
     const rpcCalls = [];
     let directMediaDeleteCalled = false;
-    const repo = new MediaRepository({
+    const repo = new WorkflowMediaRepository();
+    repo.client = () => ({
       rpc: async (fn, params) => {
         rpcCalls.push({ fn, params });
         return {
@@ -534,12 +555,13 @@ describe("3-Table Cross-Junction Media Safety (MediaRepository & WorkflowMediaRe
     assert.equal(res.remainingLinks, 1);
   });
 
-  it("MediaRepository.deleteByIdAndWorkflow fallback refuses to delete public.media while linked in character_media or element_media, and deletes only when all 3 junction tables have 0 links", async () => {
+  it("WorkflowMediaRepository.deleteByIdAndWorkflow fallback refuses to delete public.media while linked in character_media or element_media, and deletes only when all 3 junction tables have 0 links", async () => {
     const counts = { asset_media: 0, character_media: 1, element_media: 0 };
     const mediaDeleted = [];
     const assetUnlinked = [];
 
-    const repo = new MediaRepository({
+    const repo = new WorkflowMediaRepository();
+    repo.client = () => ({
       from: (table) => ({
         delete: () => ({
           eq: (col, val) => {

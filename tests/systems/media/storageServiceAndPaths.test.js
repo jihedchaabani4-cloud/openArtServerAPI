@@ -1,11 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { MediaUploadService } from "#media/tools";
-import { StorageService } from "../../../src/systems/media/internal/core/storage/StorageService.js";
-import { InMemoryStorageProvider } from "../../../src/systems/media/internal/core/storage/providers/InMemoryStorageProvider.js";
-import { StoragePathResolver, storagePathResolver } from "../../../src/systems/media/internal/core/storage/StoragePathResolver.js";
-import { IStorageProvider } from "../../../src/systems/media/internal/core/storage/IStorageProvider.js";
-import { SupabaseStorageProvider } from "../../../src/systems/media/internal/core/storage/providers/SupabaseStorageProvider.js";
+import { StorageService } from "../../../src/systems/media/internal/media/storage/StorageService.js";
+import { InMemoryStorageProvider } from "../../../src/systems/media/internal/media/storage/providers/InMemoryStorageProvider.js";
+import { StoragePathResolver, storagePathResolver } from "../../../src/systems/media/internal/media/storage/StoragePathResolver.js";
+import { IStorageProvider } from "../../../src/systems/media/internal/media/storage/IStorageProvider.js";
+import { SupabaseStorageProvider } from "../../../src/systems/media/internal/media/storage/providers/SupabaseStorageProvider.js";
 
 // ─── Source: storageServiceContract.test.js ───
 {
@@ -216,7 +216,7 @@ describe("StorageService — Architecture, Dependency Isolation & Public Contrac
     });
 
     it("StorageService fails closed without a provider, and createStorageService factory constructs with client", async () => {
-        const { createStorageService } = await import("../../../src/systems/media/internal/core/storage/storageFactory.js");
+        const { createStorageService } = await import("../../../src/systems/media/internal/media/storage/storageFactory.js");
         const { StorageError } = await import("../../../src/systems/media/internal/errors.js");
 
         // Fails closed without provider

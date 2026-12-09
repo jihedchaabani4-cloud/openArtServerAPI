@@ -1,7 +1,7 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { configureOwnershipResolvers } from "#identity/tools";
-import * as charTools from "../../../src/systems/media/internal/characters/tools.js";
+import * as charTools from "#media/tools";
 
 const {
     configureCharacters,

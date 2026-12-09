@@ -9,8 +9,10 @@ import {
     deleteAsset,
     setAssetPrimaryMedia,
     AssetService,
-} from "../../../src/systems/media/internal/assets/tools.js";
-import { MediaError, MediaValidationError, MediaConflictError } from "../../../src/systems/media/internal/errors.js";
+    MediaError,
+    MediaValidationError,
+    MediaConflictError,
+} from "#media/tools";
 import { configureOwnershipResolvers } from "#identity/tools";
 import { createOwnershipResolvers } from "../../../src/container.js";
 

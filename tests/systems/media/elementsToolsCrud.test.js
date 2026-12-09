@@ -2,7 +2,7 @@ import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { CrudServiceError, AppError } from "#shared";
 import { configureOwnershipResolvers } from "#identity/tools";
-import * as elementsTools from "../../../src/systems/media/internal/elements/tools.js";
+import * as elementsTools from "#media/tools";
 import {
     ElementService,
     ElementMediaService,
@@ -10,7 +10,7 @@ import {
     ElementsNotFoundError,
     ElementsUnauthorizedError,
     configureElements,
-} from "../../../src/systems/media/internal/elements/tools.js";
+} from "#media/tools";
 
 const PROJECT_ID = "10000000-0000-4000-8000-000000000001";
 const OTHER_PROJECT_ID = "10000000-0000-4000-8000-000000000002";

@@ -150,6 +150,12 @@ export {
 export {
     configureAssets,
     getAssetMediaRepository,
+    createAsset,
+    getAssetById,
+    listProjectAssets,
+    updateAsset,
+    deleteAsset,
+    setAssetPrimaryMedia,
     linkMediaToEntity,
     getAssetVisualMedia,
     getAssetPrimaryMedia,
@@ -170,6 +176,14 @@ export {
 
 export {
     configureCharacters,
+    createCharacter,
+    getCharacterById,
+    listProjectCharacters,
+    updateCharacter,
+    deleteCharacter,
+    addCharacterMedia,
+    removeCharacterMedia,
+    setCharacterSheetMedia,
     getCharacterPromptContext,
     validateCharacterExists,
     CHARACTER_SHEET_UPLOAD_POLICY,
@@ -189,6 +203,14 @@ export {
 
 export {
     configureElements,
+    createElement,
+    getElementById,
+    listProjectElements,
+    updateElement,
+    deleteElement,
+    addElementMedia,
+    removeElementMedia,
+    setElementCover,
     getElementPromptContext,
     validateElementsExist,
     ELEMENT_REFERENCE_UPLOAD_POLICY,

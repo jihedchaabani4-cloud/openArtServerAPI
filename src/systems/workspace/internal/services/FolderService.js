@@ -7,6 +7,7 @@ import {
   hasInFlightMedia,
   areAllWorkflowMediaFailed,
   MediaConflictError,
+  deleteAsset,
 } from "#media/tools";
 import { FolderError } from "../errors.js";
 import { getMediaStatusesByWorkflowIds } from "./workflowMediaStatus.js";
@@ -457,7 +458,8 @@ export class FolderService {
           typeof this.permanentDeleteWorkflow === "function"
             ? this.permanentDeleteWorkflow
             : typeof this.assetService?.deleteAsset === "function"
-              ? (params) => this.assetService.deleteAsset(params)
+              ? ({ assetId, userId: ownerUserId }) =>
+                  deleteAsset({ assetId, userId: ownerUserId, assetService: this.assetService })
               : typeof this.assetService?.deleteWorkflow === "function"
                 ? (params) => this.assetService.deleteWorkflow(params)
                 : null;

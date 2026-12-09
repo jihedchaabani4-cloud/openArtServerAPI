@@ -24,6 +24,9 @@ import {
     hasInFlightMedia,
     areAllWorkflowMediaFailed,
     MediaConflictError,
+    deleteAsset,
+    deleteCharacter,
+    deleteElement,
 } from "#media/tools";
 import { getMediaStatusesByWorkflowIds } from "./workflowMediaStatus.js";
 import { WorkspaceError } from "../errors.js";
@@ -105,8 +108,8 @@ export class TrashService {
         elementService,
         characterService,
         authService = null,
-        deleteCharacter = null,
-        deleteElement = null,
+        deleteCharacter: deleteCharacterHandler = null,
+        deleteElement: deleteElementHandler = null,
     } = {}) {
         const resolvedAssetService = assetService || workflowService;
         if (!db?.assets && !db?.workflows && !db?.trash) {
@@ -127,8 +130,8 @@ export class TrashService {
         this.elementService = elementService;
         this.characterService = characterService;
         this.authService = authService || resolvedAssetService.authService;
-        this.deleteCharacterHandler = typeof deleteCharacter === "function" ? deleteCharacter : null;
-        this.deleteElementHandler = typeof deleteElement === "function" ? deleteElement : null;
+        this.deleteCharacterHandler = typeof deleteCharacterHandler === "function" ? deleteCharacterHandler : null;
+        this.deleteElementHandler = typeof deleteElementHandler === "function" ? deleteElementHandler : null;
     }
 
     async _verifyAssetOwnership(assetId, userId, req = null) {
@@ -153,7 +156,7 @@ export class TrashService {
 
     async _deleteAssetDirectly({ assetId, userId, req = null }) {
         if (typeof this.assetService?.deleteAsset === "function") {
-            return this.assetService.deleteAsset({ assetId, workflowId: assetId, userId, req });
+            return deleteAsset({ assetId, userId, assetService: this.assetService });
         }
         return this.assetService.deleteWorkflow({ assetId, workflowId: assetId, userId, req });
     }
@@ -162,14 +165,14 @@ export class TrashService {
         if (this.deleteCharacterHandler) {
             return this.deleteCharacterHandler({ characterId, userId, req });
         }
-        return this.characterService.deleteCharacter({ characterId, userId, req });
+        return deleteCharacter({ characterId, userId, characterService: this.characterService });
     }
 
     async _deleteElementDirectly({ elementId, userId }) {
         if (this.deleteElementHandler) {
             return this.deleteElementHandler({ elementId, userId });
         }
-        return this.elementService.deleteElement(elementId, userId);
+        return deleteElement({ elementId, userId, elementService: this.elementService });
     }
 
     async _resolveOwnedWorkflowTarget({ kind, id, userId, req, traceId }) {

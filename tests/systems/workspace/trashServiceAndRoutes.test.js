@@ -3577,5 +3577,90 @@ describe("Media Status Deletion Guard: TrashService.requestDelete & requestDelet
         assert.deepEqual(permRes.deleted_workflow_ids, ["asset-1"]);
         assert.deepEqual(deletedIds, ["asset-1"]);
     });
+
+    it("Wave 1A: delegates permanent asset/character/element deletes through #media/tools with zero req leakage and legacy deleteWorkflow fallback", async () => {
+        const assetDeleteArgs = [];
+        const charDeleteArgs = [];
+        const elemDeleteArgs = [];
+        const mockReq = { headers: { authorization: "Bearer secret" } };
+
+        const fakeDb = {
+            assets: {
+                softDeleteAsset: async () => null,
+            },
+            assetMedia: {
+                findMediaStatusesByAssetIds: async () => new Map([["asset-1", [{ id: "m-1", status: "success" }]]]),
+            },
+            characters: {
+                findById: async (id) => (id === "char-1" ? { id, user_id: "user-1" } : null),
+            },
+            elements: {
+                findById: async (id) => (id === "elem-1" ? { id, user_id: "user-1" } : null),
+            },
+        };
+
+        const trashService = new TrashService({
+            db: fakeDb,
+            assetService: {
+                authService: {
+                    verifyAssetOwnership: async () => true,
+                    verifyAssetOwnershipBulk: async (ids) => ids,
+                },
+                deleteAsset: async (args) => {
+                    assetDeleteArgs.push(args);
+                    return { assetId: args.assetId, workflowId: args.assetId, deletedMediaCount: 1, storageFailures: [] };
+                },
+            },
+            characterService: {
+                deleteCharacter: async (args) => {
+                    charDeleteArgs.push(args);
+                    return { characterId: args.characterId, workflowId: args.characterId, deletedMediaCount: 0, storageFailures: [] };
+                },
+            },
+            elementService: {
+                deleteElement: async (elementId, userId) => {
+                    elemDeleteArgs.push({ elementId, userId });
+                    return { elementId, workflowId: elementId, deletedMediaCount: 0, storageFailures: [] };
+                },
+            },
+        });
+
+        setDb(fakeDb);
+        try {
+            await trashService.requestDelete({ kind: "asset", id: "asset-1", userId: "user-1", trash: false, req: mockReq });
+            await trashService.requestDelete({ kind: "character", id: "char-1", userId: "user-1", req: mockReq });
+            await trashService.requestDelete({ kind: "element", id: "elem-1", userId: "user-1", req: mockReq });
+
+            assert.deepEqual(assetDeleteArgs, [{ assetId: "asset-1", userId: "user-1" }]);
+            assert.equal("req" in assetDeleteArgs[0], false, "deleteAsset tool must not forward HTTP req");
+            assert.deepEqual(charDeleteArgs, [{ characterId: "char-1", userId: "user-1" }]);
+            assert.equal("req" in charDeleteArgs[0], false, "deleteCharacter tool must not forward HTTP req");
+            assert.deepEqual(elemDeleteArgs, [{ elementId: "elem-1", userId: "user-1" }]);
+
+            // Legacy assetService mock with deleteWorkflow only (no deleteAsset)
+            const legacyCalls = [];
+            const legacyTrashService = new TrashService({
+                db: fakeDb,
+                assetService: {
+                    authService: { verifyAssetOwnership: async () => true },
+                    deleteWorkflow: async (args) => {
+                        legacyCalls.push(args);
+                        return { assetId: args.assetId, workflowId: args.workflowId, deletedMediaCount: 0, storageFailures: [] };
+                    },
+                },
+                characterService: { deleteCharacter: async () => ({}) },
+                elementService: { deleteElement: async () => ({}) },
+            });
+
+            await legacyTrashService.permanentlyDeleteByWorkflowOwner({ assetId: "legacy-asset-1", userId: "user-1", req: mockReq });
+            assert.equal(legacyCalls.length, 1);
+            assert.equal(legacyCalls[0].assetId, "legacy-asset-1");
+            assert.equal(legacyCalls[0].workflowId, "legacy-asset-1");
+            assert.equal(legacyCalls[0].userId, "user-1");
+            assert.equal(legacyCalls[0].req, mockReq);
+        } finally {
+            setDb(db);
+        }
+    });
 });
 }

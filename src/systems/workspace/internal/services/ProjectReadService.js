@@ -7,10 +7,9 @@ import { FolderRepository } from "../db/FolderRepository.js";
 import {
     getMediaRepository,
     getAssetMediaRepository,
-    formatCharacterMediaItem,
-    resolveCharacterSheetMedia,
-    formatElementMediaItem,
-    resolveElementCoverMedia,
+    listProjectCharacters,
+    listProjectElements,
+    getAssetById,
 } from "#media/tools";
 import { getCatalog } from "#models/tools";
 import { crudOperationLog, CrudServiceError, calculateAspectRatio, createLogger } from "#shared";
@@ -57,12 +56,6 @@ const LEGACY_ENTITY_STEP_IDS = new Set([
 function isLegacySheetWorkflow(wf) {
     const wfType = String(wf?.workflow_type || wf?.workflowType || "").trim().toUpperCase();
     return LEGACY_SHEET_WORKFLOW_TYPES.has(wfType);
-}
-
-function resolveEntityMediaId(row) {
-    if (!row || typeof row !== "object") return null;
-    const embedded = Array.isArray(row.media) ? row.media[0] : row.media;
-    return row.media_id || row.mediaId || embedded?.id || row.id || null;
 }
 
 function resolveAssetSourceType(asset) {
@@ -164,27 +157,9 @@ export class ProjectReadService {
 
         const projectName = projectData?.project_name || "Unknown Project";
 
-        // Fetch workflows, media, folders, characters, and standalone elements concurrently
-        const fetchCharacters = () => {
-            if (typeof this.db?.characters?.findByProject === "function") {
-                return this.db.characters.findByProject(projectId).catch((err) => {
-                    projectLogger.warn({ event: "project_read.character_query_warn", err: err?.message || String(err) }, "Characters query warning");
-                    return [];
-                });
-            }
-            if (typeof this.db?.characters?.findByProjectOrWorkflowIds === "function") {
-                return this.db.characters.findByProjectOrWorkflowIds({ projectId }).catch((err) => {
-                    projectLogger.warn({ event: "project_read.character_query_warn", err: err?.message || String(err) }, "Characters query warning");
-                    return [];
-                });
-            }
-            return Promise.resolve([]);
-        };
-
-        const hasDirectElementProjectQuery = typeof this.db?.elements?.findByProject === "function";
-
+        // Fetch assets, media, and folders concurrently
         const assetsRepo = this.db?.assets || this.db?.workflows;
-        const [workflowsResult, mediaResult, foldersResult, charactersResult, directElementsResult] = await Promise.all([
+        const [workflowsResult, mediaResult, foldersResult] = await Promise.all([
             assetsRepo?.findByProject
                 ? assetsRepo
                       .findByProject(projectId, {
@@ -207,13 +182,6 @@ export class ProjectReadService {
             this.folderService?.list
                 ? this.folderService.list({ projectId, userId }).then((r) => r.items || []).catch(() => [])
                 : this._getFolderRepo().listByProject(projectId, userId).catch(() => []),
-            fetchCharacters(),
-            hasDirectElementProjectQuery
-                ? this.db.elements.findByProject(projectId).catch((err) => {
-                      projectLogger.warn({ event: "project_read.element_query_warn", err: err?.message || String(err) }, "Element query warning");
-                      return [];
-                  })
-                : Promise.resolve(null),
         ]);
 
         const rawActiveWorkflows = Array.isArray(workflowsResult)
@@ -238,21 +206,6 @@ export class ProjectReadService {
         const allWorkflowIds = [...workflowIds, ...trashedWorkflowIds];
         const allWorkflowIdSet = new Set(allWorkflowIds);
 
-        const rawCharactersList = Array.isArray(charactersResult) ? charactersResult : [];
-        let rawElementsList = Array.isArray(directElementsResult) ? directElementsResult : [];
-
-        // Graceful fallback for partial mock DBs that only implement legacy findByWorkflowIds
-        if (!hasDirectElementProjectQuery && workflowIds.length > 0 && typeof this.db?.elements?.findByWorkflowIds === "function") {
-            rawElementsList = await this.db.elements.findByWorkflowIds(workflowIds).catch((err) => {
-                projectLogger.warn({ event: "project_read.element_query_warn", err: err?.message || String(err) }, "Element query warning");
-                return [];
-            });
-            if (!Array.isArray(rawElementsList)) rawElementsList = [];
-        }
-
-        const characterIds = rawCharactersList.map((c) => c?.id).filter(Boolean);
-        const elementIds = rawElementsList.map((e) => e?.id).filter(Boolean);
-
         const primaryMediaByWorkflowId = new Map();
         const relationsByMediaId = new Map();
 
@@ -264,7 +217,101 @@ export class ProjectReadService {
                     ? (ids) => assetMediaRepo.findRelationsByWorkflowIds(ids)
                     : () => Promise.resolve([]);
 
-        const [relationResult, charMediaRows, elemMediaRows] = await Promise.all([
+        // Reuse project-wide media cache for character/element media hydration, falling back to DB for off-project media
+        const entityMediaRepo = {
+            findById: async (id) => {
+                if (mediaById.has(id)) return mediaById.get(id);
+                if (typeof this.db?.media?.findById === "function") {
+                    const record = await this.db.media.findById(id).catch(() => null);
+                    if (record?.id) mediaById.set(record.id, record);
+                    return record;
+                }
+                if (typeof this.db?.media?.findByIds === "function") {
+                    const records = await this.db.media.findByIds([id]).catch(() => []);
+                    const match = (records || []).find((m) => m?.id === id) || null;
+                    if (match?.id) mediaById.set(match.id, match);
+                    return match;
+                }
+                return null;
+            },
+            findByIds: async (ids = []) => {
+                const found = [];
+                const missing = [];
+                for (const id of ids) {
+                    if (mediaById.has(id)) {
+                        found.push(mediaById.get(id));
+                    } else {
+                        missing.push(id);
+                    }
+                }
+                if (missing.length > 0 && typeof this.db?.media?.findByIds === "function") {
+                    const extra = await this.db.media.findByIds(missing).catch(() => []);
+                    for (const m of extra || []) {
+                        if (m?.id) {
+                            if (!mediaById.has(m.id)) mediaById.set(m.id, m);
+                            found.push(m);
+                        }
+                    }
+                } else if (missing.length > 0 && typeof this.db?.media?.findById === "function") {
+                    for (const id of missing) {
+                        const record = await this.db.media.findById(id).catch(() => null);
+                        if (record) {
+                            if (record.id && !mediaById.has(record.id)) mediaById.set(record.id, record);
+                            found.push(record);
+                        }
+                    }
+                }
+                return found;
+            },
+        };
+
+        const characterRepo =
+            typeof this.db?.characters?.findByProject === "function"
+                ? this.db.characters
+                : typeof this.db?.characters?.findByProjectOrWorkflowIds === "function"
+                    ? { findByProject: (pid) => this.db.characters.findByProjectOrWorkflowIds({ projectId: pid }) }
+                    : null;
+
+        const characterMediaRepo =
+            typeof this.db?.characterMedia?.findByCharacterIds === "function"
+                ? {
+                      findByCharacterIds: (ids) =>
+                          this.db.characterMedia.findByCharacterIds(ids).catch((err) => {
+                              projectLogger.warn(
+                                  { event: "project_read.character_media_query_warn", err: err?.message || String(err) },
+                                  "Character media relation query warning"
+                              );
+                              return [];
+                          }),
+                  }
+                : typeof this.db?.characterMedia?.findByCharacter === "function"
+                    ? this.db.characterMedia
+                    : { findByCharacterIds: async () => [] };
+
+        const elementRepo =
+            typeof this.db?.elements?.findByProject === "function"
+                ? this.db.elements
+                : workflowIds.length > 0 && typeof this.db?.elements?.findByWorkflowIds === "function"
+                    ? { findByProject: () => this.db.elements.findByWorkflowIds(workflowIds) }
+                    : null;
+
+        const elementMediaRepo =
+            typeof this.db?.elementMedia?.findByElementIds === "function"
+                ? {
+                      findByElementIds: (ids) =>
+                          this.db.elementMedia.findByElementIds(ids).catch((err) => {
+                              projectLogger.warn(
+                                  { event: "project_read.element_media_query_warn", err: err?.message || String(err) },
+                                  "Element media relation query warning"
+                              );
+                              return [];
+                          }),
+                  }
+                : typeof this.db?.elementMedia?.findByElement === "function"
+                    ? this.db.elementMedia
+                    : { findByElementIds: async () => [] };
+
+        const [relationResult, charactersResult, elementsResult] = await Promise.all([
             allWorkflowIds.length > 0
                 ? findRelationsFn(allWorkflowIds).catch((err) => {
                       projectLogger.warn(
@@ -274,20 +321,30 @@ export class ProjectReadService {
                       return [];
                   })
                 : Promise.resolve([]),
-            characterIds.length > 0 && typeof this.db?.characterMedia?.findByCharacterIds === "function"
-                ? this.db.characterMedia.findByCharacterIds(characterIds).catch((err) => {
+            characterRepo
+                ? listProjectCharacters({
+                      projectId,
+                      characterRepository: characterRepo,
+                      characterMediaRepository: characterMediaRepo,
+                      mediaRepository: entityMediaRepo,
+                  }).catch((err) => {
                       projectLogger.warn(
-                          { event: "project_read.character_media_query_warn", err: err?.message || String(err) },
-                          "Character media relation query warning"
+                          { event: "project_read.character_query_warn", err: err?.message || String(err) },
+                          "Characters query warning"
                       );
                       return [];
                   })
                 : Promise.resolve([]),
-            elementIds.length > 0 && typeof this.db?.elementMedia?.findByElementIds === "function"
-                ? this.db.elementMedia.findByElementIds(elementIds).catch((err) => {
+            elementRepo
+                ? listProjectElements({
+                      projectId,
+                      elementRepository: elementRepo,
+                      elementMediaRepository: elementMediaRepo,
+                      mediaRepository: entityMediaRepo,
+                  }).catch((err) => {
                       projectLogger.warn(
-                          { event: "project_read.element_media_query_warn", err: err?.message || String(err) },
-                          "Element media relation query warning"
+                          { event: "project_read.element_query_warn", err: err?.message || String(err) },
+                          "Element query warning"
                       );
                       return [];
                   })
@@ -313,93 +370,22 @@ export class ProjectReadService {
             }
         }
 
-        // Hydrate any character/element linked media not already returned by findByProjectAll
+        const charactersList = Array.isArray(charactersResult) ? charactersResult : [];
+        const elementsList = Array.isArray(elementsResult) ? elementsResult : [];
+
         const entityLinkedMediaIds = new Set();
-        const missingEntityMediaIds = new Set();
-
-        const collectEntityMediaIds = (rows = []) => {
-            for (const row of rows || []) {
-                const mId = resolveEntityMediaId(row);
-                if (!mId) continue;
-                entityLinkedMediaIds.add(mId);
-                const embedded = Array.isArray(row.media) ? row.media[0] : row.media;
-                if (!mediaById.has(mId) && !embedded?.url && !row.url) {
-                    missingEntityMediaIds.add(mId);
-                }
-            }
-        };
-        collectEntityMediaIds(charMediaRows);
-        collectEntityMediaIds(elemMediaRows);
-
-        if (missingEntityMediaIds.size > 0 && typeof this.db?.media?.findByIds === "function") {
-            const extraMedia = await this.db.media.findByIds([...missingEntityMediaIds]).catch(() => []);
-            for (const m of extraMedia || []) {
-                if (m?.id && !mediaById.has(m.id)) {
-                    mediaById.set(m.id, m);
-                }
+        for (const character of charactersList) {
+            for (const m of character?.media || []) {
+                const mId = m?.id || m?.media_id || m?.mediaId;
+                if (mId) entityLinkedMediaIds.add(mId);
             }
         }
-
-        const charMediaByCharId = new Map();
-        for (const row of charMediaRows || []) {
-            const cId = row?.character_id || row?.characterId;
-            const mId = resolveEntityMediaId(row);
-            if (!cId || !mId) continue;
-            if (!charMediaByCharId.has(cId)) charMediaByCharId.set(cId, []);
-            charMediaByCharId.get(cId).push(
-                formatCharacterMediaItem({
-                    row,
-                    mediaRecord: mediaById.get(mId) || null,
-                    characterId: cId,
-                    projectId,
-                })
-            );
+        for (const element of elementsList) {
+            for (const m of element?.media || []) {
+                const mId = m?.id || m?.media_id || m?.mediaId;
+                if (mId) entityLinkedMediaIds.add(mId);
+            }
         }
-
-        const elemMediaByElemId = new Map();
-        for (const row of elemMediaRows || []) {
-            const eId = row?.element_id || row?.elementId;
-            const mId = resolveEntityMediaId(row);
-            if (!eId || !mId) continue;
-            if (!elemMediaByElemId.has(eId)) elemMediaByElemId.set(eId, []);
-            elemMediaByElemId.get(eId).push(
-                formatElementMediaItem({
-                    row,
-                    mediaRecord: mediaById.get(mId) || null,
-                    elementId: eId,
-                    projectId,
-                })
-            );
-        }
-
-        const charactersList = rawCharactersList.map((c) => {
-            const media = charMediaByCharId.get(c.id) || [];
-            const { sheetMediaId, sheetMediaUrl } = resolveCharacterSheetMedia(media);
-
-            return {
-                ...c,
-                sheet_media_id: sheetMediaId,
-                sheetMediaId,
-                sheet_media_url: sheetMediaUrl,
-                sheetMediaUrl,
-                media,
-            };
-        });
-
-        const elementsList = rawElementsList.map((e) => {
-            const media = elemMediaByElemId.get(e.id) || [];
-            const { coverMediaId, coverMediaUrl } = resolveElementCoverMedia(media);
-
-            return {
-                ...e,
-                is_favorited: Boolean(e.is_favorited ?? e.favorited ?? false),
-                cover_media_id: coverMediaId,
-                coverMediaId,
-                cover_media_url: coverMediaUrl,
-                coverMediaUrl,
-                media,
-            };
-        });
 
         const formattedWorkflows = workflows.map((wf) => {
             const displayName = wf.display_name || "Untitled Asset";
@@ -810,27 +796,39 @@ export class ProjectReadService {
         }
 
         const assetsRepo = this.db?.assets || this.db?.workflows;
-        const workflow = workflowId
-            ? (typeof assetsRepo?.findById === "function"
-                ? await assetsRepo.findById(workflowId)
-                : (typeof assetsRepo?.getWorkflow === "function"
-                    ? await assetsRepo.getWorkflow(workflowId)
-                    : null))
-            : null;
+        const resolvedAssetRepo =
+            typeof assetsRepo?.findById === "function"
+                ? assetsRepo
+                : typeof assetsRepo?.getWorkflow === "function"
+                    ? { findById: (id) => assetsRepo.getWorkflow(id) }
+                    : null;
+
         const resolvedAssetMediaRepo = assetMediaRepo || getAssetMediaRepository();
+        const adaptedAssetMediaRepo =
+            typeof resolvedAssetMediaRepo?.findByAsset === "function"
+                ? resolvedAssetMediaRepo
+                : typeof resolvedAssetMediaRepo?.findByWorkflow === "function"
+                    ? { findByAsset: (id) => resolvedAssetMediaRepo.findByWorkflow(id) }
+                    : typeof this.db?.media?.findByWorkflow === "function"
+                        ? { findByAsset: (id) => this.db.media.findByWorkflow(id) }
+                        : getAssetMediaRepository();
+
+        let workflow = null;
         let items = [];
         if (workflowId) {
-            if (typeof resolvedAssetMediaRepo?.findByAsset === "function") {
-                items = await resolvedAssetMediaRepo.findByAsset(workflowId);
-            } else if (typeof resolvedAssetMediaRepo?.findByWorkflow === "function") {
-                items = await resolvedAssetMediaRepo.findByWorkflow(workflowId);
-            } else if (typeof this.db?.media?.findByWorkflow === "function") {
-                items = await this.db.media.findByWorkflow(workflowId);
-            } else {
-                const defaultAssetMediaRepo = getAssetMediaRepository();
-                if (typeof defaultAssetMediaRepo?.findByAsset === "function") {
-                    items = await defaultAssetMediaRepo.findByAsset(workflowId);
+            if (resolvedAssetRepo) {
+                const hydratedAsset = await getAssetById({
+                    assetId: workflowId,
+                    assetRepository: resolvedAssetRepo,
+                    assetMediaRepository: adaptedAssetMediaRepo,
+                    mediaRepository: this.db?.media || null,
+                });
+                if (hydratedAsset) {
+                    workflow = hydratedAsset;
+                    items = Array.isArray(hydratedAsset.media) ? hydratedAsset.media : [];
                 }
+            } else if (typeof adaptedAssetMediaRepo?.findByAsset === "function") {
+                items = (await adaptedAssetMediaRepo.findByAsset(workflowId)) || [];
             }
         }
 

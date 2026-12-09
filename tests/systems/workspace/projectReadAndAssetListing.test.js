@@ -1898,5 +1898,167 @@ describe("T6: ProjectReadService dual compatibility DTOs (assets + workflows, ve
         assert.equal(assetV2.parent_media_id, "m-asset-v1");
         assert.equal(assetV2.is_primary, true);
     });
+
+    it("Wave 1A: getProjectData hydrates off-project entity media via #media/tools, fail-softs partial query errors, and supports legacy repo mocks", async () => {
+        const projectId = "11111111-1111-4111-8111-111111111111";
+        const userId = "22222222-2222-4222-8222-222222222222";
+        const charId = "char-offproj-1";
+        const elemId = "elem-offproj-1";
+        const assetId = "asset-wf-1";
+
+        // 1. Off-project media hydration (not returned by findByProjectAll, resolved via findByIds)
+        const serviceHydrate = new ProjectReadService({
+            db: {
+                projects: { findById: async () => ({ id: projectId, user_id: userId, project_name: "Off-Project Hydration" }) },
+                assets: {
+                    findByProject: async () => ({
+                        active: [{ id: assetId, project_id: projectId, display_name: "Asset 1", source_type: "generation", create_time: "2026-12-06T09:00:00Z" }],
+                        trashed: [],
+                    }),
+                },
+                media: {
+                    findByProjectAll: async () => [],
+                    findByIds: async (ids) =>
+                        ids.map((id) => ({
+                            id,
+                            project_id: "other-project",
+                            url: `https://cdn.example.com/${id}.png`,
+                            status: "success",
+                            create_time: "2026-12-06T10:00:00Z",
+                        })),
+                },
+                assetMedia: { findRelationsByAssetIds: async () => [] },
+                characters: {
+                    findByProjectOrWorkflowIds: async () => [
+                        { id: charId, project_id: projectId, user_id: userId, name: "Legacy Char", is_primary: true },
+                    ],
+                },
+                characterMedia: {
+                    findByCharacterIds: async () => [
+                        { id: "cm-off-1", character_id: charId, media_id: "m-off-char", role: "sheet", created_at: "2026-12-06T10:00:00Z" },
+                    ],
+                },
+                elements: {
+                    findByWorkflowIds: async (wfIds) =>
+                        wfIds.includes(assetId)
+                            ? [{ id: elemId, project_id: projectId, user_id: userId, name: "Legacy Elem", is_favorited: true, role: "legacy" }]
+                            : [],
+                },
+                elementMedia: {
+                    findByElementIds: async () => [
+                        { id: "em-off-1", element_id: elemId, media_id: "m-off-elem", is_cover: true, created_at: "2026-12-06T10:00:00Z" },
+                    ],
+                },
+                folders: { listByProject: async () => [] },
+            },
+        });
+
+        const hydrated = await serviceHydrate.getProjectData({ projectId, userId });
+        assert.equal(hydrated.characters.length, 1);
+        assert.equal(hydrated.characters[0].sheet_media_id, "m-off-char");
+        assert.equal(hydrated.characters[0].sheet_media_url, "https://cdn.example.com/m-off-char.png");
+        assert.equal("is_primary" in hydrated.characters[0], false);
+        assert.equal(hydrated.elements.length, 1);
+        assert.equal(hydrated.elements[0].cover_media_id, "m-off-elem");
+        assert.equal(hydrated.elements[0].cover_media_url, "https://cdn.example.com/m-off-elem.png");
+        assert.equal("role" in hydrated.elements[0], false);
+        assert.equal("is_primary" in hydrated.elements[0], false);
+
+        // 2. Fail-soft partial errors: failing character & element queries return [] without breaking project read
+        const serviceFailSoft = new ProjectReadService({
+            db: {
+                projects: { findById: async () => ({ id: projectId, user_id: userId, project_name: "Fail Soft Project" }) },
+                assets: {
+                    findByProject: async () => ({
+                        active: [{ id: assetId, project_id: projectId, display_name: "Asset 1", source_type: "upload", create_time: "2026-12-06T09:00:00Z" }],
+                        trashed: [],
+                    }),
+                },
+                media: { findByProjectAll: async () => [] },
+                assetMedia: { findRelationsByAssetIds: async () => [] },
+                characters: {
+                    findByProject: async () => {
+                        throw new Error("Transient characters DB timeout");
+                    },
+                },
+                elements: {
+                    findByProject: async () => {
+                        throw new Error("Transient elements DB timeout");
+                    },
+                },
+                folders: { listByProject: async () => [] },
+            },
+        });
+
+        const partial = await serviceFailSoft.getProjectData({ projectId, userId });
+        assert.equal(partial.projectName, "Fail Soft Project");
+        assert.equal(partial.assets.length, 1);
+        assert.deepEqual(partial.characters, []);
+        assert.deepEqual(partial.elements, []);
+    });
+
+    it("Wave 1A: getWorkflowByMedia delegates asset hydration to #media/tools getAssetById while preserving { asset, workflow, items } and legacy mocks", async () => {
+        const assetId = "asset-hydrated-1";
+        const mediaId = "media-hydrated-1";
+
+        const service = new ProjectReadService({
+            db: {
+                media: {
+                    findOwnerByMediaId: async () => "user-1",
+                    findById: async (id) => ({
+                        id,
+                        project_id: "proj-1",
+                        url: "https://cdn.example.com/hydrated.png",
+                        status: "success",
+                        width: 1024,
+                        height: 1024,
+                    }),
+                },
+                assetMedia: {
+                    findByMedia: async () => [{ asset_id: assetId, media_id: mediaId, role: "output", is_primary: true }],
+                    findByAsset: async () => [{ asset_id: assetId, media_id: mediaId, role: "output", is_primary: true, version_number: 1 }],
+                },
+                assets: {
+                    findById: async () => ({
+                        id: assetId,
+                        project_id: "proj-1",
+                        user_id: "user-1",
+                        display_name: "Hydrated Asset",
+                        source_type: "generation",
+                    }),
+                },
+            },
+        });
+
+        const res = await service.getWorkflowByMedia({ mediaId, userId: "user-1" });
+        assert.ok(res.workflow);
+        assert.equal(res.asset, res.workflow);
+        assert.equal(res.workflow.id, assetId);
+        assert.equal(res.workflow.primary_media_id, mediaId);
+        assert.equal(res.workflow.primary_media_url, "https://cdn.example.com/hydrated.png");
+        assert.equal(res.items.length, 1);
+        assert.equal(res.items[0].id, mediaId);
+        assert.equal(res.items[0].url, "https://cdn.example.com/hydrated.png");
+        assert.equal(res.items[0].is_primary, true);
+
+        // Legacy mock compatibility (getWorkflow + findByWorkflow)
+        const legacyService = new ProjectReadService({
+            db: {
+                media: { findOwnerByMediaId: async () => "user-1" },
+                workflowMedia: {
+                    findByMedia: async () => [{ workflow_id: "wf-legacy-1", media_id: "m-legacy-1" }],
+                    findByWorkflow: async () => [{ id: "m-legacy-1", url: "https://cdn.example.com/legacy.png", status: "success", is_primary: true }],
+                },
+                workflows: {
+                    getWorkflow: async (id) => ({ id, project_id: "proj-1", display_name: "Legacy WF" }),
+                },
+            },
+        });
+
+        const legacyRes = await legacyService.getWorkflowByMedia({ mediaId: "m-legacy-1", userId: "user-1" });
+        assert.equal(legacyRes.workflow.id, "wf-legacy-1");
+        assert.equal(legacyRes.items.length, 1);
+        assert.equal(legacyRes.items[0].id, "m-legacy-1");
+    });
 });
 }

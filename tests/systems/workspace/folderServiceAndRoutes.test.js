@@ -2609,5 +2609,63 @@ describe("Asset Folder Move Route & Mass-Assignment Defense (Task F-T6)", () => 
       assert.equal(res.status, 400);
     });
   });
+
+  describe("Wave 1A: FolderService failed-only asset deletion via #media/tools deleteAsset", () => {
+    it("delegates failed-only asset cleanup through #media/tools deleteAsset and supports legacy deleteWorkflow mock fallback", async () => {
+      const folderRow = { id: "f-wave1a", project_id: "proj-1", user_id: "user-1", parent_id: null, name: "Cleanup" };
+      const deleteAssetCalls = [];
+
+      const service = new FolderService({
+        folderRepo: {
+          findOwned: async () => folderRow,
+          listByProject: async () => [folderRow],
+          deleteOwned: async () => true,
+        },
+        assetMediaRepo: {
+          findMediaStatusesByAssetIds: async () =>
+            new Map([["asset-failed-1", [{ id: "m-fail", status: "failed", url: null }]]]),
+        },
+        assetService: {
+          listOwnedAssetIdsInFolders: async () => ["asset-failed-1"],
+          deleteAsset: async (args) => {
+            deleteAssetCalls.push(args);
+            return { assetId: args.assetId, deletedMediaCount: 1 };
+          },
+        },
+      });
+
+      const ok = await service.remove({ folderId: "f-wave1a", userId: "user-1" });
+      assert.equal(ok, true);
+      assert.deepEqual(deleteAssetCalls, [{ assetId: "asset-failed-1", userId: "user-1" }]);
+
+      // Legacy mock fallback when assetService only exposes deleteWorkflow
+      const legacyDeleteCalls = [];
+      const legacyService = new FolderService({
+        folderRepo: {
+          findOwned: async () => folderRow,
+          listByProject: async () => [folderRow],
+          deleteOwned: async () => true,
+        },
+        assetMediaRepo: {
+          findMediaStatusesByAssetIds: async () =>
+            new Map([["asset-failed-legacy", [{ id: "m-fail-2", status: "failed", url: null }]]]),
+        },
+        assetService: {
+          listOwnedWorkflowIdsInFolders: async () => ["asset-failed-legacy"],
+          deleteWorkflow: async (args) => {
+            legacyDeleteCalls.push(args);
+            return { workflowId: args.workflowId, deletedMediaCount: 1 };
+          },
+        },
+      });
+
+      const legacyOk = await legacyService.remove({ folderId: "f-wave1a", userId: "user-1" });
+      assert.equal(legacyOk, true);
+      assert.equal(legacyDeleteCalls.length, 1);
+      assert.equal(legacyDeleteCalls[0].assetId, "asset-failed-legacy");
+      assert.equal(legacyDeleteCalls[0].workflowId, "asset-failed-legacy");
+      assert.equal(legacyDeleteCalls[0].userId, "user-1");
+    });
+  });
 });
 }

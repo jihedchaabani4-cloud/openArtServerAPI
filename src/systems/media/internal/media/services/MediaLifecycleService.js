@@ -96,12 +96,46 @@ function normalizeError(error, fallback = "Generation failed") {
   return error.message || fallback;
 }
 
+async function failPendingMediaList(mediaRepo, list, message) {
+  const pendings = list?.filter((m) => m?.status === "processing" || m?.status === "pending") || [];
+  if (pendings.length === 0) return [];
+
+  if (typeof mediaRepo.failPendingMediaByIds === "function") {
+    const ids = [...new Set(pendings.map((p) => p.media_id || p.id).filter(Boolean))];
+    if (ids.length > 0) {
+      return await mediaRepo.failPendingMediaByIds(ids, message);
+    }
+  }
+
+  const updateFn =
+    typeof mediaRepo.updateMedia === "function"
+      ? mediaRepo.updateMedia.bind(mediaRepo)
+      : typeof mediaRepo.updateFields === "function"
+        ? mediaRepo.updateFields.bind(mediaRepo)
+        : null;
+  if (!updateFn) return [];
+
+  const updated = [];
+  for (const p of pendings) {
+    const targetId = p.media_id || p.id;
+    if (!targetId) continue;
+    await updateFn(targetId, {
+      status: "failed",
+      error_message: message,
+    })
+      .then((r) => updated.push(r))
+      .catch(() => {});
+  }
+  return updated;
+}
+
 /**
  * Atomically marks all pending and processing media records for a given workflow as failed.
  * Guaranteed to NEVER overwrite records in terminal statuses ('completed', 'failed', 'success').
- * Supports direct repository atomic query as well as fallback iteration.
+ * Prefers `db.workflowMedia.findByWorkflow` + `db.media.failPendingMediaByIds`, with safe
+ * fallbacks to legacy mock methods (`db.media.failPendingMediaByWorkflow`, `db.media.findByWorkflow`).
  *
- * @param {Object} db - Database container or { media: ... }
+ * @param {Object} db - Database container or { media: ..., workflowMedia?: ... }
  * @param {string} workflowId - Target workflow ID
  * @param {string|Error} error - Error message or object
  * @returns {Promise<Array>}
@@ -109,6 +143,23 @@ function normalizeError(error, fallback = "Generation failed") {
 export async function failWorkflowPendingMedia(db, workflowId, error) {
   if (!workflowId || !db?.media) return [];
   const message = normalizeError(error);
+
+  const wfMediaRepo = db.workflowMedia || db.assetMedia || null;
+  if (typeof wfMediaRepo?.findByWorkflow === "function") {
+    try {
+      const links = await wfMediaRepo.findByWorkflow(workflowId);
+      const mediaIds = [...new Set((links || []).map((row) => row?.media_id || row?.id).filter(Boolean))];
+      if (mediaIds.length === 0) return [];
+
+      if (typeof db.media.failPendingMediaByIds === "function") {
+        return await db.media.failPendingMediaByIds(mediaIds, message);
+      }
+
+      return await failPendingMediaList(db.media, links, message);
+    } catch {
+      // Fallback below
+    }
+  }
 
   if (typeof db.media.failPendingMediaByWorkflow === "function") {
     try {
@@ -118,20 +169,16 @@ export async function failWorkflowPendingMedia(db, workflowId, error) {
     }
   }
 
-  try {
-    const list = await db.media.findByWorkflow(workflowId);
-    const pendings = list?.filter((m) => m.status === "processing" || m.status === "pending") || [];
-    const updated = [];
-    for (const p of pendings) {
-      await db.media.updateMedia(p.id, {
-        status: "failed",
-        error_message: message,
-      }).then((r) => updated.push(r)).catch(() => {});
+  if (typeof db.media.findByWorkflow === "function") {
+    try {
+      const list = await db.media.findByWorkflow(workflowId);
+      return await failPendingMediaList(db.media, list, message);
+    } catch {
+      return [];
     }
-    return updated;
-  } catch {
-    return [];
   }
+
+  return [];
 }
 
 /**
@@ -182,74 +229,12 @@ export class MediaWorkflowLifecycleService {
   }
 
   /**
-   * Completes a media placeholder row with its final URL, dimensions, and optional rich metadata.
-   * For audio media (`media_type === "audio"`), preserves `width: null, height: null` without
-   * fabricating fake 1024x1024 dimensions. Only non-undefined optional metadata fields are written.
-   *
-   * @param {Object} params
-   * @param {string} params.mediaId
-   * @param {string} params.url
-   * @param {number|null} [params.width]
-   * @param {number|null} [params.height]
-   * @param {Object} [params.metadata={}]
-   * @param {Object} [params.generationConfig]
-   * @returns {Promise<Object|null>}
-   */
-  async completeMedia({
-    mediaId,
-    url,
-    width = undefined,
-    height = undefined,
-    metadata = {},
-    generationConfig = undefined,
-    ...rest
-  } = {}) {
-    if (!this.db?.media || !mediaId || !url) return null;
-
-    const optionalMeta = extractOptionalMediaMetadata({
-      ...rest,
-      ...(metadata && typeof metadata === "object" ? metadata : {}),
-    });
-    const isAudio =
-      optionalMeta.media_type === "audio" ||
-      (typeof optionalMeta.mime_type === "string" && optionalMeta.mime_type.toLowerCase().startsWith("audio/"));
-
-    if (isAudio && optionalMeta.media_type === undefined) {
-      optionalMeta.media_type = "audio";
-    }
-
-    const patch = {
-      url,
-      status: MEDIA_WORKFLOW_STATUS.SUCCESS,
-      error_message: null,
-      ...(isAudio
-        ? {
-            width: width != null && Number(width) > 0 ? Number(width) : null,
-            height: height != null && Number(height) > 0 ? Number(height) : null,
-          }
-        : {
-            ...(width !== undefined ? { width } : {}),
-            ...(height !== undefined ? { height } : {}),
-          }),
-      ...optionalMeta,
-      ...(generationConfig !== undefined ? { generation_config: generationConfig } : {}),
-    };
-
-    if (typeof this.db.media.updateMedia === "function") {
-      return await this.db.media.updateMedia(mediaId, patch);
-    }
-    if (typeof this.db.media.updateFields === "function") {
-      return await this.db.media.updateFields(mediaId, patch);
-    }
-    return null;
-  }
-
-  /**
    * Domain recovery: reconcile and mark media associated with an expired billing hold as failed.
    * Centralizes media status transition for worker crashes / unhandled execution drops.
    *
    * @param {Object} params
    * @param {string} params.holdId
+   * @param {string} [params.assetId]
    * @param {string} [params.workflowId]
    * @param {string} [params.mediaId]
    * @param {string} [params.reason]
@@ -270,11 +255,18 @@ export class MediaWorkflowLifecycleService {
         return await this._failMedia(mediaId, reason);
       }
 
-      if (resolvedAssetId && typeof this.db.media.findByWorkflow === "function") {
-        const list = await this.db.media.findByWorkflow(resolvedAssetId).catch(() => []);
+      if (resolvedAssetId) {
+        const wfMediaRepo = this.db.workflowMedia || this.db.assetMedia || null;
+        let list = [];
+        if (typeof wfMediaRepo?.findByWorkflow === "function") {
+          list = await wfMediaRepo.findByWorkflow(resolvedAssetId).catch(() => []);
+        } else if (typeof this.db.media.findByWorkflow === "function") {
+          list = await this.db.media.findByWorkflow(resolvedAssetId).catch(() => []);
+        }
         const pending = list?.find((m) => m.status === "processing" || m.status === "pending");
-        if (pending?.id) {
-          return await this._failMedia(pending.id, reason);
+        const pendingId = pending?.media_id || pending?.id;
+        if (pendingId) {
+          return await this._failMedia(pendingId, reason);
         }
       }
 

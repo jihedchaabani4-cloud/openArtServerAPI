@@ -172,32 +172,90 @@ export class StorageValidationError extends StorageError {
 
 // ── Media Upload Ingestion Errors (ADR-0012) ─────────────────────────────────
 
-class MediaUploadBaseError extends Error {
-    constructor(name, message, { statusCode, code, ...fields } = {}) {
-        super(message, fields.cause ? { cause: fields.cause } : undefined);
-        this.name = name;
+export class ValidationError extends MediaError {
+    constructor(message, { statusCode = 400, code = "VALIDATION_ERROR", ...fields } = {}) {
+        const {
+            context = {},
+            errorCode = code,
+            safeMessage = message,
+            category = "USER_FAULT",
+            type = "OPERATIONAL",
+            retryable = false,
+            billingAction = "NONE",
+            ...extraFields
+        } = fields;
+        super(code, message, {
+            statusCode,
+            category,
+            type,
+            retryable,
+            billingAction,
+            context: context && typeof context === "object" ? context : {},
+        });
+        this.name = "ValidationError";
         this.statusCode = statusCode;
         this.code = code;
-        this.errorCode = code;
-        Object.assign(this, fields);
+        this.errorCode = errorCode;
+        this.safeMessage = safeMessage;
+        Object.assign(this, extraFields);
     }
 }
 
-export class ValidationError extends MediaUploadBaseError {
-    constructor(message, { statusCode = 400, code = "VALIDATION_ERROR", ...fields } = {}) {
-        super("ValidationError", message, { statusCode, code, ...fields });
-    }
-}
-
-export class UploadError extends MediaUploadBaseError {
+export class UploadError extends MediaError {
     constructor(message, { statusCode = 502, code = "STORAGE_UPLOAD_ERROR", ...fields } = {}) {
-        super("UploadError", message, { statusCode, code, ...fields });
+        const {
+            context = {},
+            errorCode = code,
+            safeMessage = message,
+            category = "DOWNSTREAM_FAULT",
+            type = "OPERATIONAL",
+            retryable = false,
+            billingAction = "NONE",
+            ...extraFields
+        } = fields;
+        super(code, message, {
+            statusCode,
+            category,
+            type,
+            retryable,
+            billingAction,
+            context: context && typeof context === "object" ? context : {},
+        });
+        this.name = "UploadError";
+        this.statusCode = statusCode;
+        this.code = code;
+        this.errorCode = errorCode;
+        this.safeMessage = safeMessage;
+        Object.assign(this, extraFields);
     }
 }
 
-export class QuotaError extends MediaUploadBaseError {
+export class QuotaError extends MediaError {
     constructor(message, { statusCode = 400, code = "LIMIT_EXCEEDED", ...fields } = {}) {
-        super("QuotaError", message, { statusCode, code, ...fields });
+        const {
+            context = {},
+            errorCode = code,
+            safeMessage = message,
+            category = "USER_FAULT",
+            type = "OPERATIONAL",
+            retryable = false,
+            billingAction = "NONE",
+            ...extraFields
+        } = fields;
+        super(code, message, {
+            statusCode,
+            category,
+            type,
+            retryable,
+            billingAction,
+            context: context && typeof context === "object" ? context : {},
+        });
+        this.name = "QuotaError";
+        this.statusCode = statusCode;
+        this.code = code;
+        this.errorCode = errorCode;
+        this.safeMessage = safeMessage;
+        Object.assign(this, extraFields);
     }
 }
 

@@ -6,35 +6,14 @@
  */
 
 import { MediaValidationError } from "../../errors.js";
+import {
+    DEFAULT_IMAGE_MIMES,
+    DEFAULT_VIDEO_MIMES,
+    DEFAULT_AUDIO_MIMES,
+    GENERATED_OUTPUT_UPLOAD_POLICY,
+} from "../ingestion/UploadPolicy.js";
 
 const MB = 1024 * 1024;
-
-const DEFAULT_IMAGE_MIMES = Object.freeze([
-    "image/jpeg",
-    "image/png",
-    "image/webp",
-    "image/gif",
-    "image/avif",
-]);
-
-const DEFAULT_VIDEO_MIMES = Object.freeze([
-    "video/mp4",
-    "video/webm",
-    "video/quicktime",
-]);
-
-const DEFAULT_AUDIO_MIMES = Object.freeze([
-    "audio/mpeg",
-    "audio/mp3",
-    "audio/wav",
-    "audio/x-wav",
-    "audio/mp4",
-    "audio/x-m4a",
-    "audio/ogg",
-    "audio/flac",
-    "audio/aac",
-    "audio/webm",
-]);
 
 export const RETENTION_POLICIES = Object.freeze({
     PERMANENT: "PERMANENT",
@@ -50,7 +29,6 @@ export const SAVE_TYPES = Object.freeze({
     CHARACTER_DETAIL: "character_detail",
     CHARACTER_REFERENCE: "character_reference",
     ELEMENT_REFERENCE: "element_reference",
-    ELEMENT_SHEET: "element_sheet",
     WORKFLOW_OUTPUT: "workflow_output",
     WORKFLOW_INPUT: "workflow_input",
     VIDEO_OUTPUT: "video_output",
@@ -113,14 +91,6 @@ const DEFAULT_SAVE_TYPES_CONFIG = {
     [SAVE_TYPES.ELEMENT_REFERENCE]: {
         saveType: SAVE_TYPES.ELEMENT_REFERENCE,
         storageFolder: "element-references",
-        allowedMimeTypes: DEFAULT_IMAGE_MIMES,
-        maxSizeBytes: 20 * MB,
-        retention: RETENTION_POLICIES.PERMANENT,
-        isPublic: true,
-    },
-    [SAVE_TYPES.ELEMENT_SHEET]: {
-        saveType: SAVE_TYPES.ELEMENT_SHEET,
-        storageFolder: "element-sheets",
         allowedMimeTypes: DEFAULT_IMAGE_MIMES,
         maxSizeBytes: 20 * MB,
         retention: RETENTION_POLICIES.PERMANENT,
@@ -256,4 +226,54 @@ export class SaveTypeRegistry {
 }
 
 export const saveTypeRegistry = new SaveTypeRegistry();
+
+function deriveAllowedTypesFromMimes(mimes = []) {
+    const types = new Set();
+    for (const m of mimes) {
+        if (typeof m !== "string") continue;
+        const lower = m.toLowerCase();
+        if (lower.startsWith("image/")) types.add("image");
+        else if (lower.startsWith("video/")) types.add("video");
+        else if (lower.startsWith("audio/")) types.add("audio");
+    }
+    return types.size > 0 ? [...types] : ["image", "video", "audio"];
+}
+
+export function resolveUploadPolicyForSaveType(saveType) {
+    const normalized = typeof saveType === "string" ? saveType.trim().toLowerCase() : "";
+    if (!normalized || normalized === "default") {
+        return GENERATED_OUTPUT_UPLOAD_POLICY;
+    }
+
+    const stConfig = saveTypeRegistry.get(normalized);
+    if (!stConfig) {
+        return GENERATED_OUTPUT_UPLOAD_POLICY;
+    }
+
+    const allowedMimeTypes = Object.freeze([
+        ...(stConfig.allowedMimeTypes || GENERATED_OUTPUT_UPLOAD_POLICY.allowedMimeTypes || []),
+    ]);
+    const allowedTypes = Object.freeze(deriveAllowedTypesFromMimes(allowedMimeTypes));
+    const maxSizeBytes = stConfig.maxSizeBytes || GENERATED_OUTPUT_UPLOAD_POLICY.maxVideoSize || 100 * MB;
+
+    return Object.freeze({
+        ...GENERATED_OUTPUT_UPLOAD_POLICY,
+        allowedTypes,
+        allowedMimeTypes,
+        maxImageSize: allowedTypes.includes("image")
+            ? Math.max(GENERATED_OUTPUT_UPLOAD_POLICY.maxImageSize || 0, Math.min(maxSizeBytes, 50 * MB))
+            : 0,
+        maxVideoSize: allowedTypes.includes("video")
+            ? Math.max(GENERATED_OUTPUT_UPLOAD_POLICY.maxVideoSize || 0, maxSizeBytes)
+            : 0,
+        maxAudioSize: allowedTypes.includes("audio")
+            ? Math.max(GENERATED_OUTPUT_UPLOAD_POLICY.maxAudioSize || 50 * MB, maxSizeBytes)
+            : 0,
+        maxVideoDurationSec: GENERATED_OUTPUT_UPLOAD_POLICY.maxVideoDurationSec ?? 600,
+        maxAudioDurationSec: GENERATED_OUTPUT_UPLOAD_POLICY.maxAudioDurationSec ?? 600,
+        storageFolder: stConfig.storageFolder || GENERATED_OUTPUT_UPLOAD_POLICY.storageFolder || "uploads",
+        preserveOriginal: true,
+    });
+}
+
 export default saveTypeRegistry;

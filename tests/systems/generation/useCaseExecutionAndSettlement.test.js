@@ -765,11 +765,10 @@ describe("F2.3 — ServerContext Fail-Closed, Hold Release, and Multi-Asset Outp
 
         db.characterMedia = {
           attachMedia: async ({ characterId: cId, mediaId, role }) => {
-            const row = { character_id: cId, media_id: mediaId, role, is_primary: true };
+            const row = { character_id: cId, media_id: mediaId, role };
             dbRelationRows.push(row);
             return row;
           },
-          setPrimaryMedia: async (cId, mediaId) => ({ character_id: cId, media_id: mediaId, is_primary: true }),
         };
 
         db.media = {
@@ -879,11 +878,10 @@ describe("F2.3 — ServerContext Fail-Closed, Hold Release, and Multi-Asset Outp
 
         db.characterMedia = {
           attachMedia: async ({ characterId: cId, mediaId, role }) => {
-            const row = { character_id: cId, media_id: mediaId, role, is_primary: true };
+            const row = { character_id: cId, media_id: mediaId, role };
             dbRelationRows.push(row);
             return row;
           },
-          setPrimaryMedia: async (cId, mediaId) => ({ character_id: cId, media_id: mediaId, is_primary: true }),
         };
 
         db.media = {

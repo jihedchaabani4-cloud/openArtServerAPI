@@ -387,26 +387,26 @@ describe("ProjectReadService - Primary Media Fallback & Items Attachment", () =>
                 },
                 characters: {
                     findByProject: async (pid) => pid === projectId
-                        ? [{ id: charId, project_id: projectId, user_id: userId, name: "Aria", primary_media_id: charSheetMediaId }]
+                        ? [{ id: charId, project_id: projectId, user_id: userId, name: "Aria" }]
                         : [],
                 },
                 elements: {
                     findByProject: async (pid) => pid === projectId
-                        ? [{ id: elemId, project_id: projectId, user_id: userId, name: "Relic Sword", is_favorited: true, primary_media_id: elemRefMediaId }]
+                        ? [{ id: elemId, project_id: projectId, user_id: userId, name: "Relic Sword", is_favorited: true }]
                         : [],
                 },
                 characterMedia: {
                     findByCharacterIds: async (ids) => ids.includes(charId)
                         ? [
-                            { id: "cm-link-1", character_id: charId, media_id: charSheetMediaId, role: "sheet", is_primary: true, created_at: "2026-12-04T10:00:00Z" },
-                            { id: "cm-link-2", character_id: charId, media_id: charDetailMediaId, role: "detail", is_primary: false, created_at: "2026-12-04T10:01:00Z" },
+                            { id: "cm-link-1", character_id: charId, media_id: charSheetMediaId, role: "sheet", created_at: "2026-12-04T10:00:00Z" },
+                            { id: "cm-link-2", character_id: charId, media_id: charDetailMediaId, role: "detail", created_at: "2026-12-04T10:01:00Z" },
                         ]
                         : [],
                 },
                 elementMedia: {
                     findByElementIds: async (ids) => ids.includes(elemId)
                         ? [
-                            { id: "em-link-1", element_id: elemId, media_id: elemRefMediaId, role: "detail", is_primary: true, created_at: "2026-12-04T10:02:00Z" },
+                            { id: "em-link-1", element_id: elemId, media_id: elemRefMediaId, is_cover: true, created_at: "2026-12-04T10:02:00Z" },
                         ]
                         : [],
                 },
@@ -419,22 +419,46 @@ describe("ProjectReadService - Primary Media Fallback & Items Attachment", () =>
         assert.deepEqual(data.media, [], "character-only and element-only media must NOT leak into project media list");
 
         assert.equal(data.characters.length, 1);
-        assert.equal(data.characters[0].id, charId);
-        assert.equal(data.characters[0].primary_media_id, charSheetMediaId);
-        assert.equal(data.characters[0].primary_media_url, "https://cdn.example.com/char-sheet.png");
-        assert.equal(data.characters[0].media.length, 2);
-        assert.deepEqual(data.characters[0].media.map((m) => m.id), [charSheetMediaId, charDetailMediaId]);
-        assert.equal(data.characters[0].media[0].role, "sheet");
-        assert.equal(data.characters[0].media[0].is_primary, true);
+        const charDto = data.characters[0];
+        assert.equal(charDto.id, charId);
+        assert.equal(charDto.sheet_media_id, charSheetMediaId);
+        assert.equal(charDto.sheetMediaId, charSheetMediaId);
+        assert.equal(charDto.sheet_media_url, "https://cdn.example.com/char-sheet.png");
+        assert.equal(charDto.sheetMediaUrl, "https://cdn.example.com/char-sheet.png");
+        assert.equal("primary_media_id" in charDto, false, "character must not emit legacy primary_media_id");
+        assert.equal("primaryMediaId" in charDto, false, "character must not emit legacy primaryMediaId");
+        assert.equal("primary_media_url" in charDto, false, "character must not emit legacy primary_media_url");
+        assert.equal("primaryMediaUrl" in charDto, false, "character must not emit legacy primaryMediaUrl");
+        assert.equal(charDto.media.length, 2);
+        assert.deepEqual(charDto.media.map((m) => m.id), [charSheetMediaId, charDetailMediaId]);
+        assert.equal(charDto.media[0].role, "sheet");
+        assert.equal(charDto.media[1].role, "detail");
+        for (const m of charDto.media) {
+            assert.equal("is_primary" in m, false, "character media item must not expose is_primary");
+            assert.equal("isPrimary" in m, false, "character media item must not expose isPrimary");
+        }
 
         assert.equal(data.elements.length, 1);
-        assert.equal(data.elements[0].id, elemId);
-        assert.equal(data.elements[0].is_favorited, true);
-        assert.equal(data.elements[0].primary_media_id, elemRefMediaId);
-        assert.equal(data.elements[0].primary_media_url, "https://cdn.example.com/elem-ref.png");
-        assert.equal(data.elements[0].media.length, 1);
-        assert.equal(data.elements[0].media[0].id, elemRefMediaId);
-        assert.equal(data.elements[0].media[0].url, "https://cdn.example.com/elem-ref.png");
+        const elemDto = data.elements[0];
+        assert.equal(elemDto.id, elemId);
+        assert.equal(elemDto.is_favorited, true);
+        assert.equal(elemDto.cover_media_id, elemRefMediaId);
+        assert.equal(elemDto.coverMediaId, elemRefMediaId);
+        assert.equal(elemDto.cover_media_url, "https://cdn.example.com/elem-ref.png");
+        assert.equal(elemDto.coverMediaUrl, "https://cdn.example.com/elem-ref.png");
+        assert.equal("primary_media_id" in elemDto, false, "element must not emit legacy primary_media_id");
+        assert.equal("primaryMediaId" in elemDto, false, "element must not emit legacy primaryMediaId");
+        assert.equal("primary_media_url" in elemDto, false, "element must not emit legacy primary_media_url");
+        assert.equal("primaryMediaUrl" in elemDto, false, "element must not emit legacy primaryMediaUrl");
+        assert.equal(elemDto.media.length, 1);
+        assert.equal(elemDto.media[0].id, elemRefMediaId);
+        assert.equal(elemDto.media[0].url, "https://cdn.example.com/elem-ref.png");
+        assert.equal(elemDto.media[0].is_cover, true);
+        assert.equal(elemDto.media[0].isCover, true);
+        assert.equal("role" in elemDto.media[0], false, "element media item must not expose role");
+        assert.equal("mediaRole" in elemDto.media[0], false, "element media item must not expose mediaRole");
+        assert.equal("is_primary" in elemDto.media[0], false, "element media item must not expose is_primary");
+        assert.equal("isPrimary" in elemDto.media[0], false, "element media item must not expose isPrimary");
     });
 
     it("keeps shared media visible on active workflows while embedding on characters/elements, stops overlaying entity names onto workflow display_name, and filters leftover sheet workflows", async () => {
@@ -476,7 +500,7 @@ describe("ProjectReadService - Primary Media Fallback & Items Attachment", () =>
                 characters: {
                     findByProject: async () => [
                         // Even if a character shares an id with a workflow in legacy data, it must NOT overwrite workflow display_name
-                        { id: uploadWfId, project_id: projectId, user_id: userId, name: "Character Name Should Not Overlay", primary_media_id: sharedMediaId },
+                        { id: uploadWfId, project_id: projectId, user_id: userId, name: "Character Name Should Not Overlay" },
                     ],
                 },
                 elements: {
@@ -484,8 +508,8 @@ describe("ProjectReadService - Primary Media Fallback & Items Attachment", () =>
                 },
                 characterMedia: {
                     findByCharacterIds: async () => [
-                        { id: "cm-1", character_id: uploadWfId, media_id: sharedMediaId, role: "sheet", is_primary: true },
-                        { id: "cm-2", character_id: uploadWfId, media_id: charOnlyMediaId, role: "detail", is_primary: false },
+                        { id: "cm-1", character_id: uploadWfId, media_id: sharedMediaId, role: "sheet", created_at: "2026-12-04T10:00:00Z" },
+                        { id: "cm-2", character_id: uploadWfId, media_id: charOnlyMediaId, role: "detail", created_at: "2026-12-04T10:01:00Z" },
                     ],
                 },
                 elementMedia: {
@@ -508,8 +532,12 @@ describe("ProjectReadService - Primary Media Fallback & Items Attachment", () =>
         assert.deepEqual(data.media.map((m) => m.id), [sharedMediaId]);
         assert.deepEqual(data.workflows[0].media.map((m) => m.id), [sharedMediaId]);
         assert.deepEqual(data.characters[0].media.map((m) => m.id), [sharedMediaId, charOnlyMediaId]);
-        assert.equal(data.characters[0].primary_media_id, sharedMediaId);
-        assert.equal(data.characters[0].primary_media_url, "https://cdn.example.com/shared.png");
+        assert.equal(data.characters[0].sheet_media_id, sharedMediaId);
+        assert.equal(data.characters[0].sheetMediaId, sharedMediaId);
+        assert.equal(data.characters[0].sheet_media_url, "https://cdn.example.com/shared.png");
+        assert.equal(data.characters[0].sheetMediaUrl, "https://cdn.example.com/shared.png");
+        assert.equal("primary_media_id" in data.characters[0], false);
+        assert.equal("primary_media_url" in data.characters[0], false);
     });
 });
 }
@@ -1709,6 +1737,163 @@ describe("T6: ProjectReadService dual compatibility DTOs (assets + workflows, ve
         assert.equal(v2.parent_media_id, "m-v1");
         assert.equal(v2.is_primary, true);
         assert.equal(v2.metadata.light_type, "studio");
+    });
+
+    it("T4 (#26): delegates Character sheet resolution and Element cover/media formatting to #media/tools while keeping versioned Assets primary selection untouched", async () => {
+        const projectId = "11111111-1111-4111-8111-111111111111";
+        const userId = "22222222-2222-4222-8222-222222222222";
+        const assetId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        const charMultiSheetId = "char-multi-sheet";
+        const charDetailOnlyId = "char-detail-only";
+        const elemWithCoverId = "elem-with-cover";
+        const elemNoCoverId = "elem-no-cover";
+
+        const service = new ProjectReadService({
+            db: {
+                projects: { findById: async () => ({ id: projectId, user_id: userId, project_name: "Black-Box Sync Project" }) },
+                assets: {
+                    findByProject: async () => ({
+                        active: [
+                            {
+                                id: assetId,
+                                project_id: projectId,
+                                display_name: "Hero Asset",
+                                source_type: "generation",
+                                folder_id: null,
+                                favorited: false,
+                                metadata: {},
+                                create_time: "2026-12-05T09:00:00.000Z",
+                            },
+                        ],
+                        trashed: [],
+                    }),
+                },
+                media: {
+                    findByProjectAll: async () => [
+                        { id: "m-asset-v1", project_id: projectId, url: "https://cdn.example.com/asset-v1.png", status: "success", step_id: "image_generation", create_time: "2026-12-05T09:00:00.000Z" },
+                        { id: "m-asset-v2", project_id: projectId, url: "https://cdn.example.com/asset-v2.png", status: "success", step_id: "image_relight", create_time: "2026-12-05T09:05:00.000Z" },
+                        { id: "m-sheet-old", project_id: projectId, url: "https://cdn.example.com/sheet-old.png", status: "success", step_id: "character_sheet", create_time: "2026-12-05T10:00:00.000Z" },
+                        { id: "m-sheet-latest-ok", project_id: projectId, url: "https://cdn.example.com/sheet-latest-ok.png", status: "success", step_id: "character_sheet", create_time: "2026-12-05T10:10:00.000Z" },
+                        { id: "m-sheet-newest-failed", project_id: projectId, url: null, status: "failed", error_message: "Provider timeout", step_id: "character_sheet", create_time: "2026-12-05T10:20:00.000Z" },
+                        { id: "m-char-detail", project_id: projectId, url: "https://cdn.example.com/char-detail.png", status: "success", step_id: "upload", create_time: "2026-12-05T10:30:00.000Z" },
+                        { id: "m-elem-img-1", project_id: projectId, url: "https://cdn.example.com/elem-1.png", status: "success", step_id: "upload", create_time: "2026-12-05T11:00:00.000Z" },
+                        { id: "m-elem-img-2", project_id: projectId, url: "https://cdn.example.com/elem-2.png", status: "success", step_id: "upload", create_time: "2026-12-05T11:05:00.000Z" },
+                        { id: "m-elem-nocover-1", project_id: projectId, url: "https://cdn.example.com/elem-nocover.png", status: "success", step_id: "upload", create_time: "2026-12-05T11:10:00.000Z" },
+                    ],
+                },
+                assetMedia: {
+                    findRelationsByAssetIds: async () => [
+                        { id: "am-1", asset_id: assetId, media_id: "m-asset-v1", version_number: 1, parent_media_id: null, role: "output", is_primary: false, created_at: "2026-12-05T09:00:00.000Z" },
+                        { id: "am-2", asset_id: assetId, media_id: "m-asset-v2", version_number: 2, parent_media_id: "m-asset-v1", role: "edit", is_primary: true, created_at: "2026-12-05T09:05:00.000Z" },
+                    ],
+                },
+                characters: {
+                    findByProject: async () => [
+                        { id: charMultiSheetId, project_id: projectId, user_id: userId, name: "Kaelen" },
+                        { id: charDetailOnlyId, project_id: projectId, user_id: userId, name: "Lyra" },
+                    ],
+                },
+                characterMedia: {
+                    findByCharacterIds: async () => [
+                        { id: "cm-1", character_id: charMultiSheetId, media_id: "m-sheet-old", role: "sheet", created_at: "2026-12-05T10:00:00.000Z" },
+                        { id: "cm-2", character_id: charMultiSheetId, media_id: "m-sheet-latest-ok", role: "sheet", created_at: "2026-12-05T10:10:00.000Z" },
+                        { id: "cm-3", character_id: charMultiSheetId, media_id: "m-sheet-newest-failed", role: "sheet", created_at: "2026-12-05T10:20:00.000Z" },
+                        { id: "cm-4", character_id: charMultiSheetId, media_id: "m-char-detail", role: "detail", created_at: "2026-12-05T10:30:00.000Z" },
+                        { id: "cm-5", character_id: charDetailOnlyId, media_id: "m-char-detail", role: "detail", created_at: "2026-12-05T10:30:00.000Z" },
+                    ],
+                },
+                elements: {
+                    findByProject: async () => [
+                        { id: elemWithCoverId, project_id: projectId, user_id: userId, name: "Crystal Orb", is_favorited: true },
+                        { id: elemNoCoverId, project_id: projectId, user_id: userId, name: "Iron Shield", is_favorited: false },
+                    ],
+                },
+                elementMedia: {
+                    findByElementIds: async () => [
+                        { id: "em-1", element_id: elemWithCoverId, media_id: "m-elem-img-1", is_cover: false, created_at: "2026-12-05T11:00:00.000Z" },
+                        { id: "em-2", element_id: elemWithCoverId, media_id: "m-elem-img-2", is_cover: true, created_at: "2026-12-05T11:05:00.000Z" },
+                        { id: "em-3", element_id: elemNoCoverId, media_id: "m-elem-nocover-1", is_cover: false, created_at: "2026-12-05T11:10:00.000Z" },
+                    ],
+                },
+                folders: { listByProject: async () => [] },
+            },
+        });
+
+        const data = await service.getProjectData({ projectId, userId });
+
+        // 1. Character with multiple sheets picks latest non-failed sheet (ignores newer failed sheet and detail images)
+        const kaelen = data.characters.find((c) => c.id === charMultiSheetId);
+        assert.ok(kaelen);
+        assert.equal(kaelen.sheet_media_id, "m-sheet-latest-ok");
+        assert.equal(kaelen.sheetMediaId, "m-sheet-latest-ok");
+        assert.equal(kaelen.sheet_media_url, "https://cdn.example.com/sheet-latest-ok.png");
+        assert.equal(kaelen.sheetMediaUrl, "https://cdn.example.com/sheet-latest-ok.png");
+        assert.equal("primary_media_id" in kaelen, false);
+        assert.equal("primaryMediaId" in kaelen, false);
+        assert.equal("primary_media_url" in kaelen, false);
+        assert.equal("primaryMediaUrl" in kaelen, false);
+        assert.equal(kaelen.media.length, 4);
+        for (const item of kaelen.media) {
+            assert.ok(item.role === "sheet" || item.role === "detail");
+            assert.equal("is_primary" in item, false);
+            assert.equal("isPrimary" in item, false);
+        }
+
+        // 2. Character with only detail images emits null sheet fields
+        const lyra = data.characters.find((c) => c.id === charDetailOnlyId);
+        assert.ok(lyra);
+        assert.equal(lyra.sheet_media_id, null);
+        assert.equal(lyra.sheetMediaId, null);
+        assert.equal(lyra.sheet_media_url, null);
+        assert.equal(lyra.sheetMediaUrl, null);
+        assert.equal("primary_media_id" in lyra, false);
+
+        // 3. Element with explicit cover emits cover_media_* and media[].is_cover with ZERO role / is_primary / primary_media_*
+        const orb = data.elements.find((e) => e.id === elemWithCoverId);
+        assert.ok(orb);
+        assert.equal(orb.cover_media_id, "m-elem-img-2");
+        assert.equal(orb.coverMediaId, "m-elem-img-2");
+        assert.equal(orb.cover_media_url, "https://cdn.example.com/elem-2.png");
+        assert.equal(orb.coverMediaUrl, "https://cdn.example.com/elem-2.png");
+        assert.equal("primary_media_id" in orb, false);
+        assert.equal("primaryMediaId" in orb, false);
+        assert.equal("primary_media_url" in orb, false);
+        assert.equal("primaryMediaUrl" in orb, false);
+        assert.equal(orb.media.length, 2);
+        assert.equal(orb.media[0].is_cover, false);
+        assert.equal(orb.media[1].is_cover, true);
+        for (const item of orb.media) {
+            assert.equal("role" in item, false);
+            assert.equal("mediaRole" in item, false);
+            assert.equal("is_primary" in item, false);
+            assert.equal("isPrimary" in item, false);
+        }
+
+        // 4. Element without any cover emits null cover fields (no fallback to first image)
+        const shield = data.elements.find((e) => e.id === elemNoCoverId);
+        assert.ok(shield);
+        assert.equal(shield.cover_media_id, null);
+        assert.equal(shield.coverMediaId, null);
+        assert.equal(shield.cover_media_url, null);
+        assert.equal(shield.coverMediaUrl, null);
+        assert.equal(shield.media.length, 1);
+        assert.equal(shield.media[0].is_cover, false);
+        assert.equal("role" in shield.media[0], false);
+        assert.equal("is_primary" in shield.media[0], false);
+
+        // 5. Versioned Assets primary_media_id / is_primary / version_number / parent_media_id remain 100% intact
+        assert.equal(data.assets.length, 1);
+        assert.equal(data.assets[0].primary_media_id, "m-asset-v2");
+        assert.equal(data.assets[0].primaryMediaId, "m-asset-v2");
+        assert.deepEqual(data.media.map((m) => m.id), ["m-asset-v1", "m-asset-v2"]);
+        const assetV1 = data.media.find((m) => m.id === "m-asset-v1");
+        const assetV2 = data.media.find((m) => m.id === "m-asset-v2");
+        assert.equal(assetV1.version_number, 1);
+        assert.equal(assetV1.parent_media_id, null);
+        assert.equal(assetV1.is_primary, false);
+        assert.equal(assetV2.version_number, 2);
+        assert.equal(assetV2.parent_media_id, "m-asset-v1");
+        assert.equal(assetV2.is_primary, true);
     });
 });
 }

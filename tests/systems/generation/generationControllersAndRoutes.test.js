@@ -662,12 +662,6 @@ describe("F2.5-c — Controller Error-Path Boundary Tests (Image, Video, Charact
         character_id: characterId,
         media_id: mediaId,
         role: role || "sheet",
-        is_primary: true,
-      }),
-      setPrimaryMedia: async (characterId, mediaId) => ({
-        character_id: characterId,
-        media_id: mediaId,
-        is_primary: true,
       }),
     };
   });

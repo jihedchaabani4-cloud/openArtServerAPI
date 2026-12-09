@@ -1023,8 +1023,8 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
   });
 
-  it("TEST R4-52: PATCH /api/v2/elements/:id/primary-media for foreign element returns 404", async () => {
-    const res = await reqAlice("/api/v2/elements/elem-foreign/primary-media", {
+  it("TEST R4-52: PATCH /api/v2/elements/:id/cover for foreign element returns 404", async () => {
+    const res = await reqAlice("/api/v2/elements/elem-foreign/cover", {
       method: "PATCH",
       body: JSON.stringify({ mediaId: FOREIGN_MEDIA_ID }),
     });

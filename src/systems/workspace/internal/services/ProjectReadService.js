@@ -4,7 +4,14 @@
  */
 import { ProjectRepository } from "../db/ProjectRepository.js";
 import { FolderRepository } from "../db/FolderRepository.js";
-import { getMediaRepository, getWorkflowMediaRepository } from "#media/tools";
+import {
+    getMediaRepository,
+    getWorkflowMediaRepository,
+    formatCharacterMediaItem,
+    resolveCharacterSheetMedia,
+    formatElementMediaItem,
+    resolveElementCoverMedia,
+} from "#media/tools";
 import { getCatalog } from "#models/tools";
 import { crudOperationLog, CrudServiceError, calculateAspectRatio, createLogger } from "#shared";
 
@@ -56,70 +63,6 @@ function resolveEntityMediaId(row) {
     if (!row || typeof row !== "object") return null;
     const embedded = Array.isArray(row.media) ? row.media[0] : row.media;
     return row.media_id || row.mediaId || embedded?.id || row.id || null;
-}
-
-function formatEntityMediaItem({ row, mediaRecord, entityType, entityId, projectId }) {
-    const embedded = Array.isArray(row?.media) ? row.media[0] : (row?.media || null);
-    const mediaId = resolveEntityMediaId(row);
-    const m = mediaRecord || embedded || row || {};
-    const mediaMeta =
-        (m.mediaMetadata && typeof m.mediaMetadata === "object" && !Array.isArray(m.mediaMetadata) ? m.mediaMetadata : null) ||
-        (m.metadata && typeof m.metadata === "object" && !Array.isArray(m.metadata) ? m.metadata : {});
-    const relMeta =
-        row?.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata) && row !== m
-            ? row.metadata
-            : {};
-    const url = m.url ?? embedded?.url ?? row?.url ?? null;
-    const status = normalizeMediaStatus(m.status ?? embedded?.status ?? row?.status, url);
-    const mimeType = m.mime_type ?? embedded?.mime_type ?? row?.mime_type ?? null;
-    const rawMediaType = m.media_type ?? embedded?.media_type ?? row?.media_type ?? null;
-    const isAudio =
-        rawMediaType === "audio" ||
-        (typeof mimeType === "string" && mimeType.toLowerCase().startsWith("audio/")) ||
-        Boolean(url && /\.(mp3|wav|m4a|ogg|flac|aac|opus|weba)(\?|$)/i.test(url));
-    const isVideo =
-        !isAudio &&
-        (rawMediaType === "video" || Boolean(url && /\.(mp4|webm|mov|m4v)(\?|$)/i.test(url)));
-    const resolvedMediaType = rawMediaType || (isAudio ? "audio" : isVideo ? "video" : "image");
-    const rawWidth = m.width !== undefined ? m.width : (embedded?.width !== undefined ? embedded.width : (mediaMeta.width ?? null));
-    const rawHeight = m.height !== undefined ? m.height : (embedded?.height !== undefined ? embedded.height : (mediaMeta.height ?? null));
-    const fileSize = m.file_size !== undefined ? m.file_size : (embedded?.file_size !== undefined ? embedded.file_size : row?.file_size);
-    const role = row?.role || row?.mediaRole || "detail";
-    const isPrimary = Boolean(row?.is_primary || row?.isPrimary);
-    const createdAt =
-        row?.created_at ||
-        row?.character_media_created_at ||
-        row?.element_media_created_at ||
-        m.create_time ||
-        null;
-
-    return {
-        id: mediaId,
-        media_id: mediaId,
-        mediaId,
-        ...(entityType === "character"
-            ? { character_id: entityId, characterId: entityId }
-            : { element_id: entityId, elementId: entityId }),
-        projectId: m.project_id || projectId,
-        url,
-        file_url: url,
-        status,
-        error: m.error_message || null,
-        role,
-        mediaRole: role,
-        is_primary: isPrimary,
-        isPrimary,
-        media_type: resolvedMediaType,
-        mediaType: resolvedMediaType,
-        ...(mimeType ? { mime_type: mimeType, mimeType } : {}),
-        ...(fileSize !== undefined && fileSize !== null ? { file_size: fileSize, fileSize } : {}),
-        width: isAudio ? null : rawWidth,
-        height: isAudio ? null : rawHeight,
-        metadata: { ...mediaMeta, ...relMeta },
-        step_id: m.step_id ?? embedded?.step_id ?? null,
-        create_time: m.create_time || createdAt,
-        created_at: createdAt,
-    };
 }
 
 function resolveAssetSourceType(asset) {
@@ -388,19 +331,6 @@ export class ProjectReadService {
         collectEntityMediaIds(charMediaRows);
         collectEntityMediaIds(elemMediaRows);
 
-        for (const c of rawCharactersList) {
-            if (c?.primary_media_id) {
-                entityLinkedMediaIds.add(c.primary_media_id);
-                if (!mediaById.has(c.primary_media_id)) missingEntityMediaIds.add(c.primary_media_id);
-            }
-        }
-        for (const e of rawElementsList) {
-            if (e?.primary_media_id) {
-                entityLinkedMediaIds.add(e.primary_media_id);
-                if (!mediaById.has(e.primary_media_id)) missingEntityMediaIds.add(e.primary_media_id);
-            }
-        }
-
         if (missingEntityMediaIds.size > 0 && typeof this.db?.media?.findByIds === "function") {
             const extraMedia = await this.db.media.findByIds([...missingEntityMediaIds]).catch(() => []);
             for (const m of extraMedia || []) {
@@ -417,11 +347,10 @@ export class ProjectReadService {
             if (!cId || !mId) continue;
             if (!charMediaByCharId.has(cId)) charMediaByCharId.set(cId, []);
             charMediaByCharId.get(cId).push(
-                formatEntityMediaItem({
+                formatCharacterMediaItem({
                     row,
                     mediaRecord: mediaById.get(mId) || null,
-                    entityType: "character",
-                    entityId: cId,
+                    characterId: cId,
                     projectId,
                 })
             );
@@ -434,11 +363,10 @@ export class ProjectReadService {
             if (!eId || !mId) continue;
             if (!elemMediaByElemId.has(eId)) elemMediaByElemId.set(eId, []);
             elemMediaByElemId.get(eId).push(
-                formatEntityMediaItem({
+                formatElementMediaItem({
                     row,
                     mediaRecord: mediaById.get(mId) || null,
-                    entityType: "element",
-                    entityId: eId,
+                    elementId: eId,
                     projectId,
                 })
             );
@@ -446,43 +374,29 @@ export class ProjectReadService {
 
         const charactersList = rawCharactersList.map((c) => {
             const media = charMediaByCharId.get(c.id) || [];
-            const primaryItem =
-                media.find((item) => item.is_primary) ||
-                (c.primary_media_id ? media.find((item) => item.id === c.primary_media_id) : null) ||
-                null;
-            const primaryMediaId = primaryItem?.id || c.primary_media_id || null;
-            const primaryMediaUrl =
-                primaryItem?.url ||
-                (primaryMediaId ? mediaById.get(primaryMediaId)?.url || null : null);
+            const { sheetMediaId, sheetMediaUrl } = resolveCharacterSheetMedia(media);
 
             return {
                 ...c,
-                primary_media_id: primaryMediaId,
-                primaryMediaId: primaryMediaId,
-                primary_media_url: primaryMediaUrl,
-                primaryMediaUrl: primaryMediaUrl,
+                sheet_media_id: sheetMediaId,
+                sheetMediaId,
+                sheet_media_url: sheetMediaUrl,
+                sheetMediaUrl,
                 media,
             };
         });
 
         const elementsList = rawElementsList.map((e) => {
             const media = elemMediaByElemId.get(e.id) || [];
-            const primaryItem =
-                media.find((item) => item.is_primary) ||
-                (e.primary_media_id ? media.find((item) => item.id === e.primary_media_id) : null) ||
-                null;
-            const primaryMediaId = primaryItem?.id || e.primary_media_id || null;
-            const primaryMediaUrl =
-                primaryItem?.url ||
-                (primaryMediaId ? mediaById.get(primaryMediaId)?.url || null : null);
+            const { coverMediaId, coverMediaUrl } = resolveElementCoverMedia(media);
 
             return {
                 ...e,
                 is_favorited: Boolean(e.is_favorited ?? e.favorited ?? false),
-                primary_media_id: primaryMediaId,
-                primaryMediaId: primaryMediaId,
-                primary_media_url: primaryMediaUrl,
-                primaryMediaUrl: primaryMediaUrl,
+                cover_media_id: coverMediaId,
+                coverMediaId,
+                cover_media_url: coverMediaUrl,
+                coverMediaUrl,
                 media,
             };
         });

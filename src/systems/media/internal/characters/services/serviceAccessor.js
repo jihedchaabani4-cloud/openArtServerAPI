@@ -3,9 +3,9 @@ let _characterMediaService = null;
 let _trashService = null;
 
 export function setCharacterServices({ characterService, characterMediaService, trashService } = {}) {
-    if (characterService) _characterService = characterService;
-    if (characterMediaService) _characterMediaService = characterMediaService;
-    if (trashService) _trashService = trashService;
+    if (characterService !== undefined) _characterService = characterService;
+    if (characterMediaService !== undefined) _characterMediaService = characterMediaService;
+    if (trashService !== undefined) _trashService = trashService;
 }
 
 export function getCharacterService() {

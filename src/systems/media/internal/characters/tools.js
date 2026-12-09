@@ -20,7 +20,7 @@ import {
     formatCharacterMediaItem,
     resolveCharacterSheetMedia,
 } from "./services/characterMediaDto.js";
-import { setCharacterServices } from "./services/serviceAccessor.js";
+import { setCharacterServices, getCharacterService } from "./services/serviceAccessor.js";
 import {
     CharactersError,
     CharactersValidationError,
@@ -31,6 +31,513 @@ import {
 
 export function configureCharacters(services = {}) {
     setCharacterServices(services);
+}
+
+function isNonEmptyString(value) {
+    return typeof value === "string" && value.trim().length > 0;
+}
+
+function resolveCharacterService(override = null) {
+    const svc = override || getCharacterService();
+    if (!svc) {
+        throw new CharactersError(
+            "CHARACTERS_CONFIGURATION_ERROR",
+            "CharacterService is not configured. Call configureCharacters({ characterService }) or pass characterService.",
+            {
+                type: "PROGRAMMER",
+                category: "SERVER_FAULT",
+                statusCode: 500,
+            }
+        );
+    }
+    return svc;
+}
+
+/**
+ * Creates a standalone character in a project using plain DTO parameters.
+ *
+ * @param {object} input
+ * @param {string} input.projectId
+ * @param {string} input.userId
+ * @param {string} [input.name=""]
+ * @param {string} [input.description=""]
+ * @param {object} [input.traits={}]
+ * @param {object|null} [input.file=null]
+ * @param {string|null} [input.mediaId=null]
+ * @param {string|null} [input.imageUrl=null]
+ * @param {string} [input.prompt=""]
+ * @param {Array<string>} [input.references=[]]
+ * @param {object|null} [input.characterService=null]
+ * @returns {Promise<object>}
+ */
+export async function createCharacter({
+    projectId,
+    userId,
+    name = "",
+    description = "",
+    traits = {},
+    file = null,
+    mediaId = null,
+    imageUrl = null,
+    prompt = "",
+    references = [],
+    characterService = null,
+    ...rest
+} = {}) {
+    if (!isNonEmptyString(projectId)) {
+        throw new CharactersValidationError("projectId is required to create a character", {
+            field: "projectId",
+        });
+    }
+    if (!isNonEmptyString(userId)) {
+        throw new CharactersValidationError("userId is required to create a character", {
+            field: "userId",
+        });
+    }
+
+    const svc = resolveCharacterService(characterService);
+    return await svc.createCharacter({
+        ...rest,
+        projectId,
+        userId,
+        name,
+        prompt,
+        description,
+        traits,
+        file,
+        mediaId,
+        imageUrl,
+        references,
+    });
+}
+
+function getMediaRepositorySafe(override = null) {
+    if (override) return override;
+    try {
+        return getMediaRepository();
+    } catch {
+        return null;
+    }
+}
+
+async function resolveMissingMediaRecords(rows = [], mediaRepository = null) {
+    const missingIds = new Set();
+    for (const row of rows) {
+        if (!row || typeof row !== "object") continue;
+        const embedded = Array.isArray(row.media) ? row.media[0] : row.media;
+        if (row.url !== undefined || row.status !== undefined || embedded?.url !== undefined || embedded?.status !== undefined) {
+            continue;
+        }
+        const mId = row.media_id || row.mediaId || row.id;
+        if (mId) missingIds.add(mId);
+    }
+
+    const mediaById = new Map();
+    if (missingIds.size === 0) return mediaById;
+
+    const repo = getMediaRepositorySafe(mediaRepository);
+    if (!repo) return mediaById;
+
+    const idList = [...missingIds];
+    if (typeof repo.findByIds === "function") {
+        const fetched = await repo.findByIds(idList).catch(() => []);
+        for (const record of Array.isArray(fetched) ? fetched : []) {
+            if (record?.id) mediaById.set(record.id, record);
+        }
+        return mediaById;
+    }
+
+    if (typeof repo.findById === "function") {
+        for (const id of idList) {
+            const record = await repo.findById(id).catch(() => null);
+            if (record?.id) mediaById.set(record.id, record);
+            else if (record) mediaById.set(id, { id, ...record });
+        }
+    }
+
+    return mediaById;
+}
+
+function toCharacterDto(char, formattedMedia = []) {
+    const {
+        is_primary: _isPrimarySnake,
+        isPrimary: _isPrimaryCamel,
+        primary_media_id: _primaryMediaIdSnake,
+        primaryMediaId: _primaryMediaIdCamel,
+        primary_media_url: _primaryMediaUrlSnake,
+        primaryMediaUrl: _primaryMediaUrlCamel,
+        ...cleanChar
+    } = char;
+    const { sheetMediaId, sheetMediaUrl } = resolveCharacterSheetMedia(formattedMedia);
+
+    return {
+        ...cleanChar,
+        sheet_media_id: sheetMediaId,
+        sheetMediaId,
+        sheet_media_url: sheetMediaUrl,
+        sheetMediaUrl,
+        media: formattedMedia,
+    };
+}
+
+/**
+ * Retrieves a single hydrated Character DTO with linked `character_media` formatted by role
+ * and resolved `sheet_media_id`/`sheet_media_url` (zero `is_primary` / `primary_media_*`).
+ * Returns `null` when the character does not exist.
+ *
+ * @param {object} input
+ * @param {string} input.characterId
+ * @param {string|null} [input.userId=null]
+ * @param {object|null} [input.characterRepository=null]
+ * @param {object|null} [input.characterMediaRepository=null]
+ * @param {object|null} [input.mediaRepository=null]
+ * @returns {Promise<object|null>}
+ */
+export async function getCharacterById({
+    characterId,
+    userId = null,
+    characterRepository: charRepoOverride = null,
+    characterMediaRepository: charMediaRepoOverride = null,
+    mediaRepository = null,
+} = {}) {
+    if (!isNonEmptyString(characterId)) {
+        throw new CharactersValidationError("characterId is required to retrieve a character", {
+            field: "characterId",
+        });
+    }
+
+    if (userId) {
+        await identityTools.assertOwns("character", characterId, userId);
+    }
+
+    const charRepo = charRepoOverride || characterRepository;
+    const char =
+        typeof charRepo?.findByCharacterId === "function"
+            ? await charRepo.findByCharacterId(characterId)
+            : typeof charRepo?.findById === "function"
+                ? await charRepo.findById(characterId)
+                : null;
+
+    if (!char) return null;
+
+    const resolvedCharId = char.id || characterId;
+    const charMediaRepo = charMediaRepoOverride || characterMediaRepository;
+    const rawRows =
+        typeof charMediaRepo?.findByCharacter === "function"
+            ? (await charMediaRepo.findByCharacter(resolvedCharId)) || []
+            : [];
+
+    const rows = Array.isArray(rawRows) ? rawRows.filter(Boolean) : [];
+    const mediaById = await resolveMissingMediaRecords(rows, mediaRepository);
+    const formattedMedia = rows.map((row) => {
+        const mId = row.media_id || row.mediaId || row.id || null;
+        return formatCharacterMediaItem({
+            row,
+            mediaRecord: mId ? mediaById.get(mId) || null : null,
+            characterId: resolvedCharId,
+            projectId: char.project_id || null,
+        });
+    });
+
+    return toCharacterDto(char, formattedMedia);
+}
+
+/**
+ * Lists all characters belonging to a project as hydrated Character DTOs
+ * (using `formatCharacterMediaItem` and `resolveCharacterSheetMedia`, zero `is_primary`).
+ *
+ * @param {object} input
+ * @param {string} input.projectId
+ * @param {string|null} [input.userId=null]
+ * @param {object|null} [input.characterRepository=null]
+ * @param {object|null} [input.characterMediaRepository=null]
+ * @param {object|null} [input.mediaRepository=null]
+ * @returns {Promise<Array<object>>}
+ */
+export async function listProjectCharacters({
+    projectId,
+    userId = null,
+    characterRepository: charRepoOverride = null,
+    characterMediaRepository: charMediaRepoOverride = null,
+    mediaRepository = null,
+} = {}) {
+    if (!isNonEmptyString(projectId)) {
+        throw new CharactersValidationError("projectId is required to list project characters", {
+            field: "projectId",
+        });
+    }
+
+    if (userId) {
+        await identityTools.assertOwns("project", projectId, userId);
+    }
+
+    const charRepo = charRepoOverride || characterRepository;
+    const rawChars =
+        typeof charRepo?.findByProject === "function"
+            ? (await charRepo.findByProject(projectId)) || []
+            : [];
+    const chars = Array.isArray(rawChars) ? rawChars.filter(Boolean) : [];
+    if (chars.length === 0) return [];
+
+    const charMediaRepo = charMediaRepoOverride || characterMediaRepository;
+    const characterIds = chars.map((c) => c.id).filter(Boolean);
+
+    let allMediaRows = [];
+    if (characterIds.length > 0 && typeof charMediaRepo?.findByCharacterIds === "function") {
+        const fetched = (await charMediaRepo.findByCharacterIds(characterIds)) || [];
+        allMediaRows = Array.isArray(fetched) ? fetched.filter(Boolean) : [];
+    } else if (typeof charMediaRepo?.findByCharacter === "function") {
+        for (const char of chars) {
+            if (!char.id) continue;
+            const fetched = (await charMediaRepo.findByCharacter(char.id)) || [];
+            if (Array.isArray(fetched)) {
+                for (const row of fetched) {
+                    if (!row) continue;
+                    allMediaRows.push(
+                        row.character_id || row.characterId
+                            ? row
+                            : { ...row, character_id: char.id }
+                    );
+                }
+            }
+        }
+    }
+
+    const mediaById = await resolveMissingMediaRecords(allMediaRows, mediaRepository);
+    const mediaByCharId = new Map();
+    for (const row of allMediaRows) {
+        const cId = row.character_id || row.characterId;
+        if (!cId) continue;
+        const mId = row.media_id || row.mediaId || row.id || null;
+        if (!mediaByCharId.has(cId)) mediaByCharId.set(cId, []);
+        mediaByCharId.get(cId).push(
+            formatCharacterMediaItem({
+                row,
+                mediaRecord: mId ? mediaById.get(mId) || null : null,
+                characterId: cId,
+                projectId,
+            })
+        );
+    }
+
+    return chars.map((char) => toCharacterDto(char, mediaByCharId.get(char.id) || []));
+}
+
+/**
+ * Updates character profile fields through a validated DTO contract.
+ *
+ * @param {object} input
+ * @param {string} input.characterId
+ * @param {string} input.userId
+ * @param {object} [input.updates={}]
+ * @param {object|null} [input.characterService=null]
+ * @returns {Promise<object>}
+ */
+export async function updateCharacter({
+    characterId,
+    userId,
+    updates = {},
+    characterService = null,
+} = {}) {
+    if (!isNonEmptyString(characterId)) {
+        throw new CharactersValidationError("characterId is required to update a character", {
+            field: "characterId",
+        });
+    }
+    if (!isNonEmptyString(userId)) {
+        throw new CharactersValidationError("userId is required to update a character", {
+            field: "userId",
+        });
+    }
+    if (!updates || typeof updates !== "object" || Array.isArray(updates)) {
+        throw new CharactersValidationError("updates must be a plain object", {
+            field: "updates",
+        });
+    }
+
+    const svc = resolveCharacterService(characterService);
+    return await svc.updateCharacter({ characterId, updates, userId });
+}
+
+/**
+ * Deletes a standalone character and unlinks/reaps orphan media safely.
+ *
+ * @param {object} input
+ * @param {string} input.characterId
+ * @param {string} input.userId
+ * @param {object|null} [input.characterService=null]
+ * @returns {Promise<object>}
+ */
+export async function deleteCharacter({
+    characterId,
+    userId,
+    characterService = null,
+} = {}) {
+    if (!isNonEmptyString(characterId)) {
+        throw new CharactersValidationError("characterId is required to delete a character", {
+            field: "characterId",
+        });
+    }
+    if (!isNonEmptyString(userId)) {
+        throw new CharactersValidationError("userId is required to delete a character", {
+            field: "userId",
+        });
+    }
+
+    const svc = resolveCharacterService(characterService);
+    return await svc.deleteCharacter({ characterId, userId });
+}
+
+const ALLOWED_CHARACTER_MEDIA_ROLES = new Set(["sheet", "detail"]);
+
+/**
+ * Attaches `sheet` or `detail` media to a character while respecting pure role semantics
+ * and detail media quotas.
+ *
+ * @param {object} input
+ * @param {string} input.characterId
+ * @param {string} input.userId
+ * @param {object|null} [input.file=null]
+ * @param {string|null} [input.mediaId=null]
+ * @param {string|null} [input.imageUrl=null]
+ * @param {"detail"|"sheet"} [input.role="detail"]
+ * @param {string|null} [input.projectId=null]
+ * @param {object|null} [input.characterService=null]
+ * @returns {Promise<object>}
+ */
+export async function addCharacterMedia({
+    characterId,
+    userId,
+    file = null,
+    mediaId = null,
+    imageUrl = null,
+    role = "detail",
+    projectId = null,
+    characterService = null,
+} = {}) {
+    if (!isNonEmptyString(characterId)) {
+        throw new CharactersValidationError("characterId is required to add character media", {
+            field: "characterId",
+        });
+    }
+    if (!isNonEmptyString(userId)) {
+        throw new CharactersValidationError("userId is required to add character media", {
+            field: "userId",
+        });
+    }
+    if (!file && !isNonEmptyString(mediaId) && !isNonEmptyString(imageUrl)) {
+        throw new CharactersValidationError("Either file, mediaId, or imageUrl is required to add character media", {
+            field: "mediaId",
+        });
+    }
+
+    const normalizedRole = typeof role === "string" ? role.trim().toLowerCase() : "";
+    if (!ALLOWED_CHARACTER_MEDIA_ROLES.has(normalizedRole)) {
+        throw new CharactersValidationError(
+            `Invalid character media role "${role}". Allowed roles: sheet, detail`,
+            { field: "role" }
+        );
+    }
+
+    const svc = resolveCharacterService(characterService);
+    const payload = {
+        characterId,
+        userId,
+        file,
+        mediaId,
+        imageUrl,
+        projectId,
+    };
+
+    if (normalizedRole === "sheet") {
+        return await svc.setCharacterSheetMedia(payload);
+    }
+    return await svc.addMediaToCharacter(payload);
+}
+
+/**
+ * Unlinks a detail media item from a character and safely reaps orphan records.
+ *
+ * @param {object} input
+ * @param {string} input.characterId
+ * @param {string} input.mediaId
+ * @param {string} input.userId
+ * @param {object|null} [input.characterService=null]
+ * @returns {Promise<object>}
+ */
+export async function removeCharacterMedia({
+    characterId,
+    mediaId,
+    userId,
+    characterService = null,
+} = {}) {
+    if (!isNonEmptyString(characterId)) {
+        throw new CharactersValidationError("characterId is required to remove character media", {
+            field: "characterId",
+        });
+    }
+    if (!isNonEmptyString(mediaId)) {
+        throw new CharactersValidationError("mediaId is required to remove character media", {
+            field: "mediaId",
+        });
+    }
+    if (!isNonEmptyString(userId)) {
+        throw new CharactersValidationError("userId is required to remove character media", {
+            field: "userId",
+        });
+    }
+
+    const svc = resolveCharacterService(characterService);
+    return await svc.removeMediaFromCharacter({ characterId, mediaId, userId });
+}
+
+/**
+ * Attaches or promotes a character's `sheet` media using pure role semantics (zero `is_primary`).
+ *
+ * @param {object} input
+ * @param {string} input.characterId
+ * @param {string} input.userId
+ * @param {object|null} [input.file=null]
+ * @param {string|null} [input.mediaId=null]
+ * @param {string|null} [input.imageUrl=null]
+ * @param {string|null} [input.projectId=null]
+ * @param {object|null} [input.characterService=null]
+ * @returns {Promise<object>}
+ */
+export async function setCharacterSheetMedia({
+    characterId,
+    userId,
+    file = null,
+    mediaId = null,
+    imageUrl = null,
+    projectId = null,
+    characterService = null,
+} = {}) {
+    if (!isNonEmptyString(characterId)) {
+        throw new CharactersValidationError("characterId is required to set character sheet media", {
+            field: "characterId",
+        });
+    }
+    if (!isNonEmptyString(userId)) {
+        throw new CharactersValidationError("userId is required to set character sheet media", {
+            field: "userId",
+        });
+    }
+    if (!file && !isNonEmptyString(mediaId) && !isNonEmptyString(imageUrl)) {
+        throw new CharactersValidationError("Either file, mediaId, or imageUrl is required to set character sheet media", {
+            field: "mediaId",
+        });
+    }
+
+    const svc = resolveCharacterService(characterService);
+    return await svc.setCharacterSheetMedia({
+        characterId,
+        userId,
+        file,
+        mediaId,
+        imageUrl,
+        projectId,
+    });
 }
 
 const CHARACTER_VISUAL_ROLE_PRIORITY = Object.freeze([

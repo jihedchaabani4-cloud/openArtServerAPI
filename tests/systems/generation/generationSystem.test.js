@@ -452,6 +452,117 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
         assert.equal((await resolvers.media("media-linked-1", "alice"))?.id, "media-linked-1");
         assert.equal(await resolvers.media("media-linked-1", "bob"), null);
     });
+
+    it("GenerationService adopts #media/tools (getAssetById, listProjectAssets, getAssetPrimaryMedia), drops dead media.findByWorkflow, and serviceAccessor omits dead characterService/elementService", async () => {
+        const { getGenerationServices } = await import("../../../src/systems/generation/internal/services/serviceAccessor.js");
+        const services = getGenerationServices();
+        assert.equal("characterService" in services, false, "serviceAccessor must not expose dead characterService");
+        assert.equal("elementService" in services, false, "serviceAccessor must not expose dead elementService");
+
+        let legacyFindByWorkflowCalled = false;
+        const assetRows = [
+            {
+                id: "asset-t-1",
+                project_id: "proj-1",
+                user_id: "user-1",
+                display_name: "Tool Asset",
+                source_type: "generation",
+                folder_id: null,
+                create_time: "2026-12-09T10:00:00Z",
+            },
+        ];
+        const mediaRows = [
+            {
+                id: "m-t-1",
+                asset_id: "asset-t-1",
+                is_primary: true,
+                role: "output",
+                version_number: 1,
+                url: "https://cdn.example.com/t1.png",
+                status: "success",
+            },
+        ];
+
+        // 1. getWorkflowDetail falls back to #media/tools getAssetById when findByIdInProjects is absent, and enforces project ownership
+        const detailService = new GenerationService({
+            db: {
+                projects: { findByUser: async (uid) => (uid === "user-1" ? [{ id: "proj-1" }] : []) },
+                assets: {
+                    findById: async (id) => assetRows.find((a) => a.id === id) || null,
+                    findByProjectsPaginated: async () => ({ workflows: assetRows, total: 1 }),
+                },
+                assetMedia: {
+                    findByAsset: async (id) => mediaRows.filter((m) => m.asset_id === id),
+                },
+                media: {
+                    findByWorkflow: async () => {
+                        legacyFindByWorkflowCalled = true;
+                        throw new Error("Dead db.media.findByWorkflow must not be called");
+                    },
+                },
+            },
+        });
+
+        const detail = await detailService.getWorkflowDetail("user-1", "asset-t-1");
+        assert.equal(detail.asset.id, "asset-t-1");
+        assert.equal(detail.primary_media.id, "m-t-1");
+        await assert.rejects(() => detailService.getWorkflowDetail("user-foreign", "asset-t-1"), /Workflow not found/);
+
+        // 2. listProjectAssets delegates to #media/tools listProjectAssets when only findByProject is available
+        const listViaToolService = new GenerationService({
+            db: {
+                projects: { findByUser: async () => [{ id: "proj-1" }] },
+                assets: {
+                    findByProject: async () => assetRows,
+                },
+                assetMedia: {
+                    findByAsset: async (id) => mediaRows.filter((m) => m.asset_id === id),
+                },
+            },
+        });
+        const listedViaTool = await listViaToolService.listProjectAssets({ userId: "user-1", projectId: "proj-1" });
+        assert.equal(listedViaTool.items.length, 1);
+        assert.equal(listedViaTool.items[0].id, "asset-t-1");
+        assert.equal(listedViaTool.items[0].primaryMediaId, "m-t-1");
+        assert.equal(listedViaTool.nextCursor, null);
+
+        // 3. listProjectAssets uses #media/tools getAssetPrimaryMedia when assetMedia only exposes findByAsset
+        const listViaPrimaryMediaService = new GenerationService({
+            db: {
+                projects: { findByUser: async () => [{ id: "proj-1" }] },
+                assets: {
+                    listProjectAssets: async () => assetRows,
+                },
+                assetMedia: {
+                    findByAsset: async (id) => mediaRows.filter((m) => m.asset_id === id),
+                },
+            },
+        });
+        const listedViaPrimary = await listViaPrimaryMediaService.listProjectAssets({ userId: "user-1", projectId: "proj-1" });
+        assert.equal(listedViaPrimary.items.length, 1);
+        assert.equal(listedViaPrimary.items[0].primaryMediaId, "m-t-1");
+
+        // 4. #buildLibraryPayload does NOT call dead db.media.findByWorkflow even when assetMedia has no readers
+        const noAssetMediaReadersService = new GenerationService({
+            db: {
+                projects: { findByUser: async () => [{ id: "proj-1" }] },
+                assets: {
+                    findByProjectsPaginated: async () => ({ workflows: assetRows, total: 1 }),
+                },
+                assetMedia: {},
+                media: {
+                    findByWorkflow: async () => {
+                        legacyFindByWorkflowCalled = true;
+                        throw new Error("Dead db.media.findByWorkflow must not be called");
+                    },
+                },
+            },
+        });
+        const lib = await noAssetMediaReadersService.getUserLibrary("user-1", { projectId: "proj-1" });
+        assert.equal(lib.data.length, 1);
+        assert.equal(lib.data[0].primary_media, null);
+        assert.equal(legacyFindByWorkflowCalled, false);
+    });
 });
 }
 

@@ -842,6 +842,117 @@ describe("GenerationRequestService unit tests", () => {
         );
         assert.deepEqual(dispatchedArgs.input.parameters.audio_urls, ["wf-owned-audio-1"]);
     });
+
+    it("delegates asset lookup and non-bricking primary fallback to #media/tools getAssetById and getAssetPrimaryMedia without calling db.media.findByWorkflow", async () => {
+        let legacyMediaFindByWorkflowCalled = false;
+        let findByAssetCalls = 0;
+
+        const validOriginal = {
+            id: "media-orig-tools-1",
+            url: "https://cdn.example.com/assets/asset-tools-1/orig.png",
+            status: "success",
+            role: "output",
+            width: 1280,
+            height: 720,
+            generation_config: { aspect_ratio: "16:9" },
+        };
+        const newerNonParent = {
+            id: "media-other-tools-2",
+            url: "https://cdn.example.com/assets/asset-tools-1/other.png",
+            status: "success",
+            role: "output",
+            width: 1024,
+            height: 1024,
+        };
+        // Only parent_media_id (no generation_config.source_media_id) — proves #media/tools getAssetPrimaryMedia lineage fallback runs
+        const failedPrimary = {
+            id: "media-failed-tools-3",
+            url: null,
+            status: "failed",
+            role: "edit",
+            is_primary: true,
+            parent_media_id: "media-orig-tools-1",
+        };
+
+        const mockDb = {
+            assets: {
+                findById: async (id) =>
+                    id === "asset-tools-1"
+                        ? { id: "asset-tools-1", project_id: "proj-tools-1", user_id: "user-1", source_type: "generation" }
+                        : null,
+            },
+            assetMedia: {
+                getPrimaryMedia: async () => failedPrimary,
+                findByAsset: async () => {
+                    findByAssetCalls += 1;
+                    return [validOriginal, newerNonParent, failedPrimary];
+                },
+                findByMedia: async () => [],
+            },
+            media: {
+                findById: async (id) =>
+                    [validOriginal, newerNonParent, failedPrimary].find((m) => m.id === id) || null,
+                findByWorkflow: async () => {
+                    legacyMediaFindByWorkflowCalled = true;
+                    throw new Error("Dead db.media.findByWorkflow fallback must not be called");
+                },
+                updateMedia: async () => {},
+            },
+            trash: { getTrashedWorkflowIdSet: async () => new Set() },
+        };
+
+        const service = new GenerationRequestService({
+            db: mockDb,
+            workflowDispatcher: {
+                dispatch: async (args) => ({ jobId: "job-tools-1", executionId: args.executionId, cost: { totalCredits: 5 } }),
+            },
+            folderService: { validateAndAssertUsable: async (id) => id },
+            assertOwns: async () => true,
+            assertOwnsAny: async () => true,
+            createPlaceholder: async (_db, params) => ({
+                assetId: params.assetId,
+                workflowId: params.workflowId,
+                mediaId: params.mediaId,
+                sourceAssetId: params.sourceAssetId ?? null,
+                atomic: true,
+            }),
+            appendMedia: async (_db, params) => ({
+                id: params.mediaData.id,
+                version_number: 3,
+                parent_media_id: params.parentMediaId,
+            }),
+        });
+
+        // 1. requestGeneration resolves source_asset_id via #media/tools getAssetById
+        const genRes = await service.requestGeneration({
+            userId: "user-1",
+            mediaType: "video",
+            body: {
+                prompt: "Slow zoom across portrait",
+                model: "seedance_2_5",
+                project_id: "proj-tools-1",
+                parameters: { input_image: "asset-tools-1" },
+            },
+        });
+        assert.equal(genRes.ok, true);
+        assert.equal(genRes.sourceAssetId, "asset-tools-1");
+
+        // 2. requestImageEdit resolves asset via getAssetById and parent_media_id fallback via getAssetPrimaryMedia
+        const editRes = await service.requestImageEdit({
+            userId: "user-1",
+            editType: "relight",
+            body: {
+                asset_id: "asset-tools-1",
+                light_type: "soft",
+                brightness: 60,
+            },
+        });
+        assert.equal(editRes.ok, true);
+        assert.equal(editRes.project_id, "proj-tools-1");
+        assert.equal(editRes.sourceMediaId, "media-orig-tools-1");
+        assert.ok(findByAssetCalls >= 1, "Expected #media/tools getAssetPrimaryMedia / getAssetById to query assetMedia.findByAsset");
+        assert.equal(legacyMediaFindByWorkflowCalled, false);
+    });
 });
 }
 

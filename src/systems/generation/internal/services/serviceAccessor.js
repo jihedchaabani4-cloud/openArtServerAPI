@@ -8,8 +8,6 @@ const _services = {
   generationRequestService: null,
   assetService: null,
   projectReadService: null,
-  characterService: null,
-  elementService: null,
   trashService: null,
   workflowDispatcher: null,
   markMediaFailed: null,

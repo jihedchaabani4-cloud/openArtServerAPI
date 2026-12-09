@@ -16,7 +16,12 @@
 
 import { randomUUID } from "node:crypto";
 import { calculateAspectRatio, AppError, createLogger, envConfig } from "#shared";
-import { toAssetDto } from "#media/tools";
+import {
+    toAssetDto,
+    getAssetById,
+    getAssetPrimaryMedia,
+    listProjectAssets as listProjectAssetsTool,
+} from "#media/tools";
 import { GenerationNotFoundError } from "../errors.js";
 
 function indexFolderChildren(folders = []) {
@@ -119,11 +124,6 @@ export class GenerationService {
             } else if (typeof assetMediaRepo?.findByWorkflow === "function") {
                 const perWf = await Promise.all(
                     workflowIds.map((wfId) => assetMediaRepo.findByWorkflow(wfId))
-                );
-                relationMediaRows = perWf.flat().filter(Boolean);
-            } else if (typeof this.db.media?.findByWorkflow === "function") {
-                const perWf = await Promise.all(
-                    workflowIds.map((wfId) => this.db.media.findByWorkflow(wfId))
                 );
                 relationMediaRows = perWf.flat().filter(Boolean);
             }
@@ -447,7 +447,34 @@ export class GenerationService {
             throw new GenerationNotFoundError("Workflow not found", { resourceId: workflowId });
         }
 
-        const workflow = await this.#assetRepo().findByIdInProjects(workflowId, projectIds);
+        const assetRepo = this.#assetRepo();
+        let workflow = null;
+        if (typeof assetRepo?.findByIdInProjects === "function") {
+            workflow = await assetRepo.findByIdInProjects(workflowId, projectIds);
+        } else if (typeof assetRepo?.findById === "function") {
+            const assetDto = await getAssetById({
+                assetId: workflowId,
+                assetRepository: assetRepo,
+                assetMediaRepository: this.#assetMediaRepo() || {},
+                mediaRepository: this.db?.media || {},
+            });
+            if (assetDto && projectIds.includes(assetDto.projectId)) {
+                workflow = {
+                    id: assetDto.id,
+                    project_id: assetDto.projectId,
+                    user_id: assetDto.userId,
+                    folder_id: assetDto.folderId,
+                    display_name: assetDto.name,
+                    primary_media_id: assetDto.primaryMediaId,
+                    favorited: assetDto.favorited,
+                    source_type: assetDto.sourceType,
+                    source_asset_id: assetDto.sourceAssetId,
+                    metadata: assetDto.metadata,
+                    workflow_type: assetDto.workflowType,
+                    create_time: assetDto.createdAt,
+                };
+            }
+        }
         if (!workflow) {
             throw new GenerationNotFoundError("Workflow not found", { resourceId: workflowId });
         }
@@ -592,7 +619,30 @@ export class GenerationService {
         const parsedLimit = Number(limit) || 50;
         const clampedLimit = Math.min(Math.max(1, parsedLimit), maxLimit);
 
-        const rawItems = await this.#assetRepo().listProjectAssets(projectId, {
+        const assetRepo = this.#assetRepo();
+        const assetMediaRepo = this.#assetMediaRepo();
+        if (
+            typeof assetRepo?.listProjectAssets !== "function" &&
+            typeof assetRepo?.findByProject === "function" &&
+            !decodedCursor &&
+            (!targetFolderIds || targetFolderIds.length <= 1)
+        ) {
+            const hydratedAssets = await listProjectAssetsTool({
+                projectId,
+                limit: clampedLimit,
+                offset: 0,
+                folderId: folderIdNull ? null : (targetFolderIds ? targetFolderIds[0] : undefined),
+                assetRepository: assetRepo,
+                assetMediaRepository: assetMediaRepo || {},
+                mediaRepository: this.db?.media || {},
+            });
+            return {
+                items: hydratedAssets.map(toAssetDto),
+                nextCursor: null,
+            };
+        }
+
+        const rawItems = await assetRepo.listProjectAssets(projectId, {
             folderIds: targetFolderIds,
             folderIdNull,
             limit: clampedLimit,
@@ -613,7 +663,6 @@ export class GenerationService {
 
         const workflowIds = items.map((it) => it.id).filter(Boolean);
         if (workflowIds.length > 0) {
-            const assetMediaRepo = this.#assetMediaRepo();
             const findRelations =
                 typeof assetMediaRepo?.findByAssetIds === "function"
                     ? (ids) => assetMediaRepo.findByAssetIds(ids)
@@ -621,7 +670,22 @@ export class GenerationService {
                         ? (ids) => assetMediaRepo.findByWorkflowIds(ids)
                         : null;
 
-            if (!findRelations) {
+            if (!findRelations && typeof assetMediaRepo?.findByAsset === "function") {
+                items = await Promise.all(
+                    items.map(async (it) => {
+                        const primary = await getAssetPrimaryMedia(it.id, {
+                            assetMediaRepository: assetMediaRepo,
+                            mediaRepository: this.db?.media || {},
+                        });
+                        return {
+                            ...it,
+                            primaryMediaId: primary?.mediaId || primary?.id || null,
+                            ...(primary?.versionNumber !== undefined ? { versionNumber: primary.versionNumber } : {}),
+                            ...(primary?.parentMediaId !== undefined ? { parentMediaId: primary.parentMediaId } : {}),
+                        };
+                    })
+                );
+            } else if (!findRelations) {
                 genLogger.error(
                     {
                         operation: "GenerationService.listProjectAssets",
@@ -633,42 +697,42 @@ export class GenerationService {
                 const err = new AppError("AssetMedia repository is unavailable", 500);
                 err.errorCode = "DEPENDENCY_ERROR";
                 throw err;
-            }
-
-            try {
-                const relations = await findRelations(workflowIds);
-                const primaryByAssetId = new Map();
-                for (const r of relations || []) {
-                    const wfId = r.assetId || r.asset_id || r.workflowId || r.workflow_id;
-                    const mediaId = r.mediaId || r.media_id || r.id;
-                    if (wfId && (r.is_primary || r.isPrimary) && !primaryByAssetId.has(wfId)) {
-                        primaryByAssetId.set(wfId, {
-                            primaryMediaId: mediaId,
-                            versionNumber: r.version_number ?? r.versionNumber ?? null,
-                            parentMediaId: r.parent_media_id ?? r.parentMediaId ?? null,
-                        });
+            } else {
+                try {
+                    const relations = await findRelations(workflowIds);
+                    const primaryByAssetId = new Map();
+                    for (const r of relations || []) {
+                        const wfId = r.assetId || r.asset_id || r.workflowId || r.workflow_id;
+                        const mediaId = r.mediaId || r.media_id || r.id;
+                        if (wfId && (r.is_primary || r.isPrimary) && !primaryByAssetId.has(wfId)) {
+                            primaryByAssetId.set(wfId, {
+                                primaryMediaId: mediaId,
+                                versionNumber: r.version_number ?? r.versionNumber ?? null,
+                                parentMediaId: r.parent_media_id ?? r.parentMediaId ?? null,
+                            });
+                        }
                     }
+                    items = items.map((it) => {
+                        const primary = primaryByAssetId.get(it.id);
+                        return {
+                            ...it,
+                            primaryMediaId: primary?.primaryMediaId || null,
+                            ...(primary?.versionNumber !== undefined ? { versionNumber: primary.versionNumber } : {}),
+                            ...(primary?.parentMediaId !== undefined ? { parentMediaId: primary.parentMediaId } : {}),
+                        };
+                    });
+                } catch (err) {
+                    genLogger.error(
+                        {
+                            operation: "GenerationService.listProjectAssets",
+                            projectId,
+                            workflowCount: workflowIds.length,
+                            err: err.message,
+                        },
+                        "Failed to fetch workflow_media relations for project assets"
+                    );
+                    throw err;
                 }
-                items = items.map((it) => {
-                    const primary = primaryByAssetId.get(it.id);
-                    return {
-                        ...it,
-                        primaryMediaId: primary?.primaryMediaId || null,
-                        ...(primary?.versionNumber !== undefined ? { versionNumber: primary.versionNumber } : {}),
-                        ...(primary?.parentMediaId !== undefined ? { parentMediaId: primary.parentMediaId } : {}),
-                    };
-                });
-            } catch (err) {
-                genLogger.error(
-                    {
-                        operation: "GenerationService.listProjectAssets",
-                        projectId,
-                        workflowCount: workflowIds.length,
-                        err: err.message,
-                    },
-                    "Failed to fetch workflow_media relations for project assets"
-                );
-                throw err;
             }
         }
 

@@ -16,6 +16,8 @@ import {
     appendMediaToAsset,
     resolveMediaMetadata,
     assertAllowedMediaType,
+    getAssetById,
+    getAssetPrimaryMedia,
 } from "#media/tools";
 import { assertOwns, assertOwnsAny, toMediaIdList } from "#identity/tools";
 import { validateModelInputs, getModelSchema } from "#models/tools";
@@ -267,7 +269,12 @@ export class GenerationRequestService {
 
         for (const candidateId of candidates) {
             if (typeof assetRepo?.findById === "function") {
-                const assetRow = await assetRepo.findById(candidateId).catch(() => null);
+                const assetRow = await getAssetById({
+                    assetId: candidateId,
+                    assetRepository: assetRepo,
+                    assetMediaRepository: assetMediaRepo || {},
+                    mediaRepository: this.db?.media || {},
+                }).catch(() => null);
                 if (assetRow?.id) {
                     return assetRow.id;
                 }
@@ -856,14 +863,17 @@ export class GenerationRequestService {
      *   4. Only throw 400 PRIMARY_MEDIA_INVALID if the workflow has zero valid completed media.
      */
     async _resolveEditableSourceMedia(workflowId) {
+        const assetMediaRepo = this.db?.assetMedia || this.db?.workflowMedia;
+        const mediaRepo = this.db?.media || null;
+
         const hydrateItem = async (item) => {
             if (!item) return null;
             if (item.status !== undefined && item.url !== undefined) {
                 return item;
             }
             const itemId = item.id || item.media_id;
-            if (itemId && typeof this.db?.media?.findById === "function") {
-                const full = await this.db.media.findById(itemId).catch(() => null);
+            if (itemId && typeof mediaRepo?.findById === "function") {
+                const full = await mediaRepo.findById(itemId).catch(() => null);
                 if (full) {
                     return { ...item, ...full, id: full.id || itemId };
                 }
@@ -871,88 +881,62 @@ export class GenerationRequestService {
             return item;
         };
 
-        const assetMediaRepo = this.db?.assetMedia || this.db?.workflowMedia;
         const rawPrimaryMedia = typeof assetMediaRepo?.getPrimaryMedia === "function"
             ? await assetMediaRepo.getPrimaryMedia(workflowId)
             : null;
         const primaryMedia = await hydrateItem(rawPrimaryMedia);
 
-        if (!primaryMedia) {
+        if (primaryMedia) {
+            if (primaryMedia.status === "processing" || primaryMedia.status === "pending") {
+                throw new AppError("Primary media is still processing and cannot be edited yet", 409, {
+                    code: "PRIMARY_MEDIA_NOT_READY",
+                });
+            }
+
+            if (this._isValidEditableMedia(primaryMedia)) {
+                return primaryMedia;
+            }
+        } else if (typeof assetMediaRepo?.findByAsset !== "function") {
             throw new AppError("Workflow has no primary image to edit", 400, {
                 code: "PRIMARY_MEDIA_NOT_FOUND",
             });
         }
 
-        if (primaryMedia.status === "processing" || primaryMedia.status === "pending") {
-            throw new AppError("Primary media is still processing and cannot be edited yet", 409, {
-                code: "PRIMARY_MEDIA_NOT_READY",
+        // Delegate non-bricking in-asset fallback resolution to #media/tools `getAssetPrimaryMedia`
+        // (prefers parent_media_id / generation_config.source_media_id on the same asset, then latest completed non-reference media).
+        const resolvedFallback = typeof assetMediaRepo?.findByAsset === "function"
+            ? await getAssetPrimaryMedia(workflowId, {
+                  excludeRoles: ["reference"],
+                  assetMediaRepository: assetMediaRepo,
+                  mediaRepository: mediaRepo || {},
+              })
+            : null;
+
+        if (resolvedFallback && this._isValidEditableMedia(resolvedFallback)) {
+            let enrichedFallback = resolvedFallback;
+            const fallbackId = resolvedFallback.id || resolvedFallback.mediaId;
+            if (!resolvedFallback.generation_config && fallbackId && typeof mediaRepo?.findById === "function") {
+                const full = await mediaRepo.findById(fallbackId).catch(() => null);
+                if (full?.generation_config) {
+                    enrichedFallback = { ...resolvedFallback, generation_config: full.generation_config };
+                }
+            }
+            logger.info(
+                {
+                    workflowId,
+                    primaryMediaId: primaryMedia?.id || primaryMedia?.media_id || null,
+                    primaryStatus: primaryMedia?.status || null,
+                    fallbackSourceMediaId: enrichedFallback.id || enrichedFallback.mediaId,
+                },
+                "Primary media is not editable; resolved fallback media via getAssetPrimaryMedia"
+            );
+            return enrichedFallback;
+        }
+
+        if (!primaryMedia) {
+            throw new AppError("Workflow has no primary image to edit", 400, {
+                code: "PRIMARY_MEDIA_NOT_FOUND",
             });
-        }
-
-        if (this._isValidEditableMedia(primaryMedia)) {
-            return primaryMedia;
-        }
-
-        // Load asset's media history for safe in-asset fallback resolution
-        let rawWorkflowItems = null;
-        if (typeof assetMediaRepo?.findByAsset === "function") {
-            rawWorkflowItems = await assetMediaRepo.findByAsset(workflowId);
-        } else if (typeof assetMediaRepo?.findByWorkflow === "function") {
-            rawWorkflowItems = await assetMediaRepo.findByWorkflow(workflowId);
-        } else if (typeof this.db?.media?.findByWorkflow === "function") {
-            rawWorkflowItems = await this.db.media.findByWorkflow(workflowId);
-        }
-
-        const refSourceId =
-            typeof primaryMedia.generation_config?.source_media_id === "string" &&
-            primaryMedia.generation_config.source_media_id.trim()
-                ? primaryMedia.generation_config.source_media_id.trim()
-                : null;
-
-        if (Array.isArray(rawWorkflowItems) && rawWorkflowItems.length > 0) {
-            const hydratedItems = [];
-            for (const item of rawWorkflowItems) {
-                const hydrated = await hydrateItem(item);
-                if (hydrated) hydratedItems.push(hydrated);
-            }
-
-            // (a) Prefer the failed/saved primary's own source_media_id if it belongs to this workflow and is valid
-            if (refSourceId) {
-                const directSource = hydratedItems.find(
-                    (m) => (m.id || m.media_id) === refSourceId && m.role !== "reference"
-                );
-                if (this._isValidEditableMedia(directSource)) {
-                    logger.info(
-                        {
-                            workflowId,
-                            primaryMediaId: primaryMedia.id || primaryMedia.media_id,
-                            primaryStatus: primaryMedia.status,
-                            fallbackSourceMediaId: directSource.id || directSource.media_id,
-                        },
-                        "Primary media is not editable; falling back to its source_media_id on the same workflow"
-                    );
-                    return directSource;
-                }
-            }
-
-            // (b) Otherwise select the latest completed valid non-reference media on this workflow
-            //     (repositories return created_at ASC; scan newest -> oldest)
-            for (let i = hydratedItems.length - 1; i >= 0; i--) {
-                const candidate = hydratedItems[i];
-                if (candidate.role === "reference") continue;
-                if (this._isValidEditableMedia(candidate)) {
-                    logger.info(
-                        {
-                            workflowId,
-                            primaryMediaId: primaryMedia.id || primaryMedia.media_id,
-                            primaryStatus: primaryMedia.status,
-                            fallbackSourceMediaId: candidate.id || candidate.media_id,
-                        },
-                        "Primary media is not editable; falling back to latest completed media on the same workflow"
-                    );
-                    return candidate;
-                }
-            }
         }
 
         throw new AppError("Primary media is not in a valid completed state for editing", 400, {
@@ -1037,13 +1021,19 @@ export class GenerationRequestService {
             elements: normalizedElements,
         });
 
-        // 2. Asset lookup (reuses ownedWorkflow when available) & Trash check
+        // 2. Asset lookup (reuses ownedWorkflow when available, else #media/tools getAssetById) & Trash check
         const assetRepo = this.db?.assets || this.db?.workflows;
+        const assetMediaRepo = this.db?.assetMedia || this.db?.workflowMedia;
         const workflow =
-            ownedWorkflow && typeof ownedWorkflow === "object" && ownedWorkflow.project_id
+            ownedWorkflow && typeof ownedWorkflow === "object" && (ownedWorkflow.project_id || ownedWorkflow.projectId)
                 ? ownedWorkflow
                 : (typeof assetRepo?.findById === "function"
-                    ? await assetRepo.findById(resolvedWorkflowId)
+                    ? await getAssetById({
+                        assetId: resolvedWorkflowId,
+                        assetRepository: assetRepo,
+                        assetMediaRepository: assetMediaRepo || {},
+                        mediaRepository: this.db?.media || {},
+                    })
                     : (typeof assetRepo?.getWorkflow === "function"
                         ? await assetRepo.getWorkflow(resolvedWorkflowId)
                         : null));
@@ -1051,6 +1041,7 @@ export class GenerationRequestService {
         if (!workflow) {
             throw new AppError("Workflow not found", 404, { code: "WORKFLOW_NOT_FOUND" });
         }
+        const workflowProjectId = workflow.project_id ?? workflow.projectId ?? null;
 
         const workflowType = String(
             workflow.source_type || workflow.sourceType || workflow.workflow_type || workflow.workflowType || ""
@@ -1163,7 +1154,7 @@ export class GenerationRequestService {
                 parent_media_id: sourceMediaId,
                 mediaData: {
                     id: requestedMediaId,
-                    project_id: workflow.project_id,
+                    project_id: workflowProjectId,
                     step_id: resolvedStepId,
                     url: null,
                     width,
@@ -1179,7 +1170,7 @@ export class GenerationRequestService {
             const parentMediaId = createdMedia?.parent_media_id ?? createdMedia?.parentMediaId ?? sourceMediaId;
             const serverMediaIds = [newMediaId];
             logger.info(
-                { assetId: resolvedWorkflowId, mediaId: newMediaId, sourceMediaId, parentMediaId, versionNumber, projectId: workflow.project_id, editType },
+                { assetId: resolvedWorkflowId, mediaId: newMediaId, sourceMediaId, parentMediaId, versionNumber, projectId: workflowProjectId, editType },
                 "In-place image edit placeholder appended and promoted to primary"
             );
 
@@ -1201,14 +1192,14 @@ export class GenerationRequestService {
                 parameters: sanitizedParams,
                 edit_settings: resolvedEditSettings,
                 verify_ownership: false,
-                project_id: workflow.project_id,
+                project_id: workflowProjectId,
                 asset_id: resolvedWorkflowId,
                 workflow_id: resolvedWorkflowId,
                 media_id: newMediaId,
                 serverAssetId: resolvedWorkflowId,
                 serverWorkflowId: resolvedWorkflowId,
                 serverMediaIds,
-                serverProjectId: workflow.project_id,
+                serverProjectId: workflowProjectId,
             };
 
             const { taskId, hasSufficientCredits, creditErrorMsg, calculatedCost } =
@@ -1220,13 +1211,13 @@ export class GenerationRequestService {
                     workflowId: resolvedWorkflowId,
                     mediaId: newMediaId,
                     serverMediaIds,
-                    projectId: workflow.project_id,
+                    projectId: workflowProjectId,
                     label: "image edit workflow",
                     logMeta: { editType },
                 });
 
             const resolvedSourceType = (workflow.source_type || workflow.sourceType || (workflowType || "GENERATION").toLowerCase()).toLowerCase();
-            const resolvedCompatWorkflowType = workflow.workflow_type || resolvedSourceType.toUpperCase();
+            const resolvedCompatWorkflowType = workflow.workflow_type || workflow.workflowType || resolvedSourceType.toUpperCase();
             const containerSummary = {
                 id: resolvedWorkflowId,
                 primary_media_id: newMediaId,
@@ -1252,7 +1243,7 @@ export class GenerationRequestService {
                 versionNumber,
                 mediaIds: serverMediaIds,
                 taskId,
-                project_id: workflow.project_id,
+                project_id: workflowProjectId,
                 session_id: null,
                 asset: containerSummary,
                 workflow: containerSummary,

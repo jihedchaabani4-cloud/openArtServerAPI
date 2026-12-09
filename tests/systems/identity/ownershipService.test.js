@@ -150,7 +150,7 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
     originalDbProjects = { ...db.projects };
     originalDbCharacters = { ...db.characters };
     originalDbElements = { ...db.elements };
-    originalDbWorkflows = { ...db.workflows };
+    originalDbWorkflows = { ...db.assets };
     originalDbMedia = { ...db.media };
 
     // Set up mock repository doubles
@@ -159,20 +159,19 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
     };
     db.projects.findById = async (id) => mockProjects.find((p) => p.id === id) || null;
 
-    db.workflows.createWorkflow = async (data) => {
+    db.assets.createAsset = async (data) => {
       workflowCreationCalls.push(data);
       const wf = { ...data, create_time: new Date().toISOString() };
       mockWorkflows.push(wf);
       return wf;
     };
-    db.workflows.findById = async (id) => mockWorkflows.find((w) => w.id === id) || null;
-    db.workflows.getWorkflow = async (id) => mockWorkflows.find((w) => w.id === id) || null;
-    db.workflows.updateFields = async (id, fields) => {
+    db.assets.findById = async (id) => mockWorkflows.find((w) => w.id === id) || null;
+    db.assets.updateFields = async (id, fields) => {
       const wf = mockWorkflows.find((w) => w.id === id);
       if (wf) Object.assign(wf, fields);
       return wf || null;
     };
-    db.workflows.deleteById = async (id) => {
+    db.assets.deleteById = async (id) => {
       const idx = mockWorkflows.findIndex((w) => w.id === id);
       if (idx !== -1) mockWorkflows.splice(idx, 1);
       return true;
@@ -225,9 +224,9 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
       db.media.findMediaByIdOrWorkflow = async (id) => mockMedia.find((m) => m.id === id || m.workflow_id === id) || null;
     }
 
-    // Stub workflowService delete on characterService if present
-    if (characterService.workflowService) {
-      characterService.workflowService.deleteWorkflow = async () => true;
+    // Stub assetService delete on characterService if present
+    if (characterService.assetService) {
+      characterService.assetService.deleteAsset = async () => true;
     }
     if (characterService.generationService) {
       characterService.generationService.enqueueSheetGeneration = async (params) => {
@@ -247,7 +246,7 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
     Object.assign(db.projects, originalDbProjects);
     Object.assign(db.characters, originalDbCharacters);
     Object.assign(db.elements, originalDbElements);
-    Object.assign(db.workflows, originalDbWorkflows);
+    Object.assign(db.assets, originalDbWorkflows);
     if (originalDbMedia) Object.assign(db.media, originalDbMedia);
   });
 
@@ -572,7 +571,7 @@ describe("Project Ownership Security & Boundary Tests (Task T2a)", () => {
 
   beforeEach(() => {
     originalFindByUser = db.projects?.findByUser;
-    originalCreateWorkflow = db.workflows?.createWorkflow;
+    originalCreateWorkflow = db.assets?.createAsset;
     originalCreateMedia = db.media?.createMedia;
     originalLaunch = workflowDispatcher?.dispatch;
 
@@ -595,8 +594,8 @@ describe("Project Ownership Security & Boundary Tests (Task T2a)", () => {
       };
     }
 
-    if (db.workflows) {
-      db.workflows.createWorkflow = async (data) => {
+    if (db.assets) {
+      db.assets.createAsset = async (data) => {
         workflowCreationCalls.push(data);
         return { ...data, create_time: new Date().toISOString() };
       };
@@ -623,7 +622,7 @@ describe("Project Ownership Security & Boundary Tests (Task T2a)", () => {
 
   afterEach(() => {
     if (db.projects && originalFindByUser) db.projects.findByUser = originalFindByUser;
-    if (db.workflows && originalCreateWorkflow) db.workflows.createWorkflow = originalCreateWorkflow;
+    if (db.assets && originalCreateWorkflow) db.assets.createAsset = originalCreateWorkflow;
     if (db.media && originalCreateMedia) db.media.createMedia = originalCreateMedia;
     if (workflowDispatcher && originalLaunch) workflowDispatcher.dispatch = originalLaunch;
   });
@@ -729,27 +728,17 @@ describe("Project Ownership Security & Boundary Tests (Task T2a)", () => {
 // ─── Source: workflowOwnershipNullProject.test.js ───
 {
 describe("Workflow Ownership with NULL Project User ID (Task F-T2)", () => {
-  let origFindWorkflowById;
-  let origGetWorkflow;
-  let origFindProjectByUser;
-  let origFindProjectById;
+  let origDbAssets;
+  let origDbProjects;
 
   beforeEach(() => {
-    origFindWorkflowById = db.workflows?.findById;
-    origGetWorkflow = db.workflows?.getWorkflow;
-    origFindProjectByUser = db.projects?.findByUser;
-    origFindProjectById = db.projects?.findById;
+    origDbAssets = db.assets;
+    origDbProjects = db.projects;
   });
 
   afterEach(() => {
-    if (db.workflows) {
-      db.workflows.findById = origFindWorkflowById;
-      db.workflows.getWorkflow = origGetWorkflow;
-    }
-    if (db.projects) {
-      db.projects.findByUser = origFindProjectByUser;
-      db.projects.findById = origFindProjectById;
-    }
+    db.assets = origDbAssets;
+    db.projects = origDbProjects;
   });
 
   it("User B receives 404 on workflow whose parent project has user_id NULL and workflow.user_id is NULL", async () => {
@@ -761,10 +750,9 @@ describe("Workflow Ownership with NULL Project User ID (Task F-T2)", () => {
       name: "Legacy Unowned Workflow",
     };
 
-    db.workflows = {
-      ...db.workflows,
+    db.assets = {
+      ...db.assets,
       findById: async (id) => (id === nullOwnerWorkflow.id ? nullOwnerWorkflow : null),
-      getWorkflow: async (id) => (id === nullOwnerWorkflow.id ? nullOwnerWorkflow : null),
     };
 
     // Neither User B nor any other user owns proj-null-owner-456
@@ -803,8 +791,8 @@ describe("Workflow Ownership with NULL Project User ID (Task F-T2)", () => {
       user_id: null,
     };
 
-    db.workflows = {
-      ...db.workflows,
+    db.assets = {
+      ...db.assets,
       findById: async (id) => (id === nullOwnerWorkflow.id ? nullOwnerWorkflow : null),
     };
 
@@ -832,8 +820,8 @@ describe("Workflow Ownership with NULL Project User ID (Task F-T2)", () => {
       user_id: null,
     };
 
-    db.workflows = {
-      ...db.workflows,
+    db.assets = {
+      ...db.assets,
       findById: async (id) => (id === nullOwnerWorkflow.id ? nullOwnerWorkflow : null),
     };
 
@@ -861,8 +849,8 @@ describe("Workflow Ownership with NULL Project User ID (Task F-T2)", () => {
       name: "User A Asset",
     };
 
-    db.workflows = {
-      ...db.workflows,
+    db.assets = {
+      ...db.assets,
       findById: async (id) => (id === ownedWorkflow.id ? ownedWorkflow : null),
     };
 
@@ -915,8 +903,8 @@ describe("T2 Hardened Ownership Resolvers — Zero Workflow Fallback on Entities
           return null;
         },
       },
-      workflows: {
-        getWorkflow: async (id) =>
+      assets: {
+        findById: async (id) =>
           id === "wf-unrelated-alice" ? { id: "wf-unrelated-alice", user_id: "alice", project_id: "proj-alice" } : null,
       },
     };
@@ -948,8 +936,8 @@ describe("T2 Hardened Ownership Resolvers — Zero Workflow Fallback on Entities
           return null;
         },
       },
-      workflows: {
-        getWorkflow: async (id) =>
+      assets: {
+        findById: async (id) =>
           id === "wf-alice" ? { id: "wf-alice", user_id: "alice", project_id: "proj-alice" } : null,
       },
     };

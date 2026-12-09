@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { TrashService, FolderRepository, FolderService, ProjectReadService, configureWorkspace } from "#workspace/tools";
 import {
     MediaConflictError,
-    WorkflowRepository,
-    WorkflowService,
-    WorkflowAuthorizationService,
+    AssetRepository,
+    AssetService,
+    AssetAuthorizationService,
     ElementRepository,
     CharacterRepository,
 } from "#media/tools";
@@ -15,16 +15,16 @@ import { supabase, supabaseAdmin } from "#shared/db/supabase.js";
 import express from "express";
 import http from "node:http";
 import apiRouter from "../../../src/api/routes.js";
-import { db, createOwnershipResolvers, workflowService, trashService as containerTrashService } from "../../../src/container.js";
+import { db, createOwnershipResolvers, assetService, trashService as containerTrashService } from "../../../src/container.js";
 const setDb = (targetDb) => configureOwnershipResolvers(createOwnershipResolvers(targetDb));
 import { rateLimitRedisConnection, redisConnection, workerRedisConnection } from "#shared/redis";
 import { workflowsRouter, elementRoutes, charactersRouter } from "#media/api";
 
 // ─── Source: trashMigrationAndService.test.js ───
 {
-describe("T1: WorkflowRepository Soft-Delete (assets.deleted_at) and TrashService", () => {
-    it("WorkflowRepository soft-delete lifecycle scopes operations on public.assets.deleted_at idempotently", async () => {
-        const repo = new WorkflowRepository();
+describe("T1: AssetRepository Soft-Delete (assets.deleted_at) and TrashService", () => {
+    it("AssetRepository soft-delete lifecycle scopes operations on public.assets.deleted_at idempotently", async () => {
+        const repo = new AssetRepository();
         const assetsTable = [
             { id: "wf-1", user_id: "user-1", project_id: "proj-1", display_name: "Sunset", deleted_at: null },
             { id: "wf-2", user_id: "user-1", project_id: "proj-1", display_name: "Dawn", deleted_at: null },
@@ -113,23 +113,23 @@ describe("T1: WorkflowRepository Soft-Delete (assets.deleted_at) and TrashServic
         const fakeCh = {};
 
         assert.throws(
-            () => new TrashService({ workflowService: fakeWf, elementService: fakeEl, characterService: fakeCh }),
+            () => new TrashService({ assetService: fakeWf, elementService: fakeEl, characterService: fakeCh }),
             /TrashService requires db\.assets/
         );
         assert.throws(
-            () => new TrashService({ db: {}, workflowService: fakeWf, elementService: fakeEl, characterService: fakeCh }),
+            () => new TrashService({ db: {}, assetService: fakeWf, elementService: fakeEl, characterService: fakeCh }),
             /TrashService requires db\.assets/
         );
         assert.throws(
             () => new TrashService({ db: fakeDb, elementService: fakeEl, characterService: fakeCh }),
-            /TrashService requires workflowService/
+            /TrashService requires assetService/
         );
         assert.throws(
-            () => new TrashService({ db: fakeDb, workflowService: fakeWf, characterService: fakeCh }),
+            () => new TrashService({ db: fakeDb, assetService: fakeWf, characterService: fakeCh }),
             /TrashService requires elementService/
         );
         assert.throws(
-            () => new TrashService({ db: fakeDb, workflowService: fakeWf, elementService: fakeEl }),
+            () => new TrashService({ db: fakeDb, assetService: fakeWf, elementService: fakeEl }),
             /TrashService requires characterService/
         );
     });
@@ -175,9 +175,8 @@ describe("T1: WorkflowRepository Soft-Delete (assets.deleted_at) and TrashServic
                     return true;
                 },
             },
-            workflows: {
+            assets: {
                 findById: async (id) => mockWorkflows.get(id) || null,
-                getWorkflow: async (id) => mockWorkflows.get(id) || null,
             },
             elements: {
                 resolveRecord: async (id) =>
@@ -203,25 +202,27 @@ describe("T1: WorkflowRepository Soft-Delete (assets.deleted_at) and TrashServic
         let shouldFailPermanentDelete = false;
         const trashService = new TrashService({
             db: fakeDb,
-            workflowService: {
+            assetService: {
                 authService: {
-                    verifyWorkflowOwnership: async (wfId, uid) => {
+                    verifyAssetOwnership: async (wfId, uid) => {
                         const wf = mockWorkflows.get(wfId);
                         return Boolean(wf && wf.user_id === uid);
                     },
-                    verifyWorkflowOwnershipBulk: async (wfIds, uid) => {
+                    verifyAssetOwnershipBulk: async (wfIds, uid) => {
                         const owned = wfIds.filter((id) => mockWorkflows.get(id)?.user_id === uid);
                         return owned.length === wfIds.length ? owned : null;
                     },
                 },
-                deleteWorkflow: async ({ workflowId, userId }) => {
+                deleteAsset: async ({ assetId, workflowId, userId }) => {
+                    const targetId = assetId || workflowId;
                     if (shouldFailPermanentDelete) {
                         throw new Error("Simulated permanent workflow delete failure");
                     }
-                    permanentCalls.push({ service: "workflow", workflowId, userId });
-                    trashRows.delete(workflowId); // Simulates PostgreSQL ON DELETE CASCADE
+                    permanentCalls.push({ service: "workflow", workflowId: targetId, userId });
+                    trashRows.delete(targetId); // Simulates PostgreSQL ON DELETE CASCADE
                     return {
-                        workflowId,
+                        assetId: targetId,
+                        workflowId: targetId,
                         unlinkedMediaCount: 1,
                         deletedOrphanCount: 1,
                         deletedMediaCount: 1,
@@ -309,9 +310,10 @@ describe("T1: WorkflowRepository Soft-Delete (assets.deleted_at) and TrashServic
         assert.equal(trashRows.has("wf-gen-1"), true, "Trash row must remain intact if permanent delete throws");
         shouldFailPermanentDelete = false;
 
-        // 4. Second delete on workflow -> permanent delete via workflowService.deleteWorkflow, no trashed key
+        // 4. Second delete on workflow -> permanent delete via assetService.deleteAsset, no trashed key
         const wfSecond = await trashService.requestDelete({ kind: "workflow", id: "wf-gen-1", userId: "user-1" });
         assert.deepEqual(wfSecond, {
+            assetId: "wf-gen-1",
             workflowId: "wf-gen-1",
             unlinkedMediaCount: 1,
             deletedOrphanCount: 1,
@@ -391,18 +393,20 @@ describe("T1: WorkflowRepository Soft-Delete (assets.deleted_at) and TrashServic
                 elements: { findByWorkflowId: async () => null },
                 characters: { findByCharacterId: async () => null },
             },
-            workflowService: {
+            assetService: {
                 authService: {
-                    verifyWorkflowOwnership: async (id, uid) => mockWorkflows.get(id)?.user_id === uid,
-                    verifyWorkflowOwnershipBulk: async (ids, uid) => {
+                    verifyAssetOwnership: async (id, uid) => mockWorkflows.get(id)?.user_id === uid,
+                    verifyAssetOwnershipBulk: async (ids, uid) => {
                         const owned = ids.filter((id) => mockWorkflows.get(id)?.user_id === uid);
                         return owned.length === ids.length ? owned : null;
                     },
                 },
-                deleteWorkflow: async ({ workflowId }) => {
-                    trashSet.delete(workflowId);
+                deleteAsset: async ({ assetId, workflowId }) => {
+                    const targetId = assetId || workflowId;
+                    trashSet.delete(targetId);
                     return {
-                        workflowId,
+                        assetId: targetId,
+                        workflowId: targetId,
                         unlinkedMediaCount: 1,
                         deletedOrphanCount: 1,
                         deletedMediaCount: 1,
@@ -474,9 +478,9 @@ describe("T1: WorkflowRepository Soft-Delete (assets.deleted_at) and TrashServic
                     },
                 },
             },
-            workflowService: {
+            assetService: {
                 authService: {},
-                deleteWorkflow: async () => {
+                deleteAsset: async () => {
                     workflowDeleteCalled = true;
                 },
             },
@@ -527,7 +531,7 @@ describe("T1: WorkflowRepository Soft-Delete (assets.deleted_at) and TrashServic
                         return restored;
                     },
                 },
-                workflows: {
+                assets: {
                     findByProject: async (projectId, { partitioned } = {}) => {
                         if (projectId === "proj-1") {
                             return {
@@ -539,7 +543,7 @@ describe("T1: WorkflowRepository Soft-Delete (assets.deleted_at) and TrashServic
                     },
                 },
             },
-            workflowService: {
+            assetService: {
                 authService: {},
             },
             elementService: {},
@@ -607,9 +611,8 @@ describe("T1: WorkflowRepository Soft-Delete (assets.deleted_at) and TrashServic
                     return row;
                 },
             },
-            workflows: {
+            assets: {
                 findById: async (id) => mockWorkflows.get(id) || null,
-                getWorkflow: async (id) => mockWorkflows.get(id) || null,
             },
             elements: {
                 resolveRecord: async (id) =>
@@ -634,19 +637,21 @@ describe("T1: WorkflowRepository Soft-Delete (assets.deleted_at) and TrashServic
 
         const trashService = new TrashService({
             db: fakeDb,
-            workflowService: {
+            assetService: {
                 authService: {
-                    verifyWorkflowOwnership: async (wfId, uid) => mockWorkflows.get(wfId)?.user_id === uid,
-                    verifyWorkflowOwnershipBulk: async (wfIds, uid) => {
+                    verifyAssetOwnership: async (wfId, uid) => mockWorkflows.get(wfId)?.user_id === uid,
+                    verifyAssetOwnershipBulk: async (wfIds, uid) => {
                         const owned = wfIds.filter((id) => mockWorkflows.get(id)?.user_id === uid);
                         return owned.length === wfIds.length ? owned : null;
                     },
                 },
-                deleteWorkflow: async ({ workflowId, userId }) => {
-                    permanentCalls.push({ service: "workflow", workflowId, userId });
-                    trashRows.delete(workflowId);
+                deleteAsset: async ({ assetId, workflowId, userId }) => {
+                    const targetId = assetId || workflowId;
+                    permanentCalls.push({ service: "workflow", workflowId: targetId, userId });
+                    trashRows.delete(targetId);
                     return {
-                        workflowId,
+                        assetId: targetId,
+                        workflowId: targetId,
                         unlinkedMediaCount: 1,
                         deletedOrphanCount: 1,
                         deletedMediaCount: 1,
@@ -904,7 +909,7 @@ function createTableClient(tables) {
 }
 
 describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID and Auth Reads", () => {
-    it("1. WorkflowRepository readers (findByProject, findByProjectsPaginated, findByIdInProjects, listProjectAssets) exclude trashed workflows", async () => {
+    it("1. AssetRepository readers (findByProject, findByProjectsPaginated, findByIdInProjects, listProjectAssets) exclude trashed workflows", async () => {
         const mockClient = createTableClient({
             workflow: [
                 {
@@ -945,7 +950,7 @@ describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID
         supabaseAdmin.from = mockClient.from.bind(mockClient);
 
         try {
-            const repo = new WorkflowRepository();
+            const repo = new AssetRepository();
 
             const byProject = await repo.findByProject("proj-1");
             assert.deepEqual(
@@ -1087,7 +1092,7 @@ describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID
 
         try {
             const folderRepo = new FolderRepository(mockClient);
-            const wfRepo = new WorkflowRepository();
+            const wfRepo = new AssetRepository();
 
             const badgeCounts = await folderRepo.countAssetsByFolder("proj-1", "user-1");
             assert.deepEqual(
@@ -1173,7 +1178,7 @@ describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID
         try {
             const db = {
                 projects: { findById: async (id) => tables.project.find((p) => p.id === id) || null },
-                workflows: new WorkflowRepository(),
+                assets: new AssetRepository(),
                 elements: {
                     findByProject: async (pid) => tables.element.filter((e) => e.project_id === pid),
                 },
@@ -1183,7 +1188,7 @@ describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID
                 characterMedia: { findByCharacterIds: async () => [] },
                 elementMedia: { findByElementIds: async () => [] },
                 media: { findByProjectAll: async () => [] },
-                workflowMedia: { findRelationsByWorkflowIds: async () => [] },
+                assetMedia: { findRelationsByAssetIds: async () => [] },
             };
             const service = new ProjectReadService({ db });
 
@@ -1262,11 +1267,11 @@ describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID
         const wfId = "00000000-0000-4000-8000-000000000001";
         const elemId = "00000000-0000-4000-8000-000000000002";
 
-        const wfRepo = new WorkflowRepository();
+        const wfRepo = new AssetRepository();
         const elemRepo = new ElementRepository();
         const charRepo = new CharacterRepository();
         const fakeDb = {
-            workflows: wfRepo,
+            assets: wfRepo,
             elements: elemRepo,
             characters: charRepo,
             projects: {
@@ -1277,17 +1282,16 @@ describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID
         setDb(fakeDb);
 
         try {
-            assert.equal((await wfRepo.findById(wfId))?.id, wfId, "WorkflowRepository.findById must return trashed workflow");
-            assert.equal((await wfRepo.getWorkflow(wfId))?.id, wfId, "WorkflowRepository.getWorkflow must return trashed workflow");
+            assert.equal((await wfRepo.findById(wfId))?.id, wfId, "AssetRepository.findById must return trashed workflow");
             assert.equal((await elemRepo.findById(elemId))?.id, elemId, "ElementRepository.findById must return trashed element");
             assert.equal((await elemRepo.resolveRecord(elemId))?.id, elemId, "ElementRepository.resolveRecord must return trashed element");
             assert.equal((await charRepo.findByCharacterId(wfId))?.id, wfId, "CharacterRepository.findByCharacterId must return trashed character");
 
-            const authService = new WorkflowAuthorizationService({ db: fakeDb });
+            const authService = new AssetAuthorizationService({ db: fakeDb });
             assert.equal(
-                await authService.verifyWorkflowOwnership(wfId, "user-1"),
+                await authService.verifyAssetOwnership(wfId, "user-1"),
                 true,
-                "verifyWorkflowOwnership must still return true for trashed workflow"
+                "verifyAssetOwnership must still return true for trashed workflow"
             );
 
             assert.equal((await assertOwns("workflow", wfId, "user-1"))?.id, wfId, "assertOwns('workflow') must return trashed workflow");
@@ -1441,7 +1445,7 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
         mockTrash = [];
 
         originalDbProjects = { ...db.projects };
-        originalDbWorkflows = { ...db.workflows };
+        originalDbWorkflows = { ...db.assets };
         originalDbElements = { ...db.elements };
         originalDbElementMedia = { ...db.elementMedia };
         originalDbCharacters = { ...db.characters };
@@ -1452,20 +1456,19 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
             mockProjects.filter((p) => p.user_id === userId && (!projectId || p.id === projectId));
         db.projects.findById = async (id) => mockProjects.find((p) => p.id === id) || null;
 
-        db.workflows.findById = async (id) => mockWorkflows.find((w) => w.id === id) || null;
-        db.workflows.getWorkflow = async (id) => mockWorkflows.find((w) => w.id === id) || null;
-        db.workflows.createWorkflow = async (data) => {
+        db.assets.findById = async (id) => mockWorkflows.find((w) => w.id === id) || null;
+        db.assets.createAsset = async (data) => {
             workflowCreateCount += 1;
             mockWorkflows.push(data);
             return data;
         };
-        db.workflows.deleteById = async (id) => {
+        db.assets.deleteById = async (id) => {
             workflowDeleteCount += 1;
             const idx = mockWorkflows.findIndex((w) => w.id === id);
             if (idx !== -1) mockWorkflows.splice(idx, 1);
             return true;
         };
-        db.workflows.findByProject = async (projectId, options = {}) => {
+        db.assets.findByProject = async (projectId, options = {}) => {
             const trashedIds = new Set(mockTrash.map((t) => t.workflow_id));
             if (options?.partitioned) {
                 const active = mockWorkflows.filter((w) => w.project_id === projectId && !trashedIds.has(w.id));
@@ -1474,30 +1477,20 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
             }
             return mockWorkflows.filter((w) => w.project_id === projectId && !trashedIds.has(w.id));
         };
-        db.workflows.client = () => ({
-            from(table) {
-                assert.equal(table, "assets");
-                return {
-                    select() {
-                        return {
-                            async in(col, ids) {
-                                assert.equal(col, "id");
-                                const rows = mockWorkflows
-                                    .filter((w) => ids.includes(w.id))
-                                    .map((w) => {
-                                        const proj = mockProjects.find((p) => p.id === w.project_id);
-                                        return {
-                                            id: w.id,
-                                            project: proj ? { user_id: proj.user_id } : null,
-                                        };
-                                    });
-                                return { data: rows, error: null };
-                            },
-                        };
-                    },
-                };
-            },
-        });
+        db.assets.findOwnershipByIds = async (ids) =>
+            mockWorkflows
+                .filter((w) => ids.includes(w.id))
+                .map((w) => {
+                    const proj = mockProjects.find((p) => p.id === w.project_id);
+                    return {
+                        id: w.id,
+                        project: proj ? { user_id: proj.user_id } : null,
+                    };
+                });
+        db.assets.findOwnershipById = async (id) => {
+            const rows = await db.assets.findOwnershipByIds([id]);
+            return rows[0] || null;
+        };
 
         db.elements.resolveRecord = async (id) =>
             mockElements.find((e) => e.id === id || e.workflow_id === id) || null;
@@ -1524,7 +1517,7 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
             );
         };
 
-        db.workflows.softDeleteAsset = async ({ assetId, workflowId, userId }) => {
+        db.assets.softDeleteAsset = async ({ assetId, workflowId, userId }) => {
             const targetId = assetId || workflowId;
             const existing = mockTrash.find((t) => t.workflow_id === targetId);
             if (existing) return null;
@@ -1539,7 +1532,7 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
             return row;
         };
 
-        db.workflows.restoreAsset = async ({ assetId, workflowId, userId }) => {
+        db.assets.restoreAsset = async ({ assetId, workflowId, userId }) => {
             const targetId = assetId || workflowId;
             const idx = mockTrash.findIndex((t) => t.workflow_id === targetId && t.user_id === userId);
             if (idx === -1) return null;
@@ -1547,7 +1540,7 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
             return removed;
         };
 
-        db.workflows.restoreAssets = async ({ userId, assetIds = null, workflowIds = null }) => {
+        db.assets.restoreAssets = async ({ userId, assetIds = null, workflowIds = null }) => {
             const targetIds = Array.isArray(assetIds) ? assetIds : workflowIds;
             const removedIds = [];
             for (let i = mockTrash.length - 1; i >= 0; i--) {
@@ -1565,7 +1558,7 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
 
     afterEach(() => {
         Object.assign(db.projects, originalDbProjects);
-        Object.assign(db.workflows, originalDbWorkflows);
+        Object.assign(db.assets, originalDbWorkflows);
         Object.assign(db.elements, originalDbElements);
         Object.assign(db.elementMedia, originalDbElementMedia);
         Object.assign(db.characters, originalDbCharacters);
@@ -1598,7 +1591,7 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
         assert.equal(delRes2.status, 200);
 
         // 2. Workflows are hidden from active readers
-        const activeWfsWhileTrashed = await db.workflows.findByProject("proj-A");
+        const activeWfsWhileTrashed = await db.assets.findByProject("proj-A");
         assert.equal(activeWfsWhileTrashed.some((w) => w.id === "wf-A-1"), false);
         assert.equal(activeWfsWhileTrashed.some((w) => w.id === "wf-A-2"), false);
 
@@ -1628,7 +1621,7 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
         assert.equal(mockWorkflows.find((w) => w.id === "wf-A-1"), originalWfRef);
 
         // 5. Reappears in active readers
-        const activeWfsAfterRestore = await db.workflows.findByProject("proj-A");
+        const activeWfsAfterRestore = await db.assets.findByProject("proj-A");
         assert.equal(activeWfsAfterRestore.some((w) => w.id === "wf-A-1"), true);
         assert.equal(activeWfsAfterRestore.some((w) => w.id === "wf-A-2"), true);
     });
@@ -1646,7 +1639,7 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
         assert.match(bodyNotTrashed.message, /Workflow not found in trash/i);
 
         // Move wf-A-1 to Trash, restore once (200), then restore a second time (404)
-        await db.workflows.softDeleteAsset({ workflowId: "wf-A-1", userId: "user-A" });
+        await db.assets.softDeleteAsset({ assetId: "wf-A-1", userId: "user-A" });
         const resFirstRestore = await fetch(`${baseUrl}/api/trash/wf-A-1/restore`, {
             method: "POST",
             headers: { Authorization: "Bearer token-user-A" },
@@ -1674,7 +1667,7 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
     });
 
     it("5. Cross-tenant restore returns 404 (never 403) and leaves owner's trashed asset intact", async () => {
-        await db.workflows.softDeleteAsset({ workflowId: "wf-A-1", userId: "user-A" });
+        await db.assets.softDeleteAsset({ assetId: "wf-A-1", userId: "user-A" });
 
         const crossRes = await fetch(`${baseUrl}/api/trash/wf-A-1/restore`, {
             method: "POST",
@@ -1691,9 +1684,9 @@ describe("Trash List and Restore Routes Boundary Tests (T4)", () => {
 
     it("6. POST /api/trash/restore-all restores all trashed workflows for authenticated user and returns count", async () => {
         // Setup: add 2 items for user-A and 1 item for user-B to trash
-        await db.workflows.softDeleteAsset({ workflowId: "wf-A-1", userId: "user-A" });
-        await db.workflows.softDeleteAsset({ workflowId: "wf-elem-A", userId: "user-A" });
-        await db.workflows.softDeleteAsset({ workflowId: "wf-B-1", userId: "user-B" });
+        await db.assets.softDeleteAsset({ assetId: "wf-A-1", userId: "user-A" });
+        await db.assets.softDeleteAsset({ assetId: "wf-elem-A", userId: "user-A" });
+        await db.assets.softDeleteAsset({ assetId: "wf-B-1", userId: "user-B" });
 
         // Unauthenticated -> 401
         const unauthRes = await fetch(`${baseUrl}/api/trash/restore-all`, {
@@ -1848,26 +1841,25 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
         mockTrash = [];
 
         originalDbProjects = { ...db.projects };
-        originalDbWorkflows = { ...db.workflows };
+        originalDbWorkflows = { ...db.assets };
         originalDbElements = { ...db.elements };
         originalDbElementMedia = { ...db.elementMedia };
         originalDbCharacters = { ...db.characters };
         originalDbCharacterMedia = { ...db.characterMedia };
         originalDbTrash = null;
-        originalReleaseWorkflowMedia = workflowService.mediaService.releaseWorkflowMedia;
+        originalReleaseWorkflowMedia = assetService.mediaService.releaseAssetMedia;
 
         db.projects.findByUser = async (userId, projectId = null) =>
             mockProjects.filter((p) => p.user_id === userId && (!projectId || p.id === projectId));
         db.projects.findById = async (id) => mockProjects.find((p) => p.id === id) || null;
 
-        db.workflows.findById = async (id) => mockWorkflows.find((w) => w.id === id) || null;
-        db.workflows.getWorkflow = async (id) => mockWorkflows.find((w) => w.id === id) || null;
-        db.workflows.updateFields = async (id, fields) => {
+        db.assets.findById = async (id) => mockWorkflows.find((w) => w.id === id) || null;
+        db.assets.updateFields = async (id, fields) => {
             const wf = mockWorkflows.find((w) => w.id === id);
             if (wf) Object.assign(wf, fields);
             return wf || null;
         };
-        db.workflows.deleteById = async (id) => {
+        db.assets.deleteById = async (id) => {
             if (failDeleteWorkflowForId === id) {
                 throw new Error("Simulated workflow delete failure");
             }
@@ -1882,30 +1874,20 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
             }
             return true;
         };
-        db.workflows.client = () => ({
-            from(table) {
-                assert.equal(table, "assets");
-                return {
-                    select() {
-                        return {
-                            async in(col, ids) {
-                                assert.equal(col, "id");
-                                const rows = mockWorkflows
-                                    .filter((w) => ids.includes(w.id))
-                                    .map((w) => {
-                                        const proj = mockProjects.find((p) => p.id === w.project_id);
-                                        return {
-                                            id: w.id,
-                                            project: proj ? { user_id: proj.user_id } : null,
-                                        };
-                                    });
-                                return { data: rows, error: null };
-                            },
-                        };
-                    },
-                };
-            },
-        });
+        db.assets.findOwnershipByIds = async (ids) =>
+            mockWorkflows
+                .filter((w) => ids.includes(w.id))
+                .map((w) => {
+                    const proj = mockProjects.find((p) => p.id === w.project_id);
+                    return {
+                        id: w.id,
+                        project: proj ? { user_id: proj.user_id } : null,
+                    };
+                });
+        db.assets.findOwnershipById = async (id) => {
+            const rows = await db.assets.findOwnershipByIds([id]);
+            return rows[0] || null;
+        };
 
         db.elements.resolveRecord = async (id) =>
             mockElements.find((e) => e.id === id || (e.workflow_id && e.workflow_id === id)) || null;
@@ -1933,7 +1915,7 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
         db.characterMedia.findByCharacter = async () => [];
         db.characterMedia.unlinkAndReapOrphan = async () => ({ unlinked: false, is_orphan: false, storage_url: null });
 
-        db.workflows.softDeleteAsset = async ({ assetId, workflowId, userId }) => {
+        db.assets.softDeleteAsset = async ({ assetId, workflowId, userId }) => {
             const targetId = assetId || workflowId;
             const existing = mockTrash.find((t) => t.workflow_id === targetId);
             if (existing) {
@@ -1951,24 +1933,25 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
             return row;
         };
 
-        workflowService.mediaService.releaseWorkflowMedia = async ({ workflowId }) => {
-            releaseWorkflowMediaCalls.push(workflowId);
-            callOrder.push(`releaseWorkflowMedia:${workflowId}`);
+        assetService.mediaService.releaseAssetMedia = async ({ assetId, workflowId }) => {
+            const targetId = assetId || workflowId;
+            releaseWorkflowMediaCalls.push(targetId);
+            callOrder.push(`releaseWorkflowMedia:${targetId}`);
             return {
-                unlinkedMediaIds: [`media-${workflowId}`],
-                deletedOrphanIds: [`media-${workflowId}`],
+                unlinkedMediaIds: [`media-${targetId}`],
+                deletedOrphanIds: [`media-${targetId}`],
             };
         };
     });
 
     afterEach(() => {
         Object.assign(db.projects, originalDbProjects);
-        Object.assign(db.workflows, originalDbWorkflows);
+        Object.assign(db.assets, originalDbWorkflows);
         Object.assign(db.elements, originalDbElements);
         Object.assign(db.elementMedia, originalDbElementMedia);
         Object.assign(db.characters, originalDbCharacters);
         Object.assign(db.characterMedia, originalDbCharacterMedia);
-        workflowService.mediaService.releaseWorkflowMedia = originalReleaseWorkflowMedia;
+        assetService.mediaService.releaseAssetMedia = originalReleaseWorkflowMedia;
     });
 
     it("1 & 2 & 3. DELETE /api/workflows/workflows/:id and /api/workflows/:id move to Trash on 1st call, permanently delete on 2nd call (with rollback safety on failure), and return 404 on 3rd call", async () => {
@@ -2080,7 +2063,7 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
 
     it("4. Cross-tenant delete returns 404 (never 403) across all 4 delete endpoints for both active and already-trashed items without mutating state", async () => {
         // Pre-trash wf-std-A-2 as user-A
-        await db.workflows.softDeleteAsset({ workflowId: "wf-std-A-2", userId: "user-A" });
+        await db.assets.softDeleteAsset({ assetId: "wf-std-A-2", userId: "user-A" });
         callOrder = [];
 
         // User B on User A's active workflow
@@ -2117,7 +2100,7 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
 
     it("5. Bulk delete (DELETE /api/workflows/workflows) handles mixed [notTrashed, alreadyTrashed] states and rejects mixed-owner batches upfront with 404", async () => {
         // Pre-trash wf-std-A-2 so batch has [wf-std-A (not trashed), wf-std-A-2 (already trashed)]
-        await db.workflows.softDeleteAsset({ workflowId: "wf-std-A-2", userId: "user-A" });
+        await db.assets.softDeleteAsset({ assetId: "wf-std-A-2", userId: "user-A" });
 
         // Mixed-owner batch [wf-std-A, wf-std-B] -> fails upfront with 404 and touches nothing
         const crossRes = await fetch(`${baseUrl}/api/workflows/workflows`, {
@@ -2291,8 +2274,8 @@ describe("Workflow Trash Delete Routes Boundary Tests (T3)", () => {
 // ─── Folder Deletion -> Trash & Restore-at-Root Integration ───
 {
 describe("Folder Deletion -> Idempotent Trash (assets.deleted_at), Unlink, and Restore at Project Root", () => {
-    it("WorkflowRepository.softDeleteAssets bulk-updates deleted_at ONLY where deleted_at IS NULL and preserves existing deleted_at", async () => {
-        const repo = new WorkflowRepository();
+    it("AssetRepository.softDeleteAssets bulk-updates deleted_at ONLY where deleted_at IS NULL and preserves existing deleted_at", async () => {
+        const repo = new AssetRepository();
         const tableRows = [
             { id: "wf-already-trashed", user_id: "user-1", deleted_at: "2026-10-01T00:00:00.000Z" },
             { id: "wf-new-1", user_id: "user-1", deleted_at: null },
@@ -2366,7 +2349,7 @@ describe("Folder Deletion -> Idempotent Trash (assets.deleted_at), Unlink, and R
         ];
         const deletedFoldersOrder = [];
 
-        const wfRepo = new WorkflowRepository();
+        const wfRepo = new AssetRepository();
         wfRepo.client = () => ({
             from: (table) => {
                 assert.equal(table, "assets");
@@ -2455,26 +2438,26 @@ describe("Folder Deletion -> Idempotent Trash (assets.deleted_at), Unlink, and R
             },
         };
 
-        const wfService = new WorkflowService({
-            db: { workflows: wfRepo, workflowMedia: { findByMedia: async () => [] } },
+        const wfService = new AssetService({
+            db: { assets: wfRepo, assetMedia: { findByMedia: async () => [] } },
             storageService: {},
             mediaUploadService: { discard: async () => ({}) },
         });
-        let deleteWorkflowCalled = false;
-        wfService.deleteWorkflow = async () => {
-            deleteWorkflowCalled = true;
-            throw new Error("deleteWorkflow must NOT be called during folder deletion");
+        let deleteAssetCalled = false;
+        wfService.deleteAsset = async () => {
+            deleteAssetCalled = true;
+            throw new Error("deleteAsset must NOT be called during folder deletion");
         };
 
         const folderServiceInst = new FolderService({
             folderRepo,
             assetRepo: wfRepo,
-            workflowService: wfService,
+            assetService: wfService,
         });
 
         const trashServiceInst = new TrashService({
-            db: { assets: wfRepo, workflows: wfRepo },
-            workflowService: wfService,
+            db: { assets: wfRepo },
+            assetService: wfService,
             elementService: {},
             characterService: {},
         });
@@ -2482,7 +2465,7 @@ describe("Folder Deletion -> Idempotent Trash (assets.deleted_at), Unlink, and R
         // 1. Delete root folder f-A (tree: f-A -> f-B -> f-C)
         const removed = await folderServiceInst.remove({ folderId: "f-A", userId: "user-1" });
         assert.equal(removed, true);
-        assert.equal(deleteWorkflowCalled, false, "Folder deletion must never permanently delete workflows");
+        assert.equal(deleteAssetCalled, false, "Folder deletion must never permanently delete workflows");
 
         // Folders deleted deepest-first without hitting FK 23503; sibling folder kept
         assert.deepEqual(deletedFoldersOrder, ["f-C", "f-B", "f-A"]);
@@ -2524,8 +2507,8 @@ describe("Folder Deletion -> Idempotent Trash (assets.deleted_at), Unlink, and R
 // ─── Source: explicitIntentBulkDelete.test.js ───
 {
 describe("ADR-0002: Explicit-Intent Bulk Delete (POST /api/workspace/bulk-delete & POST /api/trash/delete)", () => {
-    it("WorkflowRepository.findTrashedAssetIds enforces userId scoping and filters deleted_at IS NOT NULL", async () => {
-        const repo = new WorkflowRepository();
+    it("AssetRepository.findTrashedAssetIds enforces userId scoping and filters deleted_at IS NOT NULL", async () => {
+        const repo = new AssetRepository();
         const rows = [
             { id: "wf-1", user_id: "user-1", deleted_at: "2026-10-25T10:00:00Z" },
             { id: "wf-2", user_id: "user-1", deleted_at: "2026-10-25T11:00:00Z" },
@@ -2661,9 +2644,8 @@ describe("ADR-0002: Explicit-Intent Bulk Delete (POST /api/workspace/bulk-delete
                         return true;
                     },
                 },
-                workflows: {
+                assets: {
                     findById: async (id) => workflows.find((w) => w.id === id) || null,
-                    getWorkflow: async (id) => workflows.find((w) => w.id === id) || null,
                     findByProject: async (pid, { partitioned = false } = {}) => {
                         const rows = workflows.filter((w) => w.project_id === pid);
                         if (!partitioned) return rows;
@@ -2712,19 +2694,19 @@ describe("ADR-0002: Explicit-Intent Bulk Delete (POST /api/workspace/bulk-delete
                 },
             };
 
-            const mockWorkflowService = {
+            const mockAssetService = {
                 authService: {
-                    verifyWorkflowOwnership: async (wfId, uid) => {
+                    verifyAssetOwnership: async (wfId, uid) => {
                         const wf = workflows.find((w) => w.id === wfId);
                         return Boolean(wf && wf.user_id === uid);
                     },
-                    verifyWorkflowOwnershipBulk: async (wfIds, uid) => {
+                    verifyAssetOwnershipBulk: async (wfIds, uid) => {
                         const clean = [...new Set(wfIds)];
                         const owned = clean.filter((id) => workflows.find((w) => w.id === id)?.user_id === uid);
                         return owned.length === clean.length ? owned : null;
                     },
                 },
-                listOwnedWorkflowIdsInFolders: async ({ folderIds, userId, projectId }) => {
+                listOwnedAssetIdsInFolders: async ({ folderIds, userId, projectId }) => {
                     const matched = workflows.filter(
                         (w) => w.project_id === projectId && folderIds.includes(w.folder_id)
                     );
@@ -2735,30 +2717,33 @@ describe("ADR-0002: Explicit-Intent Bulk Delete (POST /api/workspace/bulk-delete
                     }
                     return matched.map((w) => w.id);
                 },
-                unlinkWorkflowsFromFolders: async ({ workflowIds, folderIds, projectId }) => {
+                unlinkAssetsFromFolders: async ({ assetIds, workflowIds, folderIds, projectId }) => {
+                    const targetIds = assetIds || workflowIds || [];
                     const unlinked = [];
                     for (const w of workflows) {
                         if (
                             w.project_id === projectId &&
-                            workflowIds.includes(w.id) &&
+                            targetIds.includes(w.id) &&
                             folderIds.includes(w.folder_id)
                         ) {
                             w.folder_id = null;
                             unlinked.push(w.id);
                         }
                     }
-                    return { workflow_ids: unlinked, count: unlinked.length };
+                    return { asset_ids: unlinked, workflow_ids: unlinked, count: unlinked.length };
                 },
-                deleteWorkflow: async ({ workflowId, userId }) => {
-                    permanentlyDeletedWorkflows.push({ owner: "workflow", workflowId, userId });
-                    const wfIdx = workflows.findIndex((w) => w.id === workflowId);
+                deleteAsset: async ({ assetId, workflowId, userId }) => {
+                    const targetId = assetId || workflowId;
+                    permanentlyDeletedWorkflows.push({ owner: "workflow", workflowId: targetId, userId });
+                    const wfIdx = workflows.findIndex((w) => w.id === targetId);
                     if (wfIdx !== -1) workflows.splice(wfIdx, 1);
-                    const tIdx = trash.findIndex((t) => t.workflow_id === workflowId);
+                    const tIdx = trash.findIndex((t) => t.workflow_id === targetId);
                     if (tIdx !== -1) trash.splice(tIdx, 1);
                     return {
-                        workflowId,
+                        assetId: targetId,
+                        workflowId: targetId,
                         deletedMediaCount: 2,
-                        storageFailures: workflowId === "wf-explicit-already-trashed" ? ["user/a/fail.png"] : [],
+                        storageFailures: targetId === "wf-explicit-already-trashed" ? ["user/a/fail.png"] : [],
                     };
                 },
             };
@@ -2801,7 +2786,7 @@ describe("ADR-0002: Explicit-Intent Bulk Delete (POST /api/workspace/bulk-delete
 
             const svc = new TrashService({
                 db: fakeDb,
-                workflowService: mockWorkflowService,
+                assetService: mockAssetService,
                 elementService: mockElementService,
                 characterService: mockCharacterService,
             });
@@ -3191,16 +3176,17 @@ describe("ADR-0002: Explicit-Intent Bulk Delete (POST /api/workspace/bulk-delete
                         elements: { findByWorkflowId: async () => null },
                         characters: { findByCharacterId: async () => null },
                     },
-                    workflowService: {
+                    assetService: {
                         authService: {
-                            verifyWorkflowOwnershipBulk: async (wfIds, uid) => (uid === USER_A ? wfIds : null),
+                            verifyAssetOwnershipBulk: async (wfIds, uid) => (uid === USER_A ? wfIds : null),
                         },
-                        deleteWorkflow: async ({ workflowId }) => {
+                        deleteAsset: async ({ assetId, workflowId }) => {
+                            const targetId = assetId || workflowId;
                             inFlight += 1;
                             if (inFlight > maxInFlight) maxInFlight = inFlight;
                             await new Promise((resolve) => setTimeout(resolve, 10));
                             inFlight -= 1;
-                            return { workflowId, deletedMediaCount: 1, storageFailures: [] };
+                            return { assetId: targetId, workflowId: targetId, deletedMediaCount: 1, storageFailures: [] };
                         },
                     },
                     elementService: { deleteElement: async () => ({}) },
@@ -3230,8 +3216,8 @@ describe("ADR-0002: Explicit-Intent Bulk Delete (POST /api/workspace/bulk-delete
         });
 
         it("POST /api/workspace/bulk-delete rejects upfront with 409 MEDIA_PROCESSING and 0 mutations when any targeted workflow (explicit or inside folder) has processing/pending media", async () => {
-            state.fakeDb.workflowMedia = {
-                findMediaStatusesByWorkflowIds: async (ids) =>
+            state.fakeDb.assetMedia = {
+                findMediaStatusesByAssetIds: async (ids) =>
                     new Map(
                         ids.map((id) => [
                             id,
@@ -3259,8 +3245,8 @@ describe("ADR-0002: Explicit-Intent Bulk Delete (POST /api/workspace/bulk-delete
         });
 
         it("POST /api/workspace/bulk-delete hard-deletes failed-only workflows directly (never trashing them) while trashing completed and mixed (failed + completed) workflows", async () => {
-            state.fakeDb.workflowMedia = {
-                findMediaStatusesByWorkflowIds: async (ids) =>
+            state.fakeDb.assetMedia = {
+                findMediaStatusesByAssetIds: async (ids) =>
                     new Map(
                         ids.map((id) => {
                             if (id === "wf-explicit" || id === "wf-in-grand") {
@@ -3309,8 +3295,8 @@ describe("ADR-0002: Explicit-Intent Bulk Delete (POST /api/workspace/bulk-delete
         });
 
         it("POST /api/trash/delete defense-in-depth rejects with 409 MEDIA_PROCESSING and 0 deletes if a trashed workflow has processing media", async () => {
-            state.fakeDb.workflowMedia = {
-                findMediaStatusesByWorkflowIds: async (ids) =>
+            state.fakeDb.assetMedia = {
+                findMediaStatusesByAssetIds: async (ids) =>
                     new Map(
                         ids.map((id) => [
                             id,
@@ -3385,24 +3371,26 @@ describe("Media Status Deletion Guard: TrashService.requestDelete & requestDelet
                         return row;
                     },
                 },
-                workflowMedia: {
-                    findMediaStatusesByWorkflowIds: async (ids) =>
+                assetMedia: {
+                    findMediaStatusesByAssetIds: async (ids) =>
                         new Map(ids.map((id) => [id, mediaByWf.get(id) || []])),
                 },
                 elements: { findByWorkflowId: async () => null },
                 characters: { findByCharacterId: async () => null },
             },
-            workflowService: {
+            assetService: {
                 authService: {
-                    verifyWorkflowOwnership: async (id, uid) => uid === "user-1" && mediaByWf.has(id),
-                    verifyWorkflowOwnershipBulk: async (ids, uid) =>
+                    verifyAssetOwnership: async (id, uid) => uid === "user-1" && mediaByWf.has(id),
+                    verifyAssetOwnershipBulk: async (ids, uid) =>
                         uid === "user-1" && ids.every((id) => mediaByWf.has(id)) ? ids : null,
                 },
-                deleteWorkflow: async ({ workflowId }) => {
-                    permanentDeletes.push(workflowId);
-                    trashRows.delete(workflowId);
+                deleteAsset: async ({ assetId, workflowId }) => {
+                    const targetId = assetId || workflowId;
+                    permanentDeletes.push(targetId);
+                    trashRows.delete(targetId);
                     return {
-                        workflowId,
+                        assetId: targetId,
+                        workflowId: targetId,
                         unlinkedMediaCount: 1,
                         deletedOrphanCount: 1,
                         deletedMediaCount: 1,
@@ -3472,23 +3460,25 @@ describe("Media Status Deletion Guard: TrashService.requestDelete & requestDelet
                         return row;
                     },
                 },
-                workflowMedia: {
-                    findMediaStatusesByWorkflowIds: async (ids) =>
+                assetMedia: {
+                    findMediaStatusesByAssetIds: async (ids) =>
                         new Map(ids.map((id) => [id, mediaByWf.get(id) || []])),
                 },
                 elements: { findByWorkflowId: async () => null },
                 characters: { findByCharacterId: async () => null },
             },
-            workflowService: {
+            assetService: {
                 authService: {
-                    verifyWorkflowOwnership: async (id, uid) => uid === "user-1" && mediaByWf.has(id),
-                    verifyWorkflowOwnershipBulk: async (ids, uid) =>
+                    verifyAssetOwnership: async (id, uid) => uid === "user-1" && mediaByWf.has(id),
+                    verifyAssetOwnershipBulk: async (ids, uid) =>
                         uid === "user-1" && ids.every((id) => mediaByWf.has(id)) ? ids : null,
                 },
-                deleteWorkflow: async ({ workflowId }) => {
-                    permanentDeletes.push(workflowId);
+                deleteAsset: async ({ assetId, workflowId }) => {
+                    const targetId = assetId || workflowId;
+                    permanentDeletes.push(targetId);
                     return {
-                        workflowId,
+                        assetId: targetId,
+                        workflowId: targetId,
                         unlinkedMediaCount: 1,
                         deletedOrphanCount: 1,
                         deletedMediaCount: 1,
@@ -3551,18 +3541,19 @@ describe("Media Status Deletion Guard: TrashService.requestDelete & requestDelet
                     },
                 },
                 assetMedia: {
-                    findMediaStatusesByWorkflowIds: async (ids) =>
+                    findMediaStatusesByAssetIds: async (ids) =>
                         new Map(ids.map((id) => [id, [{ id: `m-${id}`, status: "success", url: "https://cdn/ok.png" }]])),
                 },
             },
-            workflowService: {
+            assetService: {
                 authService: {
-                    verifyWorkflowOwnershipBulk: async (ids) => ids,
+                    verifyAssetOwnershipBulk: async (ids) => ids,
                 },
-                deleteWorkflow: async ({ workflowId }) => {
-                    deletedIds.push(workflowId);
-                    trashRows.delete(workflowId);
-                    return { workflowId, deletedMediaCount: 1, storageFailures: [] };
+                deleteAsset: async ({ assetId, workflowId }) => {
+                    const targetId = assetId || workflowId;
+                    deletedIds.push(targetId);
+                    trashRows.delete(targetId);
+                    return { assetId: targetId, workflowId: targetId, deletedMediaCount: 1, storageFailures: [] };
                 },
             },
             elementService: { deleteElement: async () => ({}) },

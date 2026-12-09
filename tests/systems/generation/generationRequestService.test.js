@@ -6,7 +6,7 @@ import { redisConnection, workerRedisConnection, rateLimitRedisConnection } from
 import express from "express";
 import http from "node:http";
 import apiRouter from "../../../src/api/routes.js";
-import { db, walletService, workflowDispatcher, folderService, workflowService } from "../../../src/container.js";
+import { db, walletService, workflowDispatcher, folderService, assetService } from "../../../src/container.js";
 import { createWorkflowEngine } from "#workflow-engine/tools";
 import { supabase } from "#shared/db/supabase.js";
 import { CharacterGenerationService } from "../../../src/systems/media/internal/characters/services/CharacterGenerationService.js";
@@ -23,8 +23,8 @@ describe("GenerationRequestService unit tests", () => {
         let enqueuedPayload = null;
 
         const mockDb = {
-            workflows: {
-                createWorkflow: async (wf) => {
+            assets: {
+                createAsset: async (wf) => {
                     createdWorkflows.push(wf);
                     return wf;
                 },
@@ -36,7 +36,7 @@ describe("GenerationRequestService unit tests", () => {
                 },
                 updateMedia: async () => {},
             },
-            workflowMedia: {
+            assetMedia: {
                 linkMedia: async (link) => {
                     linkedWorkflows.push(link);
                 },
@@ -102,8 +102,8 @@ describe("GenerationRequestService unit tests", () => {
         for (const errCode of ["INSUFFICIENT_CREDITS", "INSUFFICIENT_FUNDS"]) {
             const updatedMedia = [];
             const mockDb = {
-                workflows: {
-                    createWorkflow: async (wf) => wf,
+                assets: {
+                    createAsset: async (wf) => wf,
                 },
                 media: {
                     createMedia: async (m) => m,
@@ -111,7 +111,7 @@ describe("GenerationRequestService unit tests", () => {
                         updatedMedia.push({ id, ...patch });
                     },
                 },
-                workflowMedia: {
+                assetMedia: {
                     linkMedia: async () => {},
                 },
             };
@@ -166,8 +166,8 @@ describe("GenerationRequestService unit tests", () => {
     it("handles QUEUE_DISPATCH_FAILED by marking media as failed and throwing 503 error", async () => {
         const updatedMedia = [];
         const mockDb = {
-            workflows: {
-                createWorkflow: async (wf) => wf,
+            assets: {
+                createAsset: async (wf) => wf,
             },
             media: {
                 createMedia: async (m) => m,
@@ -175,7 +175,7 @@ describe("GenerationRequestService unit tests", () => {
                     updatedMedia.push({ id, ...patch });
                 },
             },
-            workflowMedia: {
+            assetMedia: {
                 linkMedia: async () => {},
             },
         };
@@ -251,10 +251,10 @@ describe("GenerationRequestService unit tests", () => {
                     error: null,
                 };
             },
-            workflows: {
-                createWorkflow: async () => {
+            assets: {
+                createAsset: async () => {
                     fallbackWorkflowCalled = true;
-                    throw new Error("Should not call multi-step createWorkflow when atomic RPC succeeds");
+                    throw new Error("Should not call multi-step createAsset when atomic RPC succeeds");
                 },
             },
             media: {
@@ -264,7 +264,7 @@ describe("GenerationRequestService unit tests", () => {
                 },
                 updateMedia: async () => {},
             },
-            workflowMedia: {
+            assetMedia: {
                 linkMedia: async () => {
                     fallbackLinkCalled = true;
                     throw new Error("Should not call multi-step linkMedia when atomic RPC succeeds");
@@ -336,8 +336,8 @@ describe("GenerationRequestService unit tests", () => {
                 rpcAttempts++;
                 return { data: null, error: { code: "PGRST202", message: "function not found in schema cache" } };
             },
-            workflows: {
-                createWorkflow: async (wf) => {
+            assets: {
+                createAsset: async (wf) => {
                     createdWorkflow = wf;
                     return wf;
                 },
@@ -349,7 +349,7 @@ describe("GenerationRequestService unit tests", () => {
                 },
                 updateMedia: async () => {},
             },
-            workflowMedia: {
+            assetMedia: {
                 linkMedia: async (link) => {
                     linked = link;
                     return link;
@@ -393,8 +393,8 @@ describe("GenerationRequestService unit tests", () => {
         let launchedArgs = null;
 
         const mockDb = {
-            workflows: {
-                createWorkflow: async (wf) => {
+            assets: {
+                createAsset: async (wf) => {
                     createdCount += 1;
                     return wf;
                 },
@@ -406,7 +406,7 @@ describe("GenerationRequestService unit tests", () => {
                 },
                 updateMedia: async () => {},
             },
-            workflowMedia: { linkMedia: async () => {} },
+            assetMedia: { linkMedia: async () => {} },
         };
 
         const service = new GenerationRequestService({
@@ -564,12 +564,12 @@ describe("GenerationRequestService unit tests", () => {
         assert.equal(dispatchedArgs.input.asset_id, result.assetId);
     });
 
-    it("T7: requestImageEdit accepts asset_id, passes role:'edit' + parentMediaId to appendMediaToWorkflow, and returns versionNumber + dual compat fields", async () => {
+    it("T7: requestImageEdit accepts asset_id, passes role:'edit' + parentMediaId to appendMediaToAsset, and returns versionNumber + dual compat fields", async () => {
         const appendCalls = [];
         let dispatchedArgs = null;
 
         const mockDb = {
-            workflows: {
+            assets: {
                 findById: async (id) => ({
                     id,
                     project_id: "proj-edit-1",
@@ -578,7 +578,7 @@ describe("GenerationRequestService unit tests", () => {
                     workflow_type: "UPLOAD",
                 }),
             },
-            workflowMedia: {
+            assetMedia: {
                 getPrimaryMedia: async () => ({
                     id: "media-v1-orig",
                     url: "https://cdn.example.com/v1.png",
@@ -654,8 +654,8 @@ describe("GenerationRequestService unit tests", () => {
         let dispatchedCount = 0;
         const service = new GenerationRequestService({
             db: {
-                workflows: {
-                    createWorkflow: async (w) => {
+                assets: {
+                    createAsset: async (w) => {
                         createdCount++;
                         return w;
                     },
@@ -667,7 +667,7 @@ describe("GenerationRequestService unit tests", () => {
                     },
                     updateMedia: async () => {},
                 },
-                workflowMedia: { linkMedia: async () => {} },
+                assetMedia: { linkMedia: async () => {} },
             },
             workflowDispatcher: {
                 dispatch: async () => {
@@ -738,8 +738,8 @@ describe("GenerationRequestService unit tests", () => {
         const makeService = (assertOwnsAnyImpl) =>
             new GenerationRequestService({
                 db: {
-                    workflows: {
-                        createWorkflow: async (w) => {
+                    assets: {
+                        createAsset: async (w) => {
                             createdCount++;
                             return w;
                         },
@@ -751,7 +751,7 @@ describe("GenerationRequestService unit tests", () => {
                         },
                         updateMedia: async () => {},
                     },
-                    workflowMedia: { linkMedia: async () => {} },
+                    assetMedia: { linkMedia: async () => {} },
                 },
                 workflowDispatcher: {
                     dispatch: async (args) => {
@@ -865,8 +865,8 @@ describe("Generation & Upload Endpoints with folderId & Worker Fallback (Task F-
   let origDbMethods;
 
   before(async () => {
-    origVerifyWorkflowOwnership = workflowService.authService.verifyWorkflowOwnership;
-    workflowService.authService.verifyWorkflowOwnership = async (wfId, userId) => {
+    origVerifyWorkflowOwnership = assetService.authService.verifyAssetOwnership;
+    assetService.authService.verifyAssetOwnership = async (wfId, userId) => {
       const wf = workflows.find((w) => w.id === wfId);
       if (!wf) return false;
       const proj = projects.find((p) => p.id === wf.project_id);
@@ -878,9 +878,9 @@ describe("Generation & Upload Endpoints with folderId & Worker Fallback (Task F-
       findByUser: db.projects.findByUser,
       findById: db.projects.findById,
       findOwnedInProject: db.folders.findOwnedInProject,
-      createWorkflow: db.workflows.createWorkflow,
-      getWorkflow: db.workflows.getWorkflow,
-      updatePrimaryMedia: db.workflows.updatePrimaryMedia,
+      createAsset: db.assets.createAsset,
+      findAssetById: db.assets.findById,
+      updatePrimaryMedia: db.assets.updatePrimaryMedia,
       createMedia: db.media.createMedia,
     };
 
@@ -914,16 +914,16 @@ describe("Generation & Upload Endpoints with folderId & Worker Fallback (Task F-
 
   after(async () => {
     supabase.auth.getUser = origGetUser;
-    if (origVerifyWorkflowOwnership) workflowService.authService.verifyWorkflowOwnership = origVerifyWorkflowOwnership;
+    if (origVerifyWorkflowOwnership) assetService.authService.verifyAssetOwnership = origVerifyWorkflowOwnership;
     if (origLaunch) workflowDispatcher.dispatch = origLaunch;
     if (walletService && origHoldCredits) walletService.holdCredits = origHoldCredits;
     if (origDbMethods) {
       db.projects.findByUser = origDbMethods.findByUser;
       db.projects.findById = origDbMethods.findById;
       db.folders.findOwnedInProject = origDbMethods.findOwnedInProject;
-      db.workflows.createWorkflow = origDbMethods.createWorkflow;
-      db.workflows.getWorkflow = origDbMethods.getWorkflow;
-      db.workflows.updatePrimaryMedia = origDbMethods.updatePrimaryMedia;
+      db.assets.createAsset = origDbMethods.createAsset;
+      db.assets.findById = origDbMethods.findAssetById;
+      db.assets.updatePrimaryMedia = origDbMethods.updatePrimaryMedia;
       db.media.createMedia = origDbMethods.createMedia;
     }
     try {
@@ -965,14 +965,14 @@ describe("Generation & Upload Endpoints with folderId & Worker Fallback (Task F-
       return folders.find((f) => f.id === folderId && f.project_id === projectId && f.user_id === userId) || null;
     };
 
-    // Mock db.workflows
-    db.workflows.createWorkflow = async (data) => {
+    // Mock db.assets
+    db.assets.createAsset = async (data) => {
       const record = { id: data.id || `wf-${Date.now()}`, ...data };
       workflows.push(record);
       return record;
     };
-    db.workflows.getWorkflow = async (id) => workflows.find((w) => w.id === id) || null;
-    db.workflows.updatePrimaryMedia = async (wfId, mediaId) => {
+    db.assets.findById = async (id) => workflows.find((w) => w.id === id) || null;
+    db.assets.updatePrimaryMedia = async (wfId, mediaId) => {
       const wf = workflows.find((w) => w.id === wfId);
       if (wf) wf.primary_media_id = mediaId;
       return wf;
@@ -1155,42 +1155,24 @@ after(async () => {
 describe("F2.2-b — Entry Point Wiring & Target Media Propagation Tests", () => {
   let origLaunch;
   let origJobQueueService;
-  let origCreateWorkflow;
-  let origCreateMedia;
-  let origUpdateMedia;
-  let origUpdateFields;
-  let origFindWorkflow;
-  let origProjectsFindById;
-  let origWalletService;
+  let origDbAssets;
+  let origDbMedia;
+  let origDbProjects;
 
   beforeEach(() => {
     origLaunch = workflowDispatcher.dispatch;
     origJobQueueService = workflowDispatcher.queue;
-    origCreateWorkflow = db.workflows?.createWorkflow;
-    origCreateMedia = db.media?.createMedia;
-    origUpdateMedia = db.media?.updateMedia;
-    origUpdateFields = db.media?.updateFields;
-    origFindWorkflow = db.workflows?.findById;
-    origProjectsFindById = db.projects?.findById;
-    origWalletService = null;
+    origDbAssets = db.assets;
+    origDbMedia = db.media;
+    origDbProjects = db.projects;
   });
 
   afterEach(() => {
     workflowDispatcher.dispatch = origLaunch;
     workflowDispatcher.queue = origJobQueueService;
-    
-    if (db.workflows) {
-      db.workflows.createWorkflow = origCreateWorkflow;
-      db.workflows.findById = origFindWorkflow;
-    }
-    if (db.media) {
-      db.media.createMedia = origCreateMedia;
-      db.media.updateMedia = origUpdateMedia;
-      db.media.updateFields = origUpdateFields;
-    }
-    if (db.projects) {
-      db.projects.findById = origProjectsFindById;
-    }
+    db.assets = origDbAssets;
+    db.media = origDbMedia;
+    db.projects = origDbProjects;
   });
 
   it("TEST 5: CharacterGenerationService.enqueueSheetGeneration creates placeholder, links character_media, and propagates polymorphic serverContext", async () => {
@@ -1282,8 +1264,8 @@ describe("F2.2-b — Entry Point Wiring & Target Media Propagation Tests", () =>
     };
 
     const fakeWorkflow = { id: "wf-img-456", project_id: "proj-123" };
-    db.workflows = {
-      createWorkflow: async () => fakeWorkflow,
+    db.assets = {
+      createAsset: async () => fakeWorkflow,
       updateFields: async () => {},
     };
 
@@ -1347,8 +1329,8 @@ describe("F2.2-b — Entry Point Wiring & Target Media Propagation Tests", () =>
     };
 
     const fakeWorkflow = { id: "wf-vid-555", project_id: "proj-vid-1" };
-    db.workflows = {
-      createWorkflow: async () => fakeWorkflow,
+    db.assets = {
+      createAsset: async () => fakeWorkflow,
       updateFields: async () => {},
     };
 

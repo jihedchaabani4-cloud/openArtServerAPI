@@ -1,7 +1,7 @@
 import { describe, it, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { ProjectReadService } from "#workspace/tools";
-import { MediaRepository, WorkflowRepository, ElementRepository, CharacterRepository } from "#media/tools";
+import { MediaRepository, AssetRepository, ElementRepository, CharacterRepository } from "#media/tools";
 import { supabase, supabaseAdmin } from "#shared/db/supabase.js";
 import { assertOwns, configureOwnershipResolvers } from "#identity/tools";
 import express from "express";
@@ -23,7 +23,7 @@ describe("ProjectReadService - Primary Media Fallback & Items Attachment", () =>
         const service = new ProjectReadService({
             db: {
                 projects: { findById: async () => ({ id: projectId, user_id: userId }) },
-                workflows: {
+                assets: {
                     findByProject: async () => [{
                         id: workflowId,
                         project_id: projectId,
@@ -48,8 +48,9 @@ describe("ProjectReadService - Primary Media Fallback & Items Attachment", () =>
                         },
                     }],
                 },
-                workflowMedia: {
-                    findRelationsByWorkflowIds: async () => [{
+                assetMedia: {
+                    findRelationsByAssetIds: async () => [{
+                        asset_id: workflowId,
                         workflow_id: workflowId,
                         media_id: mediaId,
                         role: "output",
@@ -168,7 +169,7 @@ describe("ProjectReadService - Primary Media Fallback & Items Attachment", () =>
                 projects: {
                     findById: async (pid) => (pid === projectId ? { id: projectId, user_id: userId, project_name: "Test Project" } : null),
                 },
-                workflows: {
+                assets: {
                     findByProject: async (pid) => [
                         {
                             id: targetWorkflowId,
@@ -180,8 +181,8 @@ describe("ProjectReadService - Primary Media Fallback & Items Attachment", () =>
                         },
                     ],
                 },
-                workflowMedia: {
-                    findRelationsByWorkflowIds: async () => workflowMediaRows,
+                assetMedia: {
+                    findRelationsByAssetIds: async () => workflowMediaRows,
                 },
                 characters: {
                     findByProject: async () => [],
@@ -245,7 +246,7 @@ describe("ProjectReadService - Primary Media Fallback & Items Attachment", () =>
         const service = new ProjectReadService({
             db: {
                 projects: { findById: async () => ({ id: projectId, user_id: userId, project_name: "Edit Upload Project" }) },
-                workflows: {
+                assets: {
                     findByProject: async () => ({
                         active: [{
                             id: workflowId,
@@ -290,15 +291,17 @@ describe("ProjectReadService - Primary Media Fallback & Items Attachment", () =>
                         },
                     ],
                 },
-                workflowMedia: {
-                    findRelationsByWorkflowIds: async () => [
+                assetMedia: {
+                    findRelationsByAssetIds: async () => [
                         {
+                            asset_id: workflowId,
                             workflow_id: workflowId,
                             media_id: originalMediaId,
                             role: "original",
                             is_primary: false,
                         },
                         {
+                            asset_id: workflowId,
                             workflow_id: workflowId,
                             media_id: editedMediaId,
                             role: "output",
@@ -345,7 +348,7 @@ describe("ProjectReadService - Primary Media Fallback & Items Attachment", () =>
         const service = new ProjectReadService({
             db: {
                 projects: { findById: async () => ({ id: projectId, user_id: userId, project_name: "Standalone Entities Project" }) },
-                workflows: {
+                assets: {
                     findByProject: async () => ({ active: [], trashed: [] }),
                 },
                 media: {
@@ -382,8 +385,8 @@ describe("ProjectReadService - Primary Media Fallback & Items Attachment", () =>
                         },
                     ],
                 },
-                workflowMedia: {
-                    findRelationsByWorkflowIds: async () => [],
+                assetMedia: {
+                    findRelationsByAssetIds: async () => [],
                 },
                 characters: {
                     findByProject: async (pid) => pid === projectId
@@ -473,7 +476,7 @@ describe("ProjectReadService - Primary Media Fallback & Items Attachment", () =>
         const service = new ProjectReadService({
             db: {
                 projects: { findById: async () => ({ id: projectId, user_id: userId, project_name: "Shared Media Project" }) },
-                workflows: {
+                assets: {
                     findByProject: async () => ({
                         active: [
                             { id: uploadWfId, project_id: projectId, display_name: "Original Upload Title", workflow_type: "UPLOAD", create_time: "2026-12-04T10:00:00Z" },
@@ -491,10 +494,10 @@ describe("ProjectReadService - Primary Media Fallback & Items Attachment", () =>
                         { id: charOnlyMediaId, project_id: projectId, status: "success", url: "https://cdn.example.com/char-only.png", width: 1024, height: 1024, step_id: "upload", create_time: "2026-12-04T10:01:00Z" },
                     ],
                 },
-                workflowMedia: {
-                    findRelationsByWorkflowIds: async (wfIds) => [
-                        { workflow_id: uploadWfId, media_id: sharedMediaId, role: "original", is_primary: true },
-                        { workflow_id: legacySheetWfId, media_id: charOnlyMediaId, role: "sheet", is_primary: true },
+                assetMedia: {
+                    findRelationsByAssetIds: async (wfIds) => [
+                        { asset_id: uploadWfId, workflow_id: uploadWfId, media_id: sharedMediaId, role: "original", is_primary: true },
+                        { asset_id: legacySheetWfId, workflow_id: legacySheetWfId, media_id: charOnlyMediaId, role: "sheet", is_primary: true },
                     ].filter((r) => wfIds.includes(r.workflow_id)),
                 },
                 characters: {
@@ -723,12 +726,12 @@ describe("ProjectReadService: Trash Rework & Media Isolation", () => {
         try {
             const db = {
                 projects: { findById: async (id) => tables.project.find((p) => p.id === id) || null },
-                workflows: new WorkflowRepository(),
+                assets: new AssetRepository(),
                 elements: new ElementRepository(),
                 characters: new CharacterRepository(),
                 media: { findByProjectAll: async () => tables.media },
-                workflowMedia: {
-                    findRelationsByWorkflowIds: async (wfIds) =>
+                assetMedia: {
+                    findRelationsByAssetIds: async (wfIds) =>
                         tables.workflow_media.filter((wm) => wfIds.includes(wm.workflow_id)),
                 },
             };
@@ -818,12 +821,12 @@ describe("ProjectReadService: Trash Rework & Media Isolation", () => {
         try {
             const db = {
                 projects: { findById: async (id) => tables.project.find((p) => p.id === id) || null },
-                workflows: new WorkflowRepository(),
+                assets: new AssetRepository(),
                 elements: new ElementRepository(),
                 characters: new CharacterRepository(),
                 media: { findByProjectAll: async () => tables.media },
-                workflowMedia: {
-                    findRelationsByWorkflowIds: async (wfIds) =>
+                assetMedia: {
+                    findRelationsByAssetIds: async (wfIds) =>
                         tables.workflow_media.filter((wm) => wfIds.includes(wm.workflow_id)),
                 },
             };
@@ -931,17 +934,17 @@ describe("ProjectReadService: Trash Rework & Media Isolation", () => {
         supabaseAdmin.from = client.from.bind(client);
 
         try {
-            const workflowRepo = new WorkflowRepository("workflow");
+            const assetRepo = new AssetRepository("workflow");
             const dbMock = {
-                workflows: workflowRepo,
+                assets: assetRepo,
                 projects: {
                     findById: async () => ({ id: "proj-1", project_name: "Studio Proj", user_id: "user-1" }),
                 },
                 media: {
                     findByProjectAll: async () => tables.media,
                 },
-                workflowMedia: {
-                    findRelationsByWorkflowIds: async () => tables.workflow_media,
+                assetMedia: {
+                    findRelationsByAssetIds: async () => tables.workflow_media,
                 },
                 elements: new ElementRepository("element"),
                 characters: new CharacterRepository("characters"),
@@ -1021,17 +1024,17 @@ describe("ProjectReadService: Trash Rework & Media Isolation", () => {
         supabaseAdmin.from = client.from.bind(client);
 
         try {
-            const workflowRepo = new WorkflowRepository("workflow");
+            const assetRepo = new AssetRepository("workflow");
             const dbMock = {
-                workflows: workflowRepo,
+                assets: assetRepo,
                 projects: {
                     findById: async () => ({ id: "proj-1", project_name: "Studio Proj", user_id: "user-1" }),
                 },
                 media: {
                     findByProjectAll: async () => tables.media,
                 },
-                workflowMedia: {
-                    findRelationsByWorkflowIds: async () => tables.workflow_media,
+                assetMedia: {
+                    findRelationsByAssetIds: async () => tables.workflow_media,
                 },
                 elements: new ElementRepository("element"),
                 characters: new CharacterRepository("characters"),
@@ -1235,8 +1238,8 @@ describe("Asset Listing with Folder Filters & Pagination (Task F-T7)", () => {
       return counts;
     };
 
-    // Mock db.workflows
-    db.workflows.listProjectAssets = async (projectId, { folderIds, folderIdNull, limit = 50, cursor } = {}) => {
+    // Mock db.assets
+    db.assets.listProjectAssets = async (projectId, { folderIds, folderIdNull, limit = 50, cursor } = {}) => {
       let list = workflows.filter((w) => w.project_id === projectId);
       if (folderIdNull) {
         list = list.filter((w) => w.folder_id === null || w.folder_id === undefined);
@@ -1261,9 +1264,9 @@ describe("Asset Listing with Folder Filters & Pagination (Task F-T7)", () => {
       return list.slice(0, limit + 1);
     };
 
-    // Mock db.workflowMedia
-    db.workflowMedia = db.workflowMedia || {};
-    db.workflowMedia.findByWorkflowIds = async () => [];
+    // Mock db.assetMedia
+    db.assetMedia = db.assetMedia || {};
+    db.assetMedia.findByAssetIds = async () => [];
   });
 
   describe("GET /api/projects/:projectId/assets", () => {
@@ -1458,8 +1461,8 @@ describe("Asset Listing with Folder Filters & Pagination (Task F-T7)", () => {
       supabase.from = mockFrom;
       supabaseAdmin.from = mockFrom;
 
-      const origFindByProject = db.workflows.findByProject;
-      db.workflows.findByProject = async (projectId, options = {}) => {
+      const origFindByProject = db.assets.findByProject;
+      db.assets.findByProject = async (projectId, options = {}) => {
         return [
           {
             id: "wf-2",
@@ -1495,7 +1498,7 @@ describe("Asset Listing with Folder Filters & Pagination (Task F-T7)", () => {
       } finally {
         supabase.from = origFrom;
         supabaseAdmin.from = origAdminFrom;
-        db.workflows.findByProject = origFindByProject;
+        db.assets.findByProject = origFindByProject;
       }
     });
 
@@ -1536,8 +1539,8 @@ describe("Asset Listing with Folder Filters & Pagination (Task F-T7)", () => {
       supabase.from = mockFrom;
       supabaseAdmin.from = mockFrom;
 
-      const origFindByProject = db.workflows.findByProject;
-      db.workflows.findByProject = async () => [];
+      const origFindByProject = db.assets.findByProject;
+      db.assets.findByProject = async () => [];
 
       const origListByProject = db.folders.listByProject;
       db.folders.listByProject = async (projectId, userId) => [
@@ -1578,7 +1581,7 @@ describe("Asset Listing with Folder Filters & Pagination (Task F-T7)", () => {
       } finally {
         supabase.from = origFrom;
         supabaseAdmin.from = origAdminFrom;
-        db.workflows.findByProject = origFindByProject;
+        db.assets.findByProject = origFindByProject;
         db.folders.listByProject = origListByProject;
       }
     });

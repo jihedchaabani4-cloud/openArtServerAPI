@@ -1224,7 +1224,7 @@ describe("V3 Declarative Workflows & Internal Engine", () => {
           ownershipChecked.push({ types, id, uid });
           return true;
         },
-        getWorkflowPrimaryMedia: async (wfId) => primaryMediaByWorkflow.get(wfId) || null,
+        getAssetPrimaryMedia: async (wfId) => primaryMediaByWorkflow.get(wfId) || null,
         executeProvider: async (model, params) => {
           providerCalls.push({ model, params });
           return {

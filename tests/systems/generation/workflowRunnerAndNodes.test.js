@@ -490,9 +490,11 @@ describe("Multi-Asset Outputs & Count Boundary (F2.4-b / V3)", () => {
       return { executionId: "exec-multi-test", cost: { totalCredits: 8 } };
     };
 
+    const origDbAssets = db.assets;
+    const origDbProjects = db.projects;
     try {
-      db.workflows = {
-        createWorkflow: async (data) => data,
+      db.assets = {
+        createAsset: async (data) => data,
       };
       db.projects = {
         findById: async (id) => ({ id, user_id: "user-multi-test" }),
@@ -527,6 +529,8 @@ describe("Multi-Asset Outputs & Count Boundary (F2.4-b / V3)", () => {
       assert.strictEqual(mediaRows.size, 1, "Exactly 1 media placeholder created in db.media");
     } finally {
       workflowDispatcher.dispatch = origDispatch;
+      db.assets = origDbAssets;
+      db.projects = origDbProjects;
     }
   });
 });
@@ -841,8 +845,8 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
     let mediaCreatedWithConfig = null;
 
     const mockDb = {
-      workflows: {
-        createWorkflow: async (wf) => wf,
+      assets: {
+        createAsset: async (wf) => wf,
       },
       media: {
         createMedia: async (mediaRow) => {
@@ -851,7 +855,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
         },
         updateMedia: async () => {},
       },
-      workflowMedia: {
+      assetMedia: {
         linkMedia: async () => {},
       },
     };
@@ -942,7 +946,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
           return updated;
         },
       },
-      workflows: {
+      assets: {
         findByProjectsPaginated: async () => ({
           workflows: [
             {
@@ -957,8 +961,8 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
           total: 1,
         }),
       },
-      workflowMedia: {
-        findByWorkflowIds: async () => Array.from(mediaStore.values()),
+      assetMedia: {
+        findByAssetIds: async () => Array.from(mediaStore.values()),
       },
     };
 
@@ -1016,7 +1020,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
           return updated;
         },
       },
-      workflows: {
+      assets: {
         findByProjectsPaginated: async () => ({
           workflows: [
             {
@@ -1031,8 +1035,8 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
           total: 1,
         }),
       },
-      workflowMedia: {
-        findByWorkflowIds: async () => Array.from(mediaStore.values()),
+      assetMedia: {
+        findByAssetIds: async () => Array.from(mediaStore.values()),
       },
     };
 
@@ -1124,7 +1128,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
     let media2Created = null;
 
     const mockDb = {
-      workflows: { createWorkflow: async (wf) => wf },
+      assets: { createAsset: async (wf) => wf },
       media: {
         createMedia: async (m) => {
           media2Created = { ...m };
@@ -1132,7 +1136,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
         },
         updateMedia: async () => {},
       },
-      workflowMedia: { linkMedia: async () => {} },
+      assetMedia: { linkMedia: async () => {} },
     };
 
     const mockWorkflowDispatcher = {
@@ -1174,8 +1178,8 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
     let mediaCreated = false;
 
     const mockDb = {
-      workflows: {
-        createWorkflow: async () => {
+      assets: {
+        createAsset: async () => {
           workflowCreated = true;
         },
       },
@@ -1184,7 +1188,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
           mediaCreated = true;
         },
       },
-      workflowMedia: { linkMedia: async () => {} },
+      assetMedia: { linkMedia: async () => {} },
     };
 
     const mockWorkflowDispatcher = {
@@ -1306,7 +1310,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
 
     const mockDb = {
       projects: { findByUser: async () => [{ id: "proj-1" }] },
-      workflows: {
+      assets: {
         findByProjectsPaginated: async () => ({
           workflows: [
             {
@@ -1321,8 +1325,8 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
           total: 1,
         }),
       },
-      workflowMedia: {
-        findByWorkflowIds: async () => [
+      assetMedia: {
+        findByAssetIds: async () => [
           {
             ...uploadedMedia,
             workflow_id: "wf-upload",
@@ -1347,7 +1351,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
     let persistedConfig = null;
 
     const mockDb = {
-      workflows: { createWorkflow: async (wf) => wf },
+      assets: { createAsset: async (wf) => wf },
       media: {
         createMedia: async (m) => {
           persistedConfig = m.generation_config;
@@ -1355,7 +1359,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
         },
         updateMedia: async () => {},
       },
-      workflowMedia: { linkMedia: async () => {} },
+      assetMedia: { linkMedia: async () => {} },
     };
 
     const service = new GenerationRequestService({
@@ -1393,12 +1397,12 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
   });
 
   it("TEST 10: Existing configuration retrieval continues to work without introducing per-tile or per-entity network requests", async () => {
-    let findByWorkflowIdsCalled = 0;
+    let findByAssetIdsCalled = 0;
     let findByIdsWithReferencesCalled = 0;
 
     const mockDb = {
       projects: { findByUser: async () => [{ id: "proj-1" }] },
-      workflows: {
+      assets: {
         findByProjectsPaginated: async () => ({
           workflows: [
             {
@@ -1421,9 +1425,9 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
           total: 2,
         }),
       },
-      workflowMedia: {
-        findByWorkflowIds: async () => {
-          findByWorkflowIdsCalled++;
+      assetMedia: {
+        findByAssetIds: async () => {
+          findByAssetIdsCalled++;
           return [
             {
               id: "m-1",
@@ -1461,7 +1465,7 @@ describe("Per-Media Generation Config Lifecycle & Boundary Tests (Hardened)", ()
     const generationService = new GenerationService({ db: mockDb });
     const library = await generationService.getUserLibrary("user-1", { projectId: "proj-1" });
 
-    assert.equal(findByWorkflowIdsCalled, 1, "Exactly 1 batched query for all workflow media");
+    assert.equal(findByAssetIdsCalled, 1, "Exactly 1 batched query for all asset media");
     assert.equal(findByIdsWithReferencesCalled, 0, "Zero legacy config table calls when inline config exists");
     assert.equal(library.data.length, 2);
     assert.equal(library.data[0].generation_info.prompt, "Prompt 1");

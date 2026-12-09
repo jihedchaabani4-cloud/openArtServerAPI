@@ -8,7 +8,7 @@ import {
     configureGeneration,
     startGenerationWorker,
 } from "#generation/tools";
-import { WorkflowService, WorkflowRepository } from "#media/tools";
+import { AssetService, AssetRepository, MediaValidationError } from "#media/tools";
 import { JobExecutionContext, createJobExecutionContext } from "../../../src/systems/workflow-engine/internal/core/JobExecutionContext.js";
 import { GraphCompiler } from "../../../src/systems/workflow-engine/internal/core/GraphCompiler.js";
 import { WorkflowExecutor } from "../../../src/systems/workflow-engine/internal/core/WorkflowExecutor.js";
@@ -96,6 +96,10 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
             "WorkflowService",
             "WorkflowMediaService",
             "WorkflowAuthorizationService",
+            "AssetRepository",
+            "AssetService",
+            "AssetMediaService",
+            "AssetAuthorizationService",
             "toAssetDto",
             "assertMediaUsable",
             "configureAssets",
@@ -113,10 +117,10 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
         assert.equal(typeof WorkflowDispatchService, "function");
         assert.equal(typeof JobExecutionContext, "function");
         assert.equal(typeof createJobExecutionContext, "function");
-        assert.equal(typeof WorkflowService, "function");
+        assert.equal(typeof AssetService, "function");
         assert.equal(typeof GenerationService, "function");
         assert.equal(typeof GenerationRequestService, "function");
-        assert.equal(typeof WorkflowRepository, "function");
+        assert.equal(typeof AssetRepository, "function");
         assert.equal(typeof configureGeneration, "function");
         assert.equal(typeof startGenerationWorker, "function");
     });
@@ -149,7 +153,7 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
         ]);
     });
 
-    it("rejects malformed or PostgREST-injection cursor values in WorkflowRepository.listProjectAssets", async () => {
+    it("rejects malformed or PostgREST-injection cursor values in AssetRepository.listProjectAssets", async () => {
         const orCalls = [];
         const mockBuilder = {
             select() { return this; },
@@ -163,14 +167,14 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
             then(resolve) { return resolve({ data: [], error: null }); },
         };
         const mockClient = { from: () => mockBuilder };
-        const repo = new WorkflowRepository(mockClient);
+        const repo = new AssetRepository(mockClient);
 
         // Injection attempt in createTime
         await assert.rejects(
             () => repo.listProjectAssets("proj-1", {
                 cursor: { createTime: "2026-01-01T00:00:00Z,id.gt.0", id: "wf-1" },
             }),
-            (err) => err instanceof GenerationValidationError && err.statusCode === 400
+            (err) => err instanceof MediaValidationError && err.statusCode === 400
         );
 
         // Injection attempt in id
@@ -178,7 +182,7 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
             () => repo.listProjectAssets("proj-1", {
                 cursor: { createTime: "2026-01-01T00:00:00.000Z", id: "wf-1),project_id.neq.0" },
             }),
-            (err) => err instanceof GenerationValidationError && err.statusCode === 400
+            (err) => err instanceof MediaValidationError && err.statusCode === 400
         );
 
         // Valid ISO-8601 timestamp + safe id succeeds and passes sanitized .or() filter
@@ -246,7 +250,7 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
         assert.equal(queueErr.attempts, 3);
     });
 
-    it("T7: WorkflowRepository queries public.assets + public.asset_media + set_asset_primary_media RPC and emits canonical + compat fields", async () => {
+    it("T7: AssetRepository queries public.assets + public.asset_media + set_asset_primary_media RPC and emits canonical + compat fields", async () => {
         const queriedTables = [];
         const insertedPayloads = [];
         const rpcCalls = [];
@@ -303,10 +307,10 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
             },
         };
 
-        const repo = new WorkflowRepository(mockClient);
+        const repo = new AssetRepository(mockClient);
         assert.equal(repo.tableName, "assets");
 
-        const created = await repo.createWorkflow({
+        const created = await repo.createAsset({
             project_id: "proj-1",
             display_name: "Hero Shot",
             workflow_type: "GENERATION",
@@ -363,7 +367,7 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
         const genService = new GenerationService({
             db: {
                 projects: { findByUser: async () => [{ id: "proj-1" }] },
-                workflows: {
+                assets: {
                     findByIdInProjects: async () => ({
                         id: "asset-dto-1",
                         project_id: "proj-1",
@@ -375,8 +379,8 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
                         create_time: "2026-12-04T10:00:00Z",
                     }),
                 },
-                workflowMedia: {
-                    findByWorkflowIds: async () => [
+                assetMedia: {
+                    findByAssetIds: async () => [
                         {
                             id: "m-v2",
                             asset_id: "asset-dto-1",
@@ -419,12 +423,15 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
         assert.deepEqual(versionsRes.versions.map((v) => v.version_number), [1, 2]);
     });
 
-    it("T7: container exposes db.assets/db.assetMedia aliases, workflowAdapters.getAssetPrimaryMedia, and 'asset' ownership resolver", async () => {
+    it("T7: container exposes canonical db.assets/db.assetMedia, assetService/assetMediaService, workflowAdapters.getAssetPrimaryMedia, and 'asset' ownership resolver", async () => {
         const containerMod = await import("../../../src/container.js");
-        assert.strictEqual(containerMod.db.assets, containerMod.db.workflows);
-        assert.strictEqual(containerMod.db.assetMedia, containerMod.db.workflowMedia);
+        assert.ok(containerMod.db.assets instanceof AssetRepository);
+        assert.equal(typeof containerMod.db.assetMedia.findByAsset, "function");
+        assert.equal(containerMod.db.workflows, undefined);
+        assert.equal(containerMod.db.workflowMedia, undefined);
+        assert.equal(typeof containerMod.assetService.deleteAsset, "function");
+        assert.equal(typeof containerMod.assetMediaService.deleteMedia, "function");
         assert.equal(typeof containerMod.workflowAdapters.getAssetPrimaryMedia, "function");
-        assert.equal(typeof containerMod.workflowAdapters.getWorkflowPrimaryMedia, "function");
 
         const resolvers = containerMod.createOwnershipResolvers({
             assets: {

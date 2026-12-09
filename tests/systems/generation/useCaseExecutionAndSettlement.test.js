@@ -335,23 +335,23 @@ describe("F2.1 — Fail-Closed Targets, Exploit Regression & Settlement Invarian
 {
 describe("F2.3 — ServerContext Fail-Closed, Hold Release, and Multi-Asset Output Boundary Tests (V3)", () => {
   let origDbMedia;
-  let origDbWorkflowMedia;
-  let origDbWorkflows;
+  let origDbAssetMedia;
+  let origDbAssets;
   let origDbProjects;
   let origDbCharacters;
 
   beforeEach(() => {
     origDbMedia = db.media;
-    origDbWorkflowMedia = db.workflowMedia;
-    origDbWorkflows = db.workflows;
+    origDbAssetMedia = db.assetMedia;
+    origDbAssets = db.assets;
     origDbProjects = db.projects;
     origDbCharacters = db.characters;
   });
 
   afterEach(() => {
     db.media = origDbMedia;
-    db.workflowMedia = origDbWorkflowMedia;
-    db.workflows = origDbWorkflows;
+    db.assetMedia = origDbAssetMedia;
+    db.assets = origDbAssets;
     db.projects = origDbProjects;
     db.characters = origDbCharacters;
   });
@@ -545,16 +545,17 @@ describe("F2.3 — ServerContext Fail-Closed, Hold Release, and Multi-Asset Outp
           findById: async () => ({ id: "proj-ep-img", user_id: "user-ep-img" }),
         };
 
-        db.workflows = {
-          createWorkflow: async (wf) => {
+        db.assets = {
+          createAsset: async (wf) => {
             dbWorkflowsStore.set(wf.id, { ...wf, status: "pending" });
             return wf;
           },
         };
 
-        db.workflowMedia = {
-          linkMedia: async ({ workflowId, mediaId, role }) => {
-            dbRelationRows.push({ workflow_id: workflowId, media_id: mediaId, role });
+        db.assetMedia = {
+          linkMedia: async ({ assetId, workflowId, mediaId, role }) => {
+            const targetId = assetId || workflowId;
+            dbRelationRows.push({ workflow_id: targetId, asset_id: targetId, media_id: mediaId, role });
           },
         };
 
@@ -651,13 +652,14 @@ describe("F2.3 — ServerContext Fail-Closed, Hold Release, and Multi-Asset Outp
           findById: async () => ({ id: "proj-ep-vid", user_id: "user-ep-vid" }),
         };
 
-        db.workflows = {
-          createWorkflow: async (wf) => wf,
+        db.assets = {
+          createAsset: async (wf) => wf,
         };
 
-        db.workflowMedia = {
-          linkMedia: async ({ workflowId, mediaId, role }) => {
-            dbRelationRows.push({ workflow_id: workflowId, media_id: mediaId, role });
+        db.assetMedia = {
+          linkMedia: async ({ assetId, workflowId, mediaId, role }) => {
+            const targetId = assetId || workflowId;
+            dbRelationRows.push({ workflow_id: targetId, asset_id: targetId, media_id: mediaId, role });
           },
         };
 
@@ -752,9 +754,9 @@ describe("F2.3 — ServerContext Fail-Closed, Hold Release, and Multi-Asset Outp
           findById: async () => ({ id: "proj-ep-charsheet", user_id: "user-ep-charsheet" }),
         };
 
-        db.workflows = {
-          createWorkflow: async (wf) => wf,
-          getWorkflow: async (id) => ({ id, project_id: "proj-ep-charsheet" }),
+        db.assets = {
+          createAsset: async (wf) => wf,
+          findById: async (id) => ({ id, project_id: "proj-ep-charsheet" }),
         };
 
         db.characters = {
@@ -858,8 +860,8 @@ describe("F2.3 — ServerContext Fail-Closed, Hold Release, and Multi-Asset Outp
           findById: async () => ({ id: "proj-ep-createchar", user_id: "user-ep-createchar" }),
         };
 
-        db.workflows = {
-          createWorkflow: async (wf) => wf,
+        db.assets = {
+          createAsset: async (wf) => wf,
         };
 
         db.characters = {
@@ -1118,7 +1120,7 @@ describe("F2.4-a — Wallet Misconfiguration & Zero Price Invariants (V3)", () =
     const mediaRows = new Map();
     const origDbMedia = db.media;
     const origDbProjects = db.projects;
-    const origDbWorkflows = db.workflows;
+    const origDbAssets = db.assets;
     const origLaunch = workflowDispatcher.dispatch;
 
     db.media = {
@@ -1140,8 +1142,8 @@ describe("F2.4-a — Wallet Misconfiguration & Zero Price Invariants (V3)", () =
       findById: async (id) => ({ id, user_id: "user-pricing-fail" }),
     };
 
-    db.workflows = {
-      createWorkflow: async (data) => data,
+    db.assets = {
+      createAsset: async (data) => data,
     };
 
     workflowDispatcher.dispatch = async () => {
@@ -1186,7 +1188,7 @@ describe("F2.4-a — Wallet Misconfiguration & Zero Price Invariants (V3)", () =
     } finally {
       db.media = origDbMedia;
       db.projects = origDbProjects;
-      db.workflows = origDbWorkflows;
+      db.assets = origDbAssets;
       workflowDispatcher.dispatch = origLaunch;
     }
   });

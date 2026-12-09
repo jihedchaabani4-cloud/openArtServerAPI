@@ -460,19 +460,19 @@ describe("FolderService Business Rules & Error Scenarios (Task F-T4)", () => {
             return inserted;
           },
         },
-        workflowService: {
-          listOwnedWorkflowIdsInFolders: async ({ folderIds, projectId }) => {
+        assetService: {
+          listOwnedAssetIdsInFolders: async ({ folderIds, projectId }) => {
             callOrder.push("listOwnedWorkflows");
             return workflowsInDb
               .filter((wf) => folderIds.includes(wf.folder_id) && wf.project_id === projectId)
               .map((wf) => wf.id);
           },
-          unlinkWorkflowsFromFolders: async ({ workflowIds, folderIds, projectId }) => {
-            callOrder.push(`unlink:${workflowIds.slice().sort().join(",")}`);
+          unlinkAssetsFromFolders: async ({ assetIds, folderIds, projectId }) => {
+            callOrder.push(`unlink:${assetIds.slice().sort().join(",")}`);
             const unlinked = [];
             for (const wf of workflowsInDb) {
               if (
-                workflowIds.includes(wf.id) &&
+                assetIds.includes(wf.id) &&
                 folderIds.includes(wf.folder_id) &&
                 wf.project_id === projectId
               ) {
@@ -480,7 +480,7 @@ describe("FolderService Business Rules & Error Scenarios (Task F-T4)", () => {
                 unlinked.push(wf.id);
               }
             }
-            return { workflow_ids: unlinked, count: unlinked.length };
+            return { asset_ids: unlinked, workflow_ids: unlinked, count: unlinked.length };
           },
         },
       });
@@ -548,25 +548,25 @@ describe("FolderService Business Rules & Error Scenarios (Task F-T4)", () => {
             return inserted;
           },
         },
-        workflowService: {
-          deleteWorkflow: async () => {
+        assetService: {
+          deleteAsset: async () => {
             permanentDeleteCalled = true;
           },
-          listOwnedWorkflowIdsInFolders: async ({ folderIds, projectId }) =>
+          listOwnedAssetIdsInFolders: async ({ folderIds, projectId }) =>
             workflowsInDb
               .filter((wf) => folderIds.includes(wf.folder_id) && wf.project_id === projectId)
               .map((wf) => wf.id),
-          unlinkWorkflowsFromFolders: async ({ workflowIds, folderIds, projectId }) => {
+          unlinkAssetsFromFolders: async ({ assetIds, folderIds, projectId }) => {
             for (const wf of workflowsInDb) {
               if (
-                workflowIds.includes(wf.id) &&
+                assetIds.includes(wf.id) &&
                 folderIds.includes(wf.folder_id) &&
                 wf.project_id === projectId
               ) {
                 wf.folder_id = null;
               }
             }
-            return { workflow_ids: workflowIds, count: workflowIds.length };
+            return { asset_ids: assetIds, workflow_ids: assetIds, count: assetIds.length };
           },
         },
       });
@@ -609,14 +609,14 @@ describe("FolderService Business Rules & Error Scenarios (Task F-T4)", () => {
             return [];
           },
         },
-        workflowService: {
-          listOwnedWorkflowIdsInFolders: async ({ folderIds, projectId }) =>
+        assetService: {
+          listOwnedAssetIdsInFolders: async ({ folderIds, projectId }) =>
             workflowsInDb
               .filter((wf) => folderIds.includes(wf.folder_id) && wf.project_id === projectId)
               .map((wf) => wf.id),
-          unlinkWorkflowsFromFolders: async () => {
+          unlinkAssetsFromFolders: async () => {
             unlinkCalls += 1;
-            return { workflow_ids: [], count: 0 };
+            return { asset_ids: [], workflow_ids: [], count: 0 };
           },
         },
       });
@@ -650,14 +650,14 @@ describe("FolderService Business Rules & Error Scenarios (Task F-T4)", () => {
             return [];
           },
         },
-        workflowService: {
-          listOwnedWorkflowIdsInFolders: async () => {
+        assetService: {
+          listOwnedAssetIdsInFolders: async () => {
             const err = new Error("Workflow not found");
             err.statusCode = 404;
             err.errorCode = "NOT_FOUND";
             throw err;
           },
-          unlinkWorkflowsFromFolders: async () => {
+          unlinkAssetsFromFolders: async () => {
             unlinkCalls += 1;
           },
         },
@@ -680,9 +680,9 @@ describe("FolderService Business Rules & Error Scenarios (Task F-T4)", () => {
             throw new Error("DB trash insert failed");
           },
         },
-        workflowService: {
-          listOwnedWorkflowIdsInFolders: async () => ["wf-1", "wf-2", "wf-3"],
-          unlinkWorkflowsFromFolders: async () => {
+        assetService: {
+          listOwnedAssetIdsInFolders: async () => ["wf-1", "wf-2", "wf-3"],
+          unlinkAssetsFromFolders: async () => {
             unlinkCalls += 1;
           },
         },
@@ -703,9 +703,9 @@ describe("FolderService Business Rules & Error Scenarios (Task F-T4)", () => {
         trashRepo: {
           insertManyIfAbsent: async () => [{ workflow_id: "wf-1" }],
         },
-        workflowService: {
-          listOwnedWorkflowIdsInFolders: async () => ["wf-1", "wf-2", "wf-3"],
-          unlinkWorkflowsFromFolders: async () => {
+        assetService: {
+          listOwnedAssetIdsInFolders: async () => ["wf-1", "wf-2", "wf-3"],
+          unlinkAssetsFromFolders: async () => {
             throw new Error("DB unlink failed");
           },
         },
@@ -740,24 +740,24 @@ describe("FolderService Business Rules & Error Scenarios (Task F-T4)", () => {
             return [];
           },
         },
-        workflowMediaRepo: {
-          findMediaStatusesByWorkflowIds: async () =>
+        assetMediaRepo: {
+          findMediaStatusesByAssetIds: async () =>
             new Map([
               ["wf-1", [{ id: "m-1", status: "completed", url: "https://cdn/1.png" }]],
               ["wf-2", [{ id: "m-2", status: "failed", url: null }]],
               ["wf-3", [{ id: "m-3", status: "processing", url: null }]],
             ]),
         },
-        workflowService: {
-          listOwnedWorkflowIdsInFolders: async ({ folderIds, projectId }) =>
+        assetService: {
+          listOwnedAssetIdsInFolders: async ({ folderIds, projectId }) =>
             workflowsInDb
               .filter((wf) => folderIds.includes(wf.folder_id) && wf.project_id === projectId)
               .map((wf) => wf.id),
-          unlinkWorkflowsFromFolders: async () => {
+          unlinkAssetsFromFolders: async () => {
             unlinkCalls += 1;
-            return { workflow_ids: [], count: 0 };
+            return { asset_ids: [], workflow_ids: [], count: 0 };
           },
-          deleteWorkflow: async () => {
+          deleteAsset: async () => {
             deleteWfCalls += 1;
           },
         },
@@ -801,8 +801,8 @@ describe("FolderService Business Rules & Error Scenarios (Task F-T4)", () => {
             return workflowIds.map((id) => ({ workflow_id: id }));
           },
         },
-        workflowMediaRepo: {
-          findMediaStatusesByWorkflowIds: async () =>
+        assetMediaRepo: {
+          findMediaStatusesByAssetIds: async () =>
             new Map([
               ["wf-1", [{ id: "m-1", status: "completed", url: "https://cdn/1.png" }]],
               ["wf-2", [{ id: "m-2", status: "failed", url: null }]],
@@ -815,23 +815,23 @@ describe("FolderService Business Rules & Error Scenarios (Task F-T4)", () => {
               ],
             ]),
         },
-        workflowService: {
-          listOwnedWorkflowIdsInFolders: async ({ folderIds, projectId }) =>
+        assetService: {
+          listOwnedAssetIdsInFolders: async ({ folderIds, projectId }) =>
             workflowsInDb
               .filter((wf) => folderIds.includes(wf.folder_id) && wf.project_id === projectId)
               .map((wf) => wf.id),
-          unlinkWorkflowsFromFolders: async ({ workflowIds }) => {
-            unlinkedIds.push(...workflowIds);
+          unlinkAssetsFromFolders: async ({ assetIds }) => {
+            unlinkedIds.push(...assetIds);
             for (const wf of workflowsInDb) {
-              if (workflowIds.includes(wf.id)) wf.folder_id = null;
+              if (assetIds.includes(wf.id)) wf.folder_id = null;
             }
-            return { workflow_ids: workflowIds, count: workflowIds.length };
+            return { asset_ids: assetIds, workflow_ids: assetIds, count: assetIds.length };
           },
-          deleteWorkflow: async ({ workflowId }) => {
-            hardDeletedIds.push(workflowId);
-            const idx = workflowsInDb.findIndex((w) => w.id === workflowId);
+          deleteAsset: async ({ assetId }) => {
+            hardDeletedIds.push(assetId);
+            const idx = workflowsInDb.findIndex((w) => w.id === assetId);
             if (idx !== -1) workflowsInDb.splice(idx, 1);
-            return { workflowId, deletedMediaCount: 1 };
+            return { assetId, workflowId: assetId, deletedMediaCount: 1 };
           },
         },
       });
@@ -859,26 +859,26 @@ describe("FolderService Business Rules & Error Scenarios (Task F-T4)", () => {
             return workflowIds.map((id) => ({ workflow_id: id }));
           },
         },
-        workflowMediaRepo: {
-          findMediaStatusesByWorkflowIds: async () =>
+        assetMediaRepo: {
+          findMediaStatusesByAssetIds: async () =>
             new Map([
               ["wf-1", [{ id: "m-1", status: "completed", url: "https://cdn/1.png" }]],
               ["wf-2", [{ id: "m-2", status: "failed", url: null }]],
               ["wf-3", [{ id: "m-3", status: "failed", url: null }]],
             ]),
         },
-        workflowService: {
-          listOwnedWorkflowIdsInFolders: async ({ folderIds, projectId }) =>
+        assetService: {
+          listOwnedAssetIdsInFolders: async ({ folderIds, projectId }) =>
             workflowsInDb
               .filter((wf) => folderIds.includes(wf.folder_id) && wf.project_id === projectId)
               .map((wf) => wf.id),
-          unlinkWorkflowsFromFolders: async ({ workflowIds }) => {
+          unlinkAssetsFromFolders: async ({ assetIds }) => {
             for (const wf of workflowsInDb) {
-              if (workflowIds.includes(wf.id)) wf.folder_id = null;
+              if (assetIds.includes(wf.id)) wf.folder_id = null;
             }
-            return { workflow_ids: workflowIds, count: workflowIds.length };
+            return { asset_ids: assetIds, workflow_ids: assetIds, count: assetIds.length };
           },
-          deleteWorkflow: async () => {
+          deleteAsset: async () => {
             rawDeleteWorkflowCalls += 1;
           },
         },
@@ -922,22 +922,22 @@ describe("FolderService Business Rules & Error Scenarios (Task F-T4)", () => {
             return [];
           },
         },
-        workflowMediaRepo: {
-          findMediaStatusesByWorkflowIds: async () =>
+        assetMediaRepo: {
+          findMediaStatusesByAssetIds: async () =>
             new Map([
               ["wf-1", [{ id: "m-1", status: "completed", url: "https://cdn/1.png" }]],
               ["wf-2", [{ id: "m-2", status: "failed", url: null }]],
               ["wf-3", [{ id: "m-3", status: "completed", url: "https://cdn/3.png" }]],
             ]),
         },
-        workflowService: {
-          listOwnedWorkflowIdsInFolders: async ({ folderIds, projectId }) =>
+        assetService: {
+          listOwnedAssetIdsInFolders: async ({ folderIds, projectId }) =>
             workflowsInDb
               .filter((wf) => folderIds.includes(wf.folder_id) && wf.project_id === projectId)
               .map((wf) => wf.id),
-          unlinkWorkflowsFromFolders: async () => {
+          unlinkAssetsFromFolders: async () => {
             unlinkCalls += 1;
-            return { workflow_ids: [], count: 0 };
+            return { asset_ids: [], workflow_ids: [], count: 0 };
           },
         },
       });
@@ -1545,7 +1545,7 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
   let server;
   let baseUrl;
   let origGetUser;
-  let origWorkflowService;
+  let origAssetService;
   let origSoftDeleteAssets;
 
   // In-memory data store for the test suite
@@ -1556,7 +1556,7 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
   let deletedFolderOrder = [];
 
   before(async () => {
-    origWorkflowService = folderService.workflowService;
+    origAssetService = folderService.assetService;
     origSoftDeleteAssets = db.assets.softDeleteAssets;
     origGetUser = supabase.auth.getUser;
     supabase.auth.getUser = async (token) => {
@@ -1587,7 +1587,7 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
   });
 
   after(async () => {
-    folderService.setWorkflowService(origWorkflowService);
+    folderService.setAssetService(origAssetService);
     db.assets.softDeleteAssets = origSoftDeleteAssets;
     supabase.auth.getUser = origGetUser;
     try {
@@ -1752,18 +1752,18 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
       return workflows.filter((wf) => wf.folder_id === folderId).length;
     };
 
-    folderService.setWorkflowService({
-      listOwnedWorkflowIdsInFolders: async ({ folderIds, projectId }) => {
+    folderService.setAssetService({
+      listOwnedAssetIdsInFolders: async ({ folderIds, projectId }) => {
         return workflows
           .filter((wf) => wf.project_id === projectId && folderIds.includes(wf.folder_id))
           .map((wf) => wf.id);
       },
-      unlinkWorkflowsFromFolders: async ({ workflowIds, folderIds, projectId }) => {
+      unlinkAssetsFromFolders: async ({ assetIds, folderIds, projectId }) => {
         const unlinked = [];
         for (const wf of workflows) {
           if (
             wf.project_id === projectId &&
-            workflowIds.includes(wf.id) &&
+            assetIds.includes(wf.id) &&
             folderIds.includes(wf.folder_id)
           ) {
             wf.folder_id = null;
@@ -1771,6 +1771,7 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
           }
         }
         return {
+          asset_ids: unlinked,
           workflow_ids: unlinked,
           count: unlinked.length,
         };
@@ -2009,8 +2010,8 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
     });
 
     it("Scenario 6d: DELETE /api/folders/:folderId returns 409 MEDIA_PROCESSING when folder contains processing media and leaves folder untouched", async () => {
-      const origFindStatuses = db.workflowMedia.findMediaStatusesByWorkflowIds;
-      db.workflowMedia.findMediaStatusesByWorkflowIds = async () =>
+      const origFindStatuses = db.assetMedia.findMediaStatusesByAssetIds;
+      db.assetMedia.findMediaStatusesByAssetIds = async () =>
         new Map([["wf-1", [{ id: "m-proc", status: "processing", url: null }]]]);
 
       try {
@@ -2027,19 +2028,19 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
         assert.equal(trashRows.length, 0);
         assert.equal(workflows.find((wf) => wf.id === "wf-1").folder_id, "f-root-A1");
       } finally {
-        db.workflowMedia.findMediaStatusesByWorkflowIds = origFindStatuses;
+        db.assetMedia.findMediaStatusesByAssetIds = origFindStatuses;
       }
     });
 
     it("Scenario 6e: DELETE /api/folders/:folderId returns 204, hard-deletes failed-only workflow via owner-aware handler without trashing, and trashes succeeded workflow", async () => {
-      const origFindStatuses = db.workflowMedia.findMediaStatusesByWorkflowIds;
+      const origFindStatuses = db.assetMedia.findMediaStatusesByAssetIds;
       const origPermanentDelete = folderService.permanentDeleteWorkflow;
       assert.equal(typeof origPermanentDelete, "function", "container folderService must wire permanentDeleteWorkflow");
 
       const hardDeleted = [];
       workflows.push({ id: "wf-failed", project_id: "proj-A", folder_id: "f-sub-A1", user_id: "user-A" });
 
-      db.workflowMedia.findMediaStatusesByWorkflowIds = async () =>
+      db.assetMedia.findMediaStatusesByAssetIds = async () =>
         new Map([
           ["wf-1", [{ id: "m-ok", status: "completed", url: "https://cdn/ok.png" }]],
           ["wf-failed", [{ id: "m-fail", status: "failed", url: null }]],
@@ -2063,7 +2064,7 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
         assert.equal(folders.some((f) => f.id === "f-root-A1"), false);
         assert.equal(folders.some((f) => f.id === "f-sub-A1"), false);
       } finally {
-        db.workflowMedia.findMediaStatusesByWorkflowIds = origFindStatuses;
+        db.assetMedia.findMediaStatusesByAssetIds = origFindStatuses;
         folderService.setPermanentDeleteWorkflow(origPermanentDelete);
       }
     });
@@ -2357,14 +2358,11 @@ describe("Asset Folder Move Route & Mass-Assignment Defense (Task F-T6)", () => 
       );
     };
 
-    // Mock db.workflows
-    db.workflows.findById = async (id) => {
+    // Mock db.assets
+    db.assets.findById = async (id) => {
       return workflows.find((w) => w.id === id) || null;
     };
-    db.workflows.getWorkflow = async (id) => {
-      return workflows.find((w) => w.id === id) || null;
-    };
-    db.workflows.updateFolderId = async (workflowId, folderId, userId, projectId) => {
+    db.assets.updateFolderId = async (workflowId, folderId, userId, projectId) => {
       const wf = workflows.find(
         (w) =>
           w.id === workflowId &&
@@ -2375,7 +2373,7 @@ describe("Asset Folder Move Route & Mass-Assignment Defense (Task F-T6)", () => 
       wf.folder_id = folderId;
       return wf;
     };
-    db.workflows.updateFields = async (workflowId, fields) => {
+    db.assets.updateFields = async (workflowId, fields) => {
       const wf = workflows.find((w) => w.id === workflowId);
       if (!wf) return null;
       Object.assign(wf, fields);
@@ -2517,8 +2515,8 @@ describe("Asset Folder Move Route & Mass-Assignment Defense (Task F-T6)", () => 
     });
 
     it("returns 404 if folder is deleted concurrently (FK violation 23503 race)", async () => {
-      const origUpdate = db.workflows.updateFolderId;
-      db.workflows.updateFolderId = async () => {
+      const origUpdate = db.assets.updateFolderId;
+      db.assets.updateFolderId = async () => {
         const err = new Error("insert or update on table 'workflow' violates foreign key constraint");
         err.code = "23503";
         throw err;
@@ -2538,7 +2536,7 @@ describe("Asset Folder Move Route & Mass-Assignment Defense (Task F-T6)", () => 
         const data = await res.json();
         assert.equal(data.errorCode, "NOT_FOUND");
       } finally {
-        db.workflows.updateFolderId = origUpdate;
+        db.assets.updateFolderId = origUpdate;
       }
     });
   });

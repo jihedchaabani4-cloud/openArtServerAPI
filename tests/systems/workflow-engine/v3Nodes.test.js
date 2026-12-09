@@ -32,7 +32,7 @@ import {
   registerProviderRunner,
   unregisterProviderRunner,
 } from "../../../src/systems/models/internal/runtime/providerRuntimeRegistry.js";
-import { WorkflowMediaRepository, getWorkflowPrimaryMedia, persistExternalMedia, completeMedia, MediaUploadService } from "#media/tools";
+import { AssetMediaRepository, getAssetPrimaryMedia, persistExternalMedia, completeMedia, MediaUploadService } from "#media/tools";
 import { configureWorkflowAdapters } from "#workflow-engine/tools";
 configureWorkflowAdapters({ completeMedia, persistExternalMedia });
 import { GENERATED_OUTPUT_UPLOAD_POLICY } from "../../../src/systems/media/internal/media/ingestion/UploadPolicy.js";
@@ -357,7 +357,7 @@ describe("V3 Base Nodes Suite", () => {
           }
           throw new Error("Element not found");
         },
-        getWorkflowPrimaryMedia: async (wfId) => {
+        getAssetPrimaryMedia: async (wfId) => {
           if (wfId === "wf-ref-2") {
             return {
               mediaId: "m-wf-2-primary",
@@ -398,9 +398,9 @@ describe("V3 Base Nodes Suite", () => {
     assert.match(res.prepared_prompt, /Source Image \(image reference\) — @image1/);
   });
 
-  it("getWorkflowPrimaryMedia resolves fallback completed non-reference media when primary is failed", async () => {
-    const mockWfRepo = {
-      findByWorkflow: async () => [
+  it("getAssetPrimaryMedia resolves fallback completed non-reference media when primary is failed", async () => {
+    const mockAssetMediaRepo = {
+      findByAsset: async () => [
         { id: "m-1", url: "https://cdn.example.com/v1.png", status: "success", role: "output", is_primary: false },
         { id: "m-ref", url: "https://cdn.example.com/ref.png", status: "success", role: "reference", is_primary: false },
         { id: "m-2", url: "https://cdn.example.com/v2.png", status: "success", role: "output", is_primary: false },
@@ -408,8 +408,8 @@ describe("V3 Base Nodes Suite", () => {
       ],
     };
 
-    const resolved = await getWorkflowPrimaryMedia("wf-failed-primary", {
-      workflowMediaRepository: mockWfRepo,
+    const resolved = await getAssetPrimaryMedia("wf-failed-primary", {
+      assetMediaRepository: mockAssetMediaRepo,
     });
     assert.ok(resolved);
     assert.equal(resolved.mediaId, "m-2");
@@ -520,7 +520,7 @@ describe("V3 Base Nodes Suite", () => {
             getElementPromptContext: async () => {
               throw new Error("Element not found");
             },
-            getWorkflowPrimaryMedia: async () => ({
+            getAssetPrimaryMedia: async () => ({
               mediaId: "m-vid-1",
               url: "https://cdn.example.com/signed/asset-2",
               status: "success",
@@ -550,7 +550,7 @@ describe("V3 Base Nodes Suite", () => {
         getElementPromptContext: async () => {
           throw new Error("Element not found");
         },
-        getWorkflowPrimaryMedia: async () => ({
+        getAssetPrimaryMedia: async () => ({
           mediaId: "m-vid-ref",
           url: "https://cdn.example.com/signed/video-asset",
           status: "success",
@@ -661,8 +661,8 @@ describe("V3 Base Nodes Suite", () => {
         findById: async () => ({ id: "m-4k-1", status: "processing", generation_config: {} }),
         updateMedia: async (id, patch) => ({ id, ...patch }),
       },
-      workflowMediaRepository: {
-        isMediaLinkedToWorkflow: async () => true,
+      assetMediaRepository: {
+        isMediaLinkedToAsset: async () => true,
         linkMedia: async (l) => l,
       },
       uploadService: {
@@ -2153,7 +2153,7 @@ describe("V3 Base Nodes Suite", () => {
     assert.equal(hookRes.saved_media.status, "success");
   });
 
-  it("regression (Bug 2): base.save_media links completed media to parent workflow via real WorkflowMediaRepository object contract", async () => {
+  it("regression (Bug 2): base.save_media links completed media to parent asset via real AssetMediaRepository object contract", async () => {
     const rows = new Map([
       [
         "media-link-1",
@@ -2174,10 +2174,10 @@ describe("V3 Base Nodes Suite", () => {
       },
     };
 
-    WorkflowMediaRepository.clearMemory();
-    WorkflowMediaRepository.enableTestMemoryFallback();
+    AssetMediaRepository.clearMemory();
+    AssetMediaRepository.enableTestMemoryFallback();
     try {
-      const realWfMediaRepo = new WorkflowMediaRepository();
+      const realAssetMediaRepo = new AssetMediaRepository();
       const res = await SaveMediaNode.execute(
         {
           media_id: "media-link-1",
@@ -2189,15 +2189,15 @@ describe("V3 Base Nodes Suite", () => {
           assetId: "wf-parent-1",
           workflowId: "wf-parent-1",
           mediaRepository: mediaRepo,
-          workflowMediaRepository: realWfMediaRepo,
+          assetMediaRepository: realAssetMediaRepo,
         }
       );
 
-      const links = WorkflowMediaRepository.getMemoryStore();
+      const links = AssetMediaRepository.getMemoryStore();
       assert.equal(
         links.length,
         1,
-        "Expected WorkflowMediaRepository.linkMedia to create an asset_media link record"
+        "Expected AssetMediaRepository.linkMedia to create an asset_media link record"
       );
       assert.equal(links[0].asset_id || links[0].workflow_id, "wf-parent-1");
       assert.equal(links[0].media_id, "media-link-1");
@@ -2205,8 +2205,8 @@ describe("V3 Base Nodes Suite", () => {
       assert.equal(res.status, "success");
       assert.equal(rows.get("media-link-1").status, "success");
     } finally {
-      WorkflowMediaRepository.clearMemory();
-      WorkflowMediaRepository.disableTestMemoryFallback();
+      AssetMediaRepository.clearMemory();
+      AssetMediaRepository.disableTestMemoryFallback();
     }
   });
 
@@ -2416,7 +2416,7 @@ describe("V3 Base Nodes Suite", () => {
           }
           return true;
         },
-        getWorkflowPrimaryMedia: async (id) => mediaMap.get(id) || null,
+        getAssetPrimaryMedia: async (id) => mediaMap.get(id) || null,
       }
     );
 

@@ -33,10 +33,10 @@ import http from "node:http";
 import express from "express";
 import { workflowsRouter as generationWorkflowsRouter } from "#generation/api";
 import { workflowsRouter as mediaWorkflowsRouter } from "#media/api";
-import { WorkflowAuthorizationService } from "#media/tools";
+import { AssetAuthorizationService } from "#media/tools";
 import {
   assertSecurityConfiguredForEnvironment,
-  workflowService,
+  assetService,
   projectReadService,
   db,
   createOwnershipResolvers,
@@ -911,14 +911,14 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
       assert.equal(envConfig.rawDevAuthBypass, undefined, "rawDevAuthBypass must be completely removed");
     });
 
-    it("WorkflowAuthorizationService has no dev bypass and enforces ownership even if DEV_AUTH_BYPASS=true", async () => {
+    it("AssetAuthorizationService has no dev bypass and enforces ownership even if DEV_AUTH_BYPASS=true", async () => {
       const origBypass = process.env.DEV_AUTH_BYPASS;
       try {
         process.env.DEV_AUTH_BYPASS = "true";
-        const service = new WorkflowAuthorizationService({
+        const service = new AssetAuthorizationService({
           db: {
             media: { findMediaOwnershipRecord: async () => ({ id: "m-1", project: { user_id: "owner-1" } }) },
-            workflows: { client: () => ({ from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) }) }) },
+            assets: { findOwnershipById: async () => null },
           },
         });
         assert.equal(service._isBypassed, undefined, "_isBypassed must be completely removed");
@@ -969,7 +969,7 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
 
     before(async () => {
       origGetProjectData = projectReadService.getProjectData;
-      origUpdateMetadata = workflowService.updateWorkflowMetadata;
+      origUpdateMetadata = assetService.updateAssetMetadata;
 
       // Mock getProjectData strictly enforcing ownership
       projectReadService.getProjectData = async ({ projectId, userId }) => {
@@ -994,15 +994,15 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
         throw err;
       };
 
-      // Mock updateWorkflowMetadata strictly delegating to authService
-      workflowService.updateWorkflowMetadata = async ({ workflowId, updates, userId, req }) => {
-        const isAuthorized = await workflowService.authService.verifyWorkflowOwnership(workflowId, userId, req);
+      // Mock updateAssetMetadata strictly delegating to authService
+      assetService.updateAssetMetadata = async ({ assetId, updates, userId, req }) => {
+        const isAuthorized = await assetService.authService.verifyAssetOwnership(assetId, userId, req);
         if (!isAuthorized) {
-          const err = new Error("Workflow not found");
+          const err = new Error("Asset not found");
           err.statusCode = 404;
           throw err;
         }
-        return { workflow: { id: workflowId, ...updates } };
+        return { asset: { id: assetId, ...updates } };
       };
 
       const app = express();
@@ -1022,7 +1022,7 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
 
     after(async () => {
       projectReadService.getProjectData = origGetProjectData;
-      workflowService.updateWorkflowMetadata = origUpdateMetadata;
+      assetService.updateAssetMetadata = origUpdateMetadata;
       if (server) {
         await new Promise((resolve) => server.close(resolve));
       }
@@ -1098,9 +1098,9 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
       it("a) internal secret + x-user-id = User A + foreign workflow of User B -> 404, reveals nothing", async () => {
         process.env.INTERNAL_AUTH_ENABLED = "true";
 
-        // Mock authService ownership check for foreign workflow
-        const origVerifyOwnership = workflowService.authService.verifyWorkflowOwnership;
-        workflowService.authService.verifyWorkflowOwnership = async (wfId, userId, req) => {
+        // Mock authService ownership check for foreign asset
+        const origVerifyOwnership = assetService.authService.verifyAssetOwnership;
+        assetService.authService.verifyAssetOwnership = async (wfId, userId, req) => {
           if (wfId === "wf-user-B" && userId !== USER_B) return false;
           return true;
         };
@@ -1121,15 +1121,15 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
           assert.equal(body.ok, false);
           assert.match(body.message, /not found/i);
         } finally {
-          workflowService.authService.verifyWorkflowOwnership = origVerifyOwnership;
+          assetService.authService.verifyAssetOwnership = origVerifyOwnership;
         }
       });
 
       it("b) internal secret + x-user-id = User A + own workflow of User A -> 200", async () => {
         process.env.INTERNAL_AUTH_ENABLED = "true";
 
-        const origVerifyOwnership = workflowService.authService.verifyWorkflowOwnership;
-        workflowService.authService.verifyWorkflowOwnership = async (wfId, userId, req) => {
+        const origVerifyOwnership = assetService.authService.verifyAssetOwnership;
+        assetService.authService.verifyAssetOwnership = async (wfId, userId, req) => {
           if (wfId === "wf-user-A" && userId === USER_A) return true;
           return false;
         };
@@ -1149,7 +1149,7 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
           const body = await res.json();
           assert.equal(body.ok, true);
         } finally {
-          workflowService.authService.verifyWorkflowOwnership = origVerifyOwnership;
+          assetService.authService.verifyAssetOwnership = origVerifyOwnership;
         }
       });
 

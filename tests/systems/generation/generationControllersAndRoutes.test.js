@@ -5,10 +5,10 @@ import * as videoController from "../../../src/systems/generation/internal/contr
 import { generateImage } from "../../../src/systems/generation/internal/controllers/imageController.js";
 import { generateVideo } from "../../../src/systems/generation/internal/controllers/videoController.js";
 import { deleteItem, toggleLike } from "../../../src/systems/generation/internal/controllers/generationsMutationController.js";
-import { deleteWorkflow, bulkDeleteWorkflows, deleteMedia } from "../../../src/systems/media/internal/assets/controllers/workflowsController.js";
+import { deleteAsset, bulkDeleteAssets, deleteMedia } from "../../../src/systems/media/internal/assets/controllers/assetsController.js";
 import { imagesRouter, workflowsRouter as generationWorkflowsRouter } from "#generation/api";
 import { workflowsRouter as mediaWorkflowsRouter } from "#media/api";
-import { generationRequestService, db, workflowService, workflowDispatcher, characterService, folderService, trashService } from "../../../src/container.js";
+import { generationRequestService, db, assetService, workflowDispatcher, characterService, folderService, trashService } from "../../../src/container.js";
 import { MediaConflictError } from "#media/tools";
 import { validateModelInputs } from "#models/tools";
 import { AppError } from "#shared";
@@ -222,7 +222,7 @@ describe("generationsMutationController contracts", () => {
     let originalFindByUser;
 
     beforeEach(() => {
-        originalDeleteMedia = workflowService?.deleteMedia;
+        originalDeleteMedia = assetService?.deleteMedia;
         originalFindMediaById = db.media?.findById;
         originalFindByUser = db.projects?.findByUser;
 
@@ -235,8 +235,8 @@ describe("generationsMutationController contracts", () => {
     });
 
     afterEach(() => {
-        if (workflowService) {
-            workflowService.deleteMedia = originalDeleteMedia;
+        if (assetService) {
+            assetService.deleteMedia = originalDeleteMedia;
         }
         if (db.media) {
             db.media.findById = originalFindMediaById;
@@ -246,9 +246,9 @@ describe("generationsMutationController contracts", () => {
         }
     });
 
-    it("deleteItem delegates to workflowService.deleteMedia and does not query collection_items", async () => {
+    it("deleteItem delegates to assetService.deleteMedia and does not query collection_items", async () => {
         let calledWith = null;
-        workflowService.deleteMedia = async (args) => {
+        assetService.deleteMedia = async (args) => {
             calledWith = args;
             return { deleted: true, mediaId: args.mediaId };
         };
@@ -268,7 +268,7 @@ describe("generationsMutationController contracts", () => {
 
         await deleteItem(req, res);
 
-        assert.ok(calledWith, "workflowService.deleteMedia should have been called");
+        assert.ok(calledWith, "assetService.deleteMedia should have been called");
         assert.equal(calledWith.mediaId, "media-uuid-123");
         assert.equal(calledWith.userId, "user-1");
         assert.equal(responseJson?.ok, true);
@@ -283,7 +283,7 @@ describe("generationsMutationController contracts", () => {
         ];
 
         let deleteMediaCalls = [];
-        workflowService.deleteMedia = async ({ mediaId, userId }) => {
+        assetService.deleteMedia = async ({ mediaId, userId }) => {
             deleteMediaCalls.push({ mediaId, userId });
             const idx = remainingWorkflowLinks.findIndex((l) => l.media_id === mediaId);
             if (idx >= 0) {
@@ -324,7 +324,7 @@ describe("generationsMutationController contracts", () => {
     });
 
     it("deleteItem propagates 404 when user does not own media", async () => {
-        workflowService.deleteMedia = async () => {
+        assetService.deleteMedia = async () => {
             const err = new Error("Media not found");
             err.statusCode = 404;
             throw err;
@@ -433,15 +433,15 @@ function fakeReq(id, userId) {
 }
 
 beforeEach(() => {
-    originalDeleteMedia = workflowService?.deleteMedia;
+    originalDeleteMedia = assetService?.deleteMedia;
     originalMediaFindById = db.media?.findById;
     originalProjectsFindByUser = db.projects?.findByUser;
     hadCollectionItems = Object.prototype.hasOwnProperty.call(db, "collection_items");
 });
 
 afterEach(() => {
-    if (workflowService) {
-        workflowService.deleteMedia = originalDeleteMedia;
+    if (assetService) {
+        assetService.deleteMedia = originalDeleteMedia;
     }
     if (db.media) {
         if (originalMediaFindById === undefined) {
@@ -469,7 +469,7 @@ describe("generationsMutation mounted-handler error masking boundary", () => {
             findById: async (id) => ({ id, user_id: "user-1" }),
             delete: async () => { throw INTERNAL_ERROR; },
         };
-        workflowService.deleteMedia = async () => { throw INTERNAL_ERROR; };
+        assetService.deleteMedia = async () => { throw INTERNAL_ERROR; };
 
         const res = fakeRes();
         await deleteItem(fakeReq("media-1", "user-1"), res);
@@ -601,7 +601,7 @@ describe("F2.5-c — Controller Error-Path Boundary Tests (Image, Video, Charact
     characterRows = new Map();
 
     origDbMedia = db.media;
-    origDbWorkflows = db.workflows;
+    origDbWorkflows = db.assets;
     origDbProjects = db.projects;
     origDbCharacters = db.characters;
     origDbCharacterMedia = db.characterMedia;
@@ -625,9 +625,9 @@ describe("F2.5-c — Controller Error-Path Boundary Tests (Image, Video, Charact
       },
     };
 
-    db.workflows = {
-      createWorkflow: async (data) => data,
-      getWorkflow: async (id) => null,
+    db.assets = {
+      createAsset: async (data) => data,
+      findById: async (id) => null,
     };
 
     db.projects = {
@@ -668,7 +668,7 @@ describe("F2.5-c — Controller Error-Path Boundary Tests (Image, Video, Charact
 
   afterEach(() => {
     db.media = origDbMedia;
-    db.workflows = origDbWorkflows;
+    db.assets = origDbWorkflows;
     db.projects = origDbProjects;
     db.characters = origDbCharacters;
     db.characterMedia = origDbCharacterMedia;
@@ -1034,7 +1034,7 @@ describe("RC1.1-R3 — Count Parameter Current Server Behavior Test", () => {
     createdMedia = [];
     enqueueCalls = [];
 
-    origCreateWorkflow = db.workflows.createWorkflow;
+    origCreateWorkflow = db.assets.createAsset;
     origCreateMedia = db.media.createMedia;
     origLaunch = workflowDispatcher.dispatch;
     origProjectsFindByUser = db.projects?.findByUser;
@@ -1044,7 +1044,7 @@ describe("RC1.1-R3 — Count Parameter Current Server Behavior Test", () => {
       findByUser: async (userId, projectId) => [{ id: projectId, user_id: userId }],
     };
 
-    db.workflows.createWorkflow = async (data) => {
+    db.assets.createAsset = async (data) => {
       createdWorkflows.push(data);
       return data;
     };
@@ -1066,7 +1066,7 @@ describe("RC1.1-R3 — Count Parameter Current Server Behavior Test", () => {
   });
 
   afterEach(() => {
-    db.workflows.createWorkflow = origCreateWorkflow;
+    db.assets.createAsset = origCreateWorkflow;
     db.media.createMedia = origCreateMedia;
     workflowDispatcher.dispatch = origLaunch;
     if (db.projects) db.projects.findByUser = origProjectsFindByUser;
@@ -1206,8 +1206,8 @@ describe("Generation & Gen-Edit APIs — All Models & Parameters Boundary Suite"
 
   after(async () => {
     supabase.auth.getUser = origGetUser;
-    if (origVerifyWorkflowOwnership && workflowService?.authService) {
-      workflowService.authService.verifyWorkflowOwnership = origVerifyWorkflowOwnership;
+    if (origVerifyWorkflowOwnership && assetService?.authService) {
+      assetService.authService.verifyAssetOwnership = origVerifyWorkflowOwnership;
     }
     await Promise.allSettled([
       rateLimitRedisConnection?.quit().catch(() => rateLimitRedisConnection?.disconnect()),
@@ -1226,15 +1226,14 @@ describe("Generation & Gen-Edit APIs — All Models & Parameters Boundary Suite"
     originalFindByUser = db.projects?.findByUser;
     originalFindProjectById = db.projects?.findById;
     originalFindOwnedFolder = db.folders?.findOwnedInProject;
-    originalCreateWorkflow = db.workflows?.createWorkflow;
-    originalFindWorkflowById = db.workflows?.findById;
-    originalGetWorkflow = db.workflows?.getWorkflow;
-    originalUpdatePrimaryMedia = db.workflows?.updatePrimaryMedia;
+    originalCreateWorkflow = db.assets?.createAsset;
+    originalFindWorkflowById = db.assets?.findById;
+    originalUpdatePrimaryMedia = db.assets?.updatePrimaryMedia;
     originalCreateMedia = db.media?.createMedia;
     originalUpdateMedia = db.media?.updateMedia;
     originalFindMediaByIdOrWorkflow = db.media?.findMediaByIdOrWorkflow;
     originalFindMediaById = db.media?.findById;
-    originalLinkMedia = db.workflowMedia?.linkMedia;
+    originalLinkMedia = db.assetMedia?.linkMedia;
     originalFindByCharacterId = db.characters?.findByCharacterId;
     originalResolveElementRecord = db.elements?.resolveRecord;
     originalLaunch = workflowDispatcher?.dispatch;
@@ -1268,11 +1267,11 @@ describe("Generation & Gen-Edit APIs — All Models & Parameters Boundary Suite"
     };
 
     const ownedWorkflowIds = new Set(["wf-img-1", "wf-img-2", "wf-last-frame", "wf-vid-1", "wf-char-A", "wf-elem-A"]);
-    db.workflows.createWorkflow = async (wf) => {
+    db.assets.createAsset = async (wf) => {
       createdWorkflows.push(wf);
       return wf;
     };
-    db.workflows.findById = async (id) => {
+    db.assets.findById = async (id) => {
       if (ownedWorkflowIds.has(id)) {
         return { id, project_id: "proj-A", user_id: "user-A", workflow_type: "GENERATION" };
       }
@@ -1281,8 +1280,7 @@ describe("Generation & Gen-Edit APIs — All Models & Parameters Boundary Suite"
       }
       return null;
     };
-    db.workflows.getWorkflow = db.workflows.findById;
-    db.workflows.updatePrimaryMedia = async () => ({});
+    db.assets.updatePrimaryMedia = async () => ({});
 
     const ownedMediaIds = new Set(["media-img-1", "media-img-2", "media-last-frame", "media-vid-1"]);
     db.media.createMedia = async (m) => {
@@ -1301,8 +1299,8 @@ describe("Generation & Gen-Edit APIs — All Models & Parameters Boundary Suite"
     };
     db.media.findById = db.media.findMediaByIdOrWorkflow;
 
-    if (db.workflowMedia) {
-      db.workflowMedia.linkMedia = async () => ({});
+    if (db.assetMedia) {
+      db.assetMedia.linkMedia = async () => ({});
     }
 
     if (db.characters) {
@@ -1339,11 +1337,10 @@ describe("Generation & Gen-Edit APIs — All Models & Parameters Boundary Suite"
       db.projects.findById = originalFindProjectById;
     }
     if (db.folders) db.folders.findOwnedInProject = originalFindOwnedFolder;
-    if (db.workflows) {
-      db.workflows.createWorkflow = originalCreateWorkflow;
-      db.workflows.findById = originalFindWorkflowById;
-      db.workflows.getWorkflow = originalGetWorkflow;
-      db.workflows.updatePrimaryMedia = originalUpdatePrimaryMedia;
+    if (db.assets) {
+      db.assets.createAsset = originalCreateWorkflow;
+      db.assets.findById = originalFindWorkflowById;
+      db.assets.updatePrimaryMedia = originalUpdatePrimaryMedia;
     }
     if (db.media) {
       db.media.createMedia = originalCreateMedia;
@@ -1351,7 +1348,7 @@ describe("Generation & Gen-Edit APIs — All Models & Parameters Boundary Suite"
       db.media.findMediaByIdOrWorkflow = originalFindMediaByIdOrWorkflow;
       db.media.findById = originalFindMediaById;
     }
-    if (db.workflowMedia) db.workflowMedia.linkMedia = originalLinkMedia;
+    if (db.assetMedia) db.assetMedia.linkMedia = originalLinkMedia;
     if (db.characters) db.characters.findByCharacterId = originalFindByCharacterId;
     if (db.elements) db.elements.resolveRecord = originalResolveElementRecord;
     if (workflowDispatcher) workflowDispatcher.dispatch = originalLaunch;
@@ -1926,19 +1923,19 @@ describe("Generation Delete Endpoints — 409 MEDIA_PROCESSING Error Propagation
   });
 
   beforeEach(() => {
-    origDeleteMedia = workflowService.deleteMedia;
+    origDeleteMedia = assetService.deleteMedia;
     origRequestDelete = trashService.requestDelete;
     origRequestDeleteMany = trashService.requestDeleteMany;
   });
 
   afterEach(() => {
-    workflowService.deleteMedia = origDeleteMedia;
+    assetService.deleteMedia = origDeleteMedia;
     trashService.requestDelete = origRequestDelete;
     trashService.requestDeleteMany = origRequestDeleteMany;
   });
 
   it("DELETE /api/workflows/media/:media_id returns 409 with errorCode MEDIA_PROCESSING", async () => {
-    workflowService.deleteMedia = async () => {
+    assetService.deleteMedia = async () => {
       throw new MediaConflictError("Cannot delete media while it is still processing");
     };
 
@@ -1955,7 +1952,7 @@ describe("Generation Delete Endpoints — 409 MEDIA_PROCESSING Error Propagation
   });
 
   it("DELETE /api/workflows/items/:id returns 409 with errorCode MEDIA_PROCESSING", async () => {
-    workflowService.deleteMedia = async () => {
+    assetService.deleteMedia = async () => {
       throw new MediaConflictError("Cannot delete media while it is still processing");
     };
 

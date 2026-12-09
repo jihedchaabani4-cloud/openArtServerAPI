@@ -1,11 +1,11 @@
 import { describe, it, beforeEach, afterEach, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { WorkflowRepository, WorkflowAuthorizationService } from "#media/tools";
+import { AssetRepository, AssetAuthorizationService } from "#media/tools";
 import { ResolveRefsNode } from "../../../src/systems/workflow-engine/internal/nodes/index.js";
 import express from "express";
 import http from "node:http";
 import { workflowsRouter, imagesRouter, videoRouter } from "#generation/api";
-import { db, workflowDispatcher, elementService, workflowMediaService } from "../../../src/container.js";
+import { db, workflowDispatcher, elementService, assetMediaService } from "../../../src/container.js";
 import { rateLimitRedisConnection, redisConnection, workerRedisConnection } from "#shared/redis";
 import { supabase } from "#shared/db/supabase.js";
 import { toMediaIdList } from "#identity/tools";
@@ -18,21 +18,9 @@ process.env.NODE_ENV = "test";
 
 
 /**
- * Chainable fake of the Supabase query builder, per table:
- *   client().from("workflow").select(...).in("id", ids)  → awaited result
- *   client().from("media").select(...).eq(...).maybeSingle() → awaited result
+ * Repository fake matching AssetAuthorizationService's db.assets + db.media contract.
  */
 function fakeDb({ workflowRows, workflowError, mediaRow, mediaError, wfAsMediaRow, wfAsMediaError }) {
-    const build = () => {
-        const builder = {};
-        const finishArr = () => ({ data: workflowRows || [], error: workflowError || null });
-        builder.select = () => builder;
-        builder.eq = () => builder;
-        builder.in = async () => finishArr();
-        builder.maybeSingle = () => {};
-        builder.maybeSingle = async () => ({ data: mediaRow ?? wfAsMediaRow ?? null, error: (mediaError || wfAsMediaError) || null });
-        return builder;
-    };
     return {
         media: {
             findMediaOwnershipRecord: async () => {
@@ -40,15 +28,24 @@ function fakeDb({ workflowRows, workflowError, mediaRow, mediaError, wfAsMediaRo
                 return mediaRow ?? null;
             },
         },
-        workflows: { client: () => ({ from: () => build() }) },
+        assets: {
+            findOwnershipByIds: async () => {
+                if (workflowError) throw workflowError;
+                return workflowRows || [];
+            },
+            findOwnershipById: async () => {
+                if (wfAsMediaError) throw wfAsMediaError;
+                return wfAsMediaRow ?? null;
+            },
+        },
     };
 }
 
 function makeService(tables) {
-    return new WorkflowAuthorizationService({ db: tables });
+    return new AssetAuthorizationService({ db: tables });
 }
 
-describe("WorkflowAuthorizationService — fail-closed ownership", () => {
+describe("AssetAuthorizationService — fail-closed ownership", () => {
     let origBypass;
     beforeEach(() => {
         origBypass = process.env.DEV_AUTH_BYPASS;
@@ -58,7 +55,7 @@ describe("WorkflowAuthorizationService — fail-closed ownership", () => {
         if (origBypass !== undefined) process.env.DEV_AUTH_BYPASS = origBypass;
     });
 
-    describe("verifyWorkflowOwnershipBulk", () => {
+    describe("verifyAssetOwnershipBulk", () => {
         it("authorizes records owned by the requesting user", async () => {
             const service = makeService(fakeDb({
                 workflowRows: [
@@ -66,7 +63,7 @@ describe("WorkflowAuthorizationService — fail-closed ownership", () => {
                     { id: "wf-2", project: { user_id: "user-A" } },
                 ],
             }));
-            const owned = await service.verifyWorkflowOwnershipBulk(["wf-1", "wf-2"], "user-A");
+            const owned = await service.verifyAssetOwnershipBulk(["wf-1", "wf-2"], "user-A");
             assert.deepEqual(owned, ["wf-1", "wf-2"]);
         });
 
@@ -77,26 +74,26 @@ describe("WorkflowAuthorizationService — fail-closed ownership", () => {
                     { id: "wf-2", project: { user_id: "user-B" } },
                 ],
             }));
-            assert.equal(await service.verifyWorkflowOwnershipBulk(["wf-1", "wf-2"], "user-A"), null);
+            assert.equal(await service.verifyAssetOwnershipBulk(["wf-1", "wf-2"], "user-A"), null);
         });
 
         it("rejects records whose project has no owner (NULL user_id)", async () => {
             const service = makeService(fakeDb({
                 workflowRows: [{ id: "wf-1", project: { user_id: null } }],
             }));
-            const owned = await service.verifyWorkflowOwnershipBulk(["wf-1"], "user-A");
-            assert.equal(owned === null || owned?.length === 0, true, "null-owner workflows must not authorize any user");
+            const owned = await service.verifyAssetOwnershipBulk(["wf-1"], "user-A");
+            assert.equal(owned === null || owned?.length === 0, true, "null-owner assets must not authorize any user");
         });
 
         it("rejects records missing from the database", async () => {
             const service = makeService(fakeDb({ workflowRows: [] }));
-            assert.equal(await service.verifyWorkflowOwnershipBulk(["wf-ghost"], "user-A"), null);
+            assert.equal(await service.verifyAssetOwnershipBulk(["wf-ghost"], "user-A"), null);
         });
 
         it("propagates database errors instead of turning them into authorization results", async () => {
             const service = makeService(fakeDb({ workflowRows: [], workflowError: new Error("connection reset") }));
             await assert.rejects(
-                async () => service.verifyWorkflowOwnershipBulk(["wf-1"], "user-A"),
+                async () => service.verifyAssetOwnershipBulk(["wf-1"], "user-A"),
                 /connection reset/
             );
         });
@@ -359,11 +356,10 @@ describe("Reference and Media Ownership Security & Boundary Tests (Task T2c)", (
 
   beforeEach(() => {
     originalFindByUser = db.projects?.findByUser;
-    originalCreateWorkflow = db.workflows?.createWorkflow;
-    originalFindWorkflowById = db.workflows?.findById;
-    originalGetWorkflow = db.workflows?.getWorkflow;
-    originalGetPrimaryMediaUrl = db.workflows?.getPrimaryMediaUrl;
-    originalGetPrimaryMedia = db.workflows?.getPrimaryMedia;
+    originalCreateWorkflow = db.assets?.createAsset;
+    originalFindWorkflowById = db.assets?.findById;
+    originalGetPrimaryMediaUrl = db.assets?.getPrimaryMediaUrl;
+    originalGetPrimaryMedia = db.assets?.getPrimaryMedia;
     originalCreateMedia = db.media?.createMedia;
     originalFindMediaByIdOrWorkflow = db.media?.findMediaByIdOrWorkflow;
     originalFindMediaById = db.media?.findById;
@@ -389,16 +385,16 @@ describe("Reference and Media Ownership Security & Boundary Tests (Task T2c)", (
       };
     }
 
-    // Workflows:
+    // Assets:
     // "wf-user-A" belongs to "proj-user-A" (User A)
     // "wf-user-B" belongs to "proj-user-B" (User B)
-    if (db.workflows) {
-      db.workflows.createWorkflow = async (data) => {
+    if (db.assets) {
+      db.assets.createAsset = async (data) => {
         workflowCreationCalls.push(data);
         return { ...data, create_time: new Date().toISOString() };
       };
 
-      db.workflows.findById = async (id) => {
+      db.assets.findById = async (id) => {
         if (id === "wf-user-A") {
           return { id: "wf-user-A", project_id: "proj-user-A", workflow_type: "GENERATION", primary_media_id: "media-user-A" };
         }
@@ -411,9 +407,7 @@ describe("Reference and Media Ownership Security & Boundary Tests (Task T2c)", (
         return null;
       };
 
-      db.workflows.getWorkflow = db.workflows.findById;
-
-      db.workflows.getPrimaryMediaUrl = async (id) => {
+      db.assets.getPrimaryMediaUrl = async (id) => {
         if (id === "wf-user-A") return "https://cdn.example.com/user-a-primary.png";
         if (id === "wf-user-B") return "https://cdn.example.com/user-b-primary.png";
         return null;
@@ -495,12 +489,11 @@ describe("Reference and Media Ownership Security & Boundary Tests (Task T2c)", (
 
   afterEach(() => {
     if (db.projects) db.projects.findByUser = originalFindByUser;
-    if (db.workflows) {
-      db.workflows.createWorkflow = originalCreateWorkflow;
-      db.workflows.findById = originalFindWorkflowById;
-      db.workflows.getWorkflow = originalGetWorkflow;
-      db.workflows.getPrimaryMediaUrl = originalGetPrimaryMediaUrl;
-      db.workflows.getPrimaryMedia = originalGetPrimaryMedia;
+    if (db.assets) {
+      db.assets.createAsset = originalCreateWorkflow;
+      db.assets.findById = originalFindWorkflowById;
+      db.assets.getPrimaryMediaUrl = originalGetPrimaryMediaUrl;
+      db.assets.getPrimaryMedia = originalGetPrimaryMedia;
     }
     if (db.media) {
       db.media.createMedia = originalCreateMedia;
@@ -954,13 +947,10 @@ describe("Workflow user_id Persistence, updateFolderId Hardening, and UUID Valid
       );
     };
 
-    db.workflows.findById = async (id) => {
+    db.assets.findById = async (id) => {
       return workflows.find((w) => w.id === id) || null;
     };
-    db.workflows.getWorkflow = async (id) => {
-      return workflows.find((w) => w.id === id) || null;
-    };
-    db.workflows.updateFolderId = async (workflowId, folderId, userId, projectId) => {
+    db.assets.updateFolderId = async (workflowId, folderId, userId, projectId) => {
       if (!workflowId || !userId || !projectId) {
         throw new Error("workflowId, userId, and projectId are required");
       }
@@ -981,8 +971,8 @@ describe("Workflow user_id Persistence, updateFolderId Hardening, and UUID Valid
     it("ElementService.createElement sets user_id directly on standalone element row (zero workflow row)", async () => {
       let createdWf = null;
       let createdElem = null;
-      const origCreate = db.workflows.createWorkflow;
-      db.workflows.createWorkflow = async (data) => {
+      const origCreate = db.assets.createAsset;
+      db.assets.createAsset = async (data) => {
         createdWf = data;
         return { id: "elem-wf-1", ...data };
       };
@@ -1013,23 +1003,23 @@ describe("Workflow user_id Persistence, updateFolderId Hardening, and UUID Valid
         assert.equal(createdElem.user_id, "00000000-0000-0000-0000-000000000001", "user_id must be populated from authenticated user");
         assert.equal(createdElem.workflow_id, undefined, "Dropped workflow_id column must not be written");
       } finally {
-        db.workflows.createWorkflow = origCreate;
+        db.assets.createAsset = origCreate;
         elementService.mediaService.addReferenceMedia = origAddRef;
         elementService.analysisService = origAnalysis;
         db.elements.create = origElCreate;
       }
     });
 
-    it("WorkflowMediaService.detachMedia sets user_id on created standalone workflow row", async () => {
+    it("AssetMediaService.detachMedia sets user_id on created standalone asset row", async () => {
       let createdWf = null;
-      const origCreate = db.workflows.createWorkflow;
-      db.workflows.createWorkflow = async (data) => {
+      const origCreate = db.assets.createAsset;
+      db.assets.createAsset = async (data) => {
         createdWf = data;
         return { id: "detached-wf-1", ...data };
       };
 
-      const origAuth = workflowMediaService.authService.verifyMediaOwnership;
-      workflowMediaService.authService.verifyMediaOwnership = async () => true;
+      const origAuth = assetMediaService.authService.verifyMediaOwnership;
+      assetMediaService.authService.verifyMediaOwnership = async () => true;
 
       const origMediaFindById = db.media.findById;
       db.media.findById = async () => ({
@@ -1042,27 +1032,27 @@ describe("Workflow user_id Persistence, updateFolderId Hardening, and UUID Valid
 
       const origMediaUpdate = db.media.updateFields;
       db.media.updateFields = async () => ({});
-      const origWfUpdate = db.workflows.updateFields;
-      db.workflows.updateFields = async () => ({});
-      const origFindById = db.workflows.findById;
-      db.workflows.findById = async () => null;
+      const origWfUpdate = db.assets.updateFields;
+      db.assets.updateFields = async () => ({});
+      const origFindById = db.assets.findById;
+      db.assets.findById = async () => null;
 
       try {
-        await workflowMediaService.detachMedia({
+        await assetMediaService.detachMedia({
           mediaId: "media-1",
           userId: "00000000-0000-0000-0000-000000000001",
           projectId: "11111111-1111-1111-1111-111111111111",
         });
 
-        assert.ok(createdWf, "createWorkflow was called");
-        assert.equal(createdWf.user_id, "00000000-0000-0000-0000-000000000001", "user_id must be populated on detached workflow");
+        assert.ok(createdWf, "createAsset was called");
+        assert.equal(createdWf.user_id, "00000000-0000-0000-0000-000000000001", "user_id must be populated on detached asset");
       } finally {
-        db.workflows.createWorkflow = origCreate;
-        workflowMediaService.authService.verifyMediaOwnership = origAuth;
+        db.assets.createAsset = origCreate;
+        assetMediaService.authService.verifyMediaOwnership = origAuth;
         db.media.findById = origMediaFindById;
         db.media.updateFields = origMediaUpdate;
-        db.workflows.updateFields = origWfUpdate;
-        db.workflows.findById = origFindById;
+        db.assets.updateFields = origWfUpdate;
+        db.assets.findById = origFindById;
       }
     });
   });
@@ -1097,9 +1087,9 @@ describe("Workflow user_id Persistence, updateFolderId Hardening, and UUID Valid
     });
   });
 
-  describe("3. WorkflowRepository.updateFolderId Contract & Error Mapping", () => {
+  describe("3. AssetRepository.updateFolderId Contract & Error Mapping", () => {
     it("throws if userId or projectId is missing", async () => {
-      const repo = new WorkflowRepository();
+      const repo = new AssetRepository();
       await assert.rejects(
         () => repo.updateFolderId("44444444-4444-4444-4444-444444444444", "33333333-3333-3333-3333-333333333333", null, "11111111-1111-1111-1111-111111111111"),
         /required/i
@@ -1111,7 +1101,7 @@ describe("Workflow user_id Persistence, updateFolderId Hardening, and UUID Valid
     });
 
     it("maps PGRST116 (zero rows updated) to 404 error", async () => {
-      const repo = new WorkflowRepository();
+      const repo = new AssetRepository();
       const origClient = repo.client.bind(repo);
       repo.client = () => ({
         from: () => ({
@@ -1141,7 +1131,7 @@ describe("Workflow user_id Persistence, updateFolderId Hardening, and UUID Valid
     });
 
     it("maps 23503 (foreign key constraint violation) to 404 error", async () => {
-      const repo = new WorkflowRepository();
+      const repo = new AssetRepository();
       const origClient = repo.client.bind(repo);
       repo.client = () => ({
         from: () => ({

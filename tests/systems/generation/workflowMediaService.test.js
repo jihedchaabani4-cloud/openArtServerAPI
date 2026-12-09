@@ -1,16 +1,16 @@
 import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { sanitizeStoragePath } from "../../../src/systems/media/internal/assets/services/WorkflowMediaService.js";
+import { sanitizeStoragePath } from "../../../src/systems/media/internal/assets/services/AssetMediaService.js";
 import {
-    WorkflowService,
-    WorkflowMediaService,
+    AssetService,
+    AssetMediaService,
     QuotaError,
     ValidationError,
     UploadError,
     MediaConflictError,
     isWorkflowReferenceQuotaError,
-    WorkflowMediaRepository,
+    AssetMediaRepository,
     ElementService,
     ElementMediaService,
     ElementRepository,
@@ -19,8 +19,8 @@ import {
 } from "#media/tools";
 import { formatWorkflowReferenceQuotaMessage } from "../../../src/systems/media/internal/errors.js";
 import { CrudServiceError, baseLogger } from "#shared";
-import { deleteMedia as workflowsControllerDeleteMedia } from "../../../src/systems/media/internal/assets/controllers/workflowsController.js";
-import { workflowService } from "../../../src/container.js";
+import { deleteMedia as assetsControllerDeleteMedia } from "../../../src/systems/media/internal/assets/controllers/assetsController.js";
+import { assetService } from "../../../src/container.js";
 
 // ─── Source: workflowMediaServiceAttachAndRollback.test.js ───
 {
@@ -35,51 +35,47 @@ function createMockHarness() {
     const callLog = [];
 
     const db = {
-        workflows: {
+        assets: {
             findById: async (id, fields = "*") => {
-                callLog.push({ op: "workflows.findById", id });
-                const wf = workflows.get(id);
-                return wf ? { ...wf } : null;
-            },
-            getWorkflow: async (id) => {
-                callLog.push({ op: "workflows.getWorkflow", id });
+                callLog.push({ op: "assets.findById", id });
                 const wf = workflows.get(id);
                 return wf ? { ...wf } : null;
             },
             updatePrimaryMedia: async (workflowId, primaryMediaId) => {
-                callLog.push({ op: "workflows.updatePrimaryMedia", workflowId, primaryMediaId });
+                callLog.push({ op: "assets.updatePrimaryMedia", workflowId, primaryMediaId });
                 const wf = workflows.get(workflowId);
                 if (wf) {
                     wf.primary_media_id = primaryMediaId;
                 }
                 return { id: workflowId, primary_media_id: primaryMediaId };
             },
-            conditionalRestorePrimaryMedia: async ({ workflowId, expectedPrimaryMediaId, restorePrimaryMediaId }) => {
-                callLog.push({ op: "workflows.conditionalRestorePrimaryMedia", workflowId, expectedPrimaryMediaId, restorePrimaryMediaId });
-                const wf = workflows.get(workflowId);
+            conditionalRestorePrimaryMedia: async ({ assetId, workflowId, expectedPrimaryMediaId, restorePrimaryMediaId }) => {
+                const targetId = assetId || workflowId;
+                callLog.push({ op: "assets.conditionalRestorePrimaryMedia", assetId: targetId, expectedPrimaryMediaId, restorePrimaryMediaId });
+                const wf = workflows.get(targetId);
                 if (wf && wf.primary_media_id === expectedPrimaryMediaId) {
                     wf.primary_media_id = restorePrimaryMediaId || null;
-                    return { workflowId, updated: true, primary_media_id: wf.primary_media_id };
+                    return { assetId: targetId, workflowId: targetId, updated: true, primary_media_id: wf.primary_media_id };
                 }
-                return { workflowId, updated: false, primary_media_id: wf?.primary_media_id || null };
+                return { assetId: targetId, workflowId: targetId, updated: false, primary_media_id: wf?.primary_media_id || null };
             },
             updateFields: async (workflowId, fields) => {
-                callLog.push({ op: "workflows.updateFields", workflowId, fields });
+                callLog.push({ op: "assets.updateFields", workflowId, fields });
                 const wf = workflows.get(workflowId);
                 if (wf) {
                     Object.assign(wf, fields);
                 }
                 return { id: workflowId, ...(wf || {}) };
             },
-            createWorkflow: async (fields) => {
+            createAsset: async (fields) => {
                 const id = fields.id || randomUUID();
                 const record = { id, ...fields };
                 workflows.set(id, record);
-                callLog.push({ op: "workflows.createWorkflow", id });
+                callLog.push({ op: "assets.createAsset", id });
                 return record;
             },
             deleteById: async (id) => {
-                callLog.push({ op: "workflows.deleteById", id });
+                callLog.push({ op: "assets.deleteById", id });
                 workflows.delete(id);
                 return true;
             },
@@ -103,25 +99,27 @@ function createMockHarness() {
                 return true;
             },
         },
-        workflowMedia: {
-            findByWorkflow: async (workflowId) => {
-                return workflowMedia.filter((wm) => wm.workflow_id === workflowId);
+        assetMedia: {
+            findByAsset: async (assetId) => {
+                return workflowMedia.filter((wm) => (wm.asset_id || wm.workflow_id) === assetId);
             },
             findByMedia: async (mediaId) => {
                 return workflowMedia.filter((wm) => wm.media_id === mediaId);
             },
-            getPrimaryMedia: async (workflowId) => {
-                return workflowMedia.find((wm) => wm.workflow_id === workflowId && wm.is_primary === true) || null;
+            getPrimaryMedia: async (assetId) => {
+                return workflowMedia.find((wm) => (wm.asset_id || wm.workflow_id) === assetId && wm.is_primary === true) || null;
             },
-            attachReferenceMedia: async ({ workflowId, mediaId, role = "detail", maxAllowed = 6, autoPrimary = true }) => {
-                callLog.push({ op: "workflowMedia.attachReferenceMedia", workflowId, mediaId, role, maxAllowed, autoPrimary });
+            attachReferenceMedia: async ({ assetId, workflowId, mediaId, role = "detail", maxAllowed = 6, autoPrimary = true }) => {
+                const targetId = assetId || workflowId;
+                callLog.push({ op: "assetMedia.attachReferenceMedia", assetId: targetId, workflowId: targetId, mediaId, role, maxAllowed, autoPrimary });
                 const currentRelations = workflowMedia.filter(
-                    (wm) => wm.workflow_id === workflowId && wm.role === role
+                    (wm) => (wm.asset_id || wm.workflow_id) === targetId && wm.role === role
                 );
                 const existing = currentRelations.find((wm) => wm.media_id === mediaId);
                 if (existing) {
                     return {
-                        workflow_id: workflowId,
+                        asset_id: targetId,
+                        workflow_id: targetId,
                         media_id: mediaId,
                         role,
                         is_primary: Boolean(existing.is_primary),
@@ -141,13 +139,12 @@ function createMockHarness() {
                 const autoPrimaryEffective = autoPrimary === undefined || autoPrimary === null ? true : Boolean(autoPrimary);
                 let is_primary = false;
                 if (autoPrimaryEffective) {
-                    const hasPrimary = workflowMedia.some((wm) => wm.workflow_id === workflowId && wm.is_primary === true);
+                    const hasPrimary = workflowMedia.some((wm) => (wm.asset_id || wm.workflow_id) === targetId && wm.is_primary === true);
                     is_primary = !hasPrimary;
                 }
-                // Faithful to attach_workflow_reference_media: writes workflow_media.is_primary only,
-                // never workflows.primary_media_id.
                 const link = {
-                    workflow_id: workflowId,
+                    asset_id: targetId,
+                    workflow_id: targetId,
                     media_id: mediaId,
                     role,
                     is_primary,
@@ -155,7 +152,8 @@ function createMockHarness() {
                 };
                 workflowMedia.push(link);
                 return {
-                    workflow_id: workflowId,
+                    asset_id: targetId,
+                    workflow_id: targetId,
                     media_id: mediaId,
                     role,
                     is_primary,
@@ -164,29 +162,32 @@ function createMockHarness() {
                     is_existing: false,
                 };
             },
-            setPrimaryMedia: async ({ workflowId, mediaId }) => {
-                callLog.push({ op: "workflowMedia.setPrimaryMedia", workflowId, mediaId });
+            setPrimaryMedia: async ({ assetId, workflowId, mediaId }) => {
+                const targetId = assetId || workflowId;
+                callLog.push({ op: "assetMedia.setPrimaryMedia", assetId: targetId, workflowId: targetId, mediaId });
                 for (const wm of workflowMedia) {
-                    if (wm.workflow_id === workflowId) {
+                    if ((wm.asset_id || wm.workflow_id) === targetId) {
                         wm.is_primary = wm.media_id === mediaId;
                     }
                 }
-                return { workflow_id: workflowId, media_id: mediaId, is_primary: true };
+                return { asset_id: targetId, workflow_id: targetId, media_id: mediaId, is_primary: true };
             },
-            clearPrimaryMedia: async ({ workflowId }) => {
-                callLog.push({ op: "workflowMedia.clearPrimaryMedia", workflowId });
+            clearPrimaryMedia: async ({ assetId, workflowId }) => {
+                const targetId = assetId || workflowId;
+                callLog.push({ op: "assetMedia.clearPrimaryMedia", assetId: targetId, workflowId: targetId });
                 for (const wm of workflowMedia) {
-                    if (wm.workflow_id === workflowId) {
+                    if ((wm.asset_id || wm.workflow_id) === targetId) {
                         wm.is_primary = false;
                     }
                 }
-                return { workflow_id: workflowId, cleared: true };
+                return { asset_id: targetId, workflow_id: targetId, cleared: true };
             },
-            unlink: async ({ workflowId, mediaId, role = null }) => {
-                callLog.push({ op: "workflowMedia.unlink", workflowId, mediaId, role });
+            unlink: async ({ assetId, workflowId, mediaId, role = null }) => {
+                const targetId = assetId || workflowId;
+                callLog.push({ op: "assetMedia.unlink", assetId: targetId, workflowId: targetId, mediaId, role });
                 for (let i = workflowMedia.length - 1; i >= 0; i--) {
                     const wm = workflowMedia[i];
-                    const matchWf = !workflowId || wm.workflow_id === workflowId;
+                    const matchWf = !targetId || (wm.asset_id || wm.workflow_id) === targetId;
                     const matchMedia = !mediaId || wm.media_id === mediaId;
                     const matchRole = !role || wm.role === role;
                     if (matchWf && matchMedia && matchRole) {
@@ -222,8 +223,8 @@ function createMockHarness() {
     };
 
     const authService = {
-        verifyWorkflowOwnership: async (workflowId, userId) => {
-            const wf = workflows.get(workflowId);
+        verifyAssetOwnership: async (assetId, userId) => {
+            const wf = workflows.get(assetId);
             return Boolean(wf && (!userId || wf.user_id === userId));
         },
         verifyMediaOwnership: async (mediaId, userId) => {
@@ -232,7 +233,7 @@ function createMockHarness() {
         },
     };
 
-    const service = new WorkflowMediaService({
+    const service = new AssetMediaService({
         db,
         storageService,
         authService,
@@ -256,59 +257,59 @@ function createMockHarness() {
 describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollback Order", () => {
     describe("1. Contract & Input Validation", () => {
         it("throws an error at construction if authService or mediaUploadService is missing (fail-fast)", () => {
-            const validAuth = { verifyWorkflowOwnership: async () => true };
+            const validAuth = { verifyAssetOwnership: async () => true };
             const validUpload = { discard: async () => {} };
 
             // authService validation
             assert.throws(
-                () => new WorkflowMediaService({ db: {}, storageService: {}, mediaUploadService: validUpload }),
-                /WorkflowMediaService requires authService with verifyWorkflowOwnership method\./
+                () => new AssetMediaService({ db: {}, storageService: {}, mediaUploadService: validUpload }),
+                /AssetMediaService requires authService with verifyAssetOwnership method\./
             );
             assert.throws(
-                () => new WorkflowMediaService({ db: {}, storageService: {}, mediaUploadService: validUpload, authService: {} }),
-                /WorkflowMediaService requires authService with verifyWorkflowOwnership method\./
+                () => new AssetMediaService({ db: {}, storageService: {}, mediaUploadService: validUpload, authService: {} }),
+                /AssetMediaService requires authService with verifyAssetOwnership method\./
             );
             assert.throws(
-                () => new WorkflowMediaService({ db: {}, storageService: {}, mediaUploadService: validUpload, authService: { verifyWorkflowOwnership: "not-a-func" } }),
-                /WorkflowMediaService requires authService with verifyWorkflowOwnership method\./
+                () => new AssetMediaService({ db: {}, storageService: {}, mediaUploadService: validUpload, authService: { verifyAssetOwnership: "not-a-func" } }),
+                /AssetMediaService requires authService with verifyAssetOwnership method\./
             );
             // Single dependency key: the legacy workflowAuthService alias does not satisfy authService
             assert.throws(
-                () => new WorkflowMediaService({
-                    db: { workflowMedia: { findByMedia: async () => [] } },
+                () => new AssetMediaService({
+                    db: { assetMedia: { findByMedia: async () => [] } },
                     storageService: {},
                     mediaUploadService: validUpload,
                     workflowAuthService: validAuth,
                 }),
-                /WorkflowMediaService requires authService with verifyWorkflowOwnership method\./
+                /AssetMediaService requires authService with verifyAssetOwnership method\./
             );
 
             // mediaUploadService validation
             assert.throws(
-                () => new WorkflowMediaService({ db: {}, storageService: {}, authService: validAuth }),
-                /WorkflowMediaService requires mediaUploadService with a discard method\./
+                () => new AssetMediaService({ db: {}, storageService: {}, authService: validAuth }),
+                /AssetMediaService requires mediaUploadService with a discard method\./
             );
             assert.throws(
-                () => new WorkflowMediaService({ db: {}, storageService: {}, authService: validAuth, mediaUploadService: {} }),
-                /WorkflowMediaService requires mediaUploadService with a discard method\./
+                () => new AssetMediaService({ db: {}, storageService: {}, authService: validAuth, mediaUploadService: {} }),
+                /AssetMediaService requires mediaUploadService with a discard method\./
             );
             assert.throws(
-                () => new WorkflowMediaService({ db: {}, storageService: {}, authService: validAuth, mediaUploadService: { discard: "not-a-func" } }),
-                /WorkflowMediaService requires mediaUploadService with a discard method\./
+                () => new AssetMediaService({ db: {}, storageService: {}, authService: validAuth, mediaUploadService: { discard: "not-a-func" } }),
+                /AssetMediaService requires mediaUploadService with a discard method\./
             );
 
-            // db.workflowMedia.findByMedia validation
+            // db.assetMedia.findByMedia validation
             assert.throws(
-                () => new WorkflowMediaService({ db: {}, storageService: {}, authService: validAuth, mediaUploadService: validUpload }),
-                /WorkflowMediaService requires db\.workflowMedia with findByMedia method\./
+                () => new AssetMediaService({ db: {}, storageService: {}, authService: validAuth, mediaUploadService: validUpload }),
+                /AssetMediaService requires db\.assetMedia with findByMedia method\./
             );
             assert.throws(
-                () => new WorkflowMediaService({ db: { workflowMedia: {} }, storageService: {}, authService: validAuth, mediaUploadService: validUpload }),
-                /WorkflowMediaService requires db\.workflowMedia with findByMedia method\./
+                () => new AssetMediaService({ db: { assetMedia: {} }, storageService: {}, authService: validAuth, mediaUploadService: validUpload }),
+                /AssetMediaService requires db\.assetMedia with findByMedia method\./
             );
             assert.throws(
-                () => new WorkflowMediaService({ db: { workflowMedia: { findByMedia: "not-a-func" } }, storageService: {}, authService: validAuth, mediaUploadService: validUpload }),
-                /WorkflowMediaService requires db\.workflowMedia with findByMedia method\./
+                () => new AssetMediaService({ db: { assetMedia: { findByMedia: "not-a-func" } }, storageService: {}, authService: validAuth, mediaUploadService: validUpload }),
+                /AssetMediaService requires db\.assetMedia with findByMedia method\./
             );
         });
 
@@ -433,13 +434,13 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
             }
         });
 
-        it("in-memory double handles autoPrimary: false -> sets is_primary: false on workflow with no primary", async () => {
-            WorkflowMediaRepository.enableTestMemoryFallback();
-            WorkflowMediaRepository.clearMemory();
-            const repo = new WorkflowMediaRepository();
+        it("in-memory double handles autoPrimary: false -> sets is_primary: false on asset with no primary", async () => {
+            AssetMediaRepository.enableTestMemoryFallback();
+            AssetMediaRepository.clearMemory();
+            const repo = new AssetMediaRepository();
 
             const res = await repo.attachReferenceMedia({
-                workflowId: "00000000-0000-0000-0000-000000000099",
+                assetId: "00000000-0000-0000-0000-000000000099",
                 mediaId: "00000000-0000-0000-0000-000000000088",
                 role: "detail",
                 maxAllowed: 6,
@@ -447,7 +448,7 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
             });
 
             assert.equal(res.is_primary, false, "Must not set is_primary when autoPrimary is false");
-            const links = await repo.findByWorkflow("00000000-0000-0000-0000-000000000099");
+            const links = await repo.findByAsset("00000000-0000-0000-0000-000000000099");
             assert.equal(links.length, 1);
             assert.equal(links[0].is_primary, false);
         });
@@ -846,11 +847,11 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
             const h = createMockHarness();
             const wfId = "00000000-0000-0000-0000-000000000001";
             h.workflows.set(wfId, { id: wfId, user_id: "user-1", project_id: "proj-1" });
-            h.authService.verifyWorkflowOwnership = async () => {
+            h.authService.verifyAssetOwnership = async () => {
                 throw new Error("DB connection dropped in auth service");
             };
-            // Even though wf in db has user_id matching userId, repository fallback is forbidden!
-            h.db.workflows.getWorkflow = async () => ({ id: wfId, user_id: "user-1" });
+            // Even though asset in db has user_id matching userId, repository fallback is forbidden!
+            h.db.assets.findById = async () => ({ id: wfId, user_id: "user-1" });
 
             await assert.rejects(
                 () => h.service.attachMediaItems({
@@ -866,9 +867,9 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
         it("fails closed (404) if projectId is requested and source project cannot be determined or mismatches", async () => {
             const h = createMockHarness();
             const mediaId = "00000000-0000-0000-0000-000000000099";
-            // Source media has no project_id and linked workflow has no project_id
+            // Source media has no project_id and linked asset has no project_id
             h.media.set(mediaId, { id: mediaId, status: "completed" });
-            h.workflowMedia.push({ workflow_id: "wf-no-proj", media_id: mediaId, role: "detail" });
+            h.workflowMedia.push({ asset_id: "wf-no-proj", workflow_id: "wf-no-proj", media_id: mediaId, role: "detail" });
             h.workflows.set("wf-no-proj", { id: "wf-no-proj", user_id: "user-1" }); // no project_id
 
             await assert.rejects(
@@ -881,15 +882,15 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
             );
         });
 
-        it("resolves the source project through db.workflows.getWorkflow only (no findById probing)", async () => {
+        it("resolves the source project through db.assets.findById only (no legacy getWorkflow probing)", async () => {
             const h = createMockHarness();
             const mediaId = "00000000-0000-0000-0000-000000000098";
             h.media.set(mediaId, { id: mediaId, status: "completed" });
-            h.workflowMedia.push({ workflow_id: "wf-split", media_id: mediaId, role: "detail" });
+            h.workflowMedia.push({ asset_id: "wf-split", workflow_id: "wf-split", media_id: mediaId, role: "detail" });
             h.workflows.set("wf-split", { id: "wf-split", user_id: "user-1" }); // ownership via authService
-            h.db.workflows.getWorkflow = async () => null; // the one lookup method finds no project
-            // A second lookup method must never be consulted to find the project.
-            h.db.workflows.findById = async (id) => ({ id, user_id: "user-1", project_id: "proj-target" });
+            h.db.assets.findById = async () => null; // the one canonical lookup method finds no project
+            // A legacy lookup method must never be consulted to find the project.
+            h.db.assets.getWorkflow = async (id) => ({ id, user_id: "user-1", project_id: "proj-target" });
 
             await assert.rejects(
                 () => h.service.resolveOwnedSourceMedia({ mediaId, projectId: "proj-target", userId: "user-1" }),
@@ -1016,7 +1017,7 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
             h.workflows.set(wfId, { id: wfId, user_id: "user-1", project_id: "proj-1" });
 
             // Force attachReferenceMedia to simulate workflow_media_role_check
-            h.db.workflowMedia.attachReferenceMedia = async () => {
+            h.db.assetMedia.attachReferenceMedia = async () => {
                 const err = new Error('new row for relation "workflow_media" violates check constraint "workflow_media_role_check"');
                 err.code = "23514";
                 err.statusCode = 400;
@@ -1066,8 +1067,8 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
             h.workflowMedia.push({ workflow_id: "wf-prior", media_id: existingMediaId, role: "output", is_primary: true });
 
             let callCount = 0;
-            const origAttach = h.db.workflowMedia.attachReferenceMedia;
-            h.db.workflowMedia.attachReferenceMedia = async (params) => {
+            const origAttach = h.db.assetMedia.attachReferenceMedia;
+            h.db.assetMedia.attachReferenceMedia = async (params) => {
                 callCount++;
                 if (callCount === 3) {
                     // Third item fails quota
@@ -1122,10 +1123,10 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
             // 3. deleteById for uploaded items 2 and 3 (item 1 pre-existing row NEVER deleted)
             // 4. discard for uploaded items 2 and 3 (item 1 storage NEVER discarded)
             const rollbackOps = h.callLog.filter((c) =>
-                ["workflowMedia.unlink", "workflowMedia.clearPrimaryMedia", "media.deleteById", "mediaUploadService.discard"].includes(c.op)
+                ["assetMedia.unlink", "assetMedia.clearPrimaryMedia", "media.deleteById", "mediaUploadService.discard"].includes(c.op)
             );
 
-            const unlinkIndices = rollbackOps.map((c, i) => (c.op === "workflowMedia.unlink" ? i : -1)).filter((i) => i >= 0);
+            const unlinkIndices = rollbackOps.map((c, i) => (c.op === "assetMedia.unlink" ? i : -1)).filter((i) => i >= 0);
             const deleteIndices = rollbackOps.map((c, i) => (c.op === "media.deleteById" ? i : -1)).filter((i) => i >= 0);
             const discardIndices = rollbackOps.map((c, i) => (c.op === "mediaUploadService.discard" ? i : -1)).filter((i) => i >= 0);
 
@@ -1142,7 +1143,7 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
             const wfId = "00000000-0000-0000-0000-000000000001";
             h.workflows.set(wfId, { id: wfId, user_id: "user-1", project_id: "proj-1" });
 
-            h.db.workflowMedia.attachReferenceMedia = async () => {
+            h.db.assetMedia.attachReferenceMedia = async () => {
                 const err = new Error(formatWorkflowReferenceQuotaMessage(6, 6));
                 err.code = "23514";
                 err.statusCode = 400;
@@ -1175,8 +1176,8 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
                 QuotaError
             );
 
-            // Since attachReferenceMedia threw, no workflow_media row was created
-            const unlinkCalls = h.callLog.filter((c) => c.op === "workflowMedia.unlink");
+            // Since attachReferenceMedia threw, no asset_media row was created
+            const unlinkCalls = h.callLog.filter((c) => c.op === "assetMedia.unlink");
             assert.equal(unlinkCalls.length, 0, "No unlink call if linkCreatedInCall is false");
 
             // But media.deleteById MUST run because media.createMedia succeeded
@@ -1195,7 +1196,7 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
             h.workflows.set(wfId, { id: wfId, user_id: "user-1", project_id: "proj-1" });
 
             // Fail attachReferenceMedia so rollback is triggered
-            h.db.workflowMedia.attachReferenceMedia = async () => {
+            h.db.assetMedia.attachReferenceMedia = async () => {
                 const err = new Error(formatWorkflowReferenceQuotaMessage(6, 6));
                 err.code = "23514";
                 err.statusCode = 400;
@@ -1250,8 +1251,8 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
             h.workflowMedia.push({ workflow_id: wfId, media_id: preExistingMediaId, role: "detail", is_primary: false });
 
             let callCount = 0;
-            const origAttach = h.db.workflowMedia.attachReferenceMedia;
-            h.db.workflowMedia.attachReferenceMedia = async (params) => {
+            const origAttach = h.db.assetMedia.attachReferenceMedia;
+            h.db.assetMedia.attachReferenceMedia = async (params) => {
                 callCount++;
                 if (callCount === 2) {
                     throw new Error("Network hiccup on item 2");
@@ -1287,7 +1288,7 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
             );
 
             // Verify preExistingMediaId was NOT unlinked
-            const unlinkCalls = h.callLog.filter((c) => c.op === "workflowMedia.unlink");
+            const unlinkCalls = h.callLog.filter((c) => c.op === "assetMedia.unlink");
             assert.equal(unlinkCalls.length, 0, "Pre-existing link must NEVER be unlinked on rollback");
             const stillLinked = h.workflowMedia.some((wm) => wm.workflow_id === wfId && wm.media_id === preExistingMediaId);
             assert.equal(stillLinked, true);
@@ -1470,7 +1471,7 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
             h.media.set(prevPrimaryId, { id: prevPrimaryId, user_id: "user-1", project_id: "proj-1", url: "https://storage.test/p.png" });
             h.workflowMedia.push({ workflow_id: wfId, media_id: prevPrimaryId, role: "detail", is_primary: true });
 
-            h.db.workflows.conditionalRestorePrimaryMedia = async () => ({ updated: true });
+            h.db.assets.conditionalRestorePrimaryMedia = async () => ({ updated: true });
 
             const res = await h.service.attachMediaItems({
                 workflowId: wfId,
@@ -1508,7 +1509,7 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
             h.media.set(prevPrimaryId, { id: prevPrimaryId, user_id: "user-1", project_id: "proj-1", url: "https://storage.test/p.png" });
             h.workflowMedia.push({ workflow_id: wfId, media_id: prevPrimaryId, role: "detail", is_primary: true });
 
-            h.db.workflows.conditionalRestorePrimaryMedia = async () => ({ updated: false });
+            h.db.assets.conditionalRestorePrimaryMedia = async () => ({ updated: false });
 
             const errorLogs = [];
             const origBaseError = baseLogger.error;
@@ -1548,7 +1549,7 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
                     (l) => l.obj?.operation === "rollbackAttachedMedia:restorePrimary" && l.obj?.status === "error"
                 );
                 assert.ok(restoreErrorLog, "Must log at error level when restore is not confirmed");
-                assert.equal(restoreErrorLog.obj.workflowId, wfId);
+                assert.equal(restoreErrorLog.obj.assetId, wfId);
                 assert.deepEqual(restoreErrorLog.obj.storageKeys, ["user-1/uploads/cond_false.png"]);
             } finally {
                 baseLogger.error = origBaseError;
@@ -1565,7 +1566,7 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
             h.workflowMedia.push({ workflow_id: wfId, media_id: prevPrimaryId, role: "detail", is_primary: true });
 
             // Simulates RPC failure or return value where updated is undefined
-            h.db.workflows.conditionalRestorePrimaryMedia = async () => ({});
+            h.db.assets.conditionalRestorePrimaryMedia = async () => ({});
 
             const errorLogs = [];
             const origBaseError = baseLogger.error;
@@ -1605,7 +1606,7 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
                     (l) => l.obj?.operation === "rollbackAttachedMedia:restorePrimary" && l.obj?.status === "error"
                 );
                 assert.ok(restoreErrorLog, "Must log at error level when updated is undefined");
-                assert.equal(restoreErrorLog.obj.workflowId, wfId);
+                assert.equal(restoreErrorLog.obj.assetId, wfId);
                 assert.deepEqual(restoreErrorLog.obj.storageKeys, ["user-1/uploads/cond_undefined.png"]);
             } finally {
                 baseLogger.error = origBaseError;
@@ -1643,7 +1644,7 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
             });
 
             // Force setPrimaryMedia to fail on restore
-            h.db.workflowMedia.setPrimaryMedia = async () => {
+            h.db.assetMedia.setPrimaryMedia = async () => {
                 throw new Error("Primary lock failed");
             };
 
@@ -1727,9 +1728,9 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
                 ],
             });
 
-            // Strip inspection methods from db.workflows
-            delete h.db.workflows.conditionalRestorePrimaryMedia;
-            delete h.db.workflows.findById;
+            // Strip inspection methods from db.assets
+            delete h.db.assets.conditionalRestorePrimaryMedia;
+            delete h.db.assets.findById;
 
             const errorLogs = [];
             const origBaseError = baseLogger.error;
@@ -1748,7 +1749,7 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
                     (l) => l.obj?.operation === "rollbackAttachedMedia:restorePrimary" && l.obj?.status === "error"
                 );
                 assert.ok(restoreErrorLog, "Must log at error level on primary restore match failure");
-                assert.equal(restoreErrorLog.obj.workflowId, wfId);
+                assert.equal(restoreErrorLog.obj.assetId, wfId);
                 assert.equal(restoreErrorLog.obj.mediaId, res.attached[0].media.id);
                 assert.equal(restoreErrorLog.obj.storageKey, "user-1/uploads/fail_closed.png");
             } finally {
@@ -1798,7 +1799,7 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
             assert.equal(rb2.discardedStorageKeys.length, 0);
 
             // Zero DB calls during second rollback
-            const dbOps = h.callLog.filter((c) => c.op.startsWith("workflowMedia.") || c.op.startsWith("media."));
+            const dbOps = h.callLog.filter((c) => c.op.startsWith("assetMedia.") || c.op.startsWith("media."));
             assert.equal(dbOps.length, 0);
         });
 
@@ -1828,7 +1829,7 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
             });
 
             // Sabotage DB and storage methods to throw
-            h.db.workflowMedia.unlink = async () => { throw new Error("DB fatal unlink crash"); };
+            h.db.assetMedia.unlink = async () => { throw new Error("DB fatal unlink crash"); };
             h.db.media.deleteById = async () => { throw new Error("DB fatal delete crash"); };
             h.storageService.deleteFiles = async () => { throw new Error("Storage fatal crash"); };
 
@@ -1879,10 +1880,10 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
                 assert.deepEqual(rbRes.discardFailedKeys, ["user-1/uploads/fail-discard.png"], "discardFailedKeys must contain failed storage keys");
 
                 const discardErrorLog = errorLogs.find(
-                    (l) => l.obj?.operation === "WorkflowMediaService:discardStorage" && l.obj?.status === "error"
+                    (l) => l.obj?.operation === "AssetMediaAttachmentService:discardStorage" && l.obj?.status === "error"
                 );
                 assert.ok(discardErrorLog, "Must log at error level on discard failure");
-                assert.equal(discardErrorLog.obj.workflowId, wfId, "Must include workflowId in structured log");
+                assert.equal(discardErrorLog.obj.assetId, wfId, "Must include assetId in structured log");
                 assert.deepEqual(discardErrorLog.obj.storageKeys, ["user-1/uploads/fail-discard.png"], "Must include storageKeys in structured log");
             } finally {
                 baseLogger.error = origBaseError;
@@ -1906,7 +1907,7 @@ describe("Ticket 03 — WorkflowMediaService Single Attach Seam & Explicit Rollb
  *  6. B4a: Explicit user DELETE of element or character still deletes the sidecar and releases/deletes its workflow container.
  *  7. B4a: ElementRepository and ElementService handle workflow_id = null safely without throwing or dropping entities.
  */
-describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (WM-T5 / B4a)", () => {
+describe("AssetMediaService delete, orphan rules, and sidecar preservation (WM-T5 / B4a)", () => {
 
   /** Build a minimal service under test with injectable spy stubs */
   function makeService({
@@ -1927,7 +1928,6 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
       media: {
         findById: async () => mediaRec,
         deleteById: async (id) => { calls.deleteById.push(id); return { id }; },
-        findByWorkflow: async () => [],
         client: () => ({
           from: () => ({
             delete: () => ({
@@ -1936,18 +1936,20 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
           }),
         }),
       },
-      workflows: {
+      assets: {
         findById: async (id) => { calls.workflowFindById.push(id); return { id, primary_media_id: "media-1" }; },
         deleteById: async () => ({}),
         updateFields: async () => ({}),
         updatePrimaryMedia: async (wfId, mid) => { calls.workflowUpdatePrimary.push({ wfId, mid }); return {}; },
       },
-      workflowMedia: {
-        findByMedia: async () => [{ workflow_id: "wf-1", media_id: "media-1" }],
+      assetMedia: {
+        findByAsset: async () => [],
+        findByMedia: async () => [{ asset_id: "wf-1", workflow_id: "wf-1", media_id: "media-1" }],
         unlink: async (args) => { calls.unlink.push(args); },
         countLinksForMedia: async () => countLinks,
-        unlinkAndReapOrphan: async ({ workflowId, mediaId } = {}) => {
-          calls.unlink.push({ workflowId, mediaId });
+        unlinkAndReapOrphan: async ({ assetId, workflowId, mediaId } = {}) => {
+          const targetId = assetId || workflowId;
+          calls.unlink.push({ assetId: targetId, workflowId: targetId, mediaId });
           return {
             unlinked: true,
             is_orphan: countLinks === 0,
@@ -1964,13 +1966,13 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
     };
 
     const authService = {
-      verifyWorkflowOwnership: async () => true,
+      verifyAssetOwnership: async () => true,
       verifyMediaOwnership: async () => authorised,
     };
 
-    const service = new WorkflowMediaService({ db, storageService, authService, mediaUploadService: { discard: async () => ({}) } });
+    const service = new AssetMediaService({ db, storageService, authService, mediaUploadService: { discard: async () => ({}) } });
     const origDeleteMedia = service.deleteMedia.bind(service);
-    service.deleteMedia = ({ workflowId = "wf-1", ...args }) => origDeleteMedia({ workflowId, ...args });
+    service.deleteMedia = ({ assetId = "wf-1", ...args }) => origDeleteMedia({ assetId, ...args });
     return { service, calls };
   }
 
@@ -2024,31 +2026,31 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
       media: {
         findById: async () => mediaRec,
         deleteById: async (id) => { order.push("deleteById"); return { id }; },
-        findByWorkflow: async () => [],
         client: () => ({
           from: () => ({ delete: () => ({ eq: () => Promise.resolve({ error: null }) }) }),
         }),
       },
-      workflows: {
+      assets: {
         findById: async () => ({ id: "wf-1", primary_media_id: null }),
         deleteById: async () => ({}),
         updatePrimaryMedia: async () => ({}),
       },
-      workflowMedia: {
-        findByMedia: async () => [{ workflow_id: "wf-1", media_id: "media-1" }],
+      assetMedia: {
+        findByAsset: async () => [],
+        findByMedia: async () => [{ asset_id: "wf-1", workflow_id: "wf-1", media_id: "media-1" }],
         unlink: async () => { order.push("unlink"); },
         countLinksForMedia: async () => 0,
-        unlinkAndReapOrphan: async ({ workflowId, mediaId } = {}) => {
+        unlinkAndReapOrphan: async ({ assetId, workflowId, mediaId } = {}) => {
           order.push("unlink");
           return { unlinked: true, is_orphan: true, storage_url: "https://cdn.example.com/img.png", remaining_links: 0, was_primary: false };
         },
       },
     };
 
-    const service = new WorkflowMediaService({
+    const service = new AssetMediaService({
       db,
       storageService: { deleteByUrl: async () => {} },
-      authService: { verifyMediaOwnership: async () => true, verifyWorkflowOwnership: async () => true },
+      authService: { verifyMediaOwnership: async () => true, verifyAssetOwnership: async () => true },
       mediaUploadService: { discard: async () => ({}) },
     });
 
@@ -2067,12 +2069,11 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
       media: {
         findById: async (id) => ({ id, url: `https://cdn.example.com/${id}.png` }),
         deleteById: async (id) => ({ id }),
-        findByWorkflow: async () => [], // 0 remaining media!
         client: () => ({
           from: () => ({ delete: () => ({ eq: async () => ({ error: null }) }) }),
         }),
       },
-      workflows: {
+      assets: {
         findById: async (wfId) => ({ id: wfId, primary_media_id: null, workflow_type: "GENERATION" }),
         deleteById: async (wfId) => {
           deletedWorkflowIds.push(wfId);
@@ -2092,11 +2093,12 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
           return { id: "elem-1", workflow_id: "wf-2" };
         },
       },
-      workflowMedia: {
+      assetMedia: {
+        findByAsset: async () => [], // 0 remaining media!
         findByMedia: async (mediaId) => {
-          if (mediaId === "m-last-1") return [{ workflow_id: "wf-1", media_id: "m-last-1" }];
-          if (mediaId === "m-last-2") return [{ workflow_id: "wf-2", media_id: "m-last-2" }];
-          return [{ workflow_id: "wf-plain-1", media_id: mediaId }];
+          if (mediaId === "m-last-1") return [{ asset_id: "wf-1", workflow_id: "wf-1", media_id: "m-last-1" }];
+          if (mediaId === "m-last-2") return [{ asset_id: "wf-2", workflow_id: "wf-2", media_id: "m-last-2" }];
+          return [{ asset_id: "wf-plain-1", workflow_id: "wf-plain-1", media_id: mediaId }];
         },
         unlink: async () => {},
         countLinksForMedia: async () => 0,
@@ -2110,10 +2112,10 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
       },
     };
 
-    const service = new WorkflowMediaService({
+    const service = new AssetMediaService({
       db,
       storageService: { deleteByUrl: async () => {} },
-      authService: { verifyMediaOwnership: async () => true, verifyWorkflowOwnership: async () => true },
+      authService: { verifyMediaOwnership: async () => true, verifyAssetOwnership: async () => true },
       mediaUploadService: { discard: async () => ({}) },
     });
 
@@ -2232,7 +2234,7 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
           findByElement: async () => [],
           findByElementIds: async () => [],
         },
-        workflows: {
+        assets: {
           getPrimaryMediaUrl: async () => {
             getPrimaryMediaCalled = true;
             throw new Error("Should not call getPrimaryMediaUrl with null workflow_id");
@@ -2449,12 +2451,11 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
       media: {
         findById: async (id) => ({ id, url: `https://cdn.example.com/${id}.png`, step_id: "character_sheet" }),
         deleteById: async (id) => ({ id }),
-        findByWorkflow: async () => detailPhotos, // 2 detail photos remain after turnaround sheet is deleted
         client: () => ({
           from: () => ({ delete: () => ({ eq: async () => ({ error: null }) }) }),
         }),
       },
-      workflows: {
+      assets: {
         findById: async (wfId) => ({
           id: wfId,
           primary_media_id: "m-sheet-1",
@@ -2469,18 +2470,19 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
       characters: {
         findByCharacterId: async (wfId) => ({ id: wfId, workflow_id: wfId }),
       },
-      workflowMedia: {
-        findByMedia: async () => [{ workflow_id: "wf-char-sheet", media_id: "m-sheet-1", role: "sheet" }],
+      assetMedia: {
+        findByAsset: async () => detailPhotos, // 2 detail photos remain after turnaround sheet is deleted
+        findByMedia: async () => [{ asset_id: "wf-char-sheet", workflow_id: "wf-char-sheet", media_id: "m-sheet-1", role: "sheet" }],
         unlink: async () => {},
         countLinksForMedia: async () => 0,
         unlinkAndReapOrphan: async () => ({ unlinked: true, is_orphan: true, storage_url: "https://cdn.example.com/m-sheet-1.png", remaining_links: 0, was_primary: true }),
       },
     };
 
-    const service = new WorkflowMediaService({
+    const service = new AssetMediaService({
       db,
       storageService: { deleteByUrl: async () => {} },
-      authService: { verifyMediaOwnership: async () => true, verifyWorkflowOwnership: async () => true },
+      authService: { verifyMediaOwnership: async () => true, verifyAssetOwnership: async () => true },
       mediaUploadService: { discard: async () => ({}) },
     });
 
@@ -2512,14 +2514,13 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
         }),
         deleteById: async (id) => ({ id }),
         updateFields: async (id, fields) => ({ id, ...fields }),
-        findByWorkflow: async () => remainingVariations,
         client: () => ({
           from: () => ({
             delete: () => ({ eq: async () => ({ error: null }) }),
           }),
         }),
       },
-      workflows: {
+      assets: {
         findById: async (wfId) => ({
           id: wfId,
           project_id: "proj-1",
@@ -2527,7 +2528,7 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
           primary_media_id: "m-pinned-1",
           workflow_type: "IMAGE",
         }),
-        createWorkflow: async (payload) => ({ id: "wf-detached-new", ...payload }),
+        createAsset: async (payload) => ({ id: "wf-detached-new", ...payload }),
         deleteById: async () => ({}),
         updatePrimaryMedia: async (wfId, mediaId) => {
           primaryUpdates.push({ wfId, mediaId });
@@ -2538,20 +2539,21 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
           return { id: wfId, ...fields };
         },
       },
-      workflowMedia: {
-        findByMedia: async () => [{ workflow_id: "wf-gen-1", media_id: "m-pinned-1", role: "output" }],
+      assetMedia: {
+        findByAsset: async () => remainingVariations,
+        findByMedia: async () => [{ asset_id: "wf-gen-1", workflow_id: "wf-gen-1", media_id: "m-pinned-1", role: "output" }],
         link: async () => ({}),
         unlink: async () => {},
-        unlinkByWorkflow: async () => {},
+        unlinkByAsset: async () => {},
         countLinksForMedia: async () => 0,
         unlinkAndReapOrphan: async () => ({ unlinked: true, is_orphan: true, storage_url: "https://cdn.example.com/m-pinned-1.png", remaining_links: 0, was_primary: true }),
       },
     };
 
-    const service = new WorkflowMediaService({
+    const service = new AssetMediaService({
       db,
       storageService: { deleteByUrl: async () => {} },
-      authService: { verifyMediaOwnership: async () => true, verifyWorkflowOwnership: async () => true },
+      authService: { verifyMediaOwnership: async () => true, verifyAssetOwnership: async () => true },
       mediaUploadService: { discard: async () => ({}) },
     });
 
@@ -2686,13 +2688,13 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
       },
     ];
 
-    const service = new WorkflowMediaService({
+    const service = new AssetMediaService({
       db: {
         media: {
           listAll: async () => candidateMedia,
           deleteById: async () => { deleteByIdCalled = true; },
         },
-        workflowMedia: {
+        assetMedia: {
           countLinksForMedia: async (mediaId) => (mediaId === "m-linked-1" ? 2 : 0),
           findByMedia: async () => [],
         },
@@ -2700,7 +2702,7 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
       storageService: {
         deleteByUrl: async () => { deleteByUrlCalled = true; },
       },
-      authService: { verifyWorkflowOwnership: async () => true, verifyMediaOwnership: async () => true },
+      authService: { verifyAssetOwnership: async () => true, verifyMediaOwnership: async () => true },
       mediaUploadService: { discard: async () => ({}) },
     });
 
@@ -2733,11 +2735,13 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
       mediaRec: { id: "media-signed-err", url: signedUrl },
       countLinks: 0,
     });
-    service.storageService = {
+    const failingStorage = {
       deleteByUrl: async () => {
         throw new Error("Storage bucket temporarily unavailable");
       },
     };
+    service.storageService = failingStorage;
+    service.deletionService.storageService = failingStorage;
 
     const res = await service.deleteMedia({ mediaId: "media-signed-err", userId: "user-1" });
     assert.equal(res.deleted, true);
@@ -2796,17 +2800,25 @@ function createHarness() {
         }),
       }),
     },
-        workflowMedia: {
-      unlink: async ({ workflowId, mediaId } = {}) => {
+    assetMedia: {
+      findByAsset: async (assetId) => {
+        const linkedIds = new Set(
+          relationRows.filter((r) => (r.asset_id || r.workflow_id) === assetId).map((r) => r.media_id)
+        );
+        return mediaRows.filter((m) => linkedIds.has(m.id));
+      },
+      unlink: async ({ assetId, workflowId, mediaId } = {}) => {
+        const targetId = assetId || workflowId;
         for (let i = relationRows.length - 1; i >= 0; i -= 1) {
-          const matchWf = !workflowId || relationRows[i].workflow_id === workflowId;
+          const matchWf = !targetId || (relationRows[i].asset_id || relationRows[i].workflow_id) === targetId;
           const matchMedia = !mediaId || relationRows[i].media_id === mediaId;
           if (matchWf && matchMedia) relationRows.splice(i, 1);
         }
       },
-      unlinkAndReapOrphan: async ({ workflowId, mediaId } = {}) => {
+      unlinkAndReapOrphan: async ({ assetId, workflowId, mediaId } = {}) => {
+        const targetId = assetId || workflowId;
         const idx = relationRows.findIndex(
-          (r) => r.workflow_id === workflowId && r.media_id === mediaId
+          (r) => (r.asset_id || r.workflow_id) === targetId && r.media_id === mediaId
         );
         if (idx === -1) {
           return { unlinked: false, is_orphan: false, storage_url: null, remaining_links: relationRows.filter((r) => r.media_id === mediaId).length };
@@ -2822,9 +2834,9 @@ function createHarness() {
           was_primary: false,
         };
       },
-      unlinkByWorkflow: async (workflowId) => {
+      unlinkByAsset: async (assetId) => {
         for (let i = relationRows.length - 1; i >= 0; i -= 1) {
-          if (relationRows[i].workflow_id === workflowId) relationRows.splice(i, 1);
+          if ((relationRows[i].asset_id || relationRows[i].workflow_id) === assetId) relationRows.splice(i, 1);
         }
       },
       unlinkByMedia: async (mediaId) => {
@@ -2836,7 +2848,7 @@ function createHarness() {
         relationRows.filter((r) => r.media_id === mediaId).length,
       findByMedia: async (mediaId) => relationRows.filter((r) => r.media_id === mediaId),
     },
-    workflows: {
+    assets: {
       findById: async (id) => workflows.find((w) => w.id === id) || null,
       updateFields: async (id, fields) => {
         const row = workflows.find((w) => w.id === id);
@@ -2854,12 +2866,13 @@ function createHarness() {
         workflows
           .filter((w) => (!projectId || w.project_id === projectId) && folderIds?.includes(w.folder_id))
           .map((w) => w.id),
-      clearFolderIds: async ({ workflowIds = [], folderIds = [], projectId } = {}) => {
+      clearFolderIds: async ({ assetIds, workflowIds = [], folderIds = [], projectId } = {}) => {
+        const targetIds = assetIds || workflowIds;
         const unlinked = [];
         for (const wf of workflows) {
           if (
             (!projectId || wf.project_id === projectId) &&
-            workflowIds.includes(wf.id) &&
+            targetIds.includes(wf.id) &&
             folderIds.includes(wf.folder_id)
           ) {
             wf.folder_id = null;
@@ -2894,24 +2907,24 @@ function createHarness() {
     },
   };
 
-  const mediaService = new WorkflowMediaService({
+  const mediaService = new AssetMediaService({
     db,
     storageService,
     authService: {
-      verifyWorkflowOwnership: async () => true,
-      verifyWorkflowOwnershipBulk: async (ids) => ids,
+      verifyAssetOwnership: async () => true,
+      verifyAssetOwnershipBulk: async (ids) => ids,
       verifyMediaOwnership: async () => true,
     },
     mediaUploadService: { discard: async () => ({}) },
   });
 
-  const workflowService = new WorkflowService({
+  const assetServiceInstance = new AssetService({
     db,
     storageService,
     mediaService,
     authService: {
-      verifyWorkflowOwnership: async () => true,
-      verifyWorkflowOwnershipBulk: async (ids) => ids,
+      verifyAssetOwnership: async () => true,
+      verifyAssetOwnershipBulk: async (ids) => ids,
       verifyMediaOwnership: async () => true,
     },
     mediaUploadService: { discard: async () => ({}) },
@@ -2923,23 +2936,23 @@ function createHarness() {
     mediaRows,
     relationRows,
     mediaService,
-    workflowService,
+    workflowService: assetServiceInstance,
     deletedStorageUrls,
     deletedMediaIds,
     deletedWorkflowIds,
   };
 }
 
-describe("Workflow media unlink vs delete", () => {
+describe("Asset media unlink vs delete", () => {
   let harness;
 
   beforeEach(() => {
     harness = createHarness();
   });
 
-  it("deleteWorkflow unlinks media and only deletes orphans with no remaining workflow", async () => {
-    const result = await harness.workflowService.deleteWorkflow({
-      workflowId: "wf-1",
+  it("deleteAsset unlinks media and only deletes orphans with no remaining asset", async () => {
+    const result = await harness.workflowService.deleteAsset({
+      assetId: "wf-1",
       userId: "user-1",
     });
 
@@ -2958,8 +2971,8 @@ describe("Workflow media unlink vs delete", () => {
     assert.equal(result.unlinkedMediaCount, 2);
   });
 
-  it("listOwnedWorkflowIdsInFolders and unlinkWorkflowsFromFolders detach owned workflows in target folders without deleting workflows or media", async () => {
-    const ownedIds = await harness.workflowService.listOwnedWorkflowIdsInFolders({
+  it("listOwnedAssetIdsInFolders and unlinkAssetsFromFolders detach owned assets in target folders without deleting assets or media", async () => {
+    const ownedIds = await harness.workflowService.listOwnedAssetIdsInFolders({
       folderIds: ["folder-1", "folder-1-child"],
       userId: "user-1",
       projectId: "proj-1",
@@ -2967,8 +2980,8 @@ describe("Workflow media unlink vs delete", () => {
 
     assert.deepEqual(ownedIds.slice().sort(), ["wf-1", "wf-3"]);
 
-    const result = await harness.workflowService.unlinkWorkflowsFromFolders({
-      workflowIds: ownedIds,
+    const result = await harness.workflowService.unlinkAssetsFromFolders({
+      assetIds: ownedIds,
       folderIds: ["folder-1", "folder-1-child"],
       userId: "user-1",
       projectId: "proj-1",
@@ -2977,7 +2990,7 @@ describe("Workflow media unlink vs delete", () => {
     assert.deepEqual(result.workflow_ids.slice().sort(), ["wf-1", "wf-3"]);
     assert.equal(result.count, 2);
 
-    // Workflows and media are preserved (NOT permanently deleted)
+    // Assets and media are preserved (NOT permanently deleted)
     assert.equal(harness.deletedWorkflowIds.length, 0);
     assert.equal(harness.deletedMediaIds.length, 0);
     assert.equal(harness.deletedStorageUrls.length, 0);
@@ -2986,12 +2999,12 @@ describe("Workflow media unlink vs delete", () => {
     assert.equal(harness.workflows.find((w) => w.id === "wf-keep").folder_id, "folder-other");
   });
 
-  it("listOwnedWorkflowIdsInFolders and unlinkWorkflowsFromFolders fail closed with 404 when ownership check fails", async () => {
-    harness.workflowService.authService.verifyWorkflowOwnershipBulk = async () => null;
+  it("listOwnedAssetIdsInFolders and unlinkAssetsFromFolders fail closed with 404 when ownership check fails", async () => {
+    harness.workflowService.authService.verifyAssetOwnershipBulk = async () => null;
 
     await assert.rejects(
       () =>
-        harness.workflowService.listOwnedWorkflowIdsInFolders({
+        harness.workflowService.listOwnedAssetIdsInFolders({
           folderIds: ["folder-1"],
           userId: "user-foreign",
           projectId: "proj-1",
@@ -3001,8 +3014,8 @@ describe("Workflow media unlink vs delete", () => {
 
     await assert.rejects(
       () =>
-        harness.workflowService.unlinkWorkflowsFromFolders({
-          workflowIds: ["wf-1"],
+        harness.workflowService.unlinkAssetsFromFolders({
+          assetIds: ["wf-1"],
           folderIds: ["folder-1"],
           userId: "user-foreign",
           projectId: "proj-1",
@@ -3032,10 +3045,10 @@ describe("Workflow media unlink vs delete", () => {
 {
 describe("Task A: Scoped Media Deletion & Shared-Media Lifecycle Boundary Tests", () => {
   beforeEach(() => {
-    WorkflowMediaRepository.enableTestMemoryFallback();
+    AssetMediaRepository.enableTestMemoryFallback();
   });
 
-  it("TEST 1: deleteMedia for an owned media without workflow context fails safely with a 400 client error", async () => {
+  it("TEST 1: deleteMedia for an owned media without asset context fails safely with a 400 client error", async () => {
     let statusCode = null;
     let jsonPayload = null;
 
@@ -3059,24 +3072,24 @@ describe("Task A: Scoped Media Deletion & Shared-Media Lifecycle Boundary Tests"
 
     // The media is owned by the caller; without this override the fail-closed
     // authorization service would deny a media row that does not exist in the
-    // test database, masking the workflow-context validation under test.
-    const origAuth = workflowService.authService?.verifyMediaOwnership;
+    // test database, masking the asset-context validation under test.
+    const origAuth = assetService.authService?.verifyMediaOwnership;
     try {
-      if (workflowService?.authService) {
-        workflowService.authService.verifyMediaOwnership = async () => true;
+      if (assetService?.authService) {
+        assetService.authService.verifyMediaOwnership = async () => true;
       }
-      await workflowsControllerDeleteMedia(req, res);
+      await assetsControllerDeleteMedia(req, res);
     } finally {
       if (origAuth) {
-        workflowService.authService.verifyMediaOwnership = origAuth;
+        assetService.authService.verifyMediaOwnership = origAuth;
       }
     }
 
-    assert.equal(statusCode, 400, "Must return HTTP 400 when workflow context is omitted");
-    assert.match(String(jsonPayload?.message || ""), /workflow.*required/i, "Error must state that workflow context is required");
+    assert.equal(statusCode, 400, "Must return HTTP 400 when asset context is omitted");
+    assert.match(String(jsonPayload?.message || ""), /asset.*required/i, "Error must state that asset context is required");
   });
 
-  it("TEST 1b: deleteMedia for a nonexistent media returns 404 (fail-closed, no workflow-context leak)", async () => {
+  it("TEST 1b: deleteMedia for a nonexistent media returns 404 (fail-closed, no asset-context leak)", async () => {
     let statusCode = null;
     let jsonPayload = null;
 
@@ -3098,13 +3111,13 @@ describe("Task A: Scoped Media Deletion & Shared-Media Lifecycle Boundary Tests"
       },
     };
 
-    await workflowsControllerDeleteMedia(req, res);
+    await assetsControllerDeleteMedia(req, res);
 
     assert.equal(statusCode, 404, "Unknown media must be denied as not found (fail-closed)");
     assert.equal(jsonPayload?.ok, false);
   });
 
-  it("TEST 2: deleteMedia for cross-tenant / unauthorized workflow returns 404 without information leak", async () => {
+  it("TEST 2: deleteMedia for cross-tenant / unauthorized asset returns 404 without information leak", async () => {
     let statusCode = null;
     let jsonPayload = null;
 
@@ -3126,43 +3139,39 @@ describe("Task A: Scoped Media Deletion & Shared-Media Lifecycle Boundary Tests"
       },
     };
 
-    await workflowsControllerDeleteMedia(req, res);
+    await assetsControllerDeleteMedia(req, res);
 
     assert.equal(statusCode, 404, "Cross-tenant access must return HTTP 404");
     assert.equal(jsonPayload?.ok, false);
   });
 
-  it("TEST 3: Removing media from workflow A preserves association in workflow B and preserves storage asset", async () => {
-    const repo = new WorkflowMediaRepository();
+  it("TEST 3: Removing media from asset A preserves association in asset B and preserves storage asset", async () => {
+    const repo = new AssetMediaRepository();
     const mediaId = "media-shared-123";
     const wfA = "wf-user1-a";
     const wfB = "wf-user1-b";
     const userId = "user-1";
     const storageUrl = "https://storage.local/media-shared-123.png";
 
-    // Link media to both workflows
-    await repo.linkMedia({ workflowId: wfA, mediaId, role: "output" });
-    await repo.linkMedia({ workflowId: wfB, mediaId, role: "reference" });
+    // Link media to both assets
+    await repo.linkMedia({ assetId: wfA, mediaId, role: "output" });
+    await repo.linkMedia({ assetId: wfB, mediaId, role: "reference" });
 
-    assert.equal(await repo.countLinksForMedia(mediaId), 2, "Media must be linked to 2 workflows initially");
+    assert.equal(await repo.countLinksForMedia(mediaId), 2, "Media must be linked to 2 assets initially");
 
     const deletedStorage = [];
     const mediaStore = new Map([[mediaId, { id: mediaId, url: storageUrl }]]);
 
     const mockDb = {
-      workflowMedia: repo,
+      assetMedia: repo,
       media: {
         findById: async (id) => mediaStore.get(id) || null,
         deleteById: async (id) => {
           mediaStore.delete(id);
           return { id };
         },
-        findByWorkflow: async (wfId) => {
-          const links = await repo.findByWorkflow(wfId);
-          return links.map((l) => ({ id: l.media_id, workflow_id: wfId }));
-        },
       },
-      workflows: {
+      assets: {
         findById: async (wfId) => ({ id: wfId, primary_media_id: null }),
         deleteById: async () => {},
         updatePrimaryMedia: async () => {},
@@ -3176,61 +3185,60 @@ describe("Task A: Scoped Media Deletion & Shared-Media Lifecycle Boundary Tests"
     };
 
     const mockAuth = {
-      verifyWorkflowOwnership: async (wfId, uId) => uId === userId && (wfId === wfA || wfId === wfB),
+      verifyAssetOwnership: async (wfId, uId) => uId === userId && (wfId === wfA || wfId === wfB),
       verifyMediaOwnership: async (mId, uId) => uId === userId && mId === mediaId,
     };
 
-    const service = new WorkflowMediaService({
+    const service = new AssetMediaService({
       db: mockDb,
       storageService: mockStorage,
       authService: mockAuth,
       mediaUploadService: { discard: async () => ({}) },
     });
 
-    // Delete from Workflow A
+    // Delete from Asset A
     const result = await service.deleteMedia({
       mediaId,
-      workflowId: wfA,
+      assetId: wfA,
       userId,
     });
 
-    assert.equal(result.deleted, false, "Media row must NOT be deleted while Workflow B still links to it");
-    assert.equal(await repo.countLinksForMedia(mediaId), 1, "Exactly one association (Workflow B) must remain");
+    assert.equal(result.deleted, false, "Media row must NOT be deleted while Asset B still links to it");
+    assert.equal(await repo.countLinksForMedia(mediaId), 1, "Exactly one association (Asset B) must remain");
     
-    const remainingWfB = await repo.findByWorkflow(wfB);
-    assert.equal(remainingWfB.some((r) => r.media_id === mediaId), true, "Workflow B must still be linked to media");
+    const remainingWfB = await repo.findByAsset(wfB);
+    assert.equal(remainingWfB.some((r) => r.media_id === mediaId), true, "Asset B must still be linked to media");
 
-    const remainingWfA = await repo.findByWorkflow(wfA);
-    assert.equal(remainingWfA.some((r) => r.media_id === mediaId), false, "Workflow A association must be removed");
+    const remainingWfA = await repo.findByAsset(wfA);
+    assert.equal(remainingWfA.some((r) => r.media_id === mediaId), false, "Asset A association must be removed");
 
     assert.equal(mediaStore.has(mediaId), true, "Media database row must be preserved");
     assert.equal(deletedStorage.length, 0, "Supabase storage object must NOT be deleted");
   });
 
   it("TEST 4: Removing the last remaining association deletes media row and storage asset", async () => {
-    const repo = new WorkflowMediaRepository();
+    const repo = new AssetMediaRepository();
     const mediaId = "media-final-unlink";
     const wfA = "wf-only-one";
     const userId = "user-1";
     const storageUrl = "https://storage.local/media-final.png";
 
-    await repo.linkMedia({ workflowId: wfA, mediaId, role: "output" });
+    await repo.linkMedia({ assetId: wfA, mediaId, role: "output" });
     assert.equal(await repo.countLinksForMedia(mediaId), 1);
 
     const deletedStorage = [];
     const mediaStore = new Map([[mediaId, { id: mediaId, url: storageUrl }]]);
 
     const mockDb = {
-      workflowMedia: repo,
+      assetMedia: repo,
       media: {
         findById: async (id) => mediaStore.get(id) || null,
         deleteById: async (id) => {
           mediaStore.delete(id);
           return { id };
         },
-        findByWorkflow: async () => [],
       },
-      workflows: {
+      assets: {
         findById: async (wfId) => ({ id: wfId, primary_media_id: null }),
         deleteById: async () => {},
         updatePrimaryMedia: async () => {},
@@ -3244,11 +3252,11 @@ describe("Task A: Scoped Media Deletion & Shared-Media Lifecycle Boundary Tests"
     };
 
     const mockAuth = {
-      verifyWorkflowOwnership: async (wfId, uId) => uId === userId && wfId === wfA,
+      verifyAssetOwnership: async (wfId, uId) => uId === userId && wfId === wfA,
       verifyMediaOwnership: async (mId, uId) => uId === userId && mId === mediaId,
     };
 
-    const service = new WorkflowMediaService({
+    const service = new AssetMediaService({
       db: mockDb,
       storageService: mockStorage,
       authService: mockAuth,
@@ -3257,7 +3265,7 @@ describe("Task A: Scoped Media Deletion & Shared-Media Lifecycle Boundary Tests"
 
     const result = await service.deleteMedia({
       mediaId,
-      workflowId: wfA,
+      assetId: wfA,
       userId,
     });
 
@@ -3271,7 +3279,7 @@ describe("Task A: Scoped Media Deletion & Shared-Media Lifecycle Boundary Tests"
 
 // ─── Media Status Deletion Guard (processing rejection & failed hard-delete) ───
 {
-describe("Media Status Deletion Guard in WorkflowMediaService & WorkflowService", () => {
+describe("Media Status Deletion Guard in AssetMediaService & AssetService", () => {
   function makeStatusGuardHarness({
     mediaById = {},
     workflowMediaByWf = {},
@@ -3304,11 +3312,8 @@ describe("Media Status Deletion Guard in WorkflowMediaService & WorkflowService"
           mediaStore.delete(id);
           return { id };
         },
-        findByWorkflow: async (wfId) => {
-          return (wfMediaStore.get(wfId) || []).map((m) => ({ ...m }));
-        },
       },
-      workflows: {
+      assets: {
         findById: async (wfId) => ({ id: wfId, primary_media_id: null, workflow_type: "GENERATION" }),
         updateFields: async (wfId, fields) => {
           calls.workflowUpdateFields.push({ wfId, fields });
@@ -3323,22 +3328,24 @@ describe("Media Status Deletion Guard in WorkflowMediaService & WorkflowService"
           return true;
         },
       },
-      workflowMedia: {
+      assetMedia: {
         findByMedia: async (mediaId) => {
           const links = [];
           for (const [wfId, list] of wfMediaStore.entries()) {
             if (list.some((m) => m.id === mediaId)) {
-              links.push({ workflow_id: wfId, media_id: mediaId });
+              links.push({ asset_id: wfId, workflow_id: wfId, media_id: mediaId });
             }
           }
           return links;
         },
-        findByWorkflow: async (wfId) => (wfMediaStore.get(wfId) || []).map((m) => ({ workflow_id: wfId, media_id: m.id })),
-        unlinkAndReapOrphan: async ({ workflowId, mediaId }) => {
-          calls.unlinkAndReap.push({ workflowId, mediaId });
-          const list = wfMediaStore.get(workflowId) || [];
+        findByAsset: async (assetId) =>
+          (wfMediaStore.get(assetId) || []).map((m) => ({ ...m, asset_id: assetId, workflow_id: assetId, media_id: m.id })),
+        unlinkAndReapOrphan: async ({ assetId, workflowId, mediaId }) => {
+          const targetId = assetId || workflowId;
+          calls.unlinkAndReap.push({ assetId: targetId, workflowId: targetId, mediaId });
+          const list = wfMediaStore.get(targetId) || [];
           const removed = list.find((m) => m.id === mediaId);
-          wfMediaStore.set(workflowId, list.filter((m) => m.id !== mediaId));
+          wfMediaStore.set(targetId, list.filter((m) => m.id !== mediaId));
           const stillLinkedElsewhere = [...wfMediaStore.values()].some((arr) => arr.some((m) => m.id === mediaId));
           return {
             unlinked: Boolean(removed),
@@ -3350,12 +3357,12 @@ describe("Media Status Deletion Guard in WorkflowMediaService & WorkflowService"
         },
         ...(useBatchStatusLookup
           ? {
-              findMediaStatusesByWorkflowIds: async (wfIds) => {
+              findMediaStatusesByAssetIds: async (assetIds) => {
                 const map = new Map();
-                for (const wfId of wfIds) {
+                for (const assetId of assetIds) {
                   map.set(
-                    wfId,
-                    (wfMediaStore.get(wfId) || []).map((m) => ({ id: m.id, status: m.status ?? null, url: m.url ?? null }))
+                    assetId,
+                    (wfMediaStore.get(assetId) || []).map((m) => ({ id: m.id, status: m.status ?? null, url: m.url ?? null }))
                   );
                 }
                 return map;
@@ -3373,13 +3380,13 @@ describe("Media Status Deletion Guard in WorkflowMediaService & WorkflowService"
 
     const authService = {
       verifyMediaOwnership: async () => true,
-      verifyWorkflowOwnership: async () => true,
-      verifyWorkflowOwnershipBulk: async (ids) => ids,
+      verifyAssetOwnership: async () => true,
+      verifyAssetOwnershipBulk: async (ids) => ids,
     };
 
     const mediaUploadService = { discard: async () => ({}) };
-    const mediaService = new WorkflowMediaService({ db, storageService, authService, mediaUploadService });
-    const wfService = new WorkflowService({ db, storageService, authService, mediaService, mediaUploadService });
+    const mediaService = new AssetMediaService({ db, storageService, authService, mediaUploadService });
+    const wfService = new AssetService({ db, storageService, authService, mediaService, mediaUploadService });
 
     return { db, mediaService, wfService, calls, mediaStore, wfMediaStore };
   }
@@ -3452,7 +3459,7 @@ describe("Media Status Deletion Guard in WorkflowMediaService & WorkflowService"
     assert.deepEqual(h.calls.workflowDeleteById, ["wf-failed-2"]);
   });
 
-  it("deleteWorkflow and releaseWorkflowMedia reject workflows containing processing/pending media with 409 MEDIA_PROCESSING and zero mutations", async () => {
+  it("deleteAsset and releaseAssetMedia reject assets containing processing/pending media with 409 MEDIA_PROCESSING and zero mutations", async () => {
     for (const useBatchStatusLookup of [false, true]) {
       const h = makeStatusGuardHarness({
         mediaById: {
@@ -3469,7 +3476,7 @@ describe("Media Status Deletion Guard in WorkflowMediaService & WorkflowService"
       });
 
       await assert.rejects(
-        () => h.wfService.deleteWorkflow({ workflowId: "wf-in-flight", userId: "user-1" }),
+        () => h.wfService.deleteAsset({ assetId: "wf-in-flight", userId: "user-1" }),
         (err) => {
           assert.ok(err instanceof MediaConflictError);
           assert.equal(err.statusCode, 409);
@@ -3485,9 +3492,9 @@ describe("Media Status Deletion Guard in WorkflowMediaService & WorkflowService"
       assert.equal(h.calls.mediaDeleteById.length, 0);
       assert.equal(h.calls.workflowDeleteById.length, 0);
 
-      // Direct releaseWorkflowMedia call is also guarded
+      // Direct releaseAssetMedia call is also guarded
       await assert.rejects(
-        () => h.mediaService.releaseWorkflowMedia({ workflowId: "wf-in-flight" }),
+        () => h.mediaService.releaseAssetMedia({ assetId: "wf-in-flight" }),
         (err) => err instanceof MediaConflictError && err.statusCode === 409 && err.errorCode === "MEDIA_PROCESSING"
       );
       assert.equal(h.calls.workflowUpdatePrimary.length, 0);
@@ -3495,7 +3502,7 @@ describe("Media Status Deletion Guard in WorkflowMediaService & WorkflowService"
     }
   });
 
-  it("deleteWorkflow succeeds for failed media workflows and bulkDeleteWorkflows rejects upfront if any workflow is processing", async () => {
+  it("deleteAsset succeeds for failed media assets and bulkDeleteAssets rejects upfront if any asset is processing", async () => {
     const h = makeStatusGuardHarness({
       mediaById: {
         "m-failed": { id: "m-failed", url: null, status: "failed" },
@@ -3508,99 +3515,99 @@ describe("Media Status Deletion Guard in WorkflowMediaService & WorkflowService"
       useBatchStatusLookup: true,
     });
 
-    // bulkDeleteWorkflows fails fast upfront with zero mutations when batch includes a pending workflow
+    // bulkDeleteAssets fails fast upfront with zero mutations when batch includes a pending asset
     await assert.rejects(
-      () => h.wfService.bulkDeleteWorkflows({ workflowIds: ["wf-failed", "wf-pending"], userId: "user-1" }),
+      () => h.wfService.bulkDeleteAssets({ assetIds: ["wf-failed", "wf-pending"], userId: "user-1" }),
       (err) => err instanceof MediaConflictError && err.statusCode === 409 && err.errorCode === "MEDIA_PROCESSING"
     );
     assert.equal(h.calls.workflowDeleteById.length, 0);
     assert.equal(h.calls.mediaDeleteById.length, 0);
 
-    // Deleting the failed workflow alone hard-deletes media and workflow
-    const res = await h.wfService.deleteWorkflow({ workflowId: "wf-failed", userId: "user-1" });
+    // Deleting the failed asset alone hard-deletes media and asset
+    const res = await h.wfService.deleteAsset({ assetId: "wf-failed", userId: "user-1" });
     assert.equal(res.workflowId, "wf-failed");
     assert.equal(res.deletedMediaCount, 1);
     assert.deepEqual(h.calls.mediaDeleteById, ["m-failed"]);
     assert.deepEqual(h.calls.workflowDeleteById, ["wf-failed"]);
   });
 
-  it("fails closed when status-lookup DB query throws and does not fall back to N+1 findByWorkflow on empty batch result", async () => {
-    let findByWorkflowCalls = 0;
+  it("fails closed when status-lookup DB query throws and does not fall back to N+1 findByAsset on empty batch result", async () => {
+    let findByAssetCalls = 0;
     const dbErr = new Error("Transient DB connection error");
 
     const hFail = makeStatusGuardHarness({
       workflowMediaByWf: { "wf-err": [] },
       useBatchStatusLookup: true,
     });
-    hFail.db.workflowMedia.findMediaStatusesByWorkflowIds = async () => {
+    hFail.db.assetMedia.findMediaStatusesByAssetIds = async () => {
       throw dbErr;
     };
-    hFail.db.media.findByWorkflow = async () => {
-      findByWorkflowCalls += 1;
+    hFail.db.assetMedia.findByAsset = async () => {
+      findByAssetCalls += 1;
       return [];
     };
 
-    // deleteWorkflow, bulkDeleteWorkflows, and releaseWorkflowMedia all propagate DB errors (fail closed)
+    // deleteAsset, bulkDeleteAssets, and releaseAssetMedia all propagate DB errors (fail closed)
     await assert.rejects(
-      () => hFail.wfService.deleteWorkflow({ workflowId: "wf-err", userId: "user-1" }),
+      () => hFail.wfService.deleteAsset({ assetId: "wf-err", userId: "user-1" }),
       (err) => err === dbErr
     );
     await assert.rejects(
-      () => hFail.wfService.bulkDeleteWorkflows({ workflowIds: ["wf-err"], userId: "user-1" }),
+      () => hFail.wfService.bulkDeleteAssets({ assetIds: ["wf-err"], userId: "user-1" }),
       (err) => err === dbErr
     );
     await assert.rejects(
-      () => hFail.mediaService.releaseWorkflowMedia({ workflowId: "wf-err" }),
+      () => hFail.mediaService.releaseAssetMedia({ assetId: "wf-err" }),
       (err) => err === dbErr
     );
     assert.equal(hFail.calls.workflowUpdateFields.length, 0);
     assert.equal(hFail.calls.workflowDeleteById.length, 0);
     assert.equal(hFail.calls.unlinkAndReap.length, 0);
-    assert.equal(findByWorkflowCalls, 0);
+    assert.equal(findByAssetCalls, 0);
 
-    // When batch lookup returns an empty array for an empty workflow, assertWorkflowMediaNotInFlight /
-    // _assertWorkflowsMediaNotInFlight must NOT trigger redundant N+1 findByWorkflow fallback calls
+    // When batch lookup returns an empty array for an empty asset, assertAssetMediaNotInFlight /
+    // _assertAssetsMediaNotInFlight must NOT trigger redundant N+1 findByAsset fallback calls
     const hEmpty = makeStatusGuardHarness({
       workflowMediaByWf: { "wf-empty-1": [], "wf-empty-2": [] },
       useBatchStatusLookup: true,
     });
     let emptyFallbackCalls = 0;
-    hEmpty.db.media.findByWorkflow = async () => {
+    hEmpty.db.assetMedia.findByAsset = async () => {
       emptyFallbackCalls += 1;
       return [];
     };
 
-    await hEmpty.mediaService.assertWorkflowMediaNotInFlight("wf-empty-1");
-    await hEmpty.wfService._assertWorkflowsMediaNotInFlight(["wf-empty-1", "wf-empty-2"]);
-    assert.equal(emptyFallbackCalls, 0, "Empty batch lookup must not fall back to N+1 db.media.findByWorkflow");
+    await hEmpty.mediaService.assertAssetMediaNotInFlight("wf-empty-1");
+    await hEmpty.wfService._assertAssetsMediaNotInFlight(["wf-empty-1", "wf-empty-2"]);
+    assert.equal(emptyFallbackCalls, 0, "Empty batch lookup must not fall back to N+1 db.assetMedia.findByAsset");
   });
 });
 
 describe("Decoupled 3-Table Shared Media Safety & Sheet Coupling Removal (T3)", () => {
-  it("WorkflowService.patchWorkflow updates workflow metadata without running any reverse entity sync handlers", async () => {
+  it("AssetService.patchAsset updates asset metadata without running any reverse entity sync handlers", async () => {
     let charSyncCalled = false;
     let elemSyncCalled = false;
     const updatedWorkflows = [];
 
-    const wfService = new WorkflowService({
+    const wfService = new AssetService({
       db: {
-        workflows: {
+        assets: {
           findById: async (id) => ({ id, display_name: "Old", project_id: "proj-1" }),
           updateFields: async (id, fields) => {
             updatedWorkflows.push({ id, fields });
             return { id, ...fields };
           },
         },
-        workflowMedia: {
+        assetMedia: {
           findByMedia: async () => [],
         },
       },
       storageService: { deleteByUrl: async () => {} },
-      authService: { verifyWorkflowOwnership: async () => true, verifyMediaOwnership: async () => true },
+      authService: { verifyAssetOwnership: async () => true, verifyMediaOwnership: async () => true },
       mediaUploadService: { discard: async () => ({}) },
     });
 
-    // Even if legacy wiring invokes setEntitySyncHandlers, patchWorkflow must NOT reverse-sync entities
+    // Even if legacy wiring invokes setEntitySyncHandlers, patchAsset must NOT reverse-sync entities
     if (typeof wfService.setEntitySyncHandlers === "function") {
       wfService.setEntitySyncHandlers({
         syncCharacter: async () => { charSyncCalled = true; },
@@ -3608,7 +3615,7 @@ describe("Decoupled 3-Table Shared Media Safety & Sheet Coupling Removal (T3)", 
       });
     }
 
-    const res = await wfService.patchWorkflow({
+    const res = await wfService.patchAsset({
       id: "wf-container-1",
       body: { display_name: "Renamed Asset", description: "Ignored entity desc", favorited: true },
       userId: "user-1",
@@ -3620,11 +3627,11 @@ describe("Decoupled 3-Table Shared Media Safety & Sheet Coupling Removal (T3)", 
       id: "wf-container-1",
       fields: { display_name: "Renamed Asset", favorited: true },
     });
-    assert.equal(charSyncCalled, false, "WorkflowService must not reverse-sync characters");
-    assert.equal(elemSyncCalled, false, "WorkflowService must not reverse-sync elements");
+    assert.equal(charSyncCalled, false, "AssetService must not reverse-sync characters");
+    assert.equal(elemSyncCalled, false, "AssetService must not reverse-sync elements");
   });
 
-  it("WorkflowMediaService.resolveOwnedSourceMedia allows media linked only in character_media or element_media while remaining fail-closed", async () => {
+  it("AssetMediaService.resolveOwnedSourceMedia allows media linked only in character_media or element_media while remaining fail-closed", async () => {
     const mediaRows = {
       "m-char-only": { id: "m-char-only", project_id: "proj-1", url: "https://cdn.example.com/char.png", status: "completed" },
       "m-elem-only": { id: "m-elem-only", project_id: null, url: "https://cdn.example.com/elem.png", status: "completed" },
@@ -3636,8 +3643,8 @@ describe("Decoupled 3-Table Shared Media Safety & Sheet Coupling Removal (T3)", 
       media: {
         findById: async (id) => mediaRows[id] || null,
       },
-      workflowMedia: {
-        findByMedia: async () => [], // 0 workflow_media links for all of these
+      assetMedia: {
+        findByMedia: async () => [], // 0 asset_media links for all of these
       },
       characterMedia: {
         findByMedia: async (mediaId) => {
@@ -3665,17 +3672,17 @@ describe("Decoupled 3-Table Shared Media Safety & Sheet Coupling Removal (T3)", 
           return null;
         },
       },
-      workflows: {
-        getWorkflow: async () => null,
+      assets: {
+        findById: async () => null,
       },
     };
 
-    const service = new WorkflowMediaService({
+    const service = new AssetMediaService({
       db,
       storageService: {},
       mediaUploadService: { discard: async () => ({}) },
       authService: {
-        verifyWorkflowOwnership: async () => false,
+        verifyAssetOwnership: async () => false,
         verifyMediaOwnership: async (mediaId, userId) => {
           if (userId !== "user-1") return false;
           return mediaId === "m-char-only";
@@ -3717,14 +3724,14 @@ describe("Decoupled 3-Table Shared Media Safety & Sheet Coupling Removal (T3)", 
       (err) => err instanceof CrudServiceError && err.statusCode === 404
     );
 
-    // 6. Explicit workflowId mismatch still rejects character-only media with 404
+    // 6. Explicit assetId mismatch still rejects character-only media with 404
     await assert.rejects(
-      () => service.resolveOwnedSourceMedia({ mediaId: "m-char-only", workflowId: "wf-unrelated", userId: "user-1" }),
+      () => service.resolveOwnedSourceMedia({ mediaId: "m-char-only", assetId: "wf-unrelated", userId: "user-1" }),
       (err) => err instanceof CrudServiceError && err.statusCode === 404
     );
   });
 
-  it("WorkflowMediaService.releaseWorkflowMedia preserves media & storage when still linked in character_media or element_media (both RPC and sequential paths)", async () => {
+  it("AssetMediaService.releaseAssetMedia preserves media & storage when still linked in character_media or element_media (both RPC and sequential paths)", async () => {
     const deletedMediaIds = [];
     const deletedStorageUrls = [];
 
@@ -3733,24 +3740,24 @@ describe("Decoupled 3-Table Shared Media Safety & Sheet Coupling Removal (T3)", 
     const sharedWithElem = makeMedia("m-shared-elem");
     const trueOrphan = makeMedia("m-true-orphan");
 
-    // Path A: unlinkAndReapOrphan path (even if mock RPC only inspected workflow_media and returned is_orphan: true)
-    const serviceRpc = new WorkflowMediaService({
+    // Path A: unlinkAndReapOrphan path (even if mock RPC only inspected asset_media and returned is_orphan: true)
+    const serviceRpc = new AssetMediaService({
       db: {
         media: {
-          findByWorkflow: async () => [sharedWithChar, sharedWithElem, trueOrphan],
           deleteById: async (id) => { deletedMediaIds.push(id); },
         },
-        workflows: { updatePrimaryMedia: async () => ({}) },
-        workflowMedia: {
+        assets: { updatePrimaryMedia: async () => ({}) },
+        assetMedia: {
+          findByAsset: async () => [sharedWithChar, sharedWithElem, trueOrphan],
           findByMedia: async () => [],
-          findMediaStatusesByWorkflowIds: async () => new Map([["wf-rel-1", [sharedWithChar, sharedWithElem, trueOrphan]]]),
+          findMediaStatusesByAssetIds: async () => new Map([["wf-rel-1", [sharedWithChar, sharedWithElem, trueOrphan]]]),
           unlinkAndReapOrphan: async ({ mediaId }) => ({
             unlinked: true,
-            is_orphan: true, // simulates workflow-only check
+            is_orphan: true, // simulates asset-only check
             storage_url: `https://cdn.example.com/${mediaId}.png`,
             remaining_links: 0,
           }),
-          unlinkByWorkflow: async () => {},
+          unlinkByAsset: async () => {},
         },
         characterMedia: {
           countLinksForMedia: async (mediaId) => (mediaId === "m-shared-char" ? 1 : 0),
@@ -3760,11 +3767,11 @@ describe("Decoupled 3-Table Shared Media Safety & Sheet Coupling Removal (T3)", 
         },
       },
       storageService: { deleteByUrl: async (url) => { deletedStorageUrls.push(url); } },
-      authService: { verifyWorkflowOwnership: async () => true, verifyMediaOwnership: async () => true },
+      authService: { verifyAssetOwnership: async () => true, verifyMediaOwnership: async () => true },
       mediaUploadService: { discard: async () => ({}) },
     });
 
-    const rpcRes = await serviceRpc.releaseWorkflowMedia({ workflowId: "wf-rel-1" });
+    const rpcRes = await serviceRpc.releaseAssetMedia({ assetId: "wf-rel-1" });
     assert.deepEqual(rpcRes.deletedOrphanIds, ["m-true-orphan"]);
     assert.deepEqual(deletedMediaIds, ["m-true-orphan"]);
     assert.deepEqual(deletedStorageUrls, ["https://cdn.example.com/m-true-orphan.png"]);
@@ -3772,18 +3779,18 @@ describe("Decoupled 3-Table Shared Media Safety & Sheet Coupling Removal (T3)", 
     // Path B: Sequential fallback path (no unlinkAndReapOrphan)
     deletedMediaIds.length = 0;
     deletedStorageUrls.length = 0;
-    const serviceSeq = new WorkflowMediaService({
+    const serviceSeq = new AssetMediaService({
       db: {
         media: {
-          findByWorkflow: async () => [sharedWithChar, sharedWithElem, trueOrphan],
           deleteById: async (id) => { deletedMediaIds.push(id); },
         },
-        workflows: { updatePrimaryMedia: async () => ({}) },
-        workflowMedia: {
+        assets: { updatePrimaryMedia: async () => ({}) },
+        assetMedia: {
+          findByAsset: async () => [sharedWithChar, sharedWithElem, trueOrphan],
           findByMedia: async () => [],
-          findMediaStatusesByWorkflowIds: async () => new Map([["wf-rel-2", [sharedWithChar, sharedWithElem, trueOrphan]]]),
-          unlinkByWorkflow: async () => {},
-          countLinksForMedia: async () => 0, // 0 workflow_media links remaining
+          findMediaStatusesByAssetIds: async () => new Map([["wf-rel-2", [sharedWithChar, sharedWithElem, trueOrphan]]]),
+          unlinkByAsset: async () => {},
+          countLinksForMedia: async () => 0, // 0 asset_media links remaining
         },
         characterMedia: {
           countLinksForMedia: async (mediaId) => (mediaId === "m-shared-char" ? 1 : 0),
@@ -3793,39 +3800,38 @@ describe("Decoupled 3-Table Shared Media Safety & Sheet Coupling Removal (T3)", 
         },
       },
       storageService: { deleteByUrl: async (url) => { deletedStorageUrls.push(url); } },
-      authService: { verifyWorkflowOwnership: async () => true, verifyMediaOwnership: async () => true },
+      authService: { verifyAssetOwnership: async () => true, verifyMediaOwnership: async () => true },
       mediaUploadService: { discard: async () => ({}) },
     });
 
-    const seqRes = await serviceSeq.releaseWorkflowMedia({ workflowId: "wf-rel-2" });
+    const seqRes = await serviceSeq.releaseAssetMedia({ assetId: "wf-rel-2" });
     assert.deepEqual(seqRes.deletedOrphanIds, ["m-true-orphan"]);
     assert.deepEqual(deletedMediaIds, ["m-true-orphan"]);
     assert.deepEqual(deletedStorageUrls, ["https://cdn.example.com/m-true-orphan.png"]);
   });
 
-  it("WorkflowMediaService.deleteMedia preserves media & storage when linked in character_media/element_media while deleting empty container workflow", async () => {
+  it("AssetMediaService.deleteMedia preserves media & storage when linked in character_media/element_media while deleting empty container asset", async () => {
     const deletedMediaIds = [];
     const deletedStorageUrls = [];
     const deletedWorkflowIds = [];
 
-    const service = new WorkflowMediaService({
+    const service = new AssetMediaService({
       db: {
         media: {
           findById: async (id) => ({ id, url: `https://cdn.example.com/${id}.png`, status: "completed" }),
           deleteById: async (id) => { deletedMediaIds.push(id); return { id }; },
-          findByWorkflow: async () => [],
         },
-        workflows: {
+        assets: {
           findById: async (id) => ({ id, workflow_type: "GENERATION" }),
           deleteById: async (id) => { deletedWorkflowIds.push(id); },
           updatePrimaryMedia: async () => ({}),
         },
-        workflowMedia: {
-          findByMedia: async () => [{ workflow_id: "wf-shared-1", media_id: "m-shared-1" }],
-          findByWorkflow: async () => [],
+        assetMedia: {
+          findByMedia: async () => [{ asset_id: "wf-shared-1", workflow_id: "wf-shared-1", media_id: "m-shared-1" }],
+          findByAsset: async () => [],
           unlinkAndReapOrphan: async ({ mediaId }) => ({
             unlinked: true,
-            is_orphan: true, // simulates stale/mock workflow-only result
+            is_orphan: true, // simulates stale/mock asset-only result
             storage_url: `https://cdn.example.com/${mediaId}.png`,
             remaining_links: 0,
             was_primary: true,
@@ -3836,19 +3842,19 @@ describe("Decoupled 3-Table Shared Media Safety & Sheet Coupling Removal (T3)", 
         },
       },
       storageService: { deleteByUrl: async (url) => { deletedStorageUrls.push(url); } },
-      authService: { verifyMediaOwnership: async () => true, verifyWorkflowOwnership: async () => true },
+      authService: { verifyMediaOwnership: async () => true, verifyAssetOwnership: async () => true },
       mediaUploadService: { discard: async () => ({}) },
     });
 
-    const res = await service.deleteMedia({ mediaId: "m-shared-1", workflowId: "wf-shared-1", userId: "user-1" });
+    const res = await service.deleteMedia({ mediaId: "m-shared-1", assetId: "wf-shared-1", userId: "user-1" });
     assert.equal(res.deleted, false, "Shared media must NOT be marked deleted when linked in character_media");
-    assert.equal(res.workflow_deleted, true, "Empty container workflow is still deleted");
+    assert.equal(res.workflow_deleted, true, "Empty container asset is still deleted");
     assert.deepEqual(deletedMediaIds, [], "Must NOT delete public.media row while character_media link exists");
     assert.deepEqual(deletedStorageUrls, [], "Must NOT delete storage object while character_media link exists");
     assert.deepEqual(deletedWorkflowIds, ["wf-shared-1"]);
   });
 
-  it("WorkflowMediaService.scanOrphanMediaDryRun excludes media linked in character_media or element_media", async () => {
+  it("AssetMediaService.scanOrphanMediaDryRun excludes media linked in character_media or element_media", async () => {
     const candidates = [
       { id: "m-wf-linked", url: "https://cdn.example.com/wf.png?token=abc", project_id: "proj-1" },
       { id: "m-char-linked", url: "https://cdn.example.com/char.png?token=def", project_id: "proj-1" },
@@ -3856,10 +3862,10 @@ describe("Decoupled 3-Table Shared Media Safety & Sheet Coupling Removal (T3)", 
       { id: "m-true-orphan", url: "https://cdn.example.com/orphan.png?token=jkl", project_id: "proj-1" },
     ];
 
-    const service = new WorkflowMediaService({
+    const service = new AssetMediaService({
       db: {
         media: { listAll: async () => candidates },
-        workflowMedia: {
+        assetMedia: {
           findByMedia: async () => [],
           countLinksForMedia: async (mediaId) => (mediaId === "m-wf-linked" ? 1 : 0),
         },
@@ -3871,7 +3877,7 @@ describe("Decoupled 3-Table Shared Media Safety & Sheet Coupling Removal (T3)", 
         },
       },
       storageService: { deleteByUrl: async () => {} },
-      authService: { verifyMediaOwnership: async () => true, verifyWorkflowOwnership: async () => true },
+      authService: { verifyMediaOwnership: async () => true, verifyAssetOwnership: async () => true },
       mediaUploadService: { discard: async () => ({}) },
     });
 

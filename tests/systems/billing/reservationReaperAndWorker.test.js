@@ -8,7 +8,7 @@ import { reconcileExpiredHolds, handleExpireStaleHolds } from "../../../src/syst
 import { walletWorker } from "../../../src/systems/billing/internal/workers/walletWorker.js";
 import { SaveMediaNode } from "../../../src/systems/workflow-engine/internal/nodes/index.js";
 import { db, mediaWorkflowLifecycleService } from "../../../src/container.js";
-import { MediaWorkflowLifecycleService, WorkflowMediaRepository, WorkflowMediaService } from "#media/tools";
+import { MediaWorkflowLifecycleService, AssetMediaRepository, AssetMediaService } from "#media/tools";
 
 // ─── Source: reaperRaceHeartbeatBoundary.test.js ───
 {
@@ -516,7 +516,7 @@ describe("Stale Holds Reaper & Media Reconciliation Scenarios (Option 2)", () =>
 describe("Ticket 07: BullMQ Reservation Reaper Worker & Media Deletion Concurrency Boundary Tests", () => {
 
   beforeEach(() => {
-    WorkflowMediaRepository.enableTestMemoryFallback();
+    AssetMediaRepository.enableTestMemoryFallback();
   });
 
   it("TEST 1: handleExpireStaleHolds invokes reaper and reconciles both expired hold and placeholder media", async () => {
@@ -608,21 +608,21 @@ describe("Ticket 07: BullMQ Reservation Reaper Worker & Media Deletion Concurren
     assert.equal(sweptPlaceholders, true);
   });
 
-  it("TEST 3: WorkflowMediaRepository.unlink safely deletes relations by mediaId alone when workflowId is omitted", async () => {
-    const repo = new WorkflowMediaRepository();
+  it("TEST 3: AssetMediaRepository.unlink safely deletes relations by mediaId alone when assetId is omitted", async () => {
+    const repo = new AssetMediaRepository();
 
     await repo.linkMedia({
-      workflowId: "wf-a",
+      assetId: "wf-a",
       mediaId: "m-target",
       role: "output",
     });
     await repo.linkMedia({
-      workflowId: "wf-b",
+      assetId: "wf-b",
       mediaId: "m-target",
       role: "reference",
     });
     await repo.linkMedia({
-      workflowId: "wf-c",
+      assetId: "wf-c",
       mediaId: "m-keep",
       role: "output",
     });
@@ -630,22 +630,22 @@ describe("Ticket 07: BullMQ Reservation Reaper Worker & Media Deletion Concurren
     assert.equal(await repo.countLinksForMedia("m-target"), 2);
     assert.equal(await repo.countLinksForMedia("m-keep"), 1);
 
-    // Call unlink with only mediaId (as WorkflowMediaService.deleteMedia does)
+    // Call unlink with only mediaId (as AssetMediaService.deleteMedia does)
     await repo.unlink({ mediaId: "m-target" });
 
     assert.equal(await repo.countLinksForMedia("m-target"), 0);
     assert.equal(await repo.countLinksForMedia("m-keep"), 1);
   });
 
-  it("TEST 4: WorkflowMediaService.deleteMedia unlinks workflow_media rows and deletes storage file for orphaned media", async () => {
-    const repo = new WorkflowMediaRepository();
+  it("TEST 4: AssetMediaService.deleteMedia unlinks asset_media rows and deletes storage file for orphaned media", async () => {
+    const repo = new AssetMediaRepository();
     const mediaStore = new Map([
       ["m-orphan", { id: "m-orphan", url: "https://storage.local/orphan.png" }],
     ]);
     const deletedStorage = [];
 
     await repo.linkMedia({
-      workflowId: "wf-1",
+      assetId: "wf-1",
       mediaId: "m-orphan",
       role: "output",
     });
@@ -658,7 +658,6 @@ describe("Ticket 07: BullMQ Reservation Reaper Worker & Media Deletion Concurren
           mediaStore.delete(id);
           return row;
         },
-        findByWorkflow: async () => [],
         client: () => ({
           from: () => ({
             delete: () => ({
@@ -667,10 +666,10 @@ describe("Ticket 07: BullMQ Reservation Reaper Worker & Media Deletion Concurren
           }),
         }),
       },
-      workflows: {
+      assets: {
         findById: async () => null,
       },
-      workflowMedia: repo,
+      assetMedia: repo,
     };
 
     const mockStorage = {
@@ -681,10 +680,10 @@ describe("Ticket 07: BullMQ Reservation Reaper Worker & Media Deletion Concurren
 
     const mockAuth = {
       verifyMediaOwnership: async () => true,
-      verifyWorkflowOwnership: async () => true,
+      verifyAssetOwnership: async () => true,
     };
 
-    const service = new WorkflowMediaService({
+    const service = new AssetMediaService({
       db: mockDb,
       storageService: mockStorage,
       authService: mockAuth,
@@ -693,7 +692,7 @@ describe("Ticket 07: BullMQ Reservation Reaper Worker & Media Deletion Concurren
 
     const result = await service.deleteMedia({
       mediaId: "m-orphan",
-      workflowId: "wf-1",
+      assetId: "wf-1",
       userId: "user-1",
     });
 

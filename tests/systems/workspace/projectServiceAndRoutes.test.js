@@ -155,7 +155,7 @@ describe("Slice B: ProjectService & Repository isolation", () => {
                     return { id, project_name: "Repo Clean Project", user_id: "user-1" };
                 },
             },
-            workflows: {
+            assets: {
                 findByProject: async () => [
                     { id: "wf-1", display_name: "Workflow 1", create_time: "2026-01-01T00:00:00Z", workflow_type: "GENERATION" },
                 ],
@@ -178,8 +178,8 @@ describe("Slice B: ProjectService & Repository isolation", () => {
                     return [];
                 },
             },
-            workflowMedia: {
-                findRelationsByWorkflowIds: async (ids) => {
+            assetMedia: {
+                findRelationsByAssetIds: async (ids) => {
                     queriedWorkflowMedia = true;
                     return [];
                 },

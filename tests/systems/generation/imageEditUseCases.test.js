@@ -14,7 +14,7 @@ import { relightImage, changeImageAngle, removeImageBackground, editImage } from
 import { getEditableImageModels } from "../../../src/systems/generation/internal/services/imageEditContract.js";
 import { getProjectData } from "../../../src/systems/generation/internal/controllers/projectController.js";
 import { GenerationRequestService } from "#generation/tools";
-import { appendMediaToWorkflow, completeMedia, WorkflowMediaRepository } from "#media/tools";
+import { appendMediaToAsset, completeMedia, AssetMediaRepository } from "#media/tools";
 import { WorkflowExecutor } from "../../../src/systems/workflow-engine/internal/core/WorkflowExecutor.js";
 import { createDefaultV3NodeRegistry } from "../../../src/systems/workflow-engine/internal/nodes/index.js";
 import { imageEditV3 } from "../../../src/systems/workflow-engine/internal/workflows/imageEditV3.js";
@@ -53,13 +53,13 @@ function createControllerBackedEditService({
   const createdMedia = [];
   const service = new GenerationRequestService({
     db: {
-      workflows: {
-        findById: async (id) => db.workflows.findById(id),
+      assets: {
+        findById: async (id) => db.assets.findById(id),
       },
       trash: {
         getTrashedWorkflowIdSet: async () => new Set(),
       },
-      workflowMedia: {
+      assetMedia: {
         getPrimaryMedia: async () => primaryMedia,
         linkMedia: async (link) => link,
         setPrimaryMedia: async (args) => args,
@@ -90,7 +90,6 @@ function createControllerBackedEditService({
 describe("In-Place Image Edit Controllers & Router Boundary (relightImage, changeImageAngle)", () => {
   let originalRequestImageEdit;
   let originalFindById;
-  let originalGetWorkflow;
   let originalFindByMedia;
   let originalFindByUser;
   let controllerHarness;
@@ -101,19 +100,17 @@ describe("In-Place Image Edit Controllers & Router Boundary (relightImage, chang
     generationRequestService.requestImageEdit = controllerHarness.service.requestImageEdit.bind(
       controllerHarness.service
     );
-    if (db.workflows) {
-      originalFindById = db.workflows.findById;
-      originalGetWorkflow = db.workflows.getWorkflow;
-      db.workflows.findById = async (id) => ({
+    if (db.assets) {
+      originalFindById = db.assets.findById;
+      db.assets.findById = async (id) => ({
         id,
         user_id: "user-owner",
         project_id: "proj-1",
       });
-      db.workflows.getWorkflow = db.workflows.findById;
     }
-    if (db.workflowMedia) {
-      originalFindByMedia = db.workflowMedia.findByMedia;
-      db.workflowMedia.findByMedia = async () => [];
+    if (db.assetMedia) {
+      originalFindByMedia = db.assetMedia.findByMedia;
+      db.assetMedia.findByMedia = async () => [];
     }
     if (db.projects) {
       originalFindByUser = db.projects.findByUser;
@@ -126,12 +123,11 @@ describe("In-Place Image Edit Controllers & Router Boundary (relightImage, chang
 
   afterEach(() => {
     generationRequestService.requestImageEdit = originalRequestImageEdit;
-    if (db.workflows) {
-      db.workflows.findById = originalFindById;
-      db.workflows.getWorkflow = originalGetWorkflow;
+    if (db.assets) {
+      db.assets.findById = originalFindById;
     }
-    if (db.workflowMedia) {
-      db.workflowMedia.findByMedia = originalFindByMedia;
+    if (db.assetMedia) {
+      db.assetMedia.findByMedia = originalFindByMedia;
     }
     if (db.projects) {
       db.projects.findByUser = originalFindByUser;
@@ -241,12 +237,11 @@ describe("In-Place Image Edit Controllers & Router Boundary (relightImage, chang
 
       it(`${name} enforces workflow ownership before mutating anything`, async () => {
         // Workflow belongs to user-owner, caller is user-attacker
-        db.workflows.findById = async () => ({
+        db.assets.findById = async () => ({
           id: "wf-secret",
           user_id: "user-owner",
           project_id: "proj-1",
         });
-        db.workflows.getWorkflow = db.workflows.findById;
 
         const res = createMockRes();
         await fn(
@@ -526,9 +521,9 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
     const launchCalls = [];
 
     const mockDb = {
-      workflows: {
+      assets: {
         findById: async (id) => (workflow && workflow.id === id ? workflow : null),
-        createWorkflow: async (wf) => {
+        createAsset: async (wf) => {
           createdWorkflows.push(wf);
           return wf;
         },
@@ -537,10 +532,10 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
         getTrashedWorkflowIdSet: async ({ workflowIds }) =>
           new Set(trashed ? workflowIds : []),
       },
-      workflowMedia: {
+      assetMedia: {
         getPrimaryMedia: async () => primaryMedia,
         ...(workflowMediaList !== null
-          ? { findByWorkflow: async () => workflowMediaList }
+          ? { findByAsset: async () => workflowMediaList }
           : {}),
         linkMedia: async (link) => {
           linkedMedia.push(link);
@@ -1047,14 +1042,14 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
     assert.equal("prompt" in createdMedia[0].generation_config.parameters, false);
   });
 
-  it("preserves is_primary = true across appendMediaToWorkflow -> completeMedia so getPrimaryMedia still returns the completed edit for chained edits", async () => {
+  it("preserves is_primary = true across appendMediaToAsset -> completeMedia so getPrimaryMedia still returns the completed edit for chained edits", async () => {
     const wfId = "wf-chained-edit-regression-1";
     const originalMediaId = "media-chained-orig-1";
     const editMediaId = "media-chained-edit-2";
-    const workflowMediaRepo = new WorkflowMediaRepository();
+    const assetMediaRepo = new AssetMediaRepository();
     const mediaStore = new Map();
 
-    // Seed original primary media in the workflow
+    // Seed original primary media in the asset
     mediaStore.set(originalMediaId, {
       id: originalMediaId,
       project_id: "proj-1",
@@ -1064,8 +1059,8 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
       width: 1024,
       height: 1024,
     });
-    await workflowMediaRepo.linkMedia({
-      workflowId: wfId,
+    await assetMediaRepo.linkMedia({
+      assetId: wfId,
       mediaId: originalMediaId,
       role: "output",
       is_primary: true,
@@ -1087,12 +1082,12 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
 
     const mockDb = {
       media: mockMediaRepo,
-      workflowMedia: workflowMediaRepo,
+      assetMedia: assetMediaRepo,
     };
 
     // 1. Append new edit placeholder and promote to is_primary = true
-    await appendMediaToWorkflow(mockDb, {
-      workflow_id: wfId,
+    await appendMediaToAsset(mockDb, {
+      assetId: wfId,
       mediaData: {
         id: editMediaId,
         project_id: "proj-1",
@@ -1112,19 +1107,19 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
       initialStatus: "processing",
     });
 
-    const primaryBeforeComplete = await workflowMediaRepo.getPrimaryMedia(wfId);
+    const primaryBeforeComplete = await assetMediaRepo.getPrimaryMedia(wfId);
     assert.equal(primaryBeforeComplete?.media_id, editMediaId);
     assert.equal(primaryBeforeComplete?.is_primary, true);
 
-    // 2. Worker completes media via completeMedia({ workflowId, role: "output" })
+    // 2. Worker completes media via completeMedia({ assetId, role: "output" })
     const completed = await completeMedia({
       mediaId: editMediaId,
       url: "https://cdn.example.com/relight-result.png",
       finalPrompt: "Enhanced relight prompt",
-      workflowId: wfId,
+      assetId: wfId,
       role: "output",
       mediaRepository: mockMediaRepo,
-      workflowMediaRepository: workflowMediaRepo,
+      assetMediaRepository: assetMediaRepo,
     });
 
     assert.equal(completed.status, "success");
@@ -1137,7 +1132,7 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
     assert.equal(persisted.generation_config.prompt_optimized, "Enhanced relight prompt");
 
     // 3. getPrimaryMedia(wfId) must STILL return the completed edit media with is_primary: true
-    const primaryAfterComplete = await workflowMediaRepo.getPrimaryMedia(wfId);
+    const primaryAfterComplete = await assetMediaRepo.getPrimaryMedia(wfId);
     assert.ok(primaryAfterComplete, "getPrimaryMedia must NOT return null after completeMedia");
     assert.equal(primaryAfterComplete.media_id, editMediaId);
     assert.equal(primaryAfterComplete.is_primary, true);
@@ -1246,7 +1241,7 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
   it("recovers after INSUFFICIENT_CREDITS (saved primary stays is_primary = true) on subsequent requestImageEdit", async () => {
     const wfId = "wf-recover-insufficient-credits-1";
     const origMediaId = "media-ic-orig-1";
-    const workflowMediaRepo = new WorkflowMediaRepository();
+    const assetMediaRepo = new AssetMediaRepository();
     const mediaStore = new Map();
 
     mediaStore.set(origMediaId, {
@@ -1259,8 +1254,8 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
       height: 1024,
       generation_config: { aspect_ratio: "1:1" },
     });
-    await workflowMediaRepo.linkMedia({
-      workflowId: wfId,
+    await assetMediaRepo.linkMedia({
+      assetId: wfId,
       mediaId: origMediaId,
       role: "output",
       is_primary: true,
@@ -1270,11 +1265,11 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
     const launchCalls = [];
     const service = new GenerationRequestService({
       db: {
-        workflows: {
+        assets: {
           findById: async (id) => (id === wfId ? { id: wfId, project_id: "proj-1", user_id: "user-1" } : null),
         },
         trash: { getTrashedWorkflowIdSet: async () => new Set() },
-        workflowMedia: workflowMediaRepo,
+        assetMedia: assetMediaRepo,
         media: {
           createMedia: async (m) => {
             const record = { ...m };
@@ -1309,12 +1304,12 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
     const first = await service.requestImageEdit({ ...baseEditRequest, workflowId: wfId });
     assert.equal(first.status, "saved");
     assert.equal(first.needsCredits, true);
-    const primaryAfterSaved = await workflowMediaRepo.getPrimaryMedia(wfId);
+    const primaryAfterSaved = await assetMediaRepo.getPrimaryMedia(wfId);
     assert.equal(primaryAfterSaved?.media_id, first.mediaId, "saved edit must stay is_primary = true");
     assert.equal(mediaStore.get(first.mediaId)?.status, "saved");
     assert.equal(mediaStore.get(first.mediaId)?.url, null);
 
-    // Call 2: user tops up credits and retries edit on the same workflow -> must NOT throw 400 PRIMARY_MEDIA_INVALID
+    // Call 2: user tops up credits and retries edit on the same asset -> must NOT throw 400 PRIMARY_MEDIA_INVALID
     shouldFailCredits = false;
     const second = await service.requestImageEdit({ ...baseEditRequest, workflowId: wfId });
     assert.equal(second.ok, true);
@@ -1325,14 +1320,14 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
     assert.equal(launchCalls[1].input.source_image_url, "https://cdn.example.com/workflows/wf-ic/orig.png");
     assert.equal(launchCalls[1].input.source_media_id, origMediaId);
 
-    const primaryAfterRetry = await workflowMediaRepo.getPrimaryMedia(wfId);
+    const primaryAfterRetry = await assetMediaRepo.getPrimaryMedia(wfId);
     assert.equal(primaryAfterRetry?.media_id, second.mediaId, "new retry edit must now be promoted to is_primary = true");
   });
 
   it("recovers after failed edit (failed primary stays is_primary = true) on subsequent requestImageEdit", async () => {
     const wfId = "wf-recover-failed-edit-1";
     const origMediaId = "media-fail-orig-1";
-    const workflowMediaRepo = new WorkflowMediaRepository();
+    const assetMediaRepo = new AssetMediaRepository();
     const mediaStore = new Map();
 
     mediaStore.set(origMediaId, {
@@ -1345,8 +1340,8 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
       height: 1536,
       generation_config: { aspect_ratio: "2:3" },
     });
-    await workflowMediaRepo.linkMedia({
-      workflowId: wfId,
+    await assetMediaRepo.linkMedia({
+      assetId: wfId,
       mediaId: origMediaId,
       role: "output",
       is_primary: true,
@@ -1356,11 +1351,11 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
     const launchCalls = [];
     const service = new GenerationRequestService({
       db: {
-        workflows: {
+        assets: {
           findById: async (id) => (id === wfId ? { id: wfId, project_id: "proj-1", user_id: "user-1" } : null),
         },
         trash: { getTrashedWorkflowIdSet: async () => new Set() },
-        workflowMedia: workflowMediaRepo,
+        assetMedia: assetMediaRepo,
         media: {
           createMedia: async (m) => {
             const record = { ...m };
@@ -1403,11 +1398,11 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
       }
     );
     assert.ok(failedMediaId);
-    const primaryAfterFailure = await workflowMediaRepo.getPrimaryMedia(wfId);
+    const primaryAfterFailure = await assetMediaRepo.getPrimaryMedia(wfId);
     assert.equal(primaryAfterFailure?.media_id, failedMediaId, "failed edit must stay is_primary = true");
     assert.equal(mediaStore.get(failedMediaId)?.status, "failed");
 
-    // Call 2: subsequent edit on the same workflow succeeds using origMediaId
+    // Call 2: subsequent edit on the same asset succeeds using origMediaId
     shouldFailDispatch = false;
     const recovered = await service.requestImageEdit({ ...baseEditRequest, workflowId: wfId });
     assert.equal(recovered.ok, true);
@@ -1417,7 +1412,7 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
     assert.equal(launchCalls[1].input.source_image_url, "https://cdn.example.com/workflows/wf-fail/orig.png");
     assert.equal(launchCalls[1].input.source_media_id, origMediaId);
 
-    const primaryAfterRecovery = await workflowMediaRepo.getPrimaryMedia(wfId);
+    const primaryAfterRecovery = await assetMediaRepo.getPrimaryMedia(wfId);
     assert.equal(primaryAfterRecovery?.media_id, recovered.mediaId);
   });
 
@@ -1470,15 +1465,13 @@ describe("POST /api/images/remove-background — Active fal.ai Models & Route Co
     const harness = createControllerBackedEditService();
 
     const origRequestImageEdit = generationRequestService.requestImageEdit;
-    const origFindById = db.workflows.findById;
-    const origGetWorkflow = db.workflows.getWorkflow;
+    const origFindById = db.assets.findById;
     const origFindByUser = db.projects.findByUser;
 
     try {
       generationRequestService.requestImageEdit = harness.service.requestImageEdit.bind(harness.service);
-      db.workflows.findById = async (id) =>
+      db.assets.findById = async (id) =>
         id === wfId ? { id: wfId, project_id: "proj-rmbg-1", user_id: userId } : null;
-      db.workflows.getWorkflow = db.workflows.findById;
       db.projects.findByUser = async (uid, pid) =>
         uid === userId && pid === "proj-rmbg-1" ? [{ id: "proj-rmbg-1", user_id: userId }] : [];
 
@@ -1546,8 +1539,7 @@ describe("POST /api/images/remove-background — Active fal.ai Models & Route Co
       assert.equal(resBadMedia.getPayload().code, "MEDIA_ID_NOT_ALLOWED");
     } finally {
       generationRequestService.requestImageEdit = origRequestImageEdit;
-      db.workflows.findById = origFindById;
-      db.workflows.getWorkflow = origGetWorkflow;
+      db.assets.findById = origFindById;
       db.projects.findByUser = origFindByUser;
     }
   });
@@ -1585,15 +1577,13 @@ describe("POST /api/images/edit — In-Place Image Edit (Workflow-Locked nano_ba
     const harness = createControllerBackedEditService();
 
     const origRequestImageEdit = generationRequestService.requestImageEdit;
-    const origFindById = db.workflows.findById;
-    const origGetWorkflow = db.workflows.getWorkflow;
+    const origFindById = db.assets.findById;
     const origFindByUser = db.projects.findByUser;
 
     try {
       generationRequestService.requestImageEdit = harness.service.requestImageEdit.bind(harness.service);
-      db.workflows.findById = async (id) =>
+      db.assets.findById = async (id) =>
         id === wfId || id === refWfId ? { id, project_id: "proj-edit-1", user_id: userId } : null;
-      db.workflows.getWorkflow = db.workflows.findById;
       db.projects.findByUser = async (uid, pid) =>
         uid === userId && pid === "proj-edit-1" ? [{ id: "proj-edit-1", user_id: userId }] : [];
 
@@ -1708,8 +1698,7 @@ describe("POST /api/images/edit — In-Place Image Edit (Workflow-Locked nano_ba
       assert.equal(harness.launchCalls.length, launchesBeforeForeignInline, "job must NOT be launched when inline tag ownership fails");
     } finally {
       generationRequestService.requestImageEdit = origRequestImageEdit;
-      db.workflows.findById = origFindById;
-      db.workflows.getWorkflow = origGetWorkflow;
+      db.assets.findById = origFindById;
       db.projects.findByUser = origFindByUser;
     }
   });
@@ -1720,14 +1709,12 @@ describe("POST /api/images/edit — In-Place Image Edit (Workflow-Locked nano_ba
     const harness = createControllerBackedEditService();
 
     const origRequestImageEdit = generationRequestService.requestImageEdit;
-    const origFindById = db.workflows.findById;
-    const origGetWorkflow = db.workflows.getWorkflow;
+    const origFindById = db.assets.findById;
     const origFindByUser = db.projects.findByUser;
 
     try {
       generationRequestService.requestImageEdit = harness.service.requestImageEdit.bind(harness.service);
-      db.workflows.findById = async (id) => ({ id, project_id: "proj-cap-1", user_id: userId });
-      db.workflows.getWorkflow = db.workflows.findById;
+      db.assets.findById = async (id) => ({ id, project_id: "proj-cap-1", user_id: userId });
       db.projects.findByUser = async (uid, pid) =>
         uid === userId && pid === "proj-cap-1" ? [{ id: "proj-cap-1", user_id: userId }] : [];
 
@@ -1767,8 +1754,7 @@ describe("POST /api/images/edit — In-Place Image Edit (Workflow-Locked nano_ba
       assert.equal(resTooManyNano.getPayload().code, "TOO_MANY_REFERENCES");
     } finally {
       generationRequestService.requestImageEdit = origRequestImageEdit;
-      db.workflows.findById = origFindById;
-      db.workflows.getWorkflow = origGetWorkflow;
+      db.assets.findById = origFindById;
       db.projects.findByUser = origFindByUser;
     }
   });
@@ -1781,8 +1767,7 @@ describe("POST /api/images/edit — In-Place Image Edit (Workflow-Locked nano_ba
     const userId = "user-edit-ce-1";
 
     const origRequestImageEdit = generationRequestService.requestImageEdit;
-    const origFindById = db.workflows.findById;
-    const origGetWorkflow = db.workflows.getWorkflow;
+    const origFindById = db.assets.findById;
     const origFindByUser = db.projects.findByUser;
     const origCharFind = db.characters.findByCharacterId;
     const origElemResolve = db.elements.resolveRecord;
@@ -1790,11 +1775,11 @@ describe("POST /api/images/edit — In-Place Image Edit (Workflow-Locked nano_ba
     let launchedArgs = null;
     const service = new GenerationRequestService({
       db: {
-        workflows: {
+        assets: {
           findById: async (id) => (id === wfId ? { id: wfId, project_id: "proj-ce-1", user_id: userId } : null),
         },
         trash: { getTrashedWorkflowIdSet: async () => new Set() },
-        workflowMedia: {
+        assetMedia: {
           getPrimaryMedia: async () => ({
             id: "media-src-ce-1",
             url: "https://cdn.example.com/workflows/wf-ce/primary.png",
@@ -1822,11 +1807,10 @@ describe("POST /api/images/edit — In-Place Image Edit (Workflow-Locked nano_ba
 
     try {
       generationRequestService.requestImageEdit = service.requestImageEdit.bind(service);
-      db.workflows.findById = async (id) =>
+      db.assets.findById = async (id) =>
         [wfId, refWfId, charId, elemId].includes(id)
           ? { id, project_id: "proj-ce-1", user_id: userId }
           : null;
-      db.workflows.getWorkflow = db.workflows.findById;
       db.projects.findByUser = async (uid, pid) =>
         uid === userId && pid === "proj-ce-1" ? [{ id: "proj-ce-1", user_id: userId }] : [];
       db.characters.findByCharacterId = async (id) =>
@@ -1900,7 +1884,7 @@ describe("POST /api/images/edit — In-Place Image Edit (Workflow-Locked nano_ba
             };
           },
           getMediaUrls: async () => [],
-          getWorkflowPrimaryMedia: async (id) =>
+          getAssetPrimaryMedia: async (id) =>
             id === refWfId
               ? { mediaId: "m-ref-wf-2", url: "https://cdn.example.com/ref-wf-2.png", status: "success" }
               : null,
@@ -1925,8 +1909,8 @@ describe("POST /api/images/edit — In-Place Image Edit (Workflow-Locked nano_ba
               findById: async (id) => ({ id, workflow_id: wfId, status: "processing", generation_config: {} }),
               updateMedia: async (id, patch) => ({ id, ...patch }),
             },
-            workflowMedia: {
-              isMediaLinkedToWorkflow: async () => true,
+            assetMedia: {
+              isMediaLinkedToAsset: async () => true,
               linkMedia: async (l) => l,
             },
           },
@@ -1950,8 +1934,7 @@ describe("POST /api/images/edit — In-Place Image Edit (Workflow-Locked nano_ba
       assert.ok(!resolved.prepared_prompt.includes(`<element:${elemId}>`));
     } finally {
       generationRequestService.requestImageEdit = origRequestImageEdit;
-      db.workflows.findById = origFindById;
-      db.workflows.getWorkflow = origGetWorkflow;
+      db.assets.findById = origFindById;
       db.projects.findByUser = origFindByUser;
       db.characters.findByCharacterId = origCharFind;
       db.elements.resolveRecord = origElemResolve;

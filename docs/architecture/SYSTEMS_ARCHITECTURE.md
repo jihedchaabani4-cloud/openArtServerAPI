@@ -84,30 +84,30 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 
 ### System 4: Media, Storage & Media-Bearing Entities (`src/systems/media/`)
 - **Import Aliases:** `#media/api`, `#media/tools`
-- **Role:** Exclusive owner of raw media files, cloud storage, ingestion/quota policies, and the three isolated media-bearing domain entity modules (`assets`, `characters`, `elements`), consolidated under `docs/adr/0012-consolidate-media-bearing-entities-into-media-system.md`.
+- **Role:** Exclusive owner of raw media files, cloud storage, ingestion/quota policies, and the three isolated media-bearing domain entity modules (`assets`, `characters`, `elements`), consolidated under `docs/adr/0012-consolidate-media-bearing-entities-into-media-system.md` with domain-true junction models and black-box DTO/resolution helpers documented in `docs/adr/0013-domain-true-media-relations-and-black-box-delegation.md`.
 - **Sibling Module Isolation (`Rule R10`):** Feature modules (`internal/assets/`, `internal/characters/`, `internal/elements/`) may import `src/systems/media/internal/core/**` and `src/systems/media/internal/errors.js`, but are mechanically forbidden from cross-importing each other.
 - **Directory Structure & Internal Modules:**
-  - `public/api.js`: Sealed gateway exporting `mediaIngestRouter` (`/api/media/*`), `assetsRouter` (`/api/assets/*`), `workflowsRouter` (`/api/workflows/*` Assets CRUD), `charactersRouter` (`/api/characters/*`), `elementRoutes` (`/api/v2/elements/*`), and `createUploadMiddleware`.
-  - `public/tools.js`: Unified public surface exposing DTO media tools (`createPendingMedia`, `persistExternalMedia`, `completeMedia`, `markMediaFailed`, `linkMediaToEntity`, `getMediaUrls`, `getMediaById`, `getWorkflowVisualMedia`, `getWorkflowPrimaryMedia`, `getAssetPrimaryMedia`, `deleteMedia`), Assets CRUD & composition exports (`WorkflowService`, `WorkflowMediaService`, `WorkflowAuthorizationService`, `WorkflowRepository`, `WorkflowMediaRepository`, `AssetUploadService`, `toAssetDto`, `assertMediaUsable`, `configureAssets`), Characters exports (`CharacterService`, `CharacterMediaService`, `CharacterRepository`, `CharacterMediaRepository`, `configureCharacters`, `getCharacterPromptContext`, `validateCharacterExists`, `Characters*Error`), Elements exports (`ElementService`, `ElementMediaService`, `ElementAnalysisService`, `ElementRepository`, `ElementMediaRepository`, `configureElements`, `getElementPromptContext`, `validateElementsExist`, `Elements*Error`), upload policies, and typed `Media*Error` classes.
+  - `public/api.js`: Sealed gateway exporting `mediaIngestRouter` (`/api/media/*`), `assetsRouter` (`/api/assets/*`), `workflowsRouter` (`/api/workflows/*` Assets CRUD), `charactersRouter` (`/api/characters/*`), `elementRoutes` (`/api/v2/elements/*`, including canonical `PATCH /api/v2/elements/:id/cover`), and `createUploadMiddleware`.
+  - `public/tools.js`: Unified public surface exposing DTO media tools (`createPendingMedia`, `persistExternalMedia`, `completeMedia`, `markMediaFailed`, `linkMediaToEntity`, `getMediaUrls`, `getMediaById`, `getWorkflowVisualMedia`, `getWorkflowPrimaryMedia`, `getAssetPrimaryMedia`, `deleteMedia`), Assets CRUD & composition exports (`WorkflowService`, `WorkflowMediaService`, `WorkflowAuthorizationService`, `WorkflowRepository`, `WorkflowMediaRepository`, `AssetUploadService`, `toAssetDto`, `assertMediaUsable`, `configureAssets`), Characters exports (`CharacterService`, `CharacterMediaService`, `CharacterRepository`, `CharacterMediaRepository`, `configureCharacters`, `getCharacterPromptContext`, `validateCharacterExists`, `formatCharacterMediaItem`, `resolveCharacterSheetMedia`, `Characters*Error`), Elements exports (`ElementService`, `ElementMediaService`, `ElementAnalysisService`, `ElementRepository`, `ElementMediaRepository`, `configureElements`, `getElementPromptContext`, `validateElementsExist`, `formatElementMediaItem`, `resolveElementCoverMedia`, `Elements*Error`), upload policies, and typed `Media*Error` classes.
   - `internal/core/`: Shared media platform kernel (may be imported by sibling modules):
     - `controllers/`: `mediaController.js`.
     - `services/`: `MediaService.js`, `MediaLifecycleService.js`, `MediaUploadService.js`, `mediaMetadataResolver.js`, `mediaStatus.js`, `saveTypes.js`, `serviceAccessor.js`.
     - `ingestion/`: `MediaInspector.js` (`sharp`), `MediaMetadataExtractor.js`, `SourcePolicy.js` (SSRF protection), `SourceReader.js`, `SourceResolver.js`, `UploadPolicy.js`, `sizeLimitedStorage.js`.
     - `storage/`: `StorageService.js`, `StoragePathResolver.js`, `storageFactory.js`, `IStorageProvider.js`, `streamUtils.js`, `providers/SupabaseStorageProvider.js`, `providers/InMemoryStorageProvider.js`.
     - `db/`: `mediaClient.js`, `MediaRepository.js`.
-  - `internal/assets/`: Versioned asset containers & workflow-media CRUD:
+  - `internal/assets/`: Versioned asset containers & workflow-media CRUD (`asset_media` preserves `version_number`, `parent_media_id`, `role`, and `is_primary` for version pinning):
     - `controllers/`: `workflowsController.js`.
     - `services/`: `WorkflowService.js`, `WorkflowMediaService.js`, `WorkflowAuthorizationService.js`, `AssetUploadService.js`, `assetDto.js`, `mediaGuards.js`, `serviceAccessor.js`.
     - `db/`: `BaseRepository.js`, `WorkflowRepository.js`, `WorkflowMediaRepository.js`, `workflowMediaLinker.js`, `workflowMediaOps.js`, `workflowMediaRole.js`.
-  - `internal/characters/`: Persistent AI character personas, traits, and multi-view reference media (dispatches character sheet generation via `WorkflowDispatchService` from `#generation/tools`):
+  - `internal/characters/`: Persistent AI character personas, traits, and pure typed-relation media (`character_media.role IN ('sheet', 'detail')` ONLY, zero `is_primary`; dispatches character sheet generation via `WorkflowDispatchService` from `#generation/tools`):
     - `controllers/`: `characterController.js`.
-    - `services/`: `CharacterService.js`, `CharacterMediaService.js`, `CharacterGenerationService.js`, `serviceAccessor.js`.
+    - `services/`: `CharacterService.js`, `CharacterMediaService.js`, `CharacterGenerationService.js`, `characterMediaDto.js`, `serviceAccessor.js`.
     - `db/`: `characterClient.js`, `CharacterRepository.js`, `CharacterMediaRepository.js`.
     - `errors.js`: `CharactersError`, `CharactersValidationError`, `CharactersNotFoundError`, `CharactersConflictError`, `CharactersUnauthorizedError`.
-  - `internal/elements/`: Reusable visual reference elements (outfits, props, styles, backgrounds), consistency guidelines, and `@Element` prompt token resolution:
+  - `internal/elements/`: Reusable visual reference elements (outfits, props, styles, backgrounds), flat max-6 `is_cover`-only media (`element_media.is_cover` ONLY, zero `role`, zero `is_primary`, canonical `PATCH /api/v2/elements/:id/cover`, no auto-promotion on cover delete), consistency guidelines, and `@Element` prompt token resolution:
     - `controllers/`: `elementController.js`.
     - `middleware/`: `elementUploadGuard.js`.
-    - `services/`: `ElementService.js`, `ElementMediaService.js`, `ElementAnalysisService.js`, `promptBuilderProService.js`, `serviceAccessor.js`.
+    - `services/`: `ElementService.js`, `ElementMediaService.js`, `ElementAnalysisService.js`, `elementMediaDto.js`, `promptBuilderProService.js`, `serviceAccessor.js`.
     - `db/`: `elementClient.js`, `ElementRepository.js`, `ElementMediaRepository.js`.
     - `errors.js`: `ElementsError`, `ElementsValidationError`, `ElementsNotFoundError`, `ElementsConflictError`, `ElementsUnauthorizedError`.
   - `internal/errors.js`: Unified `MediaError`, `MediaValidationError`, `MediaNotFoundError`, `MediaConflictError`, `MediaStorageError`, `MediaUploadError`, `MediaQuotaError`, `UploadError`, `QuotaError`, `StorageError`, `StorageValidationError`.
@@ -132,7 +132,7 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 
 ### System 6: Workspace (`src/systems/workspace/`)
 - **Import Aliases:** `#workspace/api`, `#workspace/tools`
-- **Role:** Organizes user projects, cycle-safe hierarchical folder trees, and two-stage soft-delete trash/restore lifecycle.
+- **Role:** Organizes user projects, cycle-safe hierarchical folder trees, and two-stage soft-delete trash/restore lifecycle. `ProjectReadService.js` delegates Character and Element media formatting and sheet/cover resolution exclusively to `#media/tools` (`formatCharacterMediaItem`, `resolveCharacterSheetMedia`, `formatElementMediaItem`, `resolveElementCoverMedia`) as black boxes.
 - **Directory Structure & Internal Services:**
   - `public/api.js`: Sealed gateway exporting ONLY the 4 mounted routers: `projectsRouter` (`/api/projects/*`), `foldersRouter` (`/api/folders/*`), `trashRouter` (`/api/trash/*`), and `workspaceBulkRouter` (`/api/workspace/*`).
   - `public/tools.js`: Sealed surface exposing `ProjectService`, `ProjectReadService`, `FolderService`, `TrashService`, `ProjectRepository`, `FolderRepository`, `configureWorkspace`, `assertProjectAccess`, `moveItemToTrash`, `FolderError`, and canonical `Workspace*Error` classes (`WorkspaceError`, `WorkspaceValidationError`, `WorkspaceNotFoundError`, `WorkspaceConflictError`, `WorkspaceUnauthorizedError`).

@@ -14,7 +14,7 @@
 
 import { randomUUID } from "node:crypto";
 import { crudOperationLog, CrudServiceError, envConfig } from "#shared";
-import { ELEMENT_REFERENCE_UPLOAD_POLICY } from "../../core/ingestion/UploadPolicy.js";
+import { ELEMENT_REFERENCE_UPLOAD_POLICY } from "../policies.js";
 import { assertOwns as defaultAssertOwns } from "#identity/tools";
 import { elementMediaRepository } from "../db/ElementMediaRepository.js";
 import { ElementsError, isElementMediaQuotaError } from "../errors.js";

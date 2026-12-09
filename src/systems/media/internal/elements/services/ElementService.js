@@ -16,7 +16,7 @@ import { crudOperationLog, CrudServiceError, createLogger } from "#shared";
 import { assertOwns } from "#identity/tools";
 import { elementRepository } from "../db/ElementRepository.js";
 import { elementMediaRepository } from "../db/ElementMediaRepository.js";
-import { MediaRepository } from "../../core/db/MediaRepository.js";
+import { MediaRepository } from "../../media/tools.js";
 import { ElementMediaService } from "./ElementMediaService.js";
 import { ElementAnalysisService } from "./ElementAnalysisService.js";
 import promptBuilderProService, { extractElementTokens } from "./promptBuilderProService.js";

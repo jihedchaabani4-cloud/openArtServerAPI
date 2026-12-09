@@ -11,8 +11,7 @@ import { randomUUID } from "node:crypto";
 import { executeLLM } from "#models/tools";
 import { crudOperationLog, CrudServiceError } from "#shared";
 import { toMediaIdList } from "#identity/tools";
-import { getMediaRepository } from "../../core/services/serviceAccessor.js";
-import { MEDIA_WORKFLOW_STATUS } from "../../core/services/mediaStatus.js";
+import { getMediaRepository, MEDIA_WORKFLOW_STATUS } from "../../media/tools.js";
 import { characterMediaRepository } from "../db/CharacterMediaRepository.js";
 import { CharactersError } from "../errors.js";
 

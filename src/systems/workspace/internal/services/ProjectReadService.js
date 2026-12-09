@@ -811,7 +811,20 @@ export class ProjectReadService {
 
         const assetsRepo = this.db?.assets || this.db?.workflows;
         const workflow = workflowId ? await assetsRepo.getWorkflow(workflowId) : null;
-        const items = workflowId ? await this.db.media.findByWorkflow(workflowId) : [];
+        const workflowMediaRepo = assetMediaRepo || getWorkflowMediaRepository();
+        let items = [];
+        if (workflowId) {
+            if (typeof workflowMediaRepo?.findByWorkflow === "function") {
+                items = await workflowMediaRepo.findByWorkflow(workflowId);
+            } else if (typeof this.db?.media?.findByWorkflow === "function") {
+                items = await this.db.media.findByWorkflow(workflowId);
+            } else {
+                const defaultWorkflowMediaRepo = getWorkflowMediaRepository();
+                if (typeof defaultWorkflowMediaRepo?.findByWorkflow === "function") {
+                    items = await defaultWorkflowMediaRepo.findByWorkflow(workflowId);
+                }
+            }
+        }
 
         crudOperationLog({ operation, status: "ok", durationMs: Date.now() - started, mediaId, assetId: workflowId, workflowId });
 

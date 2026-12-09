@@ -25,7 +25,7 @@ import { crudOperationLog, CrudServiceError, AppError, createLogger, safePublicR
 import { toAssetDto } from "./assetDto.js";
 import { WorkflowAuthorizationService } from "./WorkflowAuthorizationService.js";
 import { WorkflowMediaService } from "./WorkflowMediaService.js";
-import { hasInFlightMedia } from "../../core/services/MediaLifecycleService.js";
+import { hasInFlightMedia } from "../../media/tools.js";
 import { MediaConflictError } from "../../errors.js";
 import { assertOwns } from "#identity/tools";
 
@@ -271,8 +271,9 @@ export class WorkflowService {
         const cleanIds = normalizeWorkflowIds(workflowIds);
         if (!cleanIds.length) return;
 
-        if (typeof this.db?.workflowMedia?.findMediaStatusesByWorkflowIds === "function") {
-            const statusMap = await this.db.workflowMedia.findMediaStatusesByWorkflowIds(cleanIds);
+        const assetMediaRepo = this.db?.assetMedia || this.db?.workflowMedia;
+        if (typeof assetMediaRepo?.findMediaStatusesByWorkflowIds === "function") {
+            const statusMap = await assetMediaRepo.findMediaStatusesByWorkflowIds(cleanIds);
             if (statusMap instanceof Map) {
                 for (const wfId of cleanIds) {
                     if (hasInFlightMedia(statusMap.get(wfId))) {
@@ -280,6 +281,18 @@ export class WorkflowService {
                             context: { workflowId: wfId },
                         });
                     }
+                }
+            }
+            return;
+        }
+
+        if (typeof assetMediaRepo?.findByWorkflow === "function") {
+            for (const wfId of cleanIds) {
+                const rows = await assetMediaRepo.findByWorkflow(wfId);
+                if (hasInFlightMedia(rows)) {
+                    throw new MediaConflictError("Cannot delete workflow while media is still processing", {
+                        context: { workflowId: wfId },
+                    });
                 }
             }
             return;

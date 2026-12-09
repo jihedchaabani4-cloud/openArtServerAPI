@@ -25,7 +25,7 @@ import { createMediaInWorkflow } from "../db/workflowMediaLinker.js";
 import {
     isMediaInFlight,
     hasInFlightMedia,
-} from "../../core/services/MediaLifecycleService.js";
+} from "../../media/tools.js";
 import {
     MediaError,
     QuotaError,
@@ -168,12 +168,31 @@ export class WorkflowMediaService {
             });
         }
 
+        const assetMediaRepo = this.db.assetMedia || this.db.workflowMedia;
         let sourceMedia = await this.db.media?.findById(targetId).catch(() => null);
         let sourceWf = null;
-        if (!sourceMedia && this.db.media?.findMediaByIdOrWorkflow) {
+        if (!sourceMedia && typeof assetMediaRepo?.findLatestByWorkflow === "function") {
+            sourceMedia = await assetMediaRepo.findLatestByWorkflow(targetId).catch(() => null);
+        }
+        if (!sourceMedia && typeof assetMediaRepo?.findMediaByIdOrWorkflow === "function") {
+            sourceMedia = await assetMediaRepo.findMediaByIdOrWorkflow(targetId, this.db.media).catch(() => null);
+        }
+        if (!sourceMedia && typeof assetMediaRepo?.findByWorkflow === "function") {
+            const wfMedia = await assetMediaRepo.findByWorkflow(targetId).catch(() => []);
+            const candidate = wfMedia.find((m) => m?.url && m.status !== "failed") || wfMedia[0] || null;
+            if (candidate) {
+                if (!candidate.id && candidate.media_id && typeof this.db.media?.findById === "function") {
+                    const hydrated = await this.db.media.findById(candidate.media_id).catch(() => null);
+                    sourceMedia = hydrated ? { ...candidate, ...hydrated } : null;
+                } else {
+                    sourceMedia = candidate;
+                }
+            }
+        }
+        if (!sourceMedia && typeof this.db.media?.findMediaByIdOrWorkflow === "function") {
             sourceMedia = await this.db.media.findMediaByIdOrWorkflow(targetId).catch(() => null);
         }
-        if (!sourceMedia && this.db.media?.findByWorkflow) {
+        if (!sourceMedia && typeof this.db.media?.findByWorkflow === "function") {
             const wfMedia = await this.db.media.findByWorkflow(targetId).catch(() => []);
             sourceMedia = wfMedia.find((m) => m.url && m.status !== "failed") || wfMedia[0] || null;
         }
@@ -1246,10 +1265,24 @@ export class WorkflowMediaService {
     async assertWorkflowMediaNotInFlight(workflowId) {
         if (!workflowId) return;
 
+        const assetMediaRepo = this.db?.assetMedia || this.db?.workflowMedia;
         let statusItems = null;
-        if (typeof this.db?.workflowMedia?.findMediaStatusesByWorkflowIds === "function") {
-            const statusMap = await this.db.workflowMedia.findMediaStatusesByWorkflowIds([workflowId]);
+        if (typeof assetMediaRepo?.findMediaStatusesByWorkflowIds === "function") {
+            const statusMap = await assetMediaRepo.findMediaStatusesByWorkflowIds([workflowId]);
             statusItems = statusMap instanceof Map ? (statusMap.get(workflowId) || []) : [];
+        } else if (typeof assetMediaRepo?.findByWorkflow === "function") {
+            const rows = await assetMediaRepo.findByWorkflow(workflowId);
+            if (
+                Array.isArray(rows) &&
+                rows.length > 0 &&
+                rows.every((r) => r?.status === undefined && !r?.url) &&
+                typeof this.db?.media?.findByWorkflow === "function"
+            ) {
+                const hydratedRows = await this.db.media.findByWorkflow(workflowId);
+                statusItems = Array.isArray(hydratedRows) ? hydratedRows : [];
+            } else {
+                statusItems = Array.isArray(rows) ? rows : [];
+            }
         } else if (typeof this.db?.media?.findMediaStatusesByWorkflowIds === "function") {
             const statusMap = await this.db.media.findMediaStatusesByWorkflowIds([workflowId]);
             statusItems = statusMap instanceof Map ? (statusMap.get(workflowId) || []) : [];
@@ -1278,9 +1311,23 @@ export class WorkflowMediaService {
 
         await this.assertWorkflowMediaNotInFlight(workflowId);
 
-        const mediaItems = typeof this.db?.media?.findByWorkflow === "function"
-            ? await this.db.media.findByWorkflow(workflowId).catch(() => [])
-            : [];
+        const assetMediaRepo = this.db?.assetMedia || this.db?.workflowMedia;
+        let mediaItems = [];
+        if (typeof assetMediaRepo?.findByWorkflow === "function") {
+            const rawItems = await assetMediaRepo.findByWorkflow(workflowId).catch(() => []);
+            if (
+                Array.isArray(rawItems) &&
+                rawItems.length > 0 &&
+                rawItems.every((m) => !m?.id && m?.media_id) &&
+                typeof this.db?.media?.findByWorkflow === "function"
+            ) {
+                mediaItems = await this.db.media.findByWorkflow(workflowId).catch(() => []);
+            } else {
+                mediaItems = (rawItems || []).map((m) => (m && !m.id && m.media_id ? { ...m, id: m.media_id } : m));
+            }
+        } else if (typeof this.db?.media?.findByWorkflow === "function") {
+            mediaItems = await this.db.media.findByWorkflow(workflowId).catch(() => []);
+        }
 
         const unlinkedMediaIds = [...new Set(mediaItems.map((m) => m.id).filter(Boolean))];
 
@@ -1623,8 +1670,14 @@ export class WorkflowMediaService {
             const nextPrimaryMediaId = null;
 
             // 6. Check remaining media on affected workflow containers
+            const assetMediaRepo = this.db?.assetMedia || this.db?.workflowMedia;
             for (const wfId of affectedWorkflowIds) {
-                const remainingMedia = await this.db.media.findByWorkflow(wfId).catch(() => []);
+                const remainingMedia =
+                    typeof assetMediaRepo?.findByWorkflow === "function"
+                        ? await assetMediaRepo.findByWorkflow(wfId).catch(() => [])
+                        : typeof this.db?.media?.findByWorkflow === "function"
+                            ? await this.db.media.findByWorkflow(wfId).catch(() => [])
+                            : [];
 
                 if (!remainingMedia || remainingMedia.length === 0) {
                     if (this.db.workflows?.deleteById) {

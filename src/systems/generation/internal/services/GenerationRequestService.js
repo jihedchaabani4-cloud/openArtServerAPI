@@ -894,8 +894,9 @@ export class GenerationRequestService {
 
         // Load workflow's media history for safe in-workflow fallback resolution
         let rawWorkflowItems = null;
-        if (typeof this.db?.workflowMedia?.findByWorkflow === "function") {
-            rawWorkflowItems = await this.db.workflowMedia.findByWorkflow(workflowId);
+        const assetMediaRepo = this.db?.assetMedia || this.db?.workflowMedia;
+        if (typeof assetMediaRepo?.findByWorkflow === "function") {
+            rawWorkflowItems = await assetMediaRepo.findByWorkflow(workflowId);
         } else if (typeof this.db?.media?.findByWorkflow === "function") {
             rawWorkflowItems = await this.db.media.findByWorkflow(workflowId);
         }

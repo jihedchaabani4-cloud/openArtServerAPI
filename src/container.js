@@ -306,12 +306,18 @@ export function createOwnershipResolvers(targetDb) {
 
         async media(id, userId) {
             const d = getDb();
+            const assetRepo = d.assets || d.workflows;
+            const assetMediaRepo = d.assetMedia || d.workflowMedia;
             let mediaRecord = null;
-            if (d.media?.findMediaByIdOrWorkflow) {
-                mediaRecord = await d.media.findMediaByIdOrWorkflow(id).catch(() => null);
-            }
-            if (!mediaRecord && d.media?.findById) {
+            if (d.media?.findById) {
                 mediaRecord = await d.media.findById(id).catch(() => null);
+            }
+            if (!mediaRecord) {
+                if (typeof assetMediaRepo?.findLatestByWorkflow === "function") {
+                    mediaRecord = await assetMediaRepo.findLatestByWorkflow(id).catch(() => null);
+                } else if (typeof assetMediaRepo?.findMediaByIdOrWorkflow === "function") {
+                    mediaRecord = await assetMediaRepo.findMediaByIdOrWorkflow(id, d.media).catch(() => null);
+                }
             }
 
             if (mediaRecord) {
@@ -322,8 +328,6 @@ export function createOwnershipResolvers(targetDb) {
                 }
 
                 const targetMediaId = mediaRecord.id || id;
-                const assetRepo = d.assets || d.workflows;
-                const assetMediaRepo = d.assetMedia || d.workflowMedia;
 
                 // 1. Check ALL asset_media links
                 if (assetMediaRepo?.findByMedia && (assetRepo?.findById || assetRepo?.getWorkflow)) {

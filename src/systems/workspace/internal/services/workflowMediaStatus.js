@@ -67,21 +67,6 @@ export async function getMediaStatusesByWorkflowIds({
         return normalizeStatusMap(uniqueIds, res);
     }
 
-    if (typeof mediaRepo?.findMediaStatusesByWorkflowIds === "function") {
-        const res = await mediaRepo.findMediaStatusesByWorkflowIds(uniqueIds);
-        return normalizeStatusMap(uniqueIds, res);
-    }
-
-    if (typeof mediaRepo?.findByWorkflow === "function") {
-        const lists = await Promise.all(
-            uniqueIds.map(async (wfId) => {
-                const items = await mediaRepo.findByWorkflow(wfId);
-                return [wfId, Array.isArray(items) ? items : []];
-            })
-        );
-        return new Map(lists);
-    }
-
     if (typeof workflowMediaRepo?.findByWorkflowIds === "function") {
         const rows = await workflowMediaRepo.findByWorkflowIds(uniqueIds);
         return normalizeStatusMap(uniqueIds, rows);
@@ -91,6 +76,21 @@ export async function getMediaStatusesByWorkflowIds({
         const lists = await Promise.all(
             uniqueIds.map(async (wfId) => {
                 const items = await workflowMediaRepo.findByWorkflow(wfId);
+                return [wfId, Array.isArray(items) ? items : []];
+            })
+        );
+        return new Map(lists);
+    }
+
+    if (typeof mediaRepo?.findMediaStatusesByWorkflowIds === "function") {
+        const res = await mediaRepo.findMediaStatusesByWorkflowIds(uniqueIds);
+        return normalizeStatusMap(uniqueIds, res);
+    }
+
+    if (typeof mediaRepo?.findByWorkflow === "function") {
+        const lists = await Promise.all(
+            uniqueIds.map(async (wfId) => {
+                const items = await mediaRepo.findByWorkflow(wfId);
                 return [wfId, Array.isArray(items) ? items : []];
             })
         );

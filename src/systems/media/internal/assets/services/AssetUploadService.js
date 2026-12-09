@@ -16,10 +16,11 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { SourceResolver } from "../../core/ingestion/SourceResolver.js";
-import { DEFAULT_UPLOAD_POLICY } from "../../core/ingestion/UploadPolicy.js";
-import { MediaUploadService } from "../../core/services/MediaUploadService.js";
-import { extractOptionalMediaMetadata } from "../../core/services/MediaLifecycleService.js";
+import {
+    SourceResolver,
+    DEFAULT_UPLOAD_POLICY,
+    extractOptionalMediaMetadata,
+} from "../../media/tools.js";
 import { crudOperationLog, CrudServiceError, calculateAspectRatio } from "#shared";
 import { MediaValidationError } from "../../errors.js";
 

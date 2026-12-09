@@ -10,7 +10,7 @@
  */
 import { inferMediaType, normalizeAllowedMediaTypes } from "#shared";
 import { getAssetsServices } from "./serviceAccessor.js";
-import { getMediaDb } from "../../core/services/serviceAccessor.js";
+import { getMediaRepository } from "../../media/tools.js";
 import { MediaError, MediaValidationError, MediaNotFoundError } from "../../errors.js";
 
 export function assertAllowedMediaType(mediaInfo, allowedMediaTypes, resourceId = null) {
@@ -53,7 +53,7 @@ export async function assertMediaUsable({
 }, options = {}) {
     const targetAssetId = asset_id || assetId || workflow_id || workflowId || null;
     const { allowProcessing = false } = options;
-    const db = options.db || getAssetsServices().db || getMediaDb();
+    const db = options.db || getAssetsServices().db;
     if (!db) {
         throw new MediaError(
             "MEDIA_CONFIGURATION_ERROR",
@@ -73,7 +73,16 @@ export async function assertMediaUsable({
         throw new MediaValidationError("media_id or asset_id is required to resolve media");
     }
 
-    const media = await db.media.findWithContext(targetMediaId);
+    const mediaRepo = db.media || getMediaRepository();
+    const assetMediaRepo = db?.assetMedia || db?.workflowMedia;
+    let media = null;
+    if (typeof assetMediaRepo?.findWithContext === "function") {
+        media = await assetMediaRepo.findWithContext(targetMediaId, mediaRepo);
+    } else if (typeof mediaRepo?.findWithContext === "function") {
+        media = await mediaRepo.findWithContext(targetMediaId);
+    } else if (typeof mediaRepo?.findById === "function") {
+        media = await mediaRepo.findById(targetMediaId);
+    }
     if (!media) {
         throw new MediaNotFoundError("Media not found", { resourceId: targetMediaId });
     }

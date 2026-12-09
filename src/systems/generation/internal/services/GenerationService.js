@@ -97,11 +97,12 @@ export class GenerationService {
 
         let relationMediaRows = [];
         if (workflowIds.length > 0) {
-            if (typeof this.db.workflowMedia?.findByWorkflowIds === "function") {
-                relationMediaRows = (await this.db.workflowMedia.findByWorkflowIds(workflowIds)) || [];
-            } else if (typeof this.db.workflowMedia?.findByWorkflow === "function") {
+            const assetMediaRepo = this.db.assetMedia || this.db.workflowMedia;
+            if (typeof assetMediaRepo?.findByWorkflowIds === "function") {
+                relationMediaRows = (await assetMediaRepo.findByWorkflowIds(workflowIds)) || [];
+            } else if (typeof assetMediaRepo?.findByWorkflow === "function") {
                 const perWf = await Promise.all(
-                    workflowIds.map((wfId) => this.db.workflowMedia.findByWorkflow(wfId))
+                    workflowIds.map((wfId) => assetMediaRepo.findByWorkflow(wfId))
                 );
                 relationMediaRows = perWf.flat().filter(Boolean);
             } else if (typeof this.db.media?.findByWorkflow === "function") {

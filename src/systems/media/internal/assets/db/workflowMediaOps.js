@@ -1,4 +1,4 @@
-import { supabase, supabaseAdmin } from "../../core/db/mediaClient.js";
+import { supabase, supabaseAdmin } from "./assetClient.js";
 import { createLogger } from "#shared";
 import { createMediaInWorkflow, linkWorkflowMediaForCreatedRow } from "./workflowMediaLinker.js";
 import { inferAssetMediaRole } from "./workflowMediaRole.js";

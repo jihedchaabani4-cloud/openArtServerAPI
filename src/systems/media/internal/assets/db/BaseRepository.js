@@ -1,7 +1,7 @@
 /**
  * System 4: Media & Storage — Assets Base Repository (Internal)
  */
-import { supabase, supabaseAdmin } from "../../core/db/mediaClient.js";
+import { supabase, supabaseAdmin } from "./assetClient.js";
 
 export class BaseRepository {
     constructor(tableName, client = null) {

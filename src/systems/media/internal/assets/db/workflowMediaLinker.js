@@ -1,6 +1,6 @@
 import { crudOperationLog } from "#shared";
 import { WorkflowMediaRepository } from "./WorkflowMediaRepository.js";
-import { getMediaDb } from "../../core/services/serviceAccessor.js";
+import { getAssetsServices } from "../services/serviceAccessor.js";
 
 let defaultRepo = null;
 
@@ -18,7 +18,7 @@ async function resolveAssetMediaRepo(db) {
     if (db?.workflowMedia?.linkMedia) {
         return db.workflowMedia;
     }
-    const configuredDb = getMediaDb();
+    const configuredDb = getAssetsServices().db;
     if (configuredDb?.assetMedia?.linkMedia) {
         return configuredDb.assetMedia;
     }

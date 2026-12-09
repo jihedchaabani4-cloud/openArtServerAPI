@@ -31,7 +31,6 @@ import { setAssetsServices } from "../internal/assets/services/serviceAccessor.j
 import {
     GENERATED_OUTPUT_UPLOAD_POLICY,
     ELEMENT_REFERENCE_UPLOAD_POLICY,
-    ELEMENT_SHEET_UPLOAD_POLICY,
     CHARACTER_SHEET_UPLOAD_POLICY,
     CHARACTER_DETAIL_UPLOAD_POLICY,
 } from "../internal/core/ingestion/UploadPolicy.js";
@@ -83,6 +82,10 @@ import { ElementMediaRepository, elementMediaRepository } from "../internal/elem
 import { ElementService } from "../internal/elements/services/ElementService.js";
 import { ElementMediaService } from "../internal/elements/services/ElementMediaService.js";
 import { ElementAnalysisService } from "../internal/elements/services/ElementAnalysisService.js";
+import {
+    formatElementMediaItem,
+    resolveElementCoverMedia,
+} from "../internal/elements/services/elementMediaDto.js";
 import {
     ElementsError,
     ElementsValidationError,
@@ -1329,14 +1332,6 @@ export async function validateCharacterExists({ characterId, userId = null } = {
 
 // ── Elements Inter-System Tools Functions ─────────────────────────────────────
 
-const ELEMENT_VISUAL_ROLE_PRIORITY = Object.freeze([
-    "detail",
-    "reference",
-    "sheet",
-    "output",
-    "original",
-]);
-
 async function resolveElementVisualMedia(elementId, { elemMediaRepo, mediaRepository = null } = {}) {
     const repo = elemMediaRepo || elementMediaRepository;
     if (!elementId || !repo || typeof repo.findByElement !== "function") {
@@ -1382,20 +1377,11 @@ async function resolveElementVisualMedia(elementId, { elemMediaRepo, mediaReposi
         hydrated.push(item);
     }
 
-    const rolePriority = new Map(ELEMENT_VISUAL_ROLE_PRIORITY.map((r, idx) => [r, idx]));
-    const defaultRank = rolePriority.size;
-
     const validItems = hydrated.filter(isCompletedHttpMedia);
     validItems.sort((a, b) => {
-        const aPrimary = a.is_primary === true || a.isPrimary === true ? 0 : 1;
-        const bPrimary = b.is_primary === true || b.isPrimary === true ? 0 : 1;
-        if (aPrimary !== bPrimary) return aPrimary - bPrimary;
-
-        const aRole = String(a.role || a.mediaRole || "").toLowerCase();
-        const bRole = String(b.role || b.mediaRole || "").toLowerCase();
-        const aRank = rolePriority.has(aRole) ? rolePriority.get(aRole) : defaultRank;
-        const bRank = rolePriority.has(bRole) ? rolePriority.get(bRole) : defaultRank;
-        return aRank - bRank;
+        const aCover = a.is_cover === true || a.isCover === true ? 0 : 1;
+        const bCover = b.is_cover === true || b.isCover === true ? 0 : 1;
+        return aCover - bCover;
     });
 
     const seenUrls = new Set();
@@ -1408,8 +1394,7 @@ async function resolveElementVisualMedia(elementId, { elemMediaRepo, mediaReposi
             mediaId: item.media_id || item.id || null,
             id: item.media_id || item.id || null,
             url,
-            role: item.role || item.mediaRole || null,
-            isPrimary: Boolean(item.is_primary === true || item.isPrimary === true),
+            isCover: Boolean(item.is_cover === true || item.isCover === true),
             status: item.status,
         });
     }
@@ -1537,10 +1522,12 @@ export {
     WorkflowMediaService,
     WorkflowAuthorizationService,
 
-    // Asset & Character DTO / Media Guard Helpers
+    // Asset, Character & Element DTO / Media Guard Helpers
     toAssetDto,
     formatCharacterMediaItem,
     resolveCharacterSheetMedia,
+    formatElementMediaItem,
+    resolveElementCoverMedia,
     assertMediaUsable,
     assertAllowedMediaType,
 
@@ -1559,7 +1546,6 @@ export {
 
     // Domain Upload Policies
     ELEMENT_REFERENCE_UPLOAD_POLICY,
-    ELEMENT_SHEET_UPLOAD_POLICY,
     CHARACTER_SHEET_UPLOAD_POLICY,
     CHARACTER_DETAIL_UPLOAD_POLICY,
 

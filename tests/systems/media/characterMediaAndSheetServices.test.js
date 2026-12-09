@@ -812,7 +812,7 @@ describe("Workflow ID resolution to media relation in Character & Element servic
         findByElement: async () => [],
         attachMedia: async (payload) => {
           attachedPayload = payload;
-          return { ...payload, is_primary: true, is_existing: false };
+          return { ...payload, is_cover: true, is_existing: false };
         },
       },
     };
@@ -839,7 +839,9 @@ describe("Workflow ID resolution to media relation in Character & Element servic
     assert.ok(attachedPayload, "Must link media to element in element_media");
     assert.equal(attachedPayload.elementId, "11111111-1111-4111-8111-111111111111");
     assert.equal(attachedPayload.mediaId, "media-elem-source-456");
-    assert.equal(attachedPayload.role, "detail");
+    assert.equal("role" in attachedPayload, false, "ElementMediaService must not pass role");
+    assert.equal(attachedPayload.autoCover, true);
+    assert.equal(result.media.is_cover, true);
     assert.equal(updatedElement, null, "Must NOT dual-write dropped element.primary_media_id or source_images");
   });
 
@@ -1288,16 +1290,12 @@ describe("Sheet Generation real service layer tests — workflow_media integrity
       },
       elementMedia: {
         findByElement: async (elementId) => elementMediaTable.filter((em) => em.element_id === elementId),
-        getPrimaryMedia: async (elementId) => elementMediaTable.find((em) => em.element_id === elementId && em.is_primary) || null,
-        attachMedia: async ({ elementId, mediaId, role, autoPrimary }) => {
-          const hasPrimary = elementMediaTable.some((em) => em.element_id === elementId && em.is_primary);
-          const isPrimary = Boolean(autoPrimary && !hasPrimary);
-          const link = { element_id: elementId, media_id: mediaId, role, is_primary: isPrimary, is_existing: false };
+        getCoverMedia: async (elementId) => elementMediaTable.find((em) => em.element_id === elementId && em.is_cover) || null,
+        attachMedia: async ({ elementId, mediaId, autoCover }) => {
+          const hasCover = elementMediaTable.some((em) => em.element_id === elementId && em.is_cover);
+          const isCover = Boolean(autoCover && !hasCover);
+          const link = { element_id: elementId, media_id: mediaId, is_cover: isCover, is_existing: false };
           elementMediaTable.push(link);
-          if (isPrimary) {
-            const elem = elementTable.get(elementId);
-            if (elem) elem.primary_media_id = mediaId;
-          }
           return link;
         },
       },
@@ -1338,12 +1336,12 @@ describe("Sheet Generation real service layer tests — workflow_media integrity
     assert.equal(workflowCreated, false, "Standalone element creation must NOT touch public.workflow");
     assert.ok(created.element, "Element must be created");
     assert.equal(created.element.workflow_id, undefined, "Dropped workflow_id column must not be sent");
-    assert.ok(created.element.primary_media_id, "DTO primary_media_id must be derived from element_media");
+    assert.ok(created.element.cover_media_id, "DTO cover_media_id must be derived from element_media");
 
-    const links = elementMediaTable.filter((em) => em.media_id === created.element.primary_media_id);
-    assert.equal(links.length, 1, "Element sheet media must have a link in element_media");
-    assert.equal(links[0].role, "detail", "Element reference media role in element_media must be 'detail'");
-    assert.equal(links[0].is_primary, true);
+    const links = elementMediaTable.filter((em) => em.media_id === created.element.cover_media_id);
+    assert.equal(links.length, 1, "Element media must have a link in element_media");
+    assert.equal("role" in links[0], false, "element_media must not have a role column");
+    assert.equal(links[0].is_cover, true);
   });
 
   it("4. WorkflowMediaRepository production fail-closed: throws if in-memory mode attempted outside test or if DB client not wired", async () => {

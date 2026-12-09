@@ -197,13 +197,13 @@ export async function toggleElementLike(req, res) {
     }
 }
 
-// ─── PATCH /api/v2/elements/:id/primary-media ────────────────────────────────
+// ─── PATCH /api/v2/elements/:id/cover ────────────────────────────────────────
 
-/** Standalone Element cover update calling `elementMedia.setPrimaryMedia` (or clearing when null). */
-export async function setElementPrimaryMedia(req, res) {
+/** Standalone Element cover update calling `elementService.setElementCover` (or clearing when null). */
+export async function setElementCover(req, res) {
     const traceId = randomUUID();
     const start   = Date.now();
-    const op      = "PATCH /api/v2/elements/:id/primary-media";
+    const op      = "PATCH /api/v2/elements/:id/cover";
 
     try {
         const body = req.body || {};
@@ -212,14 +212,12 @@ export async function setElementPrimaryMedia(req, res) {
                 ? body.mediaId
                 : body.media_id !== undefined
                     ? body.media_id
-                    : body.primaryMediaId !== undefined
-                        ? body.primaryMediaId
-                        : body.primary_media_id !== undefined
-                            ? body.primary_media_id
-                            : body.coverMediaId;
+                    : body.cover_media_id !== undefined
+                        ? body.cover_media_id
+                        : body.coverMediaId;
         const userId = req.user?.id;
         const elementService = getElementService();
-        const updated = await elementService.setPrimaryMedia({
+        const updated = await elementService.setElementCover({
             elementId: req.params.id,
             mediaId,
             userId,
@@ -229,9 +227,10 @@ export async function setElementPrimaryMedia(req, res) {
         return res.json({
             status: "success",
             ok: true,
+            id: updated.id || req.params.id,
             element: updated,
-            primary_media_id: updated.primary_media_id ?? null,
-            primary_media_url: updated.primary_media_url ?? null,
+            cover_media_id: updated.cover_media_id ?? null,
+            cover_media_url: updated.cover_media_url ?? null,
         });
     } catch (err) {
         return sendElementError(res, traceId, op, start, err);

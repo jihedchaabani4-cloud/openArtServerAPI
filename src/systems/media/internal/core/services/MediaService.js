@@ -69,6 +69,8 @@ export class MediaService {
             workflow_type: _ignoredWfType,
             is_primary: _ignoredIsPrimaryCol,
             isPrimary: _ignoredIsPrimaryProp,
+            is_cover: _ignoredIsCoverCol,
+            isCover: _ignoredIsCoverProp,
             generation_config_id: _ignoredGenConfigIdCol,
             ...restExtra
         } = extra;

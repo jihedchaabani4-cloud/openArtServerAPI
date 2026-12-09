@@ -6,6 +6,8 @@ import {
     configureElements,
     getElementPromptContext,
     validateElementsExist,
+    formatElementMediaItem,
+    resolveElementCoverMedia,
     ElementRepository,
     ElementMediaRepository,
     ElementService,
@@ -32,7 +34,7 @@ import {
     removeImageFromElement,
     updateElement,
     toggleElementLike,
-    setElementPrimaryMedia,
+    setElementCover,
     deleteElement,
 } from "../../../src/systems/media/internal/elements/controllers/elementController.js";
 
@@ -108,8 +110,8 @@ describe("Media Elements Module (#media/tools & #media/api)", () => {
                 findByElement: async (elemId) => {
                     assert.equal(elemId, "elem-1");
                     return [
-                        { id: "m-blade-1", url: "https://cdn.art/blade1.png", status: "success", role: "sheet", is_primary: true },
-                        { id: "m-blade-2", url: "https://cdn.art/blade2.png", status: "success", role: "detail", is_primary: false },
+                        { id: "m-blade-1", url: "https://cdn.art/blade1.png", status: "success", is_cover: true },
+                        { id: "m-blade-2", url: "https://cdn.art/blade2.png", status: "success", is_cover: false },
                     ];
                 },
             };
@@ -131,7 +133,7 @@ describe("Media Elements Module (#media/tools & #media/api)", () => {
             }
         });
 
-        it("getElementPromptContext resolves real visual URLs from element_media prioritizing primary cover and filtering non-success rows", async () => {
+        it("getElementPromptContext resolves real visual URLs from element_media prioritizing explicit is_cover and filtering non-success rows", async () => {
             const mockRecord = {
                 id: "elem-em-1",
                 workflow_id: null,
@@ -144,12 +146,12 @@ describe("Media Elements Module (#media/tools & #media/api)", () => {
                 findByElement: async (elemId) => {
                     assert.equal(elemId, "elem-em-1");
                     return [
-                        { id: "m-failed", url: "https://cdn.art/crown-failed.png", status: "failed", role: "detail", is_primary: false },
-                        { id: "m-saved", url: null, status: "saved", role: "detail", is_primary: false },
-                        { id: "m-ref", url: "https://cdn.art/crown-ref.png", status: "success", role: "reference", is_primary: false },
-                        { id: "m-detail", url: "https://cdn.art/crown-detail.png", status: "success", role: "detail", is_primary: false },
-                        { id: "m-cover", url: "https://cdn.art/crown-cover.png", status: "success", role: "detail", is_primary: true },
-                        { id: "m-cover-dup", url: "https://cdn.art/crown-cover.png", status: "success", role: "reference", is_primary: false },
+                        { id: "m-failed", url: "https://cdn.art/crown-failed.png", status: "failed", is_cover: false },
+                        { id: "m-saved", url: null, status: "saved", is_cover: false },
+                        { id: "m-ref", url: "https://cdn.art/crown-ref.png", status: "success", is_cover: false },
+                        { id: "m-detail", url: "https://cdn.art/crown-detail.png", status: "success", is_cover: false },
+                        { id: "m-cover", url: "https://cdn.art/crown-cover.png", status: "success", is_cover: true },
+                        { id: "m-cover-dup", url: "https://cdn.art/crown-cover.png", status: "success", is_cover: false },
                     ];
                 },
             };
@@ -167,17 +169,50 @@ describe("Media Elements Module (#media/tools & #media/api)", () => {
                 assert.equal(res.elements[0].workflowId, null);
                 assert.deepEqual(res.elements[0].referenceMediaUrls, [
                     "https://cdn.art/crown-cover.png",
-                    "https://cdn.art/crown-detail.png",
                     "https://cdn.art/crown-ref.png",
+                    "https://cdn.art/crown-detail.png",
                 ]);
                 assert.deepEqual(res.referenceMediaUrls, [
                     "https://cdn.art/crown-cover.png",
-                    "https://cdn.art/crown-detail.png",
                     "https://cdn.art/crown-ref.png",
+                    "https://cdn.art/crown-detail.png",
                 ]);
             } finally {
                 elementRepository.resolveRecord = origResolve;
             }
+        });
+
+        it("formatElementMediaItem & resolveElementCoverMedia emit pure is_cover/isCover DTOs with zero role or is_primary", () => {
+            const itemA = formatElementMediaItem({
+                row: { media_id: "m-1", element_id: "elem-1", is_cover: false, created_at: "2026-12-09T00:00:00Z" },
+                mediaRecord: { id: "m-1", url: "https://cdn.art/1.png", status: "success", width: 512, height: 512 },
+                elementId: "elem-1",
+                projectId: "proj-1",
+            });
+            const itemB = formatElementMediaItem({
+                row: { media_id: "m-2", element_id: "elem-1", is_cover: true, created_at: "2026-12-09T00:01:00Z" },
+                mediaRecord: { id: "m-2", url: "https://cdn.art/2.png", status: "success", width: 1024, height: 1024 },
+                elementId: "elem-1",
+                projectId: "proj-1",
+            });
+
+            assert.equal(itemA.is_cover, false);
+            assert.equal(itemA.isCover, false);
+            assert.equal("role" in itemA, false);
+            assert.equal("mediaRole" in itemA, false);
+            assert.equal("is_primary" in itemA, false);
+            assert.equal("isPrimary" in itemA, false);
+
+            assert.equal(itemB.is_cover, true);
+            assert.equal(itemB.isCover, true);
+
+            const cover = resolveElementCoverMedia([itemA, itemB]);
+            assert.equal(cover.coverMediaId, "m-2");
+            assert.equal(cover.coverMediaUrl, "https://cdn.art/2.png");
+            assert.equal(cover.coverMedia, itemB);
+
+            const noCover = resolveElementCoverMedia([itemA]);
+            assert.deepEqual(noCover, { coverMedia: null, coverMediaId: null, coverMediaUrl: null });
         });
 
         it("validateElementsExist throws ElementsValidationError if elementIds is empty", async () => {
@@ -199,7 +234,7 @@ describe("Media Elements Module (#media/tools & #media/api)", () => {
             }
         });
 
-        it("exposes elementRoutes on #media/api and 13 canonical element exports on #media/tools with zero controller, singleton, prompt-builder, or default leaks", () => {
+        it("exposes elementRoutes on #media/api and 15 canonical element exports on #media/tools with zero controller, singleton, prompt-builder, or default leaks", () => {
             assert.equal(typeof mediaApiNamespace.elementRoutes, "function");
             assert.equal(mediaApiNamespace.elementRoutes, elementRoutes);
 
@@ -215,7 +250,9 @@ describe("Media Elements Module (#media/tools & #media/api)", () => {
                 "ElementsUnauthorizedError",
                 "ElementsValidationError",
                 "configureElements",
+                "formatElementMediaItem",
                 "getElementPromptContext",
+                "resolveElementCoverMedia",
                 "validateElementsExist",
             ].sort();
 
@@ -232,6 +269,7 @@ describe("Media Elements Module (#media/tools & #media/api)", () => {
                 "removeImageFromElement",
                 "updateElement",
                 "toggleElementLike",
+                "setElementCover",
                 "setElementPrimaryMedia",
                 "analyzeElement",
                 "buildPrompt",
@@ -309,10 +347,11 @@ describe("Media Elements Module (#media/tools & #media/api)", () => {
             assert.ok(paths.includes("/:id/images"));
             assert.ok(paths.includes("/:id/images/:mediaId"));
             assert.ok(paths.includes("/:id/like"));
-            assert.ok(paths.includes("/:id/primary-media"));
+            assert.ok(paths.includes("/:id/cover"));
+            assert.equal(paths.includes("/:id/primary-media"), false, "Legacy /:id/primary-media route must be removed");
             assert.ok(paths.includes("/:id"));
             assert.ok(routes.some((r) => r.path === "/:id/like" && r.methods.includes("patch")));
-            assert.ok(routes.some((r) => r.path === "/:id/primary-media" && r.methods.includes("patch")));
+            assert.ok(routes.some((r) => r.path === "/:id/cover" && r.methods.includes("patch")));
         });
     });
 });
@@ -358,15 +397,15 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract (standalone
                 },
             },
             elementMedia: {
-                attachMedia: async ({ elementId, mediaId, role = "detail", autoPrimary = true }) => {
-                    const hasPrimary = elementMedia.some((em) => em.element_id === elementId && em.is_primary === true);
-                    const isPrimary = Boolean(autoPrimary && !hasPrimary);
-                    const row = { element_id: elementId, media_id: mediaId, role, is_primary: isPrimary, is_existing: false };
+                attachMedia: async ({ elementId, mediaId, autoCover = true }) => {
+                    const hasCover = elementMedia.some((em) => em.element_id === elementId && em.is_cover === true);
+                    const isCover = Boolean(autoCover && !hasCover);
+                    const row = { element_id: elementId, media_id: mediaId, is_cover: isCover, is_existing: false };
                     elementMedia.push(row);
                     return row;
                 },
-                getPrimaryMedia: async (elementId) => {
-                    const link = elementMedia.find((em) => em.element_id === elementId && em.is_primary === true);
+                getCoverMedia: async (elementId) => {
+                    const link = elementMedia.find((em) => em.element_id === elementId && em.is_cover === true);
                     if (!link) return null;
                     const m = media.find((med) => med.id === link.media_id);
                     return { ...link, url: m?.url || null };
@@ -387,18 +426,18 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract (standalone
                             return { ...(m || {}), ...link };
                         });
                 },
-                setPrimaryMedia: async (elementId, mediaId) => {
+                setCoverMedia: async (elementId, mediaId) => {
                     for (const em of elementMedia) {
                         if (em.element_id === elementId) {
-                            em.is_primary = (em.media_id === mediaId);
+                            em.is_cover = (em.media_id === mediaId);
                         }
                     }
-                    return { element_id: elementId, media_id: mediaId, is_primary: true };
+                    return { element_id: elementId, media_id: mediaId, is_cover: true };
                 },
-                clearPrimaryMedia: async (elementId) => {
+                clearCoverMedia: async (elementId) => {
                     for (const em of elementMedia) {
                         if (em.element_id === elementId) {
-                            em.is_primary = false;
+                            em.is_cover = false;
                         }
                     }
                     return { element_id: elementId, cleared: true };
@@ -466,7 +505,10 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract (standalone
 
         assert.equal(updated.name, "Updated Name");
         assert.equal(updated.description, "Keep this untouched", "Omitted description must not be overwritten or set to null");
-        assert.equal(updated.primary_media_url, "https://example.com/cover.png", "Omitted coverMediaId must preserve existing Cover");
+        assert.equal(updated.cover_media_url, "https://example.com/cover.png", "Omitted coverMediaId must preserve existing Cover");
+        assert.equal(updated.coverMediaUrl, "https://example.com/cover.png");
+        assert.equal("primary_media_id" in updated, false);
+        assert.equal("primary_media_url" in updated, false);
     });
 
     it("2. Single-field update (description only): changes description, preserves omitted name and Cover", async () => {
@@ -491,7 +533,7 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract (standalone
 
         assert.equal(updated.name, "Steady Name", "Omitted name must remain unchanged");
         assert.equal(updated.description, "Brand new description");
-        assert.equal(updated.primary_media_url, "https://example.com/cover.png", "Cover must remain unchanged");
+        assert.equal(updated.cover_media_url, "https://example.com/cover.png", "Cover must remain unchanged");
     });
 
     it("3. Multi-field update: updates name, description, and guidelines together; preserves omitted coverMediaId", async () => {
@@ -521,10 +563,10 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract (standalone
         assert.equal(updated.name, "Multi-Updated Name");
         assert.equal(updated.description, "Multi-Updated Description");
         assert.equal(updated.guidelines, "Strict guidelines");
-        assert.equal(updated.primary_media_url, "https://example.com/cover.png", "Cover preserved");
+        assert.equal(updated.cover_media_url, "https://example.com/cover.png", "Cover preserved");
     });
 
-    it("4. Atomic Cover change via coverMediaId: switches primary media when mediaId belongs to element_media", async () => {
+    it("4. Atomic Cover change via coverMediaId: switches cover media when mediaId belongs to element_media", async () => {
         const mockDb = createMockDb();
         const mediaService = createTestMediaService(mockDb);
         const elementService = new ElementService({ db: mockDb, mediaService, assertOwns: allowAllOwnership });
@@ -547,12 +589,13 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract (standalone
 
         assert.equal(updated.name, "Vehicle", "Name untouched");
         assert.equal(updated.description, "Cyberpunk Bike", "Description untouched");
-        assert.equal(updated.primary_media_url, "https://example.com/side.png", "Primary media URL updated to side image");
-        assert.equal(updated.primary_media_id, sideMediaId);
+        assert.equal(updated.cover_media_url, "https://example.com/side.png", "Cover media URL updated to side image");
+        assert.equal(updated.cover_media_id, sideMediaId);
+        assert.equal(updated.coverMediaId, sideMediaId);
 
-        const primaryLinks = mockDb._store.elementMedia.filter((em) => em.is_primary === true);
-        assert.equal(primaryLinks.length, 1, "Exactly one primary link");
-        assert.equal(primaryLinks[0].media_id, sideMediaId);
+        const coverLinks = mockDb._store.elementMedia.filter((em) => em.is_cover === true);
+        assert.equal(coverLinks.length, 1, "Exactly one cover link");
+        assert.equal(coverLinks[0].media_id, sideMediaId);
     });
 
     it("5. coverMediaId validation: rejects mediaId that does NOT belong to the Element with 400", async () => {
@@ -578,7 +621,7 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract (standalone
         );
     });
 
-    it("6. Explicit coverMediaId: null clears the Cover relation; returns primary_media_url: null", async () => {
+    it("6. Explicit coverMediaId: null clears the Cover relation; returns cover_media_url: null", async () => {
         const mockDb = createMockDb();
         const mediaService = createTestMediaService(mockDb);
         const elementService = new ElementService({ db: mockDb, mediaService, assertOwns: allowAllOwnership });
@@ -595,11 +638,11 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract (standalone
             coverMediaId: null,
         }, "user-1");
 
-        assert.equal(updated.primary_media_url, null, "primary_media_url must be null when coverMediaId is null");
-        assert.equal(updated.primary_media_id, null);
+        assert.equal(updated.cover_media_url, null, "cover_media_url must be null when coverMediaId is null");
+        assert.equal(updated.cover_media_id, null);
 
-        const primaryLinks = mockDb._store.elementMedia.filter((em) => em.is_primary === true);
-        assert.equal(primaryLinks.length, 0, "No media should have is_primary = true after explicit clear");
+        const coverLinks = mockDb._store.elementMedia.filter((em) => em.is_cover === true);
+        assert.equal(coverLinks.length, 0, "No media should have is_cover = true after explicit clear");
     });
 
     it("7. Never confuse omitted coverMediaId (undefined) with explicit coverMediaId: null", async () => {
@@ -617,13 +660,13 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract (standalone
         await mediaService.addReferenceMedia({ elementId: element.id, imageUrl: "https://example.com/gauntlet.png", userId: "user-1" });
 
         const resA = await elementService.updateElement(element.id, { description: "Updated glove" }, "user-1");
-        assert.equal(resA.primary_media_url, "https://example.com/gauntlet.png", "Omitted coverMediaId MUST preserve the cover");
+        assert.equal(resA.cover_media_url, "https://example.com/gauntlet.png", "Omitted coverMediaId MUST preserve the cover");
 
         const resB = await elementService.updateElement(element.id, { coverMediaId: null }, "user-1");
-        assert.equal(resB.primary_media_url, null, "Explicit coverMediaId: null MUST clear the cover");
+        assert.equal(resB.cover_media_url, null, "Explicit coverMediaId: null MUST clear the cover");
 
         const resC = await elementService.updateElement(element.id, { name: "Gauntlet V2" }, "user-1");
-        assert.equal(resC.primary_media_url, null, "Omitted coverMediaId preserves previous state (null)");
+        assert.equal(resC.cover_media_url, null, "Omitted coverMediaId preserves previous state (null)");
         assert.equal(resC.name, "Gauntlet V2");
     });
 
@@ -636,7 +679,7 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract (standalone
                 id,
                 name: patch.name || "Original",
                 coverMediaId: patch.coverMediaId,
-                primary_media_url: patch.coverMediaId ? `https://example.com/${patch.coverMediaId}.png` : null,
+                cover_media_url: patch.coverMediaId ? `https://example.com/${patch.coverMediaId}.png` : null,
             };
         };
 
@@ -655,7 +698,7 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract (standalone
             await updateElement(req, res);
             assert.equal(resBody.status, "success");
             assert.equal(resBody.element.name, "Patched Element");
-            assert.equal(resBody.element.primary_media_url, "https://example.com/media-99.png");
+            assert.equal(resBody.element.cover_media_url, "https://example.com/media-99.png");
         } finally {
             elementService.updateElement = originalUpdate;
         }
@@ -806,7 +849,7 @@ describe("Phase 2a: Elements Thin Controller & Single-Pass Service Ownership", (
             elementMedia: {
                 findByElementIds: async () => [],
                 findByElement: async () => [],
-                getPrimaryMedia: async () => null,
+                getCoverMedia: async () => null,
             },
         };
 
@@ -1089,14 +1132,14 @@ describe("T2: Decoupled ElementRepository, Native Endpoints & 3-Table Safe Direc
         }
     });
 
-    it("PATCH /api/v2/elements/:id/primary-media switches cover via elementMedia.setPrimaryMedia and clears on null", async () => {
-        const elem = { id: "elem-cov-1", user_id: "user-1", project_id: "proj-1", primary_media_id: "m-1" };
+    it("PATCH /api/v2/elements/:id/cover switches cover via elementMedia.setCoverMedia and clears on null", async () => {
+        const elem = { id: "elem-cov-1", user_id: "user-1", project_id: "proj-1" };
         const links = [
-            { element_id: "elem-cov-1", media_id: "m-1", url: "https://cdn.art/1.png", is_primary: true },
-            { element_id: "elem-cov-1", media_id: "m-2", url: "https://cdn.art/2.png", is_primary: false },
+            { element_id: "elem-cov-1", media_id: "m-1", url: "https://cdn.art/1.png", is_cover: true },
+            { element_id: "elem-cov-1", media_id: "m-2", url: "https://cdn.art/2.png", is_cover: false },
         ];
-        const setPrimaryCalls = [];
-        const clearPrimaryCalls = [];
+        const setCoverCalls = [];
+        const clearCoverCalls = [];
 
         const mockDb = {
             elements: {
@@ -1105,15 +1148,15 @@ describe("T2: Decoupled ElementRepository, Native Endpoints & 3-Table Safe Direc
             },
             elementMedia: {
                 findByElement: async () => links,
-                getPrimaryMedia: async () => links.find((l) => l.is_primary) || null,
-                setPrimaryMedia: async (eId, mId) => {
-                    setPrimaryCalls.push({ eId, mId });
-                    links.forEach((l) => { l.is_primary = l.media_id === mId; });
-                    return { element_id: eId, media_id: mId, is_primary: true };
+                getCoverMedia: async () => links.find((l) => l.is_cover) || null,
+                setCoverMedia: async (eId, mId) => {
+                    setCoverCalls.push({ eId, mId });
+                    links.forEach((l) => { l.is_cover = l.media_id === mId; });
+                    return { element_id: eId, media_id: mId, is_cover: true };
                 },
-                clearPrimaryMedia: async (eId) => {
-                    clearPrimaryCalls.push(eId);
-                    links.forEach((l) => { l.is_primary = false; });
+                clearCoverMedia: async (eId) => {
+                    clearCoverCalls.push(eId);
+                    links.forEach((l) => { l.is_cover = false; });
                 },
             },
             media: {},
@@ -1128,37 +1171,40 @@ describe("T2: Decoupled ElementRepository, Native Endpoints & 3-Table Safe Direc
         const service = new ElementService({ db: mockDb, mediaService, assertOwns: async () => elem });
 
         const { elementService } = await import("../../../src/container.js");
-        const origSetPrimary = elementService.setPrimaryMedia;
-        elementService.setPrimaryMedia = async (args) => service.setPrimaryMedia(args);
+        const origSetCover = elementService.setElementCover;
+        elementService.setElementCover = async (args) => service.setElementCover(args);
         try {
             const r1 = createMockRes();
-            await setElementPrimaryMedia(
+            await setElementCover(
                 { params: { id: "elem-cov-1" }, body: { mediaId: "m-2" }, user: { id: "user-1" } },
                 r1.res
             );
             assert.equal(r1.state.statusCode, 200);
-            assert.equal(r1.state.body.primary_media_id, "m-2");
-            assert.equal(r1.state.body.primary_media_url, "https://cdn.art/2.png");
-            assert.deepEqual(setPrimaryCalls, [{ eId: "elem-cov-1", mId: "m-2" }]);
+            assert.equal(r1.state.body.ok, true);
+            assert.equal(r1.state.body.id, "elem-cov-1");
+            assert.equal(r1.state.body.cover_media_id, "m-2");
+            assert.equal(r1.state.body.cover_media_url, "https://cdn.art/2.png");
+            assert.equal("primary_media_id" in r1.state.body, false);
+            assert.deepEqual(setCoverCalls, [{ eId: "elem-cov-1", mId: "m-2" }]);
 
             const r2 = createMockRes();
-            await setElementPrimaryMedia(
-                { params: { id: "elem-cov-1" }, body: { mediaId: null }, user: { id: "user-1" } },
+            await setElementCover(
+                { params: { id: "elem-cov-1" }, body: { cover_media_id: null }, user: { id: "user-1" } },
                 r2.res
             );
             assert.equal(r2.state.statusCode, 200);
-            assert.equal(r2.state.body.primary_media_id, null);
-            assert.equal(r2.state.body.primary_media_url, null);
-            assert.deepEqual(clearPrimaryCalls, ["elem-cov-1"]);
+            assert.equal(r2.state.body.cover_media_id, null);
+            assert.equal(r2.state.body.cover_media_url, null);
+            assert.deepEqual(clearCoverCalls, ["elem-cov-1"]);
 
             const r3 = createMockRes();
-            await setElementPrimaryMedia(
+            await setElementCover(
                 { params: { id: "elem-cov-1" }, body: { mediaId: "m-unlinked" }, user: { id: "user-1" } },
                 r3.res
             );
             assert.equal(r3.state.statusCode, 400);
         } finally {
-            elementService.setPrimaryMedia = origSetPrimary;
+            elementService.setElementCover = origSetCover;
         }
     });
 
@@ -1181,12 +1227,14 @@ describe("T2: Decoupled ElementRepository, Native Endpoints & 3-Table Safe Direc
                         { element_id: "elem-del-1", media_id: "m-orphan" },
                         { element_id: "elem-del-1", media_id: "m-shared" },
                     ],
-                    unlinkAndReapOrphan: async (eId, mId, role) => {
-                        reapCalls.push({ eId, mId, role });
+                    unlinkAndReapOrphan: async (...args) => {
+                        assert.equal(args.length, 2, "unlinkAndReapOrphan must be called with exactly 2 args (elementId, mediaId)");
+                        const [eId, mId] = args;
+                        reapCalls.push({ eId, mId });
                         if (mId === "m-orphan") {
-                            return { unlinked: true, is_orphan: true, storage_url: "https://cdn.art/orphan.png", remaining_links: 0 };
+                            return { unlinked: true, is_orphan: true, storage_url: "https://cdn.art/orphan.png", remaining_links: 0, was_cover: false };
                         }
-                        return { unlinked: true, is_orphan: false, storage_url: null, remaining_links: 2 };
+                        return { unlinked: true, is_orphan: false, storage_url: null, remaining_links: 2, was_cover: false };
                     },
                 },
                 media: {},

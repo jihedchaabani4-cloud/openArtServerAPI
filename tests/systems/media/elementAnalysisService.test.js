@@ -321,9 +321,9 @@ describe("F1 — Element Analysis & LLMService Billing Context Boundary Tests", 
         findByElement: async (elemId) => {
           assert.strictEqual(elemId, "elem-sync-1");
           return [
-            { media_id: "m-2", url: "https://cdn.example.com/detail.png", status: "success", is_primary: false },
-            { media_id: "m-1", url: "https://cdn.example.com/cover.png", status: "success", is_primary: true },
-            { media_id: "m-bad", url: "https://cdn.example.com/failed.png", status: "failed", is_primary: false },
+            { media_id: "m-2", url: "https://cdn.example.com/detail.png", status: "success", is_cover: false },
+            { media_id: "m-1", url: "https://cdn.example.com/cover.png", status: "success", is_cover: true },
+            { media_id: "m-bad", url: "https://cdn.example.com/failed.png", status: "failed", is_cover: false },
           ];
         },
       },

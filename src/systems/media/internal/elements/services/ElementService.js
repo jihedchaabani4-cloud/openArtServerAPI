@@ -6,7 +6,7 @@
  * Clean Architecture Boundary:
  *   - Orchestrates standalone Element lifecycle: create, read, update, favorite toggle, cover switch, delete, prompt-building.
  *   - Coordinates with ElementMediaService & ElementMediaRepository (`public.element_media`).
- *   - `element_media.is_primary` (+ `element.primary_media_id`) is the single source of truth for Element Cover.
+ *   - `element_media.is_cover` is the single source of truth for Element Cover.
  *   - Reference images are dynamically derived from `element_media`.
  *   - Zero reads/writes to `public.workflow` or `public.workflow_media`.
  */
@@ -20,6 +20,7 @@ import { MediaRepository } from "../../core/db/MediaRepository.js";
 import { ElementMediaService } from "./ElementMediaService.js";
 import { ElementAnalysisService } from "./ElementAnalysisService.js";
 import promptBuilderProService, { extractElementTokens } from "./promptBuilderProService.js";
+import { resolveElementCoverMedia } from "./elementMediaDto.js";
 import { ElementsError } from "../errors.js";
 
 const logger = createLogger("elements:service");
@@ -172,7 +173,7 @@ export class ElementService {
 
             // 2. Attach initial images if provided
             const mediaRecords = [];
-            let primaryMedia = null;
+            let coverMedia = null;
             const storageUrls = [];
 
             if (initialImages.length > 0 && this.mediaService?.addReferenceMedia) {
@@ -185,7 +186,9 @@ export class ElementService {
                     });
                     if (added?.media) {
                         mediaRecords.push(added.media);
-                        if (i === 0) primaryMedia = added.media;
+                        if (added.media.is_cover === true || added.media.isCover === true || (!coverMedia && i === 0)) {
+                            coverMedia = added.media;
+                        }
                         if (added.url || added.media.url) storageUrls.push(added.url || added.media.url);
                     }
                 }
@@ -207,12 +210,17 @@ export class ElementService {
 
             crudOperationLog({ traceId, operation: "createElement:success", status: "ok", durationMs: Date.now() - start, elementId: element.id });
 
+            const coverMediaId = coverMedia?.id || null;
+            const coverMediaUrl = coverMedia?.url || null;
+
             return {
                 element: {
                     ...element,
                     is_favorited: Boolean(element.is_favorited),
-                    primary_media_id: primaryMedia?.id || null,
-                    primary_media_url: primaryMedia?.url || null,
+                    cover_media_id: coverMediaId,
+                    coverMediaId,
+                    cover_media_url: coverMediaUrl,
+                    coverMediaUrl,
                     reference_images_count: mediaRecords.length,
                     source_images_count: mediaRecords.length,
                 },
@@ -269,11 +277,10 @@ export class ElementService {
             const enriched = await Promise.all(
                 (elements || []).map(async (el) => {
                     const elLinks = linksByElement.get(el.id) || [];
-                    const detailCount = elLinks.filter((l) => (l.role || l.mediaRole) === "detail" || !(l.role || l.mediaRole)).length;
-                    const primaryLink = elLinks.find((l) => l.is_primary === true || l.isPrimary === true) || null;
-                    const primaryMediaId = primaryLink?.media_id || primaryLink?.id || null;
-                    const primaryUrl = primaryLink
-                        ? await this._resolveLinkMediaUrl(primaryLink)
+                    const mediaCount = elLinks.length;
+                    const { coverMedia: coverLink, coverMediaId } = resolveElementCoverMedia(elLinks);
+                    const coverUrl = coverLink
+                        ? await this._resolveLinkMediaUrl(coverLink)
                         : null;
 
                     return {
@@ -285,12 +292,13 @@ export class ElementService {
                         project_id:              el.project_id || projectId,
                         user_id:                 el.user_id || null,
                         is_favorited:            Boolean(el.is_favorited),
-                        primary_media_id:        primaryMediaId,
-                        primary_media_url:       primaryUrl,
-                        reference_images_count:  detailCount,
-                        source_images_count:     detailCount, // compatibility alias
+                        cover_media_id:          coverMediaId,
+                        coverMediaId,
+                        cover_media_url:         coverUrl,
+                        coverMediaUrl:           coverUrl,
+                        reference_images_count:  mediaCount,
+                        source_images_count:     mediaCount,
                         tags:                    el.tags || [],
-                        workflow_id:             null,
                         created_at:              el.create_time,
                     };
                 })
@@ -324,20 +332,21 @@ export class ElementService {
             const hydratedLinks = await this._hydrateElementLinks(rawLinks);
             const referenceImages = hydratedLinks.map((m) => m.url).filter(Boolean);
 
-            const primaryLink = hydratedLinks.find((m) => m.is_primary === true || m.isPrimary === true) || null;
-            const primaryMediaId = primaryLink?.media_id || primaryLink?.id || null;
-            const primaryUrl = primaryLink ? (primaryLink.url || await this._resolveLinkMediaUrl(primaryLink)) : null;
+            const { coverMedia: coverLink, coverMediaId } = resolveElementCoverMedia(hydratedLinks);
+            const coverUrl = coverLink ? (coverLink.url || await this._resolveLinkMediaUrl(coverLink)) : null;
 
             crudOperationLog({ traceId, operation: "getElementById", status: "ok", elementId: element.id });
 
             return {
                 ...element,
                 is_favorited:            Boolean(element.is_favorited),
-                primary_media_id:        primaryMediaId,
-                primary_media_url:       primaryUrl,
+                cover_media_id:          coverMediaId,
+                coverMediaId,
+                cover_media_url:         coverUrl,
+                coverMediaUrl:           coverUrl,
                 reference_images:        referenceImages,
                 reference_images_count:  referenceImages.length,
-                source_images_count:     referenceImages.length, // compatibility alias
+                source_images_count:     referenceImages.length,
                 media:                   hydratedLinks,
             };
         } catch (err) {
@@ -379,20 +388,13 @@ export class ElementService {
     }
 
     /**
-     * Explicitly set or switch the element's cover media via atomic primary RPC (`set_element_primary_media`).
+     * Explicitly set or switch the element's cover media via atomic cover RPC (`set_element_cover_media`).
      */
     async setElementCover({ elementId, mediaId, userId }) {
         if (mediaId === undefined || mediaId === "") {
             throw new CrudServiceError("mediaId is required", { statusCode: 400, errorCode: "VALIDATION_ERROR" });
         }
-        return this.updateElement(elementId, { primaryMediaId: mediaId }, userId);
-    }
-
-    /**
-     * Standalone primary media setter for elements (`PATCH /api/v2/elements/:id/primary-media`).
-     */
-    async setPrimaryMedia({ elementId, mediaId, userId }) {
-        return this.setElementCover({ elementId, mediaId, userId });
+        return this.updateElement(elementId, { coverMediaId: mediaId }, userId);
     }
 
     /**
@@ -434,7 +436,7 @@ export class ElementService {
     /**
      * Partial update — only explicitly provided fields are updated.
      * Allowed entity fields: name, description, guidelines, tags, element_type, is_favorited.
-     * Cover lifecycle: optional primaryMediaId / coverMediaId (preserves current Cover when omitted;
+     * Cover lifecycle: optional coverMediaId / cover_media_id (preserves current Cover when omitted;
      * clears Cover when null; updates Cover atomically via `element_media` when provided).
      */
     async updateElement(id, patchData = {}, userId = null) {
@@ -454,26 +456,24 @@ export class ElementService {
 
         const elementId = existing.id;
 
-        // 1. Cover / Primary media lifecycle via `element_media`
-        const requestedPrimaryMediaId =
-            patchData.primaryMediaId !== undefined
-                ? patchData.primaryMediaId
-                : patchData.primary_media_id !== undefined
-                    ? patchData.primary_media_id
-                    : patchData.coverMediaId;
+        // 1. Cover media lifecycle via `element_media`
+        const requestedCoverMediaId =
+            patchData.coverMediaId !== undefined
+                ? patchData.coverMediaId
+                : patchData.cover_media_id;
 
-        let primaryMediaIdResult = undefined;
+        let coverMediaIdResult = undefined;
 
-        if (requestedPrimaryMediaId !== undefined) {
-            if (requestedPrimaryMediaId === null) {
+        if (requestedCoverMediaId !== undefined) {
+            if (requestedCoverMediaId === null) {
                 if (this.mediaService?.clearElementCover) {
                     await this.mediaService.clearElementCover({ elementId });
-                } else if (this.db.elementMedia?.clearPrimaryMedia) {
-                    await this.db.elementMedia.clearPrimaryMedia(elementId);
+                } else if (this.db.elementMedia?.clearCoverMedia) {
+                    await this.db.elementMedia.clearCoverMedia(elementId);
                 }
-                primaryMediaIdResult = null;
+                coverMediaIdResult = null;
             } else {
-                const targetMediaId = String(requestedPrimaryMediaId).trim();
+                const targetMediaId = String(requestedCoverMediaId).trim();
                 const elemMedia = (await this.db.elementMedia?.findByElement?.(elementId)) || [];
 
                 const isLinked = elemMedia.some((m) => (m.media_id || m.id) === targetMediaId);
@@ -488,10 +488,10 @@ export class ElementService {
 
                 if (this.mediaService?.setElementCover) {
                     await this.mediaService.setElementCover({ elementId, mediaId: targetMediaId });
-                } else if (this.db.elementMedia?.setPrimaryMedia) {
-                    await this.db.elementMedia.setPrimaryMedia(elementId, targetMediaId);
+                } else if (this.db.elementMedia?.setCoverMedia) {
+                    await this.db.elementMedia.setCoverMedia(elementId, targetMediaId);
                 }
-                primaryMediaIdResult = targetMediaId;
+                coverMediaIdResult = targetMediaId;
             }
         }
 
@@ -532,15 +532,15 @@ export class ElementService {
             updated = (await this.db.elements.update(elementId, allowedPatch)) || existing;
         }
 
-        // 3. Resolve primary_media_url dynamically from canonical `element_media`
-        const primaryLink = typeof this.db.elementMedia?.getPrimaryMedia === "function"
-            ? await this.db.elementMedia.getPrimaryMedia(elementId).catch(() => null)
+        // 3. Resolve cover_media_url dynamically from canonical `element_media`
+        const coverLink = typeof this.db.elementMedia?.getCoverMedia === "function"
+            ? await this.db.elementMedia.getCoverMedia(elementId).catch(() => null)
             : null;
-        const primaryMediaUrl = primaryLink ? await this._resolveLinkMediaUrl(primaryLink) : null;
-        const resolvedPrimaryId =
-            primaryMediaIdResult !== undefined
-                ? primaryMediaIdResult
-                : (primaryLink?.media_id || primaryLink?.id || null);
+        const coverMediaUrl = coverLink ? await this._resolveLinkMediaUrl(coverLink) : null;
+        const resolvedCoverId =
+            coverMediaIdResult !== undefined
+                ? coverMediaIdResult
+                : (coverLink?.media_id || coverLink?.id || null);
 
         crudOperationLog({ traceId, operation: "updateElement", status: "ok", durationMs: Date.now() - start, id: elementId });
 
@@ -548,9 +548,10 @@ export class ElementService {
             ...existing,
             ...updated,
             is_favorited: Boolean(updated.is_favorited ?? existing.is_favorited),
-            primary_media_id: resolvedPrimaryId,
-            primaryMediaId: resolvedPrimaryId,
-            primary_media_url: primaryMediaUrl,
+            cover_media_id: resolvedCoverId,
+            coverMediaId: resolvedCoverId,
+            cover_media_url: coverMediaUrl,
+            coverMediaUrl,
         };
     }
 
@@ -594,7 +595,7 @@ export class ElementService {
             const storageFailures = [];
 
             for (const mediaId of uniqueMediaIds) {
-                const reapResult = await this.db.elementMedia.unlinkAndReapOrphan(elementId, mediaId, null);
+                const reapResult = await this.db.elementMedia.unlinkAndReapOrphan(elementId, mediaId);
                 if (reapResult?.unlinked === true) {
                     unlinkedMediaCount += 1;
                 }
@@ -743,7 +744,6 @@ export const analyzeElement            = (params)                => defaultInsta
 export const getElementContextForPrompt = (params)               => defaultInstance.getElementContextForPrompt(params);
 export const addImageToElement         = (params)                => defaultInstance.addImageToElement(params);
 export const setElementCover           = (params)                => defaultInstance.setElementCover(params);
-export const setPrimaryMedia           = (params)                => defaultInstance.setPrimaryMedia(params);
 export const toggleLike                = (params)                => defaultInstance.toggleLike(params);
 
 export default defaultInstance;

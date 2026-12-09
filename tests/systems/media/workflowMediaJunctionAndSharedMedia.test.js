@@ -880,15 +880,15 @@ describe("Generic Workflow Primary Media — Centralize and Reuse Canonical Cont
                 },
             },
             elementMedia: {
-                attachMedia: async ({ elementId, mediaId, role = "detail", autoPrimary = true }) => {
-                    const hasPrimary = elementMedia.some((em) => em.element_id === elementId && em.is_primary === true);
-                    const isPrimary = Boolean(autoPrimary && !hasPrimary);
-                    const row = { element_id: elementId, media_id: mediaId, role, is_primary: isPrimary, is_existing: false };
+                attachMedia: async ({ elementId, mediaId, autoCover = true }) => {
+                    const hasCover = elementMedia.some((em) => em.element_id === elementId && em.is_cover === true);
+                    const isCover = Boolean(autoCover && !hasCover);
+                    const row = { element_id: elementId, media_id: mediaId, is_cover: isCover, is_existing: false };
                     elementMedia.push(row);
                     return row;
                 },
-                getPrimaryMedia: async (elementId) => {
-                    const link = elementMedia.find((em) => em.element_id === elementId && em.is_primary === true);
+                getCoverMedia: async (elementId) => {
+                    const link = elementMedia.find((em) => em.element_id === elementId && em.is_cover === true);
                     if (!link) return null;
                     const m = media.find((med) => med.id === link.media_id);
                     return { ...link, url: m?.url || null };
@@ -901,23 +901,23 @@ describe("Generic Workflow Primary Media — Centralize and Reuse Canonical Cont
                             return { ...(m || {}), ...link };
                         });
                 },
-                setPrimaryMedia: async (elementId, mediaId) => {
+                setCoverMedia: async (elementId, mediaId) => {
                     for (const em of elementMedia) {
-                        if (em.element_id === elementId) em.is_primary = em.media_id === mediaId;
+                        if (em.element_id === elementId) em.is_cover = em.media_id === mediaId;
                     }
-                    return { element_id: elementId, media_id: mediaId, is_primary: true };
+                    return { element_id: elementId, media_id: mediaId, is_cover: true };
                 },
-                clearPrimaryMedia: async (elementId) => {
+                clearCoverMedia: async (elementId) => {
                     for (const em of elementMedia) {
-                        if (em.element_id === elementId) em.is_primary = false;
+                        if (em.element_id === elementId) em.is_cover = false;
                     }
                 },
                 unlinkAndReapOrphan: async (elementId, mediaId) => {
                     const idx = elementMedia.findIndex((em) => em.element_id === elementId && em.media_id === mediaId);
-                    if (idx === -1) return { unlinked: false, is_orphan: false, storage_url: null, was_primary: false };
+                    if (idx === -1) return { unlinked: false, is_orphan: false, storage_url: null, was_cover: false };
                     const [removed] = elementMedia.splice(idx, 1);
                     const remaining = elementMedia.filter((em) => em.media_id === mediaId).length;
-                    return { unlinked: true, is_orphan: remaining === 0, storage_url: null, was_primary: Boolean(removed.is_primary) };
+                    return { unlinked: true, is_orphan: remaining === 0, storage_url: null, was_cover: Boolean(removed.is_cover) };
                 },
             },
             _store: { workflows, elements, media, workflowMedia, elementMedia },
@@ -1053,7 +1053,7 @@ describe("Generic Workflow Primary Media — Centralize and Reuse Canonical Cont
         );
     });
 
-    it("6. Element PATCH /api/v2/elements/:id with primaryMediaId switches Cover atomically", async () => {
+    it("6. Element PATCH /api/v2/elements/:id with coverMediaId switches Cover atomically", async () => {
         const mockDb = createMockDb();
         const mediaService = createTestElementMediaService(mockDb);
         const elementService = new ElementService({ db: mockDb, mediaService, assertOwns: async () => true });
@@ -1077,24 +1077,24 @@ describe("Generic Workflow Primary Media — Centralize and Reuse Canonical Cont
         });
 
         // Initially img1 is Cover
-        assert.equal(img1.media.is_primary, true);
+        assert.equal(img1.media.is_cover, true);
 
-        // Explicit switch to img2 using generic primaryMediaId
+        // Explicit switch to img2 using coverMediaId
         const updated = await elementService.updateElement(
             element.id,
-            { primaryMediaId: img2.media.id },
+            { coverMediaId: img2.media.id },
             "user-1"
         );
 
-        assert.equal(updated.primaryMediaId, img2.media.id);
-        assert.equal(updated.primary_media_url, "https://example.com/detail2.png");
+        assert.equal(updated.coverMediaId, img2.media.id);
+        assert.equal(updated.cover_media_url, "https://example.com/detail2.png");
 
-        const primaryRelations = mockDb._store.elementMedia.filter((em) => em.is_primary === true);
-        assert.equal(primaryRelations.length, 1, "Exactly one primary relation allowed");
-        assert.equal(primaryRelations[0].media_id, img2.media.id);
+        const coverRelations = mockDb._store.elementMedia.filter((em) => em.is_cover === true);
+        assert.equal(coverRelations.length, 1, "Exactly one cover relation allowed");
+        assert.equal(coverRelations[0].media_id, img2.media.id);
     });
 
-    it("7. Element PATCH without primaryMediaId strictly preserves current Cover", async () => {
+    it("7. Element PATCH without coverMediaId strictly preserves current Cover", async () => {
         const mockDb = createMockDb();
         const mediaService = createTestElementMediaService(mockDb);
         const elementService = new ElementService({ db: mockDb, mediaService, assertOwns: async () => true });
@@ -1112,7 +1112,7 @@ describe("Generic Workflow Primary Media — Centralize and Reuse Canonical Cont
             userId: "user-1",
         });
 
-        // PATCH description only (primaryMediaId omitted)
+        // PATCH description only (coverMediaId omitted)
         const updated = await elementService.updateElement(
             element.id,
             { description: "New shield description" },
@@ -1120,10 +1120,10 @@ describe("Generic Workflow Primary Media — Centralize and Reuse Canonical Cont
         );
 
         assert.equal(updated.description, "New shield description");
-        assert.equal(updated.primary_media_url, "https://example.com/shield.png", "Cover must remain unchanged when primaryMediaId is omitted");
+        assert.equal(updated.cover_media_url, "https://example.com/shield.png", "Cover must remain unchanged when coverMediaId is omitted");
     });
 
-    it("8. Element PATCH with primaryMediaId: null explicitly clears the Cover", async () => {
+    it("8. Element PATCH with coverMediaId: null explicitly clears the Cover", async () => {
         const mockDb = createMockDb();
         const mediaService = createTestElementMediaService(mockDb);
         const elementService = new ElementService({ db: mockDb, mediaService, assertOwns: async () => true });
@@ -1140,21 +1140,21 @@ describe("Generic Workflow Primary Media — Centralize and Reuse Canonical Cont
             userId: "user-1",
         });
 
-        // Explicit clear via primaryMediaId: null
+        // Explicit clear via coverMediaId: null
         const cleared = await elementService.updateElement(
             element.id,
-            { primaryMediaId: null },
+            { coverMediaId: null },
             "user-1"
         );
 
-        assert.equal(cleared.primary_media_url, null);
-        assert.equal(cleared.primaryMediaId, null);
+        assert.equal(cleared.cover_media_url, null);
+        assert.equal(cleared.coverMediaId, null);
 
-        const primaries = mockDb._store.elementMedia.filter((em) => em.is_primary === true);
-        assert.equal(primaries.length, 0, "No primary media after explicit null");
+        const covers = mockDb._store.elementMedia.filter((em) => em.is_cover === true);
+        assert.equal(covers.length, 0, "No cover media after explicit null");
     });
 
-    it("9. Initial assignment (first upload) does NOT overwrite an established primary", async () => {
+    it("9. Initial assignment (first upload) does NOT overwrite an established cover", async () => {
         const mockDb = createMockDb();
         const mediaService = createTestElementMediaService(mockDb);
         const elementService = new ElementService({ db: mockDb, mediaService, assertOwns: async () => true });
@@ -1171,7 +1171,7 @@ describe("Generic Workflow Primary Media — Centralize and Reuse Canonical Cont
             imageUrl: "https://example.com/bow1.png",
             userId: "user-1",
         });
-        assert.equal(first.media.is_primary, true);
+        assert.equal(first.media.is_cover, true);
 
         // Second upload must NOT overwrite Cover
         const second = await mediaService.addReferenceMedia({
@@ -1179,14 +1179,14 @@ describe("Generic Workflow Primary Media — Centralize and Reuse Canonical Cont
             imageUrl: "https://example.com/bow2.png",
             userId: "user-1",
         });
-        assert.equal(second.media.is_primary, false, "Subsequent upload must not become primary");
+        assert.equal(second.media.is_cover, false, "Subsequent upload must not become cover");
 
-        const primaryLinks = mockDb._store.elementMedia.filter((em) => em.is_primary === true);
-        assert.equal(primaryLinks.length, 1);
-        assert.equal(primaryLinks[0].media_id, first.media.id);
+        const coverLinks = mockDb._store.elementMedia.filter((em) => em.is_cover === true);
+        assert.equal(coverLinks.length, 1);
+        assert.equal(coverLinks[0].media_id, first.media.id);
     });
 
-    it("10. Deleting primary media does NOT auto-promote another media; primary_media_url becomes null", async () => {
+    it("10. Deleting cover media does NOT auto-promote another media; cover_media_url becomes null", async () => {
         const mockDb = createMockDb();
         const mediaService = createTestElementMediaService(mockDb);
         const elementService = new ElementService({ db: mockDb, mediaService, assertOwns: async () => true });
@@ -1216,10 +1216,10 @@ describe("Generic Workflow Primary Media — Centralize and Reuse Canonical Cont
         });
 
         const refreshed = await elementService.getElementById(element.id);
-        assert.equal(refreshed.primary_media_url, null, "Deleting Cover must leave primary_media_url: null");
+        assert.equal(refreshed.cover_media_url, null, "Deleting Cover must leave cover_media_url: null");
 
-        const primaryLinks = mockDb._store.elementMedia.filter((em) => em.is_primary === true);
-        assert.equal(primaryLinks.length, 0, "Zero auto-promotion; no media is marked primary");
+        const coverLinks = mockDb._store.elementMedia.filter((em) => em.is_cover === true);
+        assert.equal(coverLinks.length, 0, "Zero auto-promotion; no media is marked cover");
     });
 
     it("11. Controller PATCH /api/workflows/:id/primary-media supports primaryMediaId in req.body", async () => {
@@ -1939,16 +1939,16 @@ describe("Shared-Media Lifecycle Regression & Hardening", () => {
             const elemA = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
             const elemB = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
 
-            await repo.attachMedia({ elementId: elemA, mediaId, role: "detail", autoPrimary: true });
-            await repo.attachMedia({ elementId: elemB, mediaId, role: "detail", autoPrimary: false });
+            await repo.attachMedia({ elementId: elemA, mediaId, autoCover: true });
+            await repo.attachMedia({ elementId: elemB, mediaId, autoCover: false });
 
             assert.equal(await repo.countLinksForMedia(mediaId), 2);
-            assert.equal((await repo.getPrimaryMedia(elemA))?.media_id, mediaId);
+            assert.equal((await repo.getCoverMedia(elemA))?.media_id, mediaId);
 
             // Wrap unlinkAndReapOrphan so memory mode reports storage_url when orphaned (matching T1 Postgres RPC)
             const origUnlink = repo.unlinkAndReapOrphan.bind(repo);
-            repo.unlinkAndReapOrphan = async (eId, mId, role) => {
-                const res = await origUnlink(eId, mId, role);
+            repo.unlinkAndReapOrphan = async (eId, mId) => {
+                const res = await origUnlink(eId, mId);
                 return { ...res, storage_url: res.is_orphan ? `https://storage.cdn/${mId}.png` : null };
             };
 
@@ -1973,7 +1973,7 @@ describe("Shared-Media Lifecycle Regression & Hardening", () => {
             const result = await elementMediaService.removeReferenceMedia({ elementId: elemA, mediaId, userId: "user-1" });
             assert.equal(result.ok, true);
             assert.equal((await repo.findByElement(elemA)).length, 0);
-            assert.equal(await repo.getPrimaryMedia(elemA), null);
+            assert.equal(await repo.getCoverMedia(elemA), null);
             assert.equal((await repo.findByElement(elemB)).length, 1);
             assert.equal(await repo.countLinksForMedia(mediaId), 1);
             assert.deepEqual(storageDeletes, [], "Storage file must remain intact while linked to element B");
@@ -1987,7 +1987,7 @@ describe("Shared-Media Lifecycle Regression & Hardening", () => {
         }
     });
 
-    it("Real ElementMediaRepository: Removing primary from element A preserves element B primary state", async () => {
+    it("Real ElementMediaRepository: Removing cover from element A preserves element B cover state", async () => {
         ElementMediaRepository.enableTestMemoryFallback();
         ElementMediaRepository.clearMemory();
         try {
@@ -1997,8 +1997,8 @@ describe("Shared-Media Lifecycle Regression & Hardening", () => {
             const elemA = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
             const elemB = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
 
-            await repo.attachMedia({ elementId: elemA, mediaId: mediaA, role: "detail", autoPrimary: true });
-            await repo.attachMedia({ elementId: elemB, mediaId: mediaB, role: "detail", autoPrimary: true });
+            await repo.attachMedia({ elementId: elemA, mediaId: mediaA, autoCover: true });
+            await repo.attachMedia({ elementId: elemB, mediaId: mediaB, autoCover: true });
 
             const mockDb = {
                 elements: {
@@ -2020,9 +2020,9 @@ describe("Shared-Media Lifecycle Regression & Hardening", () => {
 
             await elementMediaService.removeReferenceMedia({ elementId: elemA, mediaId: mediaA, userId: "user-1" });
 
-            assert.equal(await repo.getPrimaryMedia(elemA), null);
-            const primaryB = await repo.getPrimaryMedia(elemB);
-            assert.equal(primaryB?.media_id, mediaB, "Element B primary must not be modified when unlinking from element A");
+            assert.equal(await repo.getCoverMedia(elemA), null);
+            const coverB = await repo.getCoverMedia(elemB);
+            assert.equal(coverB?.media_id, mediaB, "Element B cover must not be modified when unlinking from element A");
         } finally {
             ElementMediaRepository.disableTestMemoryFallback();
         }

@@ -116,18 +116,6 @@ export const ELEMENT_REFERENCE_UPLOAD_POLICY = freezePolicy({
     storageFolder: "element-references",
 });
 
-export const ELEMENT_SHEET_UPLOAD_POLICY = freezePolicy({
-    ...ELEMENT_REFERENCE_UPLOAD_POLICY,
-    maxFilesPerRequest: 1,
-    storageFolder: "element-sheets",
-});
-
-export const ELEMENT_SOURCES_UPLOAD_POLICY = freezePolicy({
-    ...ELEMENT_REFERENCE_UPLOAD_POLICY,
-    maxFilesPerRequest: 6,
-    storageFolder: "element-sheets",
-});
-
 export const CHARACTER_SHEET_UPLOAD_POLICY = freezePolicy({
     ...ELEMENT_REFERENCE_UPLOAD_POLICY,
     maxFilesPerRequest: 1,
@@ -146,8 +134,6 @@ export const UPLOAD_POLICIES = Object.freeze({
     AUDIO_UPLOAD_POLICY,
     CLIP_VIDEO_UPLOAD_POLICY,
     ELEMENT_REFERENCE_UPLOAD_POLICY,
-    ELEMENT_SHEET_UPLOAD_POLICY,
-    ELEMENT_SOURCES_UPLOAD_POLICY,
     CHARACTER_SHEET_UPLOAD_POLICY,
     CHARACTER_DETAIL_UPLOAD_POLICY,
 });

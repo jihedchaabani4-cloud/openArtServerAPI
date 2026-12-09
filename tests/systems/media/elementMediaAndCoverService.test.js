@@ -5,7 +5,6 @@ import {
     ElementService,
     ElementMediaRepository,
     ELEMENT_REFERENCE_UPLOAD_POLICY,
-    ELEMENT_SHEET_UPLOAD_POLICY,
 } from "#media/tools";
 import { CrudServiceError } from "#shared";
 import { createPreUploadElementCapacityGuard } from "../../../src/systems/media/internal/elements/middleware/elementUploadGuard.js";
@@ -59,7 +58,6 @@ describe("ElementMediaService — Standalone element_media & OwnershipService (T
                 workflow_id: null,
                 project_id: PROJECT_ID,
                 user_id: USER_ID,
-                primary_media_id: null,
                 name: "Test Element",
             },
         ];
@@ -100,36 +98,33 @@ describe("ElementMediaService — Standalone element_media & OwnershipService (T
             },
             elementMedia: {
                 findByElement: async (elemId) => elemMediaStore.filter((em) => em.element_id === elemId),
-                getPrimaryMedia: async (elemId) =>
-                    elemMediaStore.find((em) => em.element_id === elemId && em.is_primary === true) || null,
-                attachMedia: async ({ elementId, mediaId, role = "detail", maxAllowed = null, autoPrimary = true }) => {
-                    attachCalls.push({ elementId, mediaId, role, maxAllowed, autoPrimary });
-                    const currentRoleLinks = elemMediaStore.filter(
-                        (em) => em.element_id === elementId && em.role === role
-                    );
-                    if (maxAllowed !== null && currentRoleLinks.length >= maxAllowed) {
+                getCoverMedia: async (elemId) =>
+                    elemMediaStore.find((em) => em.element_id === elemId && em.is_cover === true) || null,
+                attachMedia: async ({ elementId, mediaId, maxAllowed = null, autoCover = true }) => {
+                    attachCalls.push({ elementId, mediaId, maxAllowed, autoCover });
+                    const currentLinks = elemMediaStore.filter((em) => em.element_id === elementId);
+                    if (maxAllowed !== null && currentLinks.length >= maxAllowed) {
                         const err = new Error(`Maximum ${maxAllowed} reference images allowed per element`);
                         err.code = "23514";
                         err.hint = "element_media_quota_exceeded";
                         throw err;
                     }
-                    const hasPrimary = elemMediaStore.some((em) => em.element_id === elementId && em.is_primary === true);
-                    const isPrimary = Boolean(autoPrimary && !hasPrimary);
+                    const hasCover = elemMediaStore.some((em) => em.element_id === elementId && em.is_cover === true);
+                    const isCover = Boolean(autoCover && !hasCover);
                     const link = {
                         element_id: elementId,
                         media_id: mediaId,
-                        role,
-                        is_primary: isPrimary,
+                        is_cover: isCover,
                         is_existing: false,
                     };
                     elemMediaStore.push(link);
                     return link;
                 },
-                unlinkAndReapOrphan: async (elementId, mediaId, role = null) => {
+                unlinkAndReapOrphan: async (elementId, mediaId) => {
                     const idx = elemMediaStore.findIndex(
-                        (em) => em.element_id === elementId && em.media_id === mediaId && (!role || em.role === role)
+                        (em) => em.element_id === elementId && em.media_id === mediaId
                     );
-                    if (idx === -1) return { unlinked: false, is_orphan: false, storage_url: null, remaining_links: 0, was_primary: false };
+                    if (idx === -1) return { unlinked: false, is_orphan: false, storage_url: null, remaining_links: 0, was_cover: false };
                     const [removed] = elemMediaStore.splice(idx, 1);
                     const remaining = elemMediaStore.filter((em) => em.media_id === mediaId).length;
                     let storageUrl = null;
@@ -145,7 +140,7 @@ describe("ElementMediaService — Standalone element_media & OwnershipService (T
                         is_orphan: remaining === 0,
                         storage_url: storageUrl,
                         remaining_links: remaining,
-                        was_primary: Boolean(removed.is_primary),
+                        was_cover: Boolean(removed.is_cover),
                     };
                 },
             },
@@ -261,11 +256,15 @@ describe("ElementMediaService — Standalone element_media & OwnershipService (T
 
             assert.equal(attachCalls.length, 1);
             assert.equal(attachCalls[0].elementId, ELEMENT_ID);
-            assert.equal(attachCalls[0].role, "detail");
+            assert.equal("role" in attachCalls[0], false, "attachMedia must not pass role");
             assert.equal(attachCalls[0].maxAllowed, 6);
-            assert.equal(attachCalls[0].autoPrimary, true);
-            assert.equal(res.media.is_primary, true);
-            assert.equal(elementsStore[0].primary_media_id, null, "Must not dual-write dropped element.primary_media_id");
+            assert.equal(attachCalls[0].autoCover, true);
+            assert.equal(res.media.is_cover, true);
+            assert.equal(res.media.isCover, true);
+            assert.equal("role" in res.media, false);
+            assert.equal("mediaRole" in res.media, false);
+            assert.equal("is_primary" in res.media, false);
+            assert.equal("isPrimary" in res.media, false);
         });
 
         it("existing mediaId: attaches via elementMedia.attachMedia with maxAllowed=6 (no storage upload)", async () => {
@@ -288,7 +287,7 @@ describe("ElementMediaService — Standalone element_media & OwnershipService (T
             assert.equal(uploadCalls.length, 0, "No upload call for existing mediaId");
             assert.equal(attachCalls.length, 1);
             assert.equal(attachCalls[0].elementId, ELEMENT_ID);
-            assert.equal(attachCalls[0].role, "detail");
+            assert.equal("role" in attachCalls[0], false);
             assert.equal(attachCalls[0].maxAllowed, 6);
             assert.equal(attachCalls[0].mediaId, existingMedia.id);
         });
@@ -308,146 +307,10 @@ describe("ElementMediaService — Standalone element_media & OwnershipService (T
         });
     });
 
-    describe("2. setSheetMedia", () => {
-        it("rejects missing or anonymous userId with 401", async () => {
-            await assert.rejects(
-                () => service.setSheetMedia({
-                    elementId: ELEMENT_ID,
-                    file: { buffer: Buffer.from("sheet") },
-                    userId: "anonymous",
-                    projectId: PROJECT_ID,
-                }),
-                (err) => err instanceof CrudServiceError && err.statusCode === 401
-            );
-        });
-
-        it("calls mediaUploadService.upload with ELEMENT_SHEET_UPLOAD_POLICY and attaches with role='sheet' and promotes primary via element_media", async () => {
-            const res = await service.setSheetMedia({
-                elementId: ELEMENT_ID,
-                file: { buffer: Buffer.from("sheet-img"), mimetype: "image/png" },
-                userId: USER_ID,
-                projectId: PROJECT_ID,
-            });
-
-            assert.equal(res.ok, true);
-            assert.equal(uploadCalls.length, 1);
-            assert.equal(uploadCalls[0].policy, ELEMENT_SHEET_UPLOAD_POLICY);
-            assert.equal(uploadCalls[0].policy.storageFolder, "element-sheets");
-
-            assert.equal(attachCalls.length, 1);
-            assert.equal(attachCalls[0].role, "sheet", "New sheet rows must use role 'sheet' per keep-old quota decision");
-            assert.equal(attachCalls[0].autoPrimary, true);
-        });
-
-        it("Scenario A (keep-old): element with 1 sheet + 5 references allows adding a 6th reference", async () => {
-            await service.setSheetMedia({
-                elementId: ELEMENT_ID,
-                file: { buffer: Buffer.from("sheet-img"), mimetype: "image/png" },
-                userId: USER_ID,
-                projectId: PROJECT_ID,
-            });
-
-            for (let i = 1; i <= 5; i++) {
-                elemMediaStore.push({ element_id: ELEMENT_ID, media_id: `m-ref-${i}`, role: "detail", is_primary: false });
-            }
-
-            const capacity = await service.assertUploadAllowed({
-                elementId: ELEMENT_ID,
-                userId: USER_ID,
-            });
-            assert.equal(capacity.allowed, true);
-            assert.equal(capacity.currentCount, 5, "Sheet (role: sheet) must not be counted as a detail slot");
-            assert.equal(capacity.remainingSlots, 1);
-
-            const addRes = await service.addReferenceMedia({
-                elementId: ELEMENT_ID,
-                file: { buffer: Buffer.from("ref-6"), mimetype: "image/png" },
-                userId: USER_ID,
-            });
-            assert.equal(addRes.ok, true);
-        });
-
-        it("Scenario D2 (keep-old): replace sheet twice, sheets do not consume detail quota", async () => {
-            await service.setSheetMedia({
-                elementId: ELEMENT_ID,
-                file: { buffer: Buffer.from("sheet-1"), mimetype: "image/png" },
-                userId: USER_ID,
-                projectId: PROJECT_ID,
-            });
-            await service.setSheetMedia({
-                elementId: ELEMENT_ID,
-                file: { buffer: Buffer.from("sheet-2"), mimetype: "image/png" },
-                userId: USER_ID,
-                projectId: PROJECT_ID,
-            });
-
-            for (let i = 1; i <= 5; i++) {
-                elemMediaStore.push({ element_id: ELEMENT_ID, media_id: `m-ref-${i}`, role: "detail", is_primary: false });
-            }
-
-            const capacity = await service.assertUploadAllowed({
-                elementId: ELEMENT_ID,
-                userId: USER_ID,
-            });
-            assert.equal(capacity.allowed, true);
-            assert.equal(capacity.currentCount, 5, "Neither replaced sheet takes a detail slot");
-            assert.equal(capacity.remainingSlots, 1);
-        });
-
-        it("an element with no primary promotes the sheet via element_media.is_primary without dual-writing element.primary_media_id", async () => {
-            elementsStore[0].primary_media_id = null;
-
-            const res = await service.setSheetMedia({
-                elementId: ELEMENT_ID,
-                file: { buffer: Buffer.from("sheet-img"), mimetype: "image/png" },
-                userId: USER_ID,
-                projectId: PROJECT_ID,
-            });
-
-            assert.equal(attachCalls[0].autoPrimary, true, "autoPrimary must be true");
-            assert.equal(elemMediaStore[0].is_primary, true, "element_media.is_primary must be true (single source of truth)");
-            assert.equal(elementsStore[0].primary_media_id, null, "Must not dual-write dropped element.primary_media_id");
-            assert.ok(res.media.id);
-        });
-
-        it("sheet failure mid-way rolls back link, media row, storage, and restores prior cover in element_media", async () => {
-            const OLD_SHEET_MEDIA_ID = "00000000-0000-0000-0000-000000000088";
-            elemMediaStore.push({
-                element_id: ELEMENT_ID,
-                media_id: OLD_SHEET_MEDIA_ID,
-                role: "detail",
-                is_primary: true,
-            });
-
-            mockDb.elementMedia.setPrimaryMedia = async () => {
-                throw new Error("Post-attach setPrimaryMedia failure");
-            };
-
-            await assert.rejects(
-                () => service.setSheetMedia({
-                    elementId: ELEMENT_ID,
-                    file: { buffer: Buffer.from("new-sheet-payload"), mimetype: "image/png" },
-                    userId: USER_ID,
-                    projectId: PROJECT_ID,
-                }),
-                (err) => err.message === "Post-attach setPrimaryMedia failure"
-            );
-
-            assert.equal(
-                elemMediaStore.find((em) => em.media_id === OLD_SHEET_MEDIA_ID)?.is_primary,
-                true,
-                "Rollback must preserve established primary in element_media"
-            );
-            assert.equal(elemMediaStore.length, 1, "Newly attached sheet link must be unlinked on failure");
-            assert.equal(mediaStore.length, 0, "Newly created media row must be deleted on failure");
-            assert.equal(discardCalls.length, 1, "Uploaded sheet storage must be discarded on failure");
-        });
-    });
-
     describe("4. Quota Enforcement & Rollback Integration", () => {
         it("7th existing mediaId -> LIMIT_EXCEEDED", async () => {
             for (let i = 1; i <= 6; i++) {
-                elemMediaStore.push({ element_id: ELEMENT_ID, media_id: `m-d-${i}`, role: "detail", is_primary: i === 1 });
+                elemMediaStore.push({ element_id: ELEMENT_ID, media_id: `m-d-${i}`, is_cover: i === 1 });
             }
             const existing7 = {
                 id: "00000000-0000-0000-0000-000000000007",
@@ -470,7 +333,7 @@ describe("ElementMediaService — Standalone element_media & OwnershipService (T
 
         it("7th NEW file (atomic RPC race) -> LIMIT_EXCEEDED, media row deleted, and storage discarded", async () => {
             for (let i = 1; i <= 6; i++) {
-                elemMediaStore.push({ element_id: ELEMENT_ID, media_id: `m-d-${i}`, role: "detail", is_primary: i === 1 });
+                elemMediaStore.push({ element_id: ELEMENT_ID, media_id: `m-d-${i}`, is_cover: i === 1 });
             }
             // Simulate race where pre-check sees 5 links, but atomic RPC sees 6 and rejects
             mockDb.elementMedia.findByElement = async () => elemMediaStore.slice(0, 5);
@@ -535,21 +398,39 @@ describe("ElementMediaService — Standalone element_media & OwnershipService (T
             );
         });
 
-        it("assertUploadAllowed counts strictly role === 'detail' matching RPC, ignoring non-detail roles", async () => {
+        it("assertUploadAllowed counts ALL element_media rows (flat max 6) and enforces currentCount + incomingCount <= maxAllowed", async () => {
             mockDb.elementMedia.findByElement = async () => [
-                { media_id: "m-1", role: "detail" },
-                { media_id: "m-2", role: "detail" },
-                { media_id: "m-3", role: "detail" },
-                { media_id: "m-4", role: "detail" },
-                { media_id: "m-5", role: "detail" },
-                { media_id: "m-sheet", role: "sheet" },
+                { media_id: "m-1", is_cover: true },
+                { media_id: "m-2", is_cover: false },
+                { media_id: "m-3", is_cover: false },
+                { media_id: "m-4", is_cover: false },
+                { media_id: "m-5", is_cover: false },
             ];
 
-            const cap = await service.assertUploadAllowed({ elementId: ELEMENT_ID, userId: USER_ID });
+            const cap = await service.assertUploadAllowed({ elementId: ELEMENT_ID, userId: USER_ID, incomingCount: 1 });
             assert.equal(cap.allowed, true);
-            assert.equal(cap.currentCount, 5, "Only role === 'detail' links must be counted");
+            assert.equal(cap.currentCount, 5);
             assert.equal(cap.remainingSlots, 1);
             assert.equal(cap.elementId, ELEMENT_ID);
+
+            await assert.rejects(
+                () => service.assertUploadAllowed({ elementId: ELEMENT_ID, userId: USER_ID, incomingCount: 2 }),
+                (err) => err.statusCode === 400 && err.errorCode === "LIMIT_EXCEEDED" && err.details?.remainingSlots === 1
+            );
+
+            mockDb.elementMedia.findByElement = async () => [
+                { media_id: "m-1", is_cover: true },
+                { media_id: "m-2", is_cover: false },
+                { media_id: "m-3", is_cover: false },
+                { media_id: "m-4", is_cover: false },
+                { media_id: "m-5", is_cover: false },
+                { media_id: "m-6", is_cover: false },
+            ];
+
+            await assert.rejects(
+                () => service.assertUploadAllowed({ elementId: ELEMENT_ID, userId: USER_ID }),
+                (err) => err.statusCode === 400 && err.errorCode === "LIMIT_EXCEEDED" && err.details?.currentCount === 6
+            );
         });
 
         it("removeReferenceMedia: unauthenticated / anonymous -> 401", async () => {
@@ -573,15 +454,15 @@ describe("ElementMediaService — Standalone element_media & OwnershipService (T
         it("removeReferenceMedia: deletes storage ONLY when 3-table RPC returns is_orphan=true", async () => {
             const sharedMedia = { id: "m-shared", url: "https://storage.test/shared.png", user_id: USER_ID };
             mediaStore.push(sharedMedia);
-            elemMediaStore.push({ element_id: ELEMENT_ID, media_id: "m-shared", role: "detail", is_primary: false });
-            elemMediaStore.push({ element_id: "other-elem", media_id: "m-shared", role: "detail", is_primary: false });
+            elemMediaStore.push({ element_id: ELEMENT_ID, media_id: "m-shared", is_cover: false });
+            elemMediaStore.push({ element_id: "other-elem", media_id: "m-shared", is_cover: false });
 
             await service.removeReferenceMedia({ elementId: ELEMENT_ID, mediaId: "m-shared", userId: USER_ID });
             assert.equal(storageDeleteCalls.length, 0, "Shared media storage must NOT be deleted");
 
             const orphanMedia = { id: "m-orphan", url: "https://storage.test/orphan.png", user_id: USER_ID };
             mediaStore.push(orphanMedia);
-            elemMediaStore.push({ element_id: ELEMENT_ID, media_id: "m-orphan", role: "detail", is_primary: false });
+            elemMediaStore.push({ element_id: ELEMENT_ID, media_id: "m-orphan", is_cover: false });
 
             await service.removeReferenceMedia({ elementId: ELEMENT_ID, mediaId: "m-orphan", userId: USER_ID });
             assert.deepEqual(storageDeleteCalls, ["https://storage.test/orphan.png"]);
@@ -672,7 +553,7 @@ describe("Element Cover Concurrency and Lifecycle Boundary Contract (element_med
         ElementMediaRepository.disableTestMemoryFallback();
     });
 
-    it("1 & 2. Simultaneous initial uploads cannot create >1 primary relation or replace established Cover ('first attachment wins')", async () => {
+    it("1 & 2. Simultaneous initial uploads cannot create >1 cover relation or replace established Cover ('first attachment wins')", async () => {
         const [uploadA, uploadB] = await Promise.all([
             mediaService.addReferenceMedia({
                 elementId: ELEMENT_ID,
@@ -692,16 +573,16 @@ describe("Element Cover Concurrency and Lifecycle Boundary Contract (element_med
         const relations = await repo.findByElement(ELEMENT_ID);
         assert.equal(relations.length, 2, "Both images must be linked to element_media");
 
-        const primaryRelations = relations.filter((r) => r.is_primary);
-        assert.equal(primaryRelations.length, 1, "Must contain EXACTLY one primary relation");
+        const coverRelations = relations.filter((r) => r.is_cover);
+        assert.equal(coverRelations.length, 1, "Must contain EXACTLY one cover relation");
 
         const firstMediaId = uploadA.media.id;
         const secondMediaId = uploadB.media.id;
         const firstRel = relations.find((r) => (r.media_id || r.id) === firstMediaId);
         const secondRel = relations.find((r) => (r.media_id || r.id) === secondMediaId);
 
-        assert.equal(firstRel.is_primary, true, "First attachment must be primary Cover");
-        assert.equal(secondRel.is_primary, false, "Second attachment must NOT replace established Cover");
+        assert.equal(firstRel.is_cover, true, "First attachment must be Cover");
+        assert.equal(secondRel.is_cover, false, "Second attachment must NOT replace established Cover");
     });
 
     it("3. Subsequent upload after established Cover preserves Cover untouched", async () => {
@@ -718,12 +599,12 @@ describe("Element Cover Concurrency and Lifecycle Boundary Contract (element_med
         });
 
         assert.equal(later.ok, true);
-        assert.equal(later.media.is_primary, false, "Later upload must have is_primary: false");
+        assert.equal(later.media.is_cover, false, "Later upload must have is_cover: false");
 
         const relations = await repo.findByElement(ELEMENT_ID);
         assert.equal(relations.length, 2);
-        assert.equal(relations[0].is_primary, true, "Initial Cover preserved");
-        assert.equal(relations[1].is_primary, false, "New image is detail reference");
+        assert.equal(relations[0].is_cover, true, "Initial Cover preserved");
+        assert.equal(relations[1].is_cover, false, "New image is non-cover reference");
     });
 
     it("4. Deleting a non-cover reference image does NOT clear or change the existing Cover", async () => {
@@ -746,14 +627,14 @@ describe("Element Cover Concurrency and Lifecycle Boundary Contract (element_med
 
         const relations = await repo.findByElement(ELEMENT_ID);
         assert.equal(relations.length, 1);
-        assert.equal(relations[0].is_primary, true, "Cover must remain is_primary = true");
+        assert.equal(relations[0].is_cover, true, "Cover must remain is_cover = true");
 
         const detail = await elementService.getElementById(ELEMENT_ID);
-        assert.equal(detail.primary_media_url, "https://example.com/cover.png");
+        assert.equal(detail.cover_media_url, "https://example.com/cover.png");
         assert.equal(detail.reference_images_count, 1);
     });
 
-    it("5. Deleting the Cover image leaves primary_media_url: null and does NOT auto-promote remaining images", async () => {
+    it("5. Deleting the Cover image leaves cover_media_url: null and does NOT auto-promote remaining images", async () => {
         const coverUpload = await mediaService.addReferenceMedia({
             elementId: ELEMENT_ID,
             imageUrl: "https://example.com/cover.png",
@@ -774,14 +655,16 @@ describe("Element Cover Concurrency and Lifecycle Boundary Contract (element_med
         const relations = await repo.findByElement(ELEMENT_ID);
         assert.equal(relations.length, 1);
         assert.equal(relations[0].media_id, detailUpload.media.id);
-        assert.equal(relations[0].is_primary, false, "Remaining image must NOT be auto-promoted to Cover");
+        assert.equal(relations[0].is_cover, false, "Remaining image must NOT be auto-promoted to Cover");
 
         const detail = await elementService.getElementById(ELEMENT_ID);
-        assert.equal(detail.primary_media_url, null, "primary_media_url must be null");
+        assert.equal(detail.cover_media_id, null, "cover_media_id must be null");
+        assert.equal(detail.cover_media_url, null, "cover_media_url must be null");
         assert.equal(detail.reference_images_count, 1, "Remaining count is 1");
 
         const list = await elementService.listProjectElements(PROJECT_ID);
-        assert.equal(list[0].primary_media_url, null, "List primary_media_url must be null");
+        assert.equal(list[0].cover_media_id, null, "List cover_media_id must be null");
+        assert.equal(list[0].cover_media_url, null, "List cover_media_url must be null");
         assert.equal(list[0].reference_images_count, 1, "List count is 1");
     });
 
@@ -803,7 +686,9 @@ describe("Element Cover Concurrency and Lifecycle Boundary Contract (element_med
         });
 
         const detail = await elementService.getElementById(ELEMENT_ID);
-        assert.equal(detail.primary_media_url, "https://example.com/img1.png");
+        assert.equal(detail.cover_media_url, "https://example.com/img1.png");
+        assert.equal(detail.coverMediaUrl, "https://example.com/img1.png");
+        assert.equal("primary_media_url" in detail, false);
         assert.equal(detail.reference_images_count, 3);
         assert.equal(detail.source_images_count, 3);
         assert.deepEqual(detail.reference_images, [
@@ -814,7 +699,10 @@ describe("Element Cover Concurrency and Lifecycle Boundary Contract (element_med
 
         const list = await elementService.listProjectElements(PROJECT_ID);
         assert.equal(list.length, 1);
-        assert.equal(list[0].primary_media_url, "https://example.com/img1.png");
+        assert.equal(list[0].cover_media_url, "https://example.com/img1.png");
+        assert.equal(list[0].coverMediaUrl, "https://example.com/img1.png");
+        assert.equal("primary_media_url" in list[0], false);
+        assert.equal("workflow_id" in list[0], false);
         assert.equal(list[0].reference_images_count, 3);
         assert.equal(list[0].source_images_count, 3);
     });
@@ -825,11 +713,11 @@ describe("Element Cover Concurrency and Lifecycle Boundary Contract (element_med
             from: () => ({}),
             rpc: async () => ({
                 data: null,
-                error: { code: "23505", message: "duplicate key value violates unique constraint idx_element_media_single_primary" },
+                error: { code: "23505", message: "duplicate key value violates unique constraint idx_element_media_single_cover" },
             }),
         });
 
-        const claimed = await customRepo.setPrimaryMediaIfNone(ELEMENT_ID, "m-concurrent-loser");
+        const claimed = await customRepo.setCoverMediaIfNone(ELEMENT_ID, "m-concurrent-loser");
         assert.equal(claimed, false, "Must return false without throwing 23505 error");
     });
 });
@@ -1311,21 +1199,25 @@ describe("ElementMediaRepository — Pinned Shared Contract & RPC Protocol", () 
         ElementMediaRepository.disableTestMemoryFallback();
     });
 
-    it("exposes all 10 shared-contract methods and enforces production fail-closed memory guard", () => {
+    it("exposes all 10 cover-contract methods and enforces production fail-closed memory guard", () => {
         const repo = new ElementMediaRepository();
         for (const method of [
             "findByElement",
             "findByElementIds",
             "findByMedia",
-            "getPrimaryMedia",
+            "getCoverMedia",
             "attachMedia",
-            "setPrimaryMedia",
-            "setPrimaryMediaIfNone",
-            "clearPrimaryMedia",
+            "setCoverMedia",
+            "setCoverMediaIfNone",
+            "clearCoverMedia",
             "unlinkAndReapOrphan",
             "countLinksForMedia",
         ]) {
             assert.equal(typeof repo[method], "function", `ElementMediaRepository.${method} must be a function`);
+        }
+
+        for (const removed of ["getPrimaryMedia", "setPrimaryMedia", "setPrimaryMediaIfNone", "clearPrimaryMedia"]) {
+            assert.equal(repo[removed], undefined, `Legacy ElementMediaRepository.${removed} must be removed`);
         }
 
         const origEnv = process.env.NODE_ENV;
@@ -1337,7 +1229,7 @@ describe("ElementMediaRepository — Pinned Shared Contract & RPC Protocol", () 
         }
     });
 
-    it("invokes exact T1 Postgres RPCs (attach, setPrimary, setPrimaryIfNone, unlinkAndReapOrphan) and syncs clearPrimaryMedia", async () => {
+    it("invokes exact T1 Postgres RPCs (attach, setCover, setCoverIfNone, unlinkAndReapOrphan) with ZERO role and syncs clearCoverMedia", async () => {
         const rpcCalls = [];
         const updateCalls = [];
         const mockClient = {
@@ -1348,8 +1240,7 @@ describe("ElementMediaRepository — Pinned Shared Contract & RPC Protocol", () 
                         data: {
                             element_id: params.p_element_id,
                             media_id: params.p_media_id,
-                            role: params.p_role,
-                            is_primary: true,
+                            is_cover: true,
                             current_count: 1,
                             max_allowed: params.p_max_allowed,
                             is_existing: false,
@@ -1357,15 +1248,15 @@ describe("ElementMediaRepository — Pinned Shared Contract & RPC Protocol", () 
                         error: null,
                     };
                 }
-                if (fnName === "set_element_primary_media") {
+                if (fnName === "set_element_cover_media") {
                     return {
-                        data: { element_id: params.p_element_id, media_id: params.p_media_id, is_primary: true },
+                        data: { element_id: params.p_element_id, media_id: params.p_media_id, is_cover: true },
                         error: null,
                     };
                 }
-                if (fnName === "set_element_primary_media_if_none") {
+                if (fnName === "set_element_cover_media_if_none") {
                     return {
-                        data: { element_id: params.p_element_id, media_id: params.p_media_id, is_primary: true, established: true },
+                        data: { element_id: params.p_element_id, media_id: params.p_media_id, is_cover: true, established: true },
                         error: null,
                     };
                 }
@@ -1376,7 +1267,7 @@ describe("ElementMediaRepository — Pinned Shared Contract & RPC Protocol", () 
                             is_orphan: false,
                             storage_url: null,
                             remaining_links: 1,
-                            was_primary: true,
+                            was_cover: true,
                         },
                         error: null,
                     };
@@ -1400,8 +1291,7 @@ describe("ElementMediaRepository — Pinned Shared Contract & RPC Protocol", () 
                                     id: "elink-1",
                                     element_id: "elem-1",
                                     media_id: "media-1",
-                                    role: "detail",
-                                    is_primary: true,
+                                    is_cover: true,
                                     metadata: {},
                                     created_at: "2026-12-04T00:00:00Z",
                                     media: { id: "media-1", url: "https://storage.test/elem-1.png", status: "success", metadata: { width: 512, height: 512 } },
@@ -1416,8 +1306,7 @@ describe("ElementMediaRepository — Pinned Shared Contract & RPC Protocol", () 
                                         id: "elink-1",
                                         element_id: "elem-1",
                                         media_id: "media-1",
-                                        role: "detail",
-                                        is_primary: true,
+                                        is_cover: true,
                                         metadata: {},
                                         created_at: "2026-12-04T00:00:00Z",
                                         media: { id: "media-1", url: "https://storage.test/elem-1.png", status: "success", metadata: { width: 512, height: 512 } },
@@ -1435,8 +1324,7 @@ describe("ElementMediaRepository — Pinned Shared Contract & RPC Protocol", () 
                                     id: "elink-1",
                                     element_id: "elem-1",
                                     media_id: "media-1",
-                                    role: "detail",
-                                    is_primary: true,
+                                    is_cover: true,
                                     metadata: {},
                                     created_at: "2026-12-04T00:00:00Z",
                                     media: { id: "media-1", url: "https://storage.test/elem-1.png", status: "success", metadata: { width: 512, height: 512 } },
@@ -1455,51 +1343,62 @@ describe("ElementMediaRepository — Pinned Shared Contract & RPC Protocol", () 
         const attached = await repo.attachMedia({
             elementId: "elem-1",
             mediaId: "media-1",
-            role: "detail",
             maxAllowed: 6,
-            autoPrimary: true,
+            autoCover: true,
         });
-        assert.equal(attached.is_primary, true);
+        assert.equal(attached.is_cover, true);
         assert.deepEqual(rpcCalls[0], {
             fnName: "attach_element_media",
             params: {
                 p_element_id: "elem-1",
                 p_media_id: "media-1",
-                p_role: "detail",
                 p_max_allowed: 6,
-                p_auto_primary: true,
+                p_auto_cover: true,
             },
         });
 
-        const primaryRes = await repo.setPrimaryMedia("elem-1", "media-1");
-        assert.equal(primaryRes.is_primary, true);
-        assert.equal(rpcCalls[1].fnName, "set_element_primary_media");
+        const coverRes = await repo.setCoverMedia("elem-1", "media-1");
+        assert.equal(coverRes.is_cover, true);
+        assert.equal(rpcCalls[1].fnName, "set_element_cover_media");
 
-        const claimed = await repo.setPrimaryMediaIfNone("elem-1", "media-2");
+        const claimed = await repo.setCoverMediaIfNone("elem-1", "media-2");
         assert.equal(claimed, true);
-        assert.equal(rpcCalls[2].fnName, "set_element_primary_media_if_none");
+        assert.equal(rpcCalls[2].fnName, "set_element_cover_media_if_none");
 
-        await repo.clearPrimaryMedia("elem-1");
-        assert.ok(updateCalls.some((u) => u.table === "element_media" && u.patch.is_primary === false));
-        assert.equal(updateCalls.some((u) => u.table === "element"), false, "Must not write dropped element.primary_media_id");
+        await repo.clearCoverMedia("elem-1");
+        assert.ok(updateCalls.some((u) => u.table === "element_media" && u.patch.is_cover === false));
+        assert.equal(updateCalls.some((u) => u.table === "element"), false);
 
-        const reaped = await repo.unlinkAndReapOrphan("elem-1", "media-1", null);
+        const reaped = await repo.unlinkAndReapOrphan("elem-1", "media-1");
         assert.equal(reaped.unlinked, true);
         assert.equal(reaped.is_orphan, false);
         assert.equal(reaped.storage_url, null);
         assert.equal(reaped.remaining_links, 1);
-        assert.equal(rpcCalls[3].fnName, "unlink_element_media_and_reap_orphan");
+        assert.equal(reaped.was_cover, true);
+        assert.deepEqual(rpcCalls[3], {
+            fnName: "unlink_element_media_and_reap_orphan",
+            params: {
+                p_element_id: "elem-1",
+                p_media_id: "media-1",
+            },
+        });
 
         const rows = await repo.findByElement("elem-1");
         assert.equal(rows.length, 1);
         assert.equal(rows[0].element_id, "elem-1");
+        assert.equal(rows[0].is_cover, true);
+        assert.equal(rows[0].isCover, true);
+        assert.equal("role" in rows[0], false);
+        assert.equal("is_primary" in rows[0], false);
         assert.equal(rows[0].width, 512);
 
         const batch = await repo.findByElementIds(["elem-1"]);
         assert.equal(batch.length, 1);
+        assert.equal(batch[0].is_cover, true);
 
-        const primary = await repo.getPrimaryMedia("elem-1");
-        assert.equal(primary.url, "https://storage.test/elem-1.png");
+        const cover = await repo.getCoverMedia("elem-1");
+        assert.equal(cover.url, "https://storage.test/elem-1.png");
+        assert.equal(cover.is_cover, true);
 
         const count = await repo.countLinksForMedia("media-1");
         assert.equal(count, 3);
@@ -1513,7 +1412,7 @@ describe("ElementMediaRepository — Pinned Shared Contract & RPC Protocol", () 
         });
 
         await assert.rejects(
-            () => repo.attachMedia({ elementId: "elem-1", mediaId: "media-1", role: "detail" }),
+            () => repo.attachMedia({ elementId: "elem-1", mediaId: "media-1" }),
             (err) => err.statusCode === 503 && err.code === "ATTACH_RPC_UNAVAILABLE"
         );
 

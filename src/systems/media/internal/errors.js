@@ -218,7 +218,6 @@ const ROLE_CHECK_CONSTRAINTS = [
     "asset_media_role_check",
     "workflow_media_role_check",
     "character_media_role_check",
-    "element_media_role_check",
 ];
 
 export function isWorkflowReferenceQuotaError(err) {

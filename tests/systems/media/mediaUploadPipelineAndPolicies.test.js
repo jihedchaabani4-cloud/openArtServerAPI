@@ -2,8 +2,8 @@ import { describe, it, beforeEach, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { PassThrough, Readable } from "node:stream";
 import sharp from "sharp";
-import { ELEMENT_REFERENCE_UPLOAD_POLICY, ELEMENT_SHEET_UPLOAD_POLICY, CHARACTER_SHEET_UPLOAD_POLICY, CHARACTER_DETAIL_UPLOAD_POLICY, ValidationError, UploadError, QuotaError, MediaUploadService, AssetUploadService, MediaService, WorkflowMediaRepository } from "#media/tools";
-import { DEFAULT_UPLOAD_POLICY, GENERATED_OUTPUT_UPLOAD_POLICY, AUDIO_UPLOAD_POLICY, CLIP_VIDEO_UPLOAD_POLICY, ELEMENT_SOURCES_UPLOAD_POLICY, resolveMiddlewarePolicy } from "../../../src/systems/media/internal/core/ingestion/UploadPolicy.js";
+import { ELEMENT_REFERENCE_UPLOAD_POLICY, CHARACTER_SHEET_UPLOAD_POLICY, CHARACTER_DETAIL_UPLOAD_POLICY, ValidationError, UploadError, QuotaError, MediaUploadService, AssetUploadService, MediaService, WorkflowMediaRepository } from "#media/tools";
+import { DEFAULT_UPLOAD_POLICY, GENERATED_OUTPUT_UPLOAD_POLICY, AUDIO_UPLOAD_POLICY, CLIP_VIDEO_UPLOAD_POLICY, resolveMiddlewarePolicy } from "../../../src/systems/media/internal/core/ingestion/UploadPolicy.js";
 import { MediaInspector } from "../../../src/systems/media/internal/core/ingestion/MediaInspector.js";
 import { extractAudioMetadata, extractMediaMetadata } from "../../../src/systems/media/internal/core/ingestion/MediaMetadataExtractor.js";
 import { SourceReader } from "../../../src/systems/media/internal/core/ingestion/SourceReader.js";
@@ -93,7 +93,6 @@ describe("UploadPolicy frozen presets & error hierarchy", () => {
     it("exports frozen policies with exact current storageFolder mappings and request limits", () => {
         assert.ok(Object.isFrozen(DEFAULT_UPLOAD_POLICY));
         assert.ok(Object.isFrozen(ELEMENT_REFERENCE_UPLOAD_POLICY));
-        assert.ok(Object.isFrozen(ELEMENT_SHEET_UPLOAD_POLICY));
         assert.ok(Object.isFrozen(CHARACTER_SHEET_UPLOAD_POLICY));
         assert.ok(Object.isFrozen(CHARACTER_DETAIL_UPLOAD_POLICY));
 
@@ -117,15 +116,6 @@ describe("UploadPolicy frozen presets & error hierarchy", () => {
         assert.deepEqual(ELEMENT_REFERENCE_UPLOAD_POLICY.allowedTypes, ["image"]);
         assert.equal(ELEMENT_REFERENCE_UPLOAD_POLICY.maxFilesPerRequest, 6);
         assert.equal(ELEMENT_REFERENCE_UPLOAD_POLICY.storageFolder, "element-references");
-
-        assert.deepEqual(ELEMENT_SHEET_UPLOAD_POLICY.allowedTypes, ["image"]);
-        assert.equal(ELEMENT_SHEET_UPLOAD_POLICY.maxFilesPerRequest, 1);
-        assert.equal(ELEMENT_SHEET_UPLOAD_POLICY.storageFolder, "element-sheets");
-
-        assert.ok(Object.isFrozen(ELEMENT_SOURCES_UPLOAD_POLICY));
-        assert.deepEqual(ELEMENT_SOURCES_UPLOAD_POLICY.allowedTypes, ["image"]);
-        assert.equal(ELEMENT_SOURCES_UPLOAD_POLICY.maxFilesPerRequest, 6);
-        assert.equal(ELEMENT_SOURCES_UPLOAD_POLICY.storageFolder, "element-sheets");
 
         assert.deepEqual(CHARACTER_SHEET_UPLOAD_POLICY.allowedTypes, ["image"]);
         assert.equal(CHARACTER_SHEET_UPLOAD_POLICY.maxFilesPerRequest, 1);

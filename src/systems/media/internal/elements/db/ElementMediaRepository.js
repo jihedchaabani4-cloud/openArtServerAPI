@@ -1,12 +1,13 @@
 /**
- * System 7: Elements — Dedicated Media Junction Repository (Internal)
+ * System 4 (Media — Elements Module): Dedicated Media Junction Repository (Internal)
  *
- * Exclusive persistence owner of `public.element_media` and its 4 atomic T1 Postgres RPCs:
+ * Exclusive persistence owner of `public.element_media` and its 4 atomic Postgres RPCs:
  *   - attach_element_media
- *   - set_element_primary_media
- *   - set_element_primary_media_if_none
+ *   - set_element_cover_media
+ *   - set_element_cover_media_if_none
  *   - unlink_element_media_and_reap_orphan (3-table cross-junction safe)
  *
+ * Equal images (flat max 6 total, ZERO `role`) and explicit `is_cover`.
  * Isolated inside internal/db/ per Rule 12.
  */
 
@@ -15,26 +16,18 @@ import { supabase, supabaseAdmin } from "./elementClient.js";
 import { ElementsError } from "../errors.js";
 import { envConfig } from "#shared";
 
-const ALLOWED_ROLES = new Set(["detail", "reference", "sheet"]);
 const memoryElementMedia = [];
-
-function normalizeRole(role, fallback = "detail") {
-    if (role === null || role === undefined || role === "") return fallback;
-    return String(role).trim().toLowerCase();
-}
 
 function resolvePairArgs(firstArg, secondArg, idKey, snakeIdKey) {
     if (firstArg && typeof firstArg === "object") {
         return {
             entityId: firstArg[idKey] || firstArg[snakeIdKey] || null,
             mediaId: firstArg.mediaId || firstArg.media_id || null,
-            role: firstArg.role ?? null,
         };
     }
     return {
         entityId: firstArg || null,
         mediaId: secondArg || null,
-        role: null,
     };
 }
 
@@ -74,10 +67,8 @@ function hydrateJoinedRow(row) {
         mediaId: row.media_id,
         element_id: row.element_id,
         elementId: row.element_id,
-        role: row.role,
-        mediaRole: row.role,
-        is_primary: Boolean(row.is_primary),
-        isPrimary: Boolean(row.is_primary),
+        is_cover: Boolean(row.is_cover),
+        isCover: Boolean(row.is_cover),
         metadata: row.metadata || {},
         element_media_created_at: row.created_at,
         created_at: row.created_at,
@@ -92,10 +83,8 @@ function mapMemoryRow(row) {
         mediaId: row.media_id,
         element_id: row.element_id,
         elementId: row.element_id,
-        role: row.role,
-        mediaRole: row.role,
-        is_primary: Boolean(row.is_primary),
-        isPrimary: Boolean(row.is_primary),
+        is_cover: Boolean(row.is_cover),
+        isCover: Boolean(row.is_cover),
         metadata: row.metadata || {},
         element_media_created_at: row.created_at,
         created_at: row.created_at,
@@ -186,8 +175,7 @@ export class ElementMediaRepository {
                 id,
                 element_id,
                 media_id,
-                role,
-                is_primary,
+                is_cover,
                 metadata,
                 created_at,
                 media:media_id (*)
@@ -214,8 +202,7 @@ export class ElementMediaRepository {
                 id,
                 element_id,
                 media_id,
-                role,
-                is_primary,
+                is_cover,
                 metadata,
                 created_at,
                 media:media_id (
@@ -255,15 +242,14 @@ export class ElementMediaRepository {
                     id: row.id,
                     element_id: row.element_id,
                     media_id: row.media_id,
-                    role: row.role,
-                    is_primary: Boolean(row.is_primary),
+                    is_cover: Boolean(row.is_cover),
                     created_at: row.created_at,
                 }));
         }
 
         const { data, error } = await this._getClientOrThrow()
             .from(this.tableName)
-            .select("id, element_id, media_id, role, is_primary, created_at")
+            .select("id, element_id, media_id, is_cover, created_at")
             .eq("media_id", mediaId)
             .order("created_at", { ascending: true });
 
@@ -271,11 +257,11 @@ export class ElementMediaRepository {
         return data || [];
     }
 
-    async getPrimaryMedia(elementId) {
+    async getCoverMedia(elementId) {
         if (!elementId) return null;
         if (this._isMemoryMode()) {
             const found = memoryElementMedia.find(
-                (row) => row.element_id === elementId && row.is_primary === true
+                (row) => row.element_id === elementId && row.is_cover === true
             );
             return found ? mapMemoryRow(found) : null;
         }
@@ -286,14 +272,13 @@ export class ElementMediaRepository {
                 id,
                 element_id,
                 media_id,
-                role,
-                is_primary,
+                is_cover,
                 metadata,
                 created_at,
                 media:media_id (*)
             `)
             .eq("element_id", elementId)
-            .eq("is_primary", true)
+            .eq("is_cover", true)
             .limit(1)
             .maybeSingle();
 
@@ -307,49 +292,39 @@ export class ElementMediaRepository {
         element_id,
         mediaId,
         media_id,
-        role = "detail",
         maxAllowed = null,
-        autoPrimary = true,
+        autoCover = true,
     } = {}) {
         const resolvedElementId = elementId || element_id;
         const resolvedMediaId = mediaId || media_id;
         if (!resolvedElementId || !resolvedMediaId) return null;
 
-        const resolvedRole = normalizeRole(role, "detail");
-        const resolvedAutoPrimary =
-            autoPrimary === undefined || autoPrimary === null ? true : Boolean(autoPrimary);
+        const resolvedAutoCover =
+            autoCover === undefined || autoCover === null ? true : Boolean(autoCover);
 
         if (this._isMemoryMode()) {
             const existing = memoryElementMedia.find(
                 (row) => row.element_id === resolvedElementId && row.media_id === resolvedMediaId
             );
-            const roleCount = memoryElementMedia.filter(
-                (row) => row.element_id === resolvedElementId && row.role === resolvedRole
+            const currentCount = memoryElementMedia.filter(
+                (row) => row.element_id === resolvedElementId
             ).length;
 
             if (existing) {
                 return {
                     element_id: resolvedElementId,
                     media_id: resolvedMediaId,
-                    role: existing.role,
-                    is_primary: Boolean(existing.is_primary),
-                    current_count: roleCount,
+                    is_cover: Boolean(existing.is_cover),
+                    current_count: currentCount,
                     max_allowed: maxAllowed,
                     is_existing: true,
                 };
             }
 
-            if (!ALLOWED_ROLES.has(resolvedRole)) {
-                const roleErr = new Error(`Invalid element_media role: ${resolvedRole}`);
-                roleErr.code = "23514";
-                roleErr.statusCode = 400;
-                throw roleErr;
-            }
-
             const hasQuota = maxAllowed !== null && maxAllowed !== undefined;
-            if (hasQuota && roleCount >= maxAllowed) {
+            if (hasQuota && currentCount >= maxAllowed) {
                 const quotaErr = new Error(
-                    `Maximum ${maxAllowed} reference images allowed per element. Current: ${roleCount}`
+                    `Maximum ${maxAllowed} reference images allowed per element. Current: ${currentCount}`
                 );
                 quotaErr.code = "23514";
                 quotaErr.hint = "element_media_quota_exceeded";
@@ -357,17 +332,16 @@ export class ElementMediaRepository {
                 throw quotaErr;
             }
 
-            const hasPrimary = memoryElementMedia.some(
-                (row) => row.element_id === resolvedElementId && row.is_primary === true
+            const hasCover = memoryElementMedia.some(
+                (row) => row.element_id === resolvedElementId && row.is_cover === true
             );
-            const isPrimary = resolvedAutoPrimary ? !hasPrimary : false;
+            const isCover = resolvedAutoCover ? !hasCover : false;
 
             memoryElementMedia.push({
                 id: randomUUID(),
                 element_id: resolvedElementId,
                 media_id: resolvedMediaId,
-                role: resolvedRole,
-                is_primary: isPrimary,
+                is_cover: isCover,
                 metadata: {},
                 created_at: new Date().toISOString(),
             });
@@ -375,9 +349,8 @@ export class ElementMediaRepository {
             return {
                 element_id: resolvedElementId,
                 media_id: resolvedMediaId,
-                role: resolvedRole,
-                is_primary: isPrimary,
-                current_count: roleCount + 1,
+                is_cover: isCover,
+                current_count: currentCount + 1,
                 max_allowed: maxAllowed,
                 is_existing: false,
             };
@@ -394,9 +367,8 @@ export class ElementMediaRepository {
         const { data, error } = await client.rpc("attach_element_media", {
             p_element_id: resolvedElementId,
             p_media_id: resolvedMediaId,
-            p_role: resolvedRole,
             p_max_allowed: maxAllowed,
-            p_auto_primary: resolvedAutoPrimary,
+            p_auto_cover: resolvedAutoCover,
         });
 
         if (error) {
@@ -412,13 +384,14 @@ export class ElementMediaRepository {
         return data || {
             element_id: resolvedElementId,
             media_id: resolvedMediaId,
-            role: resolvedRole,
-            is_primary: false,
+            is_cover: false,
+            current_count: 0,
+            max_allowed: maxAllowed,
             is_existing: false,
         };
     }
 
-    async setPrimaryMedia(elementIdOrObj, mediaIdArg) {
+    async setCoverMedia(elementIdOrObj, mediaIdArg) {
         const { entityId: resolvedElementId, mediaId: resolvedMediaId } = resolvePairArgs(
             elementIdOrObj,
             mediaIdArg,
@@ -439,32 +412,32 @@ export class ElementMediaRepository {
             }
             for (const row of memoryElementMedia) {
                 if (row.element_id === resolvedElementId) {
-                    row.is_primary = row.media_id === resolvedMediaId;
+                    row.is_cover = row.media_id === resolvedMediaId;
                 }
             }
             return {
                 element_id: resolvedElementId,
                 media_id: resolvedMediaId,
-                is_primary: true,
+                is_cover: true,
             };
         }
 
         const client = this._getClientOrThrow();
         if (typeof client.rpc !== "function") {
-            const unavailableErr = new Error("Atomic primary media switch RPC 'set_element_primary_media' is unavailable");
+            const unavailableErr = new Error("Atomic cover media switch RPC 'set_element_cover_media' is unavailable");
             unavailableErr.code = "RPC_UNAVAILABLE";
             unavailableErr.statusCode = 503;
             throw unavailableErr;
         }
 
-        const { data, error } = await client.rpc("set_element_primary_media", {
+        const { data, error } = await client.rpc("set_element_cover_media", {
             p_element_id: resolvedElementId,
             p_media_id: resolvedMediaId,
         });
 
         if (error) {
-            if (isMissingRpcError(error, "set_element_primary_media")) {
-                const unavailableErr = new Error("Atomic primary media switch RPC 'set_element_primary_media' is unavailable");
+            if (isMissingRpcError(error, "set_element_cover_media")) {
+                const unavailableErr = new Error("Atomic cover media switch RPC 'set_element_cover_media' is unavailable");
                 unavailableErr.code = "RPC_UNAVAILABLE";
                 unavailableErr.statusCode = 503;
                 throw unavailableErr;
@@ -475,11 +448,11 @@ export class ElementMediaRepository {
         return data || {
             element_id: resolvedElementId,
             media_id: resolvedMediaId,
-            is_primary: true,
+            is_cover: true,
         };
     }
 
-    async setPrimaryMediaIfNone(elementIdOrObj, mediaIdArg) {
+    async setCoverMediaIfNone(elementIdOrObj, mediaIdArg) {
         const { entityId: resolvedElementId, mediaId: resolvedMediaId } = resolvePairArgs(
             elementIdOrObj,
             mediaIdArg,
@@ -498,31 +471,31 @@ export class ElementMediaRepository {
                 err.statusCode = 404;
                 throw err;
             }
-            const hasPrimary = memoryElementMedia.some(
-                (row) => row.element_id === resolvedElementId && row.is_primary === true
+            const hasCover = memoryElementMedia.some(
+                (row) => row.element_id === resolvedElementId && row.is_cover === true
             );
-            if (hasPrimary) return false;
-            target.is_primary = true;
+            if (hasCover) return false;
+            target.is_cover = true;
             return true;
         }
 
         const client = this._getClientOrThrow();
         if (typeof client.rpc !== "function") {
-            const unavailableErr = new Error("Atomic primary media RPC 'set_element_primary_media_if_none' is unavailable");
+            const unavailableErr = new Error("Atomic cover media RPC 'set_element_cover_media_if_none' is unavailable");
             unavailableErr.code = "RPC_UNAVAILABLE";
             unavailableErr.statusCode = 503;
             throw unavailableErr;
         }
 
-        const { data, error } = await client.rpc("set_element_primary_media_if_none", {
+        const { data, error } = await client.rpc("set_element_cover_media_if_none", {
             p_element_id: resolvedElementId,
             p_media_id: resolvedMediaId,
         });
 
         if (error) {
             if (error.code === "23505") return false;
-            if (isMissingRpcError(error, "set_element_primary_media_if_none")) {
-                const unavailableErr = new Error("Atomic primary media RPC 'set_element_primary_media_if_none' is unavailable");
+            if (isMissingRpcError(error, "set_element_cover_media_if_none")) {
+                const unavailableErr = new Error("Atomic cover media RPC 'set_element_cover_media_if_none' is unavailable");
                 unavailableErr.code = "RPC_UNAVAILABLE";
                 unavailableErr.statusCode = 503;
                 throw unavailableErr;
@@ -530,17 +503,17 @@ export class ElementMediaRepository {
             throw error;
         }
 
-        return Boolean(data?.established ?? data?.is_primary);
+        return Boolean(data?.established ?? data?.is_cover);
     }
 
-    async clearPrimaryMedia(elementIdOrObj) {
+    async clearCoverMedia(elementIdOrObj) {
         const resolvedElementId = resolveEntityIdArg(elementIdOrObj, "elementId", "element_id");
         if (!resolvedElementId) return;
 
         if (this._isMemoryMode()) {
             for (const row of memoryElementMedia) {
                 if (row.element_id === resolvedElementId) {
-                    row.is_primary = false;
+                    row.is_cover = false;
                 }
             }
             return;
@@ -549,21 +522,16 @@ export class ElementMediaRepository {
         const client = this._getClientOrThrow();
         const { error: linkErr } = await client
             .from(this.tableName)
-            .update({ is_primary: false })
+            .update({ is_cover: false })
             .eq("element_id", resolvedElementId)
-            .eq("is_primary", true);
+            .eq("is_cover", true);
         if (linkErr) throw linkErr;
     }
 
-    async unlinkAndReapOrphan(elementIdOrObj, mediaIdArg, roleArg = null) {
+    async unlinkAndReapOrphan(elementIdOrObj, mediaIdArg) {
         const parsed = resolvePairArgs(elementIdOrObj, mediaIdArg, "elementId", "element_id");
         const resolvedElementId = parsed.entityId;
         const resolvedMediaId = parsed.mediaId;
-        const rawRole =
-            elementIdOrObj && typeof elementIdOrObj === "object"
-                ? (elementIdOrObj.role ?? null)
-                : roleArg;
-        const normalizedRole = rawRole ? normalizeRole(rawRole, null) : null;
 
         if (!resolvedElementId || !resolvedMediaId) {
             return {
@@ -571,23 +539,19 @@ export class ElementMediaRepository {
                 is_orphan: false,
                 storage_url: null,
                 remaining_links: 0,
-                was_primary: false,
+                was_cover: false,
                 reason: "missing_ids",
             };
         }
 
         if (this._isMemoryMode()) {
             const matchingIndices = [];
-            let wasPrimary = false;
+            let wasCover = false;
             for (let i = 0; i < memoryElementMedia.length; i++) {
                 const row = memoryElementMedia[i];
-                if (
-                    row.element_id === resolvedElementId &&
-                    row.media_id === resolvedMediaId &&
-                    (!normalizedRole || row.role === normalizedRole)
-                ) {
+                if (row.element_id === resolvedElementId && row.media_id === resolvedMediaId) {
                     matchingIndices.push(i);
-                    if (row.is_primary === true) wasPrimary = true;
+                    if (row.is_cover === true) wasCover = true;
                 }
             }
 
@@ -598,7 +562,7 @@ export class ElementMediaRepository {
                     is_orphan: false,
                     storage_url: null,
                     remaining_links: currentRemaining,
-                    was_primary: false,
+                    was_cover: false,
                     reason: "relation_not_found",
                 };
             }
@@ -613,7 +577,7 @@ export class ElementMediaRepository {
                 is_orphan: remaining === 0,
                 storage_url: null,
                 remaining_links: remaining,
-                was_primary: wasPrimary,
+                was_cover: wasCover,
             };
         }
 
@@ -628,7 +592,6 @@ export class ElementMediaRepository {
         const { data, error } = await client.rpc("unlink_element_media_and_reap_orphan", {
             p_element_id: resolvedElementId,
             p_media_id: resolvedMediaId,
-            p_role: normalizedRole,
         });
 
         if (error) {
@@ -647,7 +610,7 @@ export class ElementMediaRepository {
                 is_orphan: false,
                 storage_url: null,
                 remaining_links: 0,
-                was_primary: false,
+                was_cover: false,
             };
         }
 
@@ -656,7 +619,7 @@ export class ElementMediaRepository {
             is_orphan: Boolean(data.is_orphan),
             storage_url: data.storage_url || null,
             remaining_links: Number(data.remaining_links || 0),
-            was_primary: Boolean(data.was_primary),
+            was_cover: Boolean(data.was_cover),
             ...(data.reason ? { reason: data.reason } : {}),
         };
     }

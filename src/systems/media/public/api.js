@@ -33,7 +33,7 @@ import {
     removeImageFromElement,
     updateElement,
     toggleElementLike,
-    setElementPrimaryMedia,
+    setElementCover,
     analyzeElement,
     buildPrompt,
 } from "../internal/elements/controllers/elementController.js";
@@ -242,7 +242,7 @@ elementRoutes.post("/build-prompt", buildPrompt);
 elementRoutes.post("/:id/images", preUploadElementCapacityGuard, elementUpload, addImageToElement);
 elementRoutes.delete("/:id/images/:mediaId", removeImageFromElement);
 elementRoutes.patch("/:id/like", toggleElementLike);
-elementRoutes.patch("/:id/primary-media", setElementPrimaryMedia);
+elementRoutes.patch("/:id/cover", setElementCover);
 elementRoutes.get("/:id", getElementById);
 elementRoutes.patch("/:id", updateElement);
 elementRoutes.delete("/:id", deleteElement);

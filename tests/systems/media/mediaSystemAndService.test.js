@@ -243,7 +243,6 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "CharactersUnauthorizedError",
                 "CharactersValidationError",
                 "ELEMENT_REFERENCE_UPLOAD_POLICY",
-                "ELEMENT_SHEET_UPLOAD_POLICY",
                 "ElementAnalysisService",
                 "ElementMediaRepository",
                 "ElementMediaService",
@@ -290,6 +289,7 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "createPendingMedia",
                 "deleteMedia",
                 "formatCharacterMediaItem",
+                "formatElementMediaItem",
                 "getAssetPrimaryMedia",
                 "getCharacterPromptContext",
                 "getElementPromptContext",
@@ -307,6 +307,7 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "markMediaFailed",
                 "persistExternalMedia",
                 "resolveCharacterSheetMedia",
+                "resolveElementCoverMedia",
                 "resolveMediaMetadata",
                 "toAssetDto",
                 "validateCharacterExists",
@@ -346,6 +347,7 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "getSaveTypeRegistry",
                 "DEFAULT_UPLOAD_POLICY",
                 "GENERATED_OUTPUT_UPLOAD_POLICY",
+                "ELEMENT_SHEET_UPLOAD_POLICY",
                 "ELEMENT_SOURCES_UPLOAD_POLICY",
                 "UPLOAD_POLICIES",
                 "WORKFLOW_MEDIA_ROLES",
@@ -1193,7 +1195,6 @@ describe("Media Deletion Status Predicates, MediaConflictError & deleteMedia Gua
         assert.equal(isWorkflowReferenceQuotaError({ hint: "character_media_quota_exceeded" }), true);
         assert.equal(isWorkflowReferenceQuotaError({ hint: "element_media_quota_exceeded" }), true);
         assert.equal(isWorkflowReferenceQuotaError({ message: "character_media_role_check violation" }), false);
-        assert.equal(isWorkflowReferenceQuotaError({ message: "element_media_role_check violation" }), false);
     });
 });
 }

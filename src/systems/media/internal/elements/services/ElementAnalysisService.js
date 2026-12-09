@@ -194,9 +194,9 @@ export class ElementAnalysisService {
 
         if (Array.isArray(mediaItems)) {
           const sorted = [...mediaItems].sort((a, b) => {
-            const aP = a?.is_primary === true || a?.isPrimary === true ? 0 : 1;
-            const bP = b?.is_primary === true || b?.isPrimary === true ? 0 : 1;
-            return aP - bP;
+            const aCover = a?.is_cover === true || a?.isCover === true ? 0 : 1;
+            const bCover = b?.is_cover === true || b?.isCover === true ? 0 : 1;
+            return aCover - bCover;
           });
           for (const item of sorted) {
             let url = item?.url || item?.file_url || null;

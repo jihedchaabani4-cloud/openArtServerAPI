@@ -2250,16 +2250,15 @@ describe("WorkflowMediaService delete, orphan rules, and sidecar preservation (W
     });
 
     const list = await service.listProjectElements("proj-1");
-    assert.equal(list.length, 1, "Element with workflow_id = null must not be dropped from listProjectElements");
-    assert.equal(list[0].workflow_id, null);
-    assert.equal(list[0].primary_media_url, null);
+    assert.equal(list.length, 1, "Standalone element must not be dropped from listProjectElements");
+    assert.equal("workflow_id" in list[0], false, "Must not emit legacy workflow_id hack");
+    assert.equal(list[0].cover_media_url, null);
     assert.equal(getPrimaryMediaCalled, false);
 
     const detail = await service.getElementById("11111111-1111-4111-8111-111111111111");
     assert.ok(detail);
-    assert.equal(detail.workflow_id, null);
     assert.deepEqual(detail.reference_images, []);
-    assert.equal(detail.primary_media_url, null);
+    assert.equal(detail.cover_media_url, null);
     assert.equal(findByWorkflowCalled, false);
 
     const promptCtx = await service.getElementContextForPrompt({

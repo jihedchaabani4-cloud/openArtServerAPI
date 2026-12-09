@@ -1,5 +1,5 @@
 /**
- * Express middleware that validates Element ownership and current workflow_media quota
+ * Express middleware that validates Element ownership and current element_media quota
  * BEFORE any file upload stream is consumed or buffered by multipart middleware.
  */
 

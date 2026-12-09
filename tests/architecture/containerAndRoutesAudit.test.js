@@ -1066,7 +1066,7 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       "GET /api/v2/elements/:id",
       "PATCH /api/v2/elements/:id",
       "PATCH /api/v2/elements/:id/like",
-      "PATCH /api/v2/elements/:id/primary-media",
+      "PATCH /api/v2/elements/:id/cover",
       "POST /api/v2/elements/:id/images",
       "DELETE /api/v2/elements/:id/images/:mediaId",
       "GET /api/v2/elements/project/:projectId",

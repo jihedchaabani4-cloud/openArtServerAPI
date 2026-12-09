@@ -154,6 +154,143 @@ describe("Characters Peer Module — Basic CRUD & Role-Media Tools (T2 / #30)", 
             assert.equal(res.character.name, "Kaelen");
             assert.equal(res.character.sheet_media_id, "m-1");
             assert.equal(storedLinks[0].role, "sheet");
+            assert.deepEqual(storedChars[0].profile, {});
+        });
+
+        it("persists traits into profile.traits and attaches existing mediaId as role='sheet' without AI generation", async () => {
+            const storedChars = [];
+            const storedLinks = [];
+            let generationCalled = false;
+            const existingMedia = {
+                id: "m-existing-sheet",
+                project_id: "proj-1",
+                user_id: "user-1",
+                url: "https://cdn.example/existing-sheet.png",
+                status: "success",
+            };
+
+            const mockDb = {
+                characters: {
+                    upsert: async (row) => {
+                        storedChars.push(row);
+                        return row;
+                    },
+                    findByCharacterId: async (id) => storedChars.find((c) => c.id === id) || null,
+                },
+                media: {
+                    findById: async (id) => (id === existingMedia.id ? existingMedia : null),
+                },
+                characterMedia: {
+                    attachMedia: async ({ characterId, mediaId, role }) => {
+                        storedLinks.push({ character_id: characterId, media_id: mediaId, role });
+                        return { character_id: characterId, media_id: mediaId, role, is_existing: false };
+                    },
+                },
+            };
+
+            const mockAssertOwns = async (type, id, uid) => {
+                if (uid !== "user-1") {
+                    const err = new Error("Not found");
+                    err.statusCode = 404;
+                    throw err;
+                }
+                if (type === "project" && id === "proj-1") return { id };
+                if (type === "media" && id === existingMedia.id) return existingMedia;
+                if (type === "character") {
+                    const found = storedChars.find((c) => c.id === id);
+                    if (found) return found;
+                }
+                const err = new Error("Not found");
+                err.statusCode = 404;
+                throw err;
+            };
+
+            const mediaService = new CharacterMediaService({
+                db: mockDb,
+                storageService: { deleteByUrl: async () => {} },
+                mediaUploadService: { upload: async () => { throw new Error("upload must not be called for existing mediaId"); } },
+                assertOwns: mockAssertOwns,
+            });
+            const generationService = {
+                enqueueSheetGeneration: async () => {
+                    generationCalled = true;
+                    return { taskId: "should-not-run" };
+                },
+            };
+            const realService = new CharacterService({
+                db: mockDb,
+                mediaService,
+                generationService,
+                assertOwns: mockAssertOwns,
+            });
+
+            const res = await charTools.createCharacter({
+                projectId: "proj-1",
+                userId: "user-1",
+                name: "Vesper",
+                description: "Shadow alchemist",
+                traits: { hair: "obsidian", eyes: "amber" },
+                mediaId: "  m-existing-sheet  ",
+                characterService: realService,
+            });
+
+            assert.equal(generationCalled, false, "must NOT fall through to AI generation when mediaId is supplied");
+            assert.equal(res.status, "completed");
+            assert.equal(res.character.name, "Vesper");
+            assert.deepEqual(res.character.profile, { traits: { hair: "obsidian", eyes: "amber" } });
+            assert.deepEqual(storedChars[0].profile, { traits: { hair: "obsidian", eyes: "amber" } });
+            assert.equal(res.character.sheet_media_id, "m-existing-sheet");
+            assert.equal(res.media.id, "m-existing-sheet");
+            assert.equal(res.media.role, "sheet");
+            assert.equal(storedLinks.length, 1);
+            assert.equal(storedLinks[0].media_id, "m-existing-sheet");
+            assert.equal(storedLinks[0].role, "sheet");
+
+            // Unowned / missing mediaId fails closed BEFORE creating a character row
+            const beforeCount = storedChars.length;
+            await assert.rejects(
+                () =>
+                    charTools.createCharacter({
+                        projectId: "proj-1",
+                        userId: "user-1",
+                        name: "Unauthorized Media Char",
+                        mediaId: "m-foreign-999",
+                        characterService: realService,
+                    }),
+                (err) => err.statusCode === 404
+            );
+            assert.equal(storedChars.length, beforeCount, "must not persist orphan character row when mediaId is unowned");
+        });
+
+        it("strips speculative unknown properties and rejects non-object traits with CharactersValidationError", async () => {
+            await assert.rejects(
+                () =>
+                    charTools.createCharacter({
+                        projectId: "proj-1",
+                        userId: "user-1",
+                        traits: ["invalid-array"],
+                    }),
+                (err) => err instanceof CharactersValidationError && err.statusCode === 400 && err.field === "traits"
+            );
+
+            const received = [];
+            const fakeService = {
+                async createCharacter(payload) {
+                    received.push(payload);
+                    return { characterId: "char-clean", status: "completed" };
+                },
+            };
+
+            await charTools.createCharacter({
+                projectId: "proj-1",
+                userId: "user-1",
+                name: "Clean",
+                unexpectedExtraField: "should-be-dropped",
+                characterService: fakeService,
+            });
+
+            assert.equal(received.length, 1);
+            assert.equal(Object.prototype.hasOwnProperty.call(received[0], "unexpectedExtraField"), false);
         });
     });
 

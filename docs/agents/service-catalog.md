@@ -39,3 +39,17 @@ Methods and dependencies are parsed from the code (best effort). "Owns" comes fr
 | `TrashService` | `src/systems/workspace/internal/services` | System 8: Workspace — Workflow trash lifecycle (move to trash, permanent delete dispatch, bulk delete, and restore) | `permanentlyDeleteByWorkflowOwner`, `bulkDeleteWorkspace`, `deleteTrashed`, `requestDelete`, `requestDeleteMany`, `restore`, `restoreAll` | `db`, `assetService`, `workflowService`, `elementService`, `characterService`, `authService`, `deleteCharacter`, `deleteElement` | `src/container.js` | 5 |
 
 Services: 31. Without @owns: 0.
+
+## Public Tool Functions (`#<system>/tools`)
+
+| System | Gateway | Exported tool functions | Count |
+|---|---|---|---|
+| `#billing/tools` | `src/systems/billing/public/tools.js` | `getCreditBalance`, `reserveCredits`, `settleCredits`, `rollbackCredits`, `extendHold`, `addCredits`, `listTransactions`, `createWalletService`, `createFailedOpsService`, `configureBilling`, `listCreditPackages`, `runReservationReaper`, `startWalletWorker`, `stopWalletWorker` | 14 |
+| `#generation/tools` | `src/systems/generation/public/tools.js` | `configureGeneration`, `startGenerationWorker` | 2 |
+| `#identity/tools` | `src/systems/identity/public/tools.js` | `getAuthUserById`, `requireAuth`, `rateLimit`, `walletRateLimit`, `assertOwns`, `assertOwnsAny`, `toMediaIdList`, `configureOwnershipResolvers`, `configureIdentityHooks` | 9 |
+| `#media/tools` | `src/systems/media/public/tools.js` | `configureMedia`, `createPendingMedia`, `completeMedia`, `persistExternalMedia`, `markMediaFailed`, `getMediaRepository`, `getStorageService`, `getMediaUrls`, `getMediaById`, `isMediaInFlight`, `hasInFlightMedia`, `areAllWorkflowMediaFailed`, `resolveMediaMetadata`, `configureAssets`, `getAssetMediaRepository`, `createAsset`, `getAssetById`, `listProjectAssets`, `updateAsset`, `deleteAsset`, `setAssetPrimaryMedia`, `linkMediaToEntity`, `getAssetVisualMedia`, `getAssetPrimaryMedia`, `deleteMedia`, `toAssetDto`, `assertMediaUsable`, `assertAllowedMediaType`, `createMediaInAsset`, `createAssetPlaceholderAtomic`, `appendMediaToAsset`, `configureCharacters`, `createCharacter`, `getCharacterById`, `listProjectCharacters`, `updateCharacter`, `deleteCharacter`, `addCharacterMedia`, `removeCharacterMedia`, `setCharacterSheetMedia`, `getCharacterPromptContext`, `validateCharacterExists`, `formatCharacterMediaItem`, `resolveCharacterSheetMedia`, `configureElements`, `createElement`, `getElementById`, `listProjectElements`, `updateElement`, `deleteElement`, `addElementMedia`, `removeElementMedia`, `setElementCover`, `getElementPromptContext`, `validateElementsExist`, `formatElementMediaItem`, `resolveElementCoverMedia`, `isWorkflowReferenceQuotaError` | 58 |
+| `#models/tools` | `src/systems/models/public/tools.js` | `getModelConfig`, `getModelSchema`, `validateModelInputs`, `calculateCost`, `executeGeneration`, `executeLLM`, `reloadRegistry`, `getCatalog` | 8 |
+| `#workflow-engine/tools` | `src/systems/workflow-engine/public/tools.js` | `verifyInput`, `calculateCost`, `createWorkflowEngine`, `runWorkflow`, `configureWorkflowAdapters` | 5 |
+| `#workspace/tools` | `src/systems/workspace/public/tools.js` | `configureWorkspace`, `assertProjectAccess`, `moveItemToTrash` | 3 |
+
+Public tool modules: 7. Exported tool functions: 99.

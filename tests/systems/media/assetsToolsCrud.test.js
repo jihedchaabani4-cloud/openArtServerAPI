@@ -16,8 +16,9 @@ import {
 import { configureOwnershipResolvers } from "#identity/tools";
 import { createOwnershipResolvers } from "../../../src/container.js";
 
-function createInMemoryAssetStore({ projects = [], assets = [], media = [], assetMedia = [] } = {}) {
+function createInMemoryAssetStore({ projects = [], folders = [], assets = [], media = [], assetMedia = [] } = {}) {
     const projectMap = new Map(projects.map((p) => [p.id, { ...p }]));
+    const folderMap = new Map(folders.map((f) => [f.id, { ...f }]));
     const assetMap = new Map(assets.map((a) => [a.id, { ...a }]));
     const mediaMap = new Map(media.map((m) => [m.id, { ...m }]));
     const linkList = assetMedia.map((l) => ({ ...l }));
@@ -87,8 +88,24 @@ function createInMemoryAssetStore({ projects = [], assets = [], media = [], asse
             assetMap.set(id, updated);
             return { ...updated };
         },
+        async updateFolderId(id, folderId) {
+            const existing = assetMap.get(id);
+            if (!existing) throw new Error(`Asset ${id} not found`);
+            const updated = { ...existing, folder_id: folderId };
+            assetMap.set(id, updated);
+            return { ...updated };
+        },
         async deleteById(id) {
             assetMap.delete(id);
+        },
+    };
+
+    const folderRepo = {
+        async findOwnedInProject(folderId, projectId, userId) {
+            const f = folderMap.get(folderId);
+            if (!f) return null;
+            if (f.project_id !== projectId || f.user_id !== userId) return null;
+            return { ...f };
         },
     };
 
@@ -202,6 +219,7 @@ function createInMemoryAssetStore({ projects = [], assets = [], media = [], asse
 
     const db = {
         projects: projectRepo,
+        folders: folderRepo,
         assets: assetRepo,
         media: mediaRepo,
         assetMedia: assetMediaRepo,
@@ -722,6 +740,86 @@ describe("System 4 (Media / Assets) — Basic CRUD & Primary-Media Tools", () =>
                 () => updateAsset({ assetId: "asset-1", userId: "user-1", updates: { projectId: "proj-2" } }),
                 (err) => err.statusCode === 400 && err.code === "MASS_ASSIGNMENT_FORBIDDEN"
             );
+        });
+
+        it("supports folder-only update, explicit null folder clear, and combined display_name + folder update via real AssetService", async () => {
+            const folderA = "11111111-1111-4111-8111-111111111111";
+            const folderB = "22222222-2222-4222-8222-222222222222";
+            store = createInMemoryAssetStore({
+                projects: [{ id: "proj-1", user_id: "user-1" }],
+                folders: [
+                    { id: folderA, project_id: "proj-1", user_id: "user-1", name: "Shots" },
+                    { id: folderB, project_id: "proj-1", user_id: "user-1", name: "Finals" },
+                ],
+                assets: [
+                    {
+                        id: "asset-move-1",
+                        project_id: "proj-1",
+                        user_id: "user-1",
+                        folder_id: null,
+                        display_name: "Draft Shot",
+                        favorited: false,
+                        source_type: "generation",
+                    },
+                ],
+            });
+            configureOwnershipResolvers(createOwnershipResolvers(store.db));
+            const service = createWiredAssetService(store);
+            configureAssets({ db: store.db, assetService: service });
+
+            // 1. Folder-only update (camelCase folderId)
+            const movedToA = await updateAsset({
+                assetId: "asset-move-1",
+                userId: "user-1",
+                updates: { folderId: folderA },
+            });
+            assert.equal(movedToA.folderId, folderA);
+            assert.equal(movedToA.asset.folder_id, folderA);
+            assert.equal(store.assetMap.get("asset-move-1").folder_id, folderA);
+
+            // 2. Explicit null folder clear (unfile back to project root)
+            const unfiled = await updateAsset({
+                assetId: "asset-move-1",
+                userId: "user-1",
+                updates: { folderId: null },
+            });
+            assert.equal(unfiled.folderId, null);
+            assert.equal(unfiled.asset.folder_id, null);
+            assert.equal(store.assetMap.get("asset-move-1").folder_id, null);
+
+            // 3. Combined display_name + snake_case folder_id update
+            const combined = await updateAsset({
+                assetId: "asset-move-1",
+                userId: "user-1",
+                updates: { display_name: "Final Hero Shot", favorited: true, folder_id: folderB },
+            });
+            assert.equal(combined.asset.display_name, "Final Hero Shot");
+            assert.equal(combined.asset.favorited, true);
+            assert.equal(combined.asset.folder_id, folderB);
+            assert.equal(combined.asset.folderId, folderB);
+            assert.equal(store.assetMap.get("asset-move-1").display_name, "Final Hero Shot");
+            assert.equal(store.assetMap.get("asset-move-1").folder_id, folderB);
+
+            // 4. Explicit snake_case folder_id: null clear
+            const unfiledSnake = await updateAsset({
+                assetId: "asset-move-1",
+                userId: "user-1",
+                updates: { folder_id: null },
+            });
+            assert.equal(unfiledSnake.folderId, null);
+            assert.equal(store.assetMap.get("asset-move-1").folder_id, null);
+
+            // 5. Combined folderId + forbidden projectId fails closed without moving folder
+            await assert.rejects(
+                () =>
+                    updateAsset({
+                        assetId: "asset-move-1",
+                        userId: "user-1",
+                        updates: { folderId: folderA, projectId: "proj-evil" },
+                    }),
+                (err) => err.statusCode === 400 && err.code === "MASS_ASSIGNMENT_FORBIDDEN"
+            );
+            assert.equal(store.assetMap.get("asset-move-1").folder_id, null);
         });
     });
 

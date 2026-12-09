@@ -632,12 +632,24 @@ describe("Elements Basic CRUD & Cover-Media Tools (Ticket #31)", () => {
             assert.equal(helmet.cover_media_id, e1.media[0].id);
             assert.equal(helmet.cover_media_url, "https://cdn.example.com/helmet.png");
             assert.equal(helmet.reference_images_count, 1);
+            assert.equal(Array.isArray(helmet.media), true, "default ElementService path must return hydrated media[]");
+            assert.equal(helmet.media.length, 1);
+            assert.equal(helmet.media[0].id, e1.media[0].id);
+            assert.equal(helmet.media[0].url, "https://cdn.example.com/helmet.png");
+            assert.equal(helmet.media[0].is_cover, true);
+            assertNoLegacyKeys(helmet.media[0], "listed helmet media[]");
+
             assert.equal(cloak.cover_media_id, null);
             assert.equal(cloak.cover_media_url, null);
             assert.equal(cloak.reference_images_count, 0);
+            assert.deepEqual(cloak.media, []);
 
             for (const item of list) {
                 assertNoLegacyKeys(item, "listed element");
+                assert.equal(Array.isArray(item.media), true);
+                for (const m of item.media) {
+                    assertNoLegacyKeys(m, "listed element media[]");
+                }
             }
         });
 
@@ -848,6 +860,34 @@ describe("Elements Basic CRUD & Cover-Media Tools (Ticket #31)", () => {
                 () => elementsTools.addElementMedia({ elementId: ELEMENT_ID_1, userId: USER_ID }),
                 (err) => err instanceof ElementsValidationError
             );
+
+            await assert.rejects(
+                () => elementsTools.addElementMedia({ elementId: ELEMENT_ID_1, userId: USER_ID, mediaId: "   " }),
+                (err) => err instanceof ElementsValidationError && err.field === "media"
+            );
+
+            await assert.rejects(
+                () => elementsTools.addElementMedia({ elementId: ELEMENT_ID_1, userId: USER_ID, imageUrl: "  \t\n  " }),
+                (err) => err instanceof ElementsValidationError && err.field === "media"
+            );
+
+            // Trims padded imageUrl before forwarding to ElementService
+            const received = [];
+            const fakeService = {
+                async addImageToElement(args) {
+                    received.push(args);
+                    return { ok: true, media: { id: "m-trimmed", url: args.imageUrl, is_cover: true } };
+                },
+            };
+            const trimmedRes = await elementsTools.addElementMedia({
+                elementId: ELEMENT_ID_1,
+                userId: USER_ID,
+                imageUrl: "  https://cdn.example.com/trimmed.png  ",
+                elementService: fakeService,
+            });
+            assert.equal(trimmedRes.ok, true);
+            assert.equal(received[0].imageUrl, "https://cdn.example.com/trimmed.png");
+            assert.equal(received[0].mediaId, null);
         });
 
         it("attaches media with pure is_cover auto-cover on first image and enforces flat max 6 images", async () => {

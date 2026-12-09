@@ -44,7 +44,6 @@ let _assetMediaRepo = null;
 export function configureAssets(services = {}) {
     if (services.assetRepository !== undefined) _assetRepo = services.assetRepository;
     else if (services.db?.assets) _assetRepo = services.db.assets;
-    else if (services.db?.workflows) _assetRepo = services.db.workflows;
 
     if (services.assetMediaRepository !== undefined) _assetMediaRepo = services.assetMediaRepository;
     else if (services.db?.assetMedia) _assetMediaRepo = services.db.assetMedia;
@@ -58,7 +57,6 @@ function resolveAssetRepository(override = null) {
     if (_assetRepo) return _assetRepo;
     const configuredDb = getAssetsServices()?.db;
     if (configuredDb?.assets) return configuredDb.assets;
-    if (configuredDb?.workflows) return configuredDb.workflows;
     _assetRepo = new AssetRepository();
     return _assetRepo;
 }
@@ -118,8 +116,7 @@ export async function createAsset({
     return toAssetDto(created);
 }
 
-function formatAssetMediaEntry(item) {
-    if (!item || typeof item !== "object") return null;
+function extractAssetMediaFields(item) {
     const mediaId = item.media_id || item.mediaId || item.id || null;
     const url = typeof item.url === "string" && item.url.trim() ? item.url.trim() : null;
     const role = item.role || item.mediaRole || null;
@@ -134,27 +131,47 @@ function formatAssetMediaEntry(item) {
         (item.metadata && typeof item.metadata === "object" ? item.metadata : {});
     const width = item.width !== undefined ? item.width : (mediaMeta.width ?? null);
     const height = item.height !== undefined ? item.height : (mediaMeta.height ?? null);
-    const status = item.status || (url ? "success" : "processing");
 
     return {
-        id: mediaId,
-        media_id: mediaId,
         mediaId,
         url,
         role,
-        is_primary: isPrimary,
         isPrimary,
-        status,
+        status: item.status,
         width,
         height,
-        version_number: versionNumber,
         versionNumber,
-        parent_media_id: parentMediaId,
         parentMediaId,
-        ...(stepId ? { step_id: stepId, stepId } : {}),
-        ...(mimeType ? { mime_type: mimeType, mimeType } : {}),
-        ...(mediaType ? { media_type: mediaType, mediaType } : {}),
-        created_at: item.created_at || item.create_time || null,
+        stepId,
+        mimeType,
+        mediaType,
+        createdAt: item.created_at || item.create_time || null,
+    };
+}
+
+function formatAssetMediaEntry(item) {
+    if (!item || typeof item !== "object") return null;
+    const f = extractAssetMediaFields(item);
+
+    return {
+        id: f.mediaId,
+        media_id: f.mediaId,
+        mediaId: f.mediaId,
+        url: f.url,
+        role: f.role,
+        is_primary: f.isPrimary,
+        isPrimary: f.isPrimary,
+        status: f.status || (f.url ? "success" : "processing"),
+        width: f.width,
+        height: f.height,
+        version_number: f.versionNumber,
+        versionNumber: f.versionNumber,
+        parent_media_id: f.parentMediaId,
+        parentMediaId: f.parentMediaId,
+        ...(f.stepId ? { step_id: f.stepId, stepId: f.stepId } : {}),
+        ...(f.mimeType ? { mime_type: f.mimeType, mimeType: f.mimeType } : {}),
+        ...(f.mediaType ? { media_type: f.mediaType, mediaType: f.mediaType } : {}),
+        created_at: f.createdAt,
     };
 }
 
@@ -265,36 +282,13 @@ export async function listProjectAssets({
             allRows = [];
         }
 
-        let activeMediaRepo = mediaRepository;
-        const getMediaRepoSafe = () => {
-            if (activeMediaRepo) return activeMediaRepo;
-            try {
-                activeMediaRepo = getMediaRepository();
-            } catch {
-                activeMediaRepo = null;
-            }
-            return activeMediaRepo;
-        };
-
-        for (const row of allRows) {
-            if (!row) continue;
-            const aid = row.asset_id || row.assetId || row.workflow_id || row.workflowId;
+        const hydratedRows = await hydrateAssetMediaRows(allRows, { mediaRepository });
+        for (const row of hydratedRows) {
+            const aid = row.asset_id || row.assetId;
             if (!aid) continue;
 
-            let hydratedRow = row;
-            if (row.status === undefined && row.url === undefined) {
-                const itemId = row.media_id || row.id;
-                const mRepo = getMediaRepoSafe();
-                if (itemId && typeof mRepo?.findById === "function") {
-                    const full = await mRepo.findById(itemId).catch(() => null);
-                    if (full) {
-                        hydratedRow = { ...row, ...full, id: full.id || itemId };
-                    }
-                }
-            }
-
             if (!mediaByAssetId.has(aid)) mediaByAssetId.set(aid, []);
-            mediaByAssetId.get(aid).push(hydratedRow);
+            mediaByAssetId.get(aid).push(row);
         }
     } else {
         await Promise.all(
@@ -312,7 +306,8 @@ export async function listProjectAssets({
 }
 
 /**
- * Updates an Asset's metadata by delegating cleanly to `AssetService.patchAsset` (zero HTTP `req`/`res`).
+ * Updates an Asset's metadata and/or folder assignment by delegating cleanly to
+ * `AssetService.patchAsset` and `AssetService.moveToFolder` (zero HTTP `req`/`res`).
  */
 export async function updateAsset({
     assetId,
@@ -327,7 +322,66 @@ export async function updateAsset({
     }
 
     const service = resolveAssetService(assetService);
-    return service.patchAsset({ id: cleanAssetId, userId: cleanUserId, body: updates });
+    const hasFolderUpdate = updates.folderId !== undefined || updates.folder_id !== undefined;
+    if (!hasFolderUpdate) {
+        return service.patchAsset({ id: cleanAssetId, userId: cleanUserId, body: updates });
+    }
+
+    const targetFolderId = updates.folderId !== undefined ? updates.folderId : updates.folder_id;
+    const remainingUpdates = {};
+    for (const [key, value] of Object.entries(updates)) {
+        if (key === "folderId" || key === "folder_id" || value === undefined) continue;
+        remainingUpdates[key] = value;
+    }
+    const hasRemainingUpdates = Object.keys(remainingUpdates).length > 0;
+
+    if (typeof service.moveToFolder !== "function") {
+        throw new MediaError("MEDIA_CONFIG_ERROR", "AssetService.moveToFolder is not available", { statusCode: 500 });
+    }
+
+    if (!hasRemainingUpdates) {
+        const moved = await service.moveToFolder({
+            assetId: cleanAssetId,
+            folderId: targetFolderId,
+            userId: cleanUserId,
+        });
+        if (moved && typeof moved === "object" && "asset" in moved) {
+            return moved;
+        }
+        const resolvedFolderId =
+            moved?.folderId !== undefined
+                ? moved.folderId
+                : (moved?.folder_id !== undefined ? moved.folder_id : null);
+        const assetPayload =
+            moved && typeof moved === "object"
+                ? { ...moved, folderId: resolvedFolderId, folder_id: resolvedFolderId }
+                : { id: cleanAssetId, folderId: resolvedFolderId, folder_id: resolvedFolderId };
+        return { ...assetPayload, asset: assetPayload };
+    }
+
+    const patchResult = await service.patchAsset({
+        id: cleanAssetId,
+        userId: cleanUserId,
+        body: remainingUpdates,
+    });
+    const moved = await service.moveToFolder({
+        assetId: cleanAssetId,
+        folderId: targetFolderId,
+        userId: cleanUserId,
+    });
+    const resolvedFolderId =
+        moved?.folderId !== undefined
+            ? moved.folderId
+            : (moved?.folder_id !== undefined ? moved.folder_id : null);
+
+    return {
+        ...patchResult,
+        asset: {
+            ...(patchResult?.asset || {}),
+            folderId: resolvedFolderId,
+            folder_id: resolvedFolderId,
+        },
+    };
 }
 
 /**
@@ -403,6 +457,42 @@ export async function linkMediaToEntity({
     };
 }
 
+async function hydrateAssetMediaRows(rawRows = [], { mediaRepository = null } = {}) {
+    if (!Array.isArray(rawRows) || rawRows.length === 0) return [];
+
+    let activeMediaRepo = mediaRepository;
+    const getMediaRepoSafe = () => {
+        if (activeMediaRepo) return activeMediaRepo;
+        try {
+            activeMediaRepo = getMediaRepository();
+        } catch {
+            activeMediaRepo = null;
+        }
+        return activeMediaRepo;
+    };
+
+    const hydrated = [];
+    for (const item of rawRows) {
+        if (!item) continue;
+        if (item.status !== undefined || item.url !== undefined) {
+            hydrated.push(item);
+            continue;
+        }
+        const itemId = item.media_id || item.id;
+        const mRepo = getMediaRepoSafe();
+        if (itemId && typeof mRepo?.findById === "function") {
+            const full = await mRepo.findById(itemId).catch(() => null);
+            if (full) {
+                hydrated.push({ ...item, ...full, id: full.id || itemId });
+                continue;
+            }
+        }
+        hydrated.push(item);
+    }
+
+    return hydrated;
+}
+
 async function loadHydratedAssetMedia(assetId, { assetMediaRepository = null, workflowMediaRepository = null, mediaRepository = null } = {}) {
     if (!assetId) return [];
 
@@ -420,69 +510,25 @@ async function loadHydratedAssetMedia(assetId, { assetMediaRepository = null, wo
         return [];
     }
 
-    if (!Array.isArray(rawRows) || rawRows.length === 0) return [];
-
-    let mediaRepo = mediaRepository;
-    const getMediaRepoSafe = () => {
-        if (mediaRepo) return mediaRepo;
-        try {
-            mediaRepo = getMediaRepository();
-        } catch {
-            mediaRepo = null;
-        }
-        return mediaRepo;
-    };
-
-    const hydrated = [];
-    for (const item of rawRows) {
-        if (!item) continue;
-        if (item.status !== undefined || item.url !== undefined) {
-            hydrated.push(item);
-            continue;
-        }
-        const itemId = item.id || item.media_id;
-        const activeMediaRepo = getMediaRepoSafe();
-        if (itemId && typeof activeMediaRepo?.findById === "function") {
-            const full = await activeMediaRepo.findById(itemId).catch(() => null);
-            if (full) {
-                hydrated.push({ ...item, ...full, id: full.id || itemId });
-                continue;
-            }
-        }
-        hydrated.push(item);
-    }
-
-    return hydrated;
+    return hydrateAssetMediaRows(rawRows, { mediaRepository });
 }
 
 function toAssetVisualDto(item) {
-    const mediaId = item.id || item.media_id || null;
-    const stepId = item.step_id || item.stepId || null;
-    const mimeType = item.mime_type || item.mimeType || null;
-    const mediaType = item.media_type || item.mediaType || null;
-    const versionNumber = item.version_number ?? item.versionNumber ?? null;
-    const parentMediaId = item.parent_media_id ?? item.parentMediaId ?? null;
-    const mediaMeta =
-        (item.mediaMetadata && typeof item.mediaMetadata === "object" ? item.mediaMetadata : null) ||
-        (item.metadata && typeof item.metadata === "object" && ("width" in item.metadata || "height" in item.metadata || "duration_ms" in item.metadata)
-            ? item.metadata
-            : {});
-    const width = item.width !== undefined ? item.width : (mediaMeta.width ?? null);
-    const height = item.height !== undefined ? item.height : (mediaMeta.height ?? null);
+    const f = extractAssetMediaFields(item);
     return {
-        mediaId,
-        id: mediaId,
-        url: item.url.trim(),
-        role: item.role || item.mediaRole || null,
-        isPrimary: Boolean(item.is_primary || item.isPrimary),
-        status: item.status,
-        width,
-        height,
-        ...(versionNumber !== null ? { versionNumber, version_number: versionNumber } : {}),
-        ...(parentMediaId !== null ? { parentMediaId, parent_media_id: parentMediaId } : {}),
-        ...(stepId ? { stepId, step_id: stepId } : {}),
-        ...(mimeType ? { mimeType, mime_type: mimeType } : {}),
-        ...(mediaType ? { mediaType, media_type: mediaType } : {}),
+        mediaId: f.mediaId,
+        id: f.mediaId,
+        url: f.url,
+        role: f.role,
+        isPrimary: f.isPrimary,
+        status: f.status,
+        width: f.width,
+        height: f.height,
+        ...(f.versionNumber !== null ? { versionNumber: f.versionNumber, version_number: f.versionNumber } : {}),
+        ...(f.parentMediaId !== null ? { parentMediaId: f.parentMediaId, parent_media_id: f.parentMediaId } : {}),
+        ...(f.stepId ? { stepId: f.stepId, step_id: f.stepId } : {}),
+        ...(f.mimeType ? { mimeType: f.mimeType, mime_type: f.mimeType } : {}),
+        ...(f.mediaType ? { mediaType: f.mediaType, media_type: f.mediaType } : {}),
     };
 }
 

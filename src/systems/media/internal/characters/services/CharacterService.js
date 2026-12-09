@@ -74,8 +74,8 @@ export class CharacterService {
 
     /**
      * Creates a standalone Character entity in `public.characters` (no workflow container).
-     * If an uploaded file or imageUrl is provided, stores the sheet media directly without AI generation.
-     * Otherwise, enqueues the AI turnaround sheet generation job via Redis.
+     * If an uploaded file, imageUrl, or existing mediaId is provided, stores/attaches the sheet media
+     * directly without AI generation. Otherwise, enqueues the AI turnaround sheet generation job via Redis.
      */
     async createCharacter({
         projectId,
@@ -83,7 +83,9 @@ export class CharacterService {
         name,
         prompt = "",
         description = "",
+        traits = {},
         file = null,
+        mediaId = null,
         imageUrl = null,
         references = [],
     }) {
@@ -121,9 +123,18 @@ export class CharacterService {
                 }
             }
 
+            const cleanMediaId = typeof mediaId === "string" && mediaId.trim() ? mediaId.trim() : null;
+            if (cleanMediaId && !file && !imageUrl) {
+                await this.assertOwns("media", cleanMediaId, userId);
+            }
+
             const characterId = randomUUID();
             const charName = name?.trim() || prompt?.slice(0, 40) || "Untitled Character";
             const charPrompt = (prompt || description)?.trim() || charName;
+            const normalizedTraits =
+                traits && typeof traits === "object" && !Array.isArray(traits) && Object.keys(traits).length > 0
+                    ? traits
+                    : null;
 
             // 1. Persist standalone character row (slim Stage 1 schema)
             const upsertPayload = {
@@ -132,17 +143,19 @@ export class CharacterService {
                 user_id: userId,
                 name: charName,
                 description: charPrompt,
-                profile: {},
+                profile: normalizedTraits ? { traits: normalizedTraits } : {},
                 updated_at: new Date().toISOString(),
             };
 
             const char = await this.db.characters.upsert(upsertPayload);
 
-            // 2. Case A: User uploaded an image directly (file or imageUrl)
-            if (file || imageUrl) {
+            // 2. Case A: User provided sheet media directly (file, imageUrl, or existing mediaId)
+            if (file || imageUrl || cleanMediaId) {
+                const isExistingMedia = Boolean(cleanMediaId && !file && !imageUrl);
                 const sheetRes = await this.mediaService.uploadSheetMedia({
                     characterId,
                     file,
+                    mediaId: cleanMediaId,
                     imageUrl,
                     projectId,
                     userId,
@@ -154,13 +167,15 @@ export class CharacterService {
                     status: "ok",
                     durationMs: Date.now() - start,
                     characterId,
-                    mode: "upload",
+                    mode: isExistingMedia ? "existing-media" : "upload",
                 });
 
                 return {
                     characterId,
                     status: "completed",
-                    message: "Character created with uploaded image.",
+                    message: isExistingMedia
+                        ? "Character created with existing sheet media."
+                        : "Character created with uploaded image.",
                     project_id: projectId,
                     character: {
                         ...(char || upsertPayload),

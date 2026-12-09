@@ -82,7 +82,6 @@ export async function createCharacter({
     prompt = "",
     references = [],
     characterService = null,
-    ...rest
 } = {}) {
     if (!isNonEmptyString(projectId)) {
         throw new CharactersValidationError("projectId is required to create a character", {
@@ -94,18 +93,23 @@ export async function createCharacter({
             field: "userId",
         });
     }
+    if (traits !== undefined && traits !== null && (typeof traits !== "object" || Array.isArray(traits))) {
+        throw new CharactersValidationError("traits must be a plain object", {
+            field: "traits",
+        });
+    }
 
+    const normalizedMediaId = isNonEmptyString(mediaId) ? mediaId.trim() : null;
     const svc = resolveCharacterService(characterService);
     return await svc.createCharacter({
-        ...rest,
         projectId,
         userId,
         name,
         prompt,
         description,
-        traits,
+        traits: traits || {},
         file,
-        mediaId,
+        mediaId: normalizedMediaId,
         imageUrl,
         references,
     });
@@ -568,17 +572,7 @@ export async function resolveCharacterVisualMedia(characterId, { charMediaRepo, 
 
     if (!Array.isArray(rawRows) || rawRows.length === 0) return [];
 
-    let activeMediaRepo = mediaRepository;
-    const getMediaRepoSafe = () => {
-        if (activeMediaRepo) return activeMediaRepo;
-        try {
-            activeMediaRepo = getMediaRepository();
-        } catch {
-            activeMediaRepo = null;
-        }
-        return activeMediaRepo;
-    };
-
+    const mediaById = await resolveMissingMediaRecords(rawRows, mediaRepository);
     const hydrated = [];
     for (let i = 0; i < rawRows.length; i++) {
         const item = rawRows[i];
@@ -587,16 +581,13 @@ export async function resolveCharacterVisualMedia(characterId, { charMediaRepo, 
             hydrated.push({ item, index: i });
             continue;
         }
-        const itemId = item.media_id || item.id;
-        const mRepo = getMediaRepoSafe();
-        if (itemId && typeof mRepo?.findById === "function") {
-            const full = await mRepo.findById(itemId).catch(() => null);
-            if (full) {
-                hydrated.push({ item: { ...item, ...full, id: full.id || itemId }, index: i });
-                continue;
-            }
-        }
-        hydrated.push({ item, index: i });
+        const itemId = item.media_id || item.mediaId || item.id;
+        const embedded = Array.isArray(item.media) ? item.media[0] : item.media;
+        const full = (itemId ? mediaById.get(itemId) : null) || (embedded && typeof embedded === "object" ? embedded : null);
+        hydrated.push({
+            item: full ? { ...item, ...full, id: full.id || itemId } : item,
+            index: i,
+        });
     }
 
     const rolePriority = new Map(CHARACTER_VISUAL_ROLE_PRIORITY.map((r, idx) => [r, idx]));

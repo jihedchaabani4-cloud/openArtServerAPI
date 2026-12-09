@@ -264,6 +264,65 @@ export async function getElementById({
     return normalizeElementDto(result, { requireMediaArray: true });
 }
 
+async function loadElementLinksMap(elementIds = [], { elementMediaRepo = null } = {}) {
+    const linksByElement = new Map();
+    if (!Array.isArray(elementIds) || elementIds.length === 0) return linksByElement;
+
+    const linkRepo = elementMediaRepo || elementMediaRepository;
+    if (typeof linkRepo?.findByElementIds === "function") {
+        const allLinks = (await linkRepo.findByElementIds(elementIds).catch(() => [])) || [];
+        for (const link of allLinks) {
+            const eid = link?.element_id || link?.elementId;
+            if (!eid) continue;
+            if (!linksByElement.has(eid)) linksByElement.set(eid, []);
+            linksByElement.get(eid).push(link);
+        }
+    } else if (typeof linkRepo?.findByElement === "function") {
+        await Promise.all(
+            elementIds.map(async (eid) => {
+                const elLinks = (await linkRepo.findByElement(eid).catch(() => [])) || [];
+                linksByElement.set(eid, elLinks);
+            })
+        );
+    }
+
+    return linksByElement;
+}
+
+async function hydrateElementsList(
+    elements = [],
+    { projectId = null, elementMediaRepo = null, mediaRepository = null } = {}
+) {
+    const list = Array.isArray(elements) ? elements.filter(Boolean) : [];
+    if (list.length === 0) return [];
+
+    const missingElementIds = list
+        .filter((el) => !Array.isArray(el.media))
+        .map((el) => el.id)
+        .filter(Boolean);
+    const linksByElement =
+        missingElementIds.length > 0
+            ? await loadElementLinksMap(missingElementIds, { elementMediaRepo })
+            : new Map();
+
+    return Promise.all(
+        list.map(async (el) => {
+            const rawMedia = Array.isArray(el.media)
+                ? el.media
+                : linksByElement.get(el.id) || [];
+            const hydratedLinks = await hydrateElementMediaRows(rawMedia, { mediaRepository });
+            return normalizeElementDto(
+                {
+                    ...el,
+                    ...(projectId && !el.project_id ? { project_id: projectId } : {}),
+                    media: hydratedLinks,
+                },
+                { requireMediaArray: true }
+            );
+        })
+    );
+}
+
 /**
  * List hydrated standalone Element DTOs belonging to a project.
  * Enforces project ownership when `userId` is provided.
@@ -300,46 +359,20 @@ export async function listProjectElements({
                     ? (await repo.list({ projectId: resolvedProjectId })) || []
                     : [];
 
-        const elementIds = rows.map((el) => el?.id).filter(Boolean);
-        const linksByElement = new Map();
-        const linkRepo = elemMediaRepoOverride || elementMediaRepository;
-
-        if (elementIds.length > 0 && typeof linkRepo?.findByElementIds === "function") {
-            const allLinks = (await linkRepo.findByElementIds(elementIds).catch(() => [])) || [];
-            for (const link of allLinks) {
-                const eid = link?.element_id || link?.elementId;
-                if (!eid) continue;
-                if (!linksByElement.has(eid)) linksByElement.set(eid, []);
-                linksByElement.get(eid).push(link);
-            }
-        } else if (elementIds.length > 0 && typeof linkRepo?.findByElement === "function") {
-            await Promise.all(
-                elementIds.map(async (eid) => {
-                    const elLinks = (await linkRepo.findByElement(eid).catch(() => [])) || [];
-                    linksByElement.set(eid, elLinks);
-                })
-            );
-        }
-
-        return Promise.all(
-            rows.map(async (el) => {
-                const rawLinks = linksByElement.get(el.id) || [];
-                const hydratedLinks = await hydrateElementMediaRows(rawLinks, { mediaRepository });
-                return normalizeElementDto(
-                    {
-                        ...el,
-                        project_id: el.project_id || resolvedProjectId,
-                        media: hydratedLinks,
-                    },
-                    { requireMediaArray: true }
-                );
-            })
-        );
+        return hydrateElementsList(rows, {
+            projectId: resolvedProjectId,
+            elementMediaRepo: elemMediaRepoOverride || elementMediaRepository,
+            mediaRepository,
+        });
     }
 
     const service = elementService || getElementService();
     const items = await service.listProjectElements(resolvedProjectId, { userId });
-    return (Array.isArray(items) ? items : []).map((el) => normalizeElementDto(el));
+    return hydrateElementsList(items, {
+        projectId: resolvedProjectId,
+        elementMediaRepo: elemMediaRepoOverride || service?.db?.elementMedia || elementMediaRepository,
+        mediaRepository: mediaRepository || service?.db?.media || null,
+    });
 }
 
 /**
@@ -416,7 +449,9 @@ export async function addElementMedia({
         "userId",
         "userId is required to add element media"
     );
-    if (!file && !mediaId && !imageUrl) {
+    const normalizedMediaId = typeof mediaId === "string" && mediaId.trim() ? mediaId.trim() : null;
+    const normalizedImageUrl = typeof imageUrl === "string" && imageUrl.trim() ? imageUrl.trim() : null;
+    if (!file && !normalizedMediaId && !normalizedImageUrl) {
         throw new ElementsValidationError(
             "file, mediaId, or imageUrl is required to add element media",
             { field: "media" }
@@ -428,8 +463,8 @@ export async function addElementMedia({
         elementId: resolvedElementId,
         userId: resolvedUserId,
         file,
-        mediaId,
-        imageUrl,
+        mediaId: normalizedMediaId,
+        imageUrl: normalizedImageUrl,
         projectId,
     });
 
@@ -539,35 +574,7 @@ export async function resolveElementVisualMedia(elementId, { elemMediaRepo, medi
 
     if (!Array.isArray(rawRows) || rawRows.length === 0) return [];
 
-    let activeMediaRepo = mediaRepository;
-    const getMediaRepoSafe = () => {
-        if (activeMediaRepo) return activeMediaRepo;
-        try {
-            activeMediaRepo = getMediaRepository();
-        } catch {
-            activeMediaRepo = null;
-        }
-        return activeMediaRepo;
-    };
-
-    const hydrated = [];
-    for (const item of rawRows) {
-        if (!item) continue;
-        if (item.status !== undefined || item.url !== undefined) {
-            hydrated.push(item);
-            continue;
-        }
-        const itemId = item.media_id || item.id;
-        const mRepo = getMediaRepoSafe();
-        if (itemId && typeof mRepo?.findById === "function") {
-            const full = await mRepo.findById(itemId).catch(() => null);
-            if (full) {
-                hydrated.push({ ...item, ...full, id: full.id || itemId });
-                continue;
-            }
-        }
-        hydrated.push(item);
-    }
+    const hydrated = await hydrateElementMediaRows(rawRows, { mediaRepository });
 
     const validItems = hydrated.filter(isCompletedHttpMedia);
     validItems.sort((a, b) => {

@@ -4,8 +4,8 @@ let _elementService = null;
 let _elementMediaService = null;
 
 export function setElementServices({ elementService, elementMediaService } = {}) {
-    if (elementService) _elementService = elementService;
-    if (elementMediaService) _elementMediaService = elementMediaService;
+    if (elementService !== undefined) _elementService = elementService;
+    if (elementMediaService !== undefined) _elementMediaService = elementMediaService;
 }
 
 export function getElementService() {
@@ -13,5 +13,5 @@ export function getElementService() {
 }
 
 export function getElementMediaService() {
-    return _elementMediaService || defaultInstance.mediaService;
+    return _elementMediaService || _elementService?.mediaService || defaultInstance.mediaService;
 }

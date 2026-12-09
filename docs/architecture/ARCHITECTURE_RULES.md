@@ -58,7 +58,7 @@ Every generation flow coordinated by `src/systems/generation/` and executed by `
 
 ### Phase 1: Synchronous Intake & Queue Dispatch (`GenerationRequestService.js` + `WorkflowDispatchService.js`)
 1. **Verify Ownership & Inputs (1x Fail-Fast Gate):** Validate request contracts, ban raw HTTP URLs, verify user ownership of project, workflow, references, media params, characters, elements, and inline prompt tags via `#identity/tools`, and validate model parameters via `#models/tools`.
-2. **Create Pending Media Placeholder:** Atomically persist the `workflow` and single `processing` `media` placeholder via `#media/tools` (`createGenerationPlaceholderAtomic` or `appendMediaToWorkflow`).
+2. **Create Pending Media Placeholder:** Atomically persist the `asset` container and single `processing` `media` placeholder via `#media/tools` (`createAssetPlaceholderAtomic` or `appendMediaToAsset`).
 3. **Fail-Fast Validation & Protected Queue Dispatch:** Call `WorkflowDispatchService.dispatch(...)`, which validates the workflow & required inputs via `#workflow-engine/tools` `verifyInput()` and enqueues 1 job into BullMQ (`workflow-jobs`) with bounded retry backoff.
    - **Single-Owner Rollback on Dispatch Failure:** If enqueueing fails, `WorkflowDispatchService` throws `GenerationQueueDispatchError` (503) without firing ambient hooks; the calling intake service marks the pending placeholder `failed` (and releases any credit hold via `#billing/tools`).
 

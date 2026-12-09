@@ -2,14 +2,14 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-08
-- **Supersedes / Updates:** Updates `docs/adr/0010-decoupled-entities-and-versioned-asset-containers.md` and `docs/architecture/SYSTEMS_ARCHITECTURE.md` (refined by `docs/adr/0014-media-peer-modules-and-media-tools-boundary.md`)
+- **Supersedes / Updates:** Updates `docs/adr/0010-decoupled-entities-and-versioned-asset-containers.md` and `docs/architecture/SYSTEMS_ARCHITECTURE.md` (refined by `docs/adr/0014-media-peer-modules-and-media-tools-boundary.md` and `docs/adr/0015-assets-module-cleanup-and-canonical-asset-naming.md`)
 
 ## Context
 
 After ADR-0010 decoupled `public.assets`, `public.characters`, and `public.elements` into standalone tables with dedicated junction tables (`asset_media`, `character_media`, `element_media`), ownership of media-bearing entities remained split across four separate Business Systems:
 
 1. `src/systems/media/` owned `public.media`, upload policies, inspection (`sharp`), cloud storage, and `asset_media` linking.
-2. `src/systems/generation/` owned `public.assets` CRUD (`WorkflowRepository.js`, `WorkflowService.js`, `WorkflowMediaService.js`, `WorkflowAuthorizationService.js`, `workflowsController.js`) alongside AI generation intake, BullMQ queue dispatch, and workers.
+2. `src/systems/generation/` owned `public.assets` CRUD (`AssetRepository.js`, `AssetService.js`, `AssetMediaService.js`, `AssetAuthorizationService.js`, `assetsController.js` — originally named Workflow* and renamed in ADR-0015) alongside AI generation intake, BullMQ queue dispatch, and workers.
 3. `src/systems/characters/` owned `public.characters` and `public.character_media` as a standalone top-level system (`#characters/api`, `#characters/tools`).
 4. `src/systems/elements/` owned `public.elements` and `public.element_media` as a standalone top-level system (`#elements/api`, `#elements/tools`).
 
@@ -21,7 +21,7 @@ We executed an Expand–Contract consolidation reducing `src/systems/` from **9 
 
 1. **Nested Feature Modules Inside `src/systems/media/internal/`:**
    - `internal/core/`: Shared media kernel (`MediaRepository.js`, `MediaService.js`, `MediaLifecycleService.js`, `MediaUploadService.js`, `ingestion/`, `storage/`, `controllers/mediaController.js`).
-   - `internal/assets/`: Versioned asset containers & workflow-media CRUD (`WorkflowRepository.js`, `WorkflowMediaRepository.js`, `WorkflowService.js`, `WorkflowMediaService.js`, `WorkflowAuthorizationService.js`, `AssetUploadService.js`, `assetDto.js`, `mediaGuards.js`, `controllers/workflowsController.js`).
+   - `internal/assets/`: Versioned asset containers & asset-media CRUD (`AssetRepository.js`, `AssetMediaRepository.js`, `AssetService.js`, `AssetMediaService.js`, `AssetAuthorizationService.js`, `AssetUploadService.js`, `assetDto.js`, `mediaGuards.js`, `controllers/assetsController.js` — renamed from Workflow* in ADR-0015).
    - `internal/characters/`: Persistent character personas & reference media (`CharacterRepository.js`, `CharacterMediaRepository.js`, `CharacterService.js`, `CharacterMediaService.js`, `CharacterGenerationService.js`, `controllers/characterController.js`, `errors.js`).
    - `internal/elements/`: Reusable visual reference elements & prompt resolution (`ElementRepository.js`, `ElementMediaRepository.js`, `ElementService.js`, `ElementMediaService.js`, `ElementAnalysisService.js`, `promptBuilderProService.js`, `middleware/elementUploadGuard.js`, `controllers/elementController.js`, `errors.js`).
    - `internal/errors.js`: Shared Media domain error hierarchy.

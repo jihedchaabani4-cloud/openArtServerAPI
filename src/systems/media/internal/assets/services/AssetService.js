@@ -34,6 +34,24 @@ function normalizeAssetIds(input) {
     return [...new Set(values.map((v) => String(v || "").trim()).filter(Boolean))];
 }
 
+function createValidationError(message, operation, traceId) {
+    return new CrudServiceError(message, {
+        statusCode: 400,
+        errorCode: "VALIDATION_ERROR",
+        ...(traceId ? { traceId } : {}),
+        operation,
+    });
+}
+
+function createAssetAppError(message, statusCode, errorCode) {
+    const err = new AppError(message, statusCode);
+    err.errorCode = errorCode;
+    return err;
+}
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const FORBIDDEN_PATCH_KEYS = ["folderId", "folder_id", "projectId", "project_id", "userId", "user_id"];
+
 export class AssetService {
     /**
      * @param {Object} deps
@@ -65,6 +83,41 @@ export class AssetService {
         return this.db?.assetMedia || this.db?.workflowMedia;
     }
 
+    _throwNotFound({ operation, userId, traceId, resourceId, resourceIds, log = true }) {
+        if (log) {
+            crudOperationLog({
+                ...(traceId ? { traceId } : {}),
+                operation,
+                status: "error",
+                userId,
+                ...(resourceId !== undefined ? { resourceId } : {}),
+                ...(resourceIds !== undefined ? { resourceIds } : {}),
+                resourceType: "asset",
+                errorCode: "NOT_FOUND",
+                message: "Asset not found",
+            });
+        }
+        throw new CrudServiceError("Asset not found", {
+            statusCode: 404,
+            errorCode: "NOT_FOUND",
+            ...(traceId ? { traceId } : {}),
+            operation,
+        });
+    }
+
+    async _resolveTargetAssetId(rawId) {
+        const assetRepo = this._assetRepo();
+        const assetMediaRepo = this._assetMediaRepo();
+        const cleanId = String(rawId || "").replace(/^(?:workflows|assets)\//, "").trim();
+        const assetExists = await assetRepo?.findById(cleanId).catch(() => null);
+        if (!assetExists && assetMediaRepo?.findByMedia) {
+            const links = await assetMediaRepo.findByMedia(cleanId).catch(() => []);
+            const linkedAssetId = links?.[0]?.asset_id || links?.[0]?.assetId || links?.[0]?.workflow_id || links?.[0]?.workflowId;
+            if (linkedAssetId) return linkedAssetId;
+        }
+        return cleanId;
+    }
+
     // ── updateAssetMetadata ──────────────────────────────────────────────────
 
     async updateAssetMetadata({ assetId, workflowId, updates, userId, req = null }) {
@@ -79,22 +132,7 @@ export class AssetService {
         try {
             const isAuthorized = await this.authService.verifyAssetOwnership(cleanAssetId, userId, req);
             if (!isAuthorized) {
-                crudOperationLog({
-                    traceId,
-                    operation: "updateAssetMetadata",
-                    status: "error",
-                    userId,
-                    resourceId: cleanAssetId,
-                    resourceType: "asset",
-                    errorCode: "NOT_FOUND",
-                    message: "Asset not found",
-                });
-                throw new CrudServiceError("Asset not found", {
-                    statusCode: 404,
-                    errorCode: "NOT_FOUND",
-                    traceId,
-                    operation: "updateAssetMetadata",
-                });
+                this._throwNotFound({ operation: "updateAssetMetadata", userId, traceId, resourceId: cleanAssetId });
             }
 
             const allowedFields = {};
@@ -116,22 +154,15 @@ export class AssetService {
                     } else if (assetMediaRepo?.setPrimaryMedia) {
                         await assetMediaRepo.setPrimaryMedia({ assetId: cleanAssetId, mediaId: primaryId });
                     }
-                } else {
-                    if (this.mediaService?.clearPrimaryMedia) {
-                        await this.mediaService.clearPrimaryMedia({ assetId: cleanAssetId, userId, req });
-                    } else if (assetMediaRepo?.clearPrimaryMedia) {
-                        await assetMediaRepo.clearPrimaryMedia({ assetId: cleanAssetId });
-                    }
+                } else if (this.mediaService?.clearPrimaryMedia) {
+                    await this.mediaService.clearPrimaryMedia({ assetId: cleanAssetId, userId, req });
+                } else if (assetMediaRepo?.clearPrimaryMedia) {
+                    await assetMediaRepo.clearPrimaryMedia({ assetId: cleanAssetId });
                 }
             }
 
             if (Object.keys(allowedFields).length === 0 && !primaryUpdated) {
-                throw new CrudServiceError("No supported asset fields provided", {
-                    statusCode: 400,
-                    errorCode: "VALIDATION_ERROR",
-                    traceId,
-                    operation: "updateAssetMetadata",
-                });
+                throw createValidationError("No supported asset fields provided", "updateAssetMetadata", traceId);
             }
 
             const asset = Object.keys(allowedFields).length > 0
@@ -143,13 +174,7 @@ export class AssetService {
                 asset.primaryMediaId = primaryId || null;
             }
 
-            crudOperationLog({
-                traceId,
-                operation: "updateAssetMetadata",
-                status: "ok",
-                durationMs: Date.now() - start,
-                assetId: cleanAssetId,
-            });
+            crudOperationLog({ traceId, operation: "updateAssetMetadata", status: "ok", durationMs: Date.now() - start, assetId: cleanAssetId });
 
             return { asset, workflow: asset };
         } catch (err) {
@@ -172,55 +197,23 @@ export class AssetService {
         const assetRepo = this._assetRepo();
         const isAuthorized = await this.authService.verifyAssetOwnership(targetId, userId, req);
         if (!isAuthorized) {
-            crudOperationLog({
-                operation: "toggleLike",
-                status: "error",
-                userId,
-                resourceId: targetId,
-                resourceType: "asset",
-                errorCode: "NOT_FOUND",
-                message: "Asset not found",
-            });
-            throw new CrudServiceError("Asset not found", {
-                statusCode: 404,
-                errorCode: "NOT_FOUND",
-                operation: "toggleLike",
-            });
+            this._throwNotFound({ operation: "toggleLike", userId, resourceId: targetId });
         }
 
         const asset = await assetRepo.findById(targetId, "favorited");
-        const nextFavorited = !asset?.favorited;
-        const updated = await assetRepo.updateFields(targetId, { favorited: nextFavorited });
-
+        const updated = await assetRepo.updateFields(targetId, { favorited: !asset?.favorited });
         return { favorited: updated?.favorited };
     }
 
     async bulkToggleLike({ assetIds, workflowIds = [], favorited, userId, req = null }) {
         const cleanIds = normalizeAssetIds(assetIds !== undefined ? assetIds : workflowIds);
         if (!cleanIds.length) {
-            throw new CrudServiceError("asset_ids or workflow_ids is required", {
-                statusCode: 400,
-                errorCode: "VALIDATION_ERROR",
-                operation: "bulkToggleLike",
-            });
+            throw createValidationError("asset_ids or workflow_ids is required", "bulkToggleLike");
         }
 
         const ownedIds = await this.authService.verifyAssetOwnershipBulk(cleanIds, userId, req);
         if (!ownedIds) {
-            crudOperationLog({
-                operation: "bulkToggleLike",
-                status: "error",
-                userId,
-                resourceIds: cleanIds,
-                resourceType: "asset",
-                errorCode: "NOT_FOUND",
-                message: "Asset not found",
-            });
-            throw new CrudServiceError("Asset not found", {
-                statusCode: 404,
-                errorCode: "NOT_FOUND",
-                operation: "bulkToggleLike",
-            });
+            this._throwNotFound({ operation: "bulkToggleLike", userId, resourceIds: cleanIds });
         }
 
         const assetRepo = this._assetRepo();
@@ -283,32 +276,12 @@ export class AssetService {
 
         try {
             if (!targetId) {
-                throw new CrudServiceError("assetId is required", {
-                    statusCode: 400,
-                    errorCode: "VALIDATION_ERROR",
-                    traceId,
-                    operation: "deleteAsset",
-                });
+                throw createValidationError("assetId is required", "deleteAsset", traceId);
             }
 
             const isAuthorized = await this.authService.verifyAssetOwnership(targetId, userId, req);
             if (!isAuthorized) {
-                crudOperationLog({
-                    traceId,
-                    operation: "deleteAsset",
-                    status: "error",
-                    userId,
-                    resourceId: targetId,
-                    resourceType: "asset",
-                    errorCode: "NOT_FOUND",
-                    message: "Asset not found",
-                });
-                throw new CrudServiceError("Asset not found", {
-                    statusCode: 404,
-                    errorCode: "NOT_FOUND",
-                    traceId,
-                    operation: "deleteAsset",
-                });
+                this._throwNotFound({ operation: "deleteAsset", userId, traceId, resourceId: targetId });
             }
 
             if (typeof this.mediaService?.assertAssetMediaNotInFlight === "function") {
@@ -318,16 +291,9 @@ export class AssetService {
             }
 
             const release = await this.mediaService.releaseAssetMedia({ assetId: targetId });
-
             await assetRepo.deleteById(targetId);
 
-            crudOperationLog({
-                traceId,
-                operation: "deleteAsset",
-                status: "ok",
-                durationMs: Date.now() - start,
-                assetId: targetId,
-            });
+            crudOperationLog({ traceId, operation: "deleteAsset", status: "ok", durationMs: Date.now() - start, assetId: targetId });
 
             return {
                 assetId: targetId,
@@ -355,38 +321,18 @@ export class AssetService {
     async bulkDeleteAssets({ assetIds, workflowIds = [], userId, req = null }) {
         const traceId = randomUUID();
         const start = Date.now();
-
         const cleanIds = normalizeAssetIds(assetIds !== undefined ? assetIds : workflowIds);
+
         crudOperationLog({ traceId, operation: "bulkDeleteAssets", count: cleanIds.length });
 
         try {
             if (!cleanIds.length) {
-                throw new CrudServiceError("asset_ids or workflow_ids is required", {
-                    statusCode: 400,
-                    errorCode: "VALIDATION_ERROR",
-                    traceId,
-                    operation: "bulkDeleteAssets",
-                });
+                throw createValidationError("asset_ids or workflow_ids is required", "bulkDeleteAssets", traceId);
             }
 
             const ownedIds = await this.authService.verifyAssetOwnershipBulk(cleanIds, userId, req);
             if (!ownedIds) {
-                crudOperationLog({
-                    traceId,
-                    operation: "bulkDeleteAssets",
-                    status: "error",
-                    userId,
-                    resourceIds: cleanIds,
-                    resourceType: "asset",
-                    errorCode: "NOT_FOUND",
-                    message: "Asset not found",
-                });
-                throw new CrudServiceError("Asset not found", {
-                    statusCode: 404,
-                    errorCode: "NOT_FOUND",
-                    traceId,
-                    operation: "bulkDeleteAssets",
-                });
+                this._throwNotFound({ operation: "bulkDeleteAssets", userId, traceId, resourceIds: cleanIds });
             }
 
             await this._assertAssetsMediaNotInFlight(ownedIds);
@@ -399,13 +345,7 @@ export class AssetService {
                 .filter((r) => r.status === "fulfilled")
                 .map((r) => r.value.assetId || r.value.workflowId);
 
-            crudOperationLog({
-                traceId,
-                operation: "bulkDeleteAssets",
-                status: "ok",
-                durationMs: Date.now() - start,
-                count: successful.length,
-            });
+            crudOperationLog({ traceId, operation: "bulkDeleteAssets", status: "ok", durationMs: Date.now() - start, count: successful.length });
 
             return {
                 asset_ids: successful,
@@ -436,29 +376,15 @@ export class AssetService {
      */
     async listOwnedAssetIdsInFolders({ folderIds = [], userId, projectId, req = null } = {}) {
         const uniqueFolderIds = [...new Set((folderIds || []).filter(Boolean))];
-        if (!uniqueFolderIds.length || !userId || !projectId) {
-            return [];
-        }
+        if (!uniqueFolderIds.length || !userId || !projectId) return [];
 
-        const assetRepo = this._assetRepo();
-        const ids = await assetRepo.listIdsByFolderIds({
-            folderIds: uniqueFolderIds,
-            projectId,
-            userId,
-        });
-        if (!ids.length) {
-            return [];
-        }
+        const ids = await this._assetRepo().listIdsByFolderIds({ folderIds: uniqueFolderIds, projectId, userId });
+        if (!ids.length) return [];
 
         const ownedIds = await this.authService.verifyAssetOwnershipBulk(ids, userId, req);
         if (!ownedIds) {
-            throw new CrudServiceError("Asset not found", {
-                statusCode: 404,
-                errorCode: "NOT_FOUND",
-                operation: "listOwnedAssetIdsInFolders",
-            });
+            this._throwNotFound({ operation: "listOwnedAssetIdsInFolders", log: false });
         }
-
         return ownedIds;
     }
 
@@ -474,46 +400,28 @@ export class AssetService {
 
         const ownedIds = await this.authService.verifyAssetOwnershipBulk(cleanIds, userId, req);
         if (!ownedIds) {
-            throw new CrudServiceError("Asset not found", {
-                statusCode: 404,
-                errorCode: "NOT_FOUND",
-                operation: "unlinkAssetsFromFolders",
-            });
+            this._throwNotFound({ operation: "unlinkAssetsFromFolders", log: false });
         }
 
-        const assetRepo = this._assetRepo();
-        const unlinkedIds = await assetRepo.clearFolderIds({
+        const unlinkedIds = await this._assetRepo().clearFolderIds({
             assetIds: ownedIds,
             folderIds: uniqueFolderIds,
             projectId,
         });
-
         return { asset_ids: unlinkedIds, workflow_ids: unlinkedIds, count: unlinkedIds.length };
     }
 
     // ── Media Delegations to AssetMediaService ────────────────────────────────
 
     async clearPrimaryMedia(params) {
-        if (this.mediaService?.clearPrimaryMedia) {
-            return this.mediaService.clearPrimaryMedia(params);
-        }
+        if (this.mediaService?.clearPrimaryMedia) return this.mediaService.clearPrimaryMedia(params);
         const assetMediaRepo = this._assetMediaRepo();
-        if (assetMediaRepo?.clearPrimaryMedia) {
-            return assetMediaRepo.clearPrimaryMedia(params);
-        }
+        if (assetMediaRepo?.clearPrimaryMedia) return assetMediaRepo.clearPrimaryMedia(params);
     }
 
-    async setPrimaryMedia(params) {
-        return this.mediaService.setPrimaryMedia(params);
-    }
-
-    async detachMedia(params) {
-        return this.mediaService.detachMedia(params);
-    }
-
-    async deleteMedia(params) {
-        return this.mediaService.deleteMedia(params);
-    }
+    async setPrimaryMedia(params) { return this.mediaService.setPrimaryMedia(params); }
+    async detachMedia(params) { return this.mediaService.detachMedia(params); }
+    async deleteMedia(params) { return this.mediaService.deleteMedia(params); }
 
     // ── Folder & Patch Operations ─────────────────────────────────────────────
 
@@ -522,41 +430,18 @@ export class AssetService {
      */
     async moveToFolder({ assetId, workflowId, folderId, userId }) {
         const rawTargetId = assetId || workflowId;
-        if (!rawTargetId) {
-            const err = new AppError("Asset ID is required", 400);
-            err.errorCode = "VALIDATION_ERROR";
-            throw err;
-        }
-        if (!userId) {
-            const err = new AppError("Authentication required", 401);
-            err.errorCode = "UNAUTHORIZED";
-            throw err;
-        }
+        if (!rawTargetId) throw createAssetAppError("Asset ID is required", 400, "VALIDATION_ERROR");
+        if (!userId) throw createAssetAppError("Authentication required", 401, "UNAUTHORIZED");
 
         let targetFolderId = null;
         if (folderId !== null && folderId !== undefined && String(folderId).toLowerCase() !== "none") {
-            const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
             if (typeof folderId !== "string" || !folderId.trim() || !UUID_REGEX.test(folderId.trim())) {
-                const err = new AppError("folderId must be a valid UUID or null", 400);
-                err.errorCode = "VALIDATION_ERROR";
-                throw err;
+                throw createAssetAppError("folderId must be a valid UUID or null", 400, "VALIDATION_ERROR");
             }
             targetFolderId = folderId.trim();
         }
 
-        const assetRepo = this._assetRepo();
-        const assetMediaRepo = this._assetMediaRepo();
-        let targetAssetId = String(rawTargetId || "").replace(/^(?:workflows|assets)\//, "").trim();
-
-        const assetExists = await assetRepo?.findById(targetAssetId).catch(() => null);
-        if (!assetExists && assetMediaRepo?.findByMedia) {
-            const links = await assetMediaRepo.findByMedia(targetAssetId).catch(() => []);
-            const linkedAssetId = links?.[0]?.asset_id || links?.[0]?.assetId || links?.[0]?.workflow_id || links?.[0]?.workflowId;
-            if (linkedAssetId) {
-                targetAssetId = linkedAssetId;
-            }
-        }
-
+        const targetAssetId = await this._resolveTargetAssetId(rawTargetId);
         const asset = await assertOwns("asset", targetAssetId, userId);
 
         if (targetFolderId !== null) {
@@ -564,22 +449,16 @@ export class AssetService {
                 await this.folderService.assertFolderUsable(targetFolderId, userId, asset.project_id);
             } else {
                 const folder = await this.db.folders.findOwnedInProject(targetFolderId, asset.project_id, userId);
-                if (!folder) {
-                    const err = new AppError("Target folder not found in project", 404);
-                    err.errorCode = "NOT_FOUND";
-                    throw err;
-                }
+                if (!folder) throw createAssetAppError("Target folder not found in project", 404, "NOT_FOUND");
             }
         }
 
         try {
-            const updated = await assetRepo.updateFolderId(targetAssetId, targetFolderId, userId, asset.project_id);
+            const updated = await this._assetRepo().updateFolderId(targetAssetId, targetFolderId, userId, asset.project_id);
             return toAssetDto(updated || { ...asset, folder_id: targetFolderId });
         } catch (dbErr) {
             if (dbErr.code === "23503" || dbErr.code === "PGRST116" || dbErr.statusCode === 404) {
-                const err = new AppError("Asset or target folder not found in project", 404);
-                err.errorCode = "NOT_FOUND";
-                throw err;
+                throw createAssetAppError("Asset or target folder not found in project", 404, "NOT_FOUND");
             }
             throw dbErr;
         }
@@ -590,30 +469,15 @@ export class AssetService {
      * and metadata update.
      */
     async patchAsset({ id, userId, body = {}, req = null }) {
-        const forbiddenKeys = ["folderId", "folder_id", "projectId", "project_id", "userId", "user_id"];
-        for (const key of forbiddenKeys) {
+        for (const key of FORBIDDEN_PATCH_KEYS) {
             if (body[key] !== undefined) {
-                const err = new AppError(`Updating '${key}' via generic asset update is forbidden`, 400);
+                const err = createAssetAppError(`Updating '${key}' via generic asset update is forbidden`, 400, "MASS_ASSIGNMENT_FORBIDDEN");
                 err.code = "MASS_ASSIGNMENT_FORBIDDEN";
-                err.errorCode = "MASS_ASSIGNMENT_FORBIDDEN";
                 throw err;
             }
         }
 
-        const assetRepo = this._assetRepo();
-        const assetMediaRepo = this._assetMediaRepo();
-        const cleanId = String(id || "").replace(/^(?:workflows|assets)\//, "").trim();
-        let targetAssetId = cleanId;
-
-        const assetExists = await assetRepo.findById(cleanId).catch(() => null);
-        if (!assetExists && assetMediaRepo?.findByMedia) {
-            const links = await assetMediaRepo.findByMedia(cleanId).catch(() => []);
-            const linkedAssetId = links?.[0]?.asset_id || links?.[0]?.assetId || links?.[0]?.workflow_id || links?.[0]?.workflowId;
-            if (linkedAssetId) {
-                targetAssetId = linkedAssetId;
-            }
-        }
-
+        const targetAssetId = await this._resolveTargetAssetId(id);
         const { display_name, name, primary_media_id, favorited } = body;
         const updates = {};
         const targetName = display_name !== undefined ? display_name : name;
@@ -621,13 +485,7 @@ export class AssetService {
         if (primary_media_id !== undefined) updates.primary_media_id = primary_media_id;
         if (favorited !== undefined) updates.favorited = favorited;
 
-        const result = await this.updateAssetMetadata({
-            assetId: targetAssetId,
-            updates,
-            userId,
-            req,
-        });
-
+        const result = await this.updateAssetMetadata({ assetId: targetAssetId, updates, userId, req });
         return { asset: result.asset, workflow: result.asset, displayName: targetName };
     }
 }

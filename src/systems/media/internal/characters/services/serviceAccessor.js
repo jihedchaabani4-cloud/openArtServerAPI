@@ -12,6 +12,10 @@ export function getCharacterService() {
     return _characterService;
 }
 
+export function getCharacterMediaService() {
+    return _characterMediaService || _characterService?.mediaService || null;
+}
+
 export function getTrashService() {
     return _trashService;
 }

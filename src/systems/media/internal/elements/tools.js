@@ -17,6 +17,8 @@ import { ElementAnalysisService } from "./services/ElementAnalysisService.js";
 import {
     formatElementMediaItem,
     resolveElementCoverMedia,
+    toV1ElementMediaItem,
+    toV1ElementDto,
 } from "./services/elementMediaDto.js";
 import {
     setElementServices,
@@ -700,6 +702,8 @@ export {
     ELEMENT_REFERENCE_UPLOAD_POLICY,
     formatElementMediaItem,
     resolveElementCoverMedia,
+    toV1ElementMediaItem,
+    toV1ElementDto,
     ElementRepository,
     ElementMediaRepository,
     ElementService,

@@ -17,8 +17,9 @@ import { Readable } from "node:stream";
 import { registerProviderRunner, unregisterProviderRunner } from "../../../src/systems/models/internal/runtime/providerRuntimeRegistry.js";
 import { resolveBindingForTest } from "../../../src/systems/models/internal/registry/bindingResolver.js";
 import express from "express";
-import { assetUploadService, assetService } from "../../../src/container.js";
-import { assetsRouter, mediaIngestRouter } from "#media/api";
+import { assetService, mediaService } from "../../../src/container.js";
+import { assetsRouter, mediaRouter } from "#media/api";
+import { v1ErrorHandler } from "../../../src/api/v1/middleware/v1ErrorHandler.js";
 
 // ─── Source: bodySizeLimitsBoundary.test.js ───
 {
@@ -57,10 +58,10 @@ describe("RC1.4-D2 — Body Size & Multer Limits Boundary Tests", () => {
     }
   });
 
-  it("TEST D2-1: Global route rejects JSON body > 1MB with 413 and clean error code", async () => {
+  it("TEST D2-1: Global /v1 route rejects JSON body > 1MB with 413 and canonical /v1 payload_too_large error", async () => {
     // Generate a payload slightly over 1MB (~1.2MB)
     const largeString = "x".repeat(1.2 * 1024 * 1024);
-    const res = await fetch(`${baseUrl}/api/auth/login`, {
+    const res = await fetch(`${baseUrl}/v1/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email: "test@example.com", password: largeString }),
@@ -68,13 +69,14 @@ describe("RC1.4-D2 — Body Size & Multer Limits Boundary Tests", () => {
 
     assert.equal(res.status, 413, "Body > 1MB on global route must return 413");
     const body = await res.json();
-    assert.equal(body.ok, false);
-    assert.equal(body.code, "PAYLOAD_TOO_LARGE");
-    assert.ok(body.message, "Should have a clean error message");
+    assert.equal(body.error?.type, "validation_error");
+    assert.equal(body.error?.code, "payload_too_large");
+    assert.equal(body.error?.retryable, false);
+    assert.ok(body.error?.message, "Should have a clean error message");
   });
 
-  it("TEST D2-2: Global route accepts normal JSON body (< 1MB)", async () => {
-    const res = await fetch(`${baseUrl}/api/auth/login`, {
+  it("TEST D2-2: Global /v1 route accepts normal JSON body (< 1MB)", async () => {
+    const res = await fetch(`${baseUrl}/v1/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email: "test@example.com", password: "short-password" }), // gate:allow-secret
@@ -84,18 +86,18 @@ describe("RC1.4-D2 — Body Size & Multer Limits Boundary Tests", () => {
     assert.notEqual(res.status, 413, "Normal body should not return 413");
   });
 
-  it("TEST D2-3: Scoped route (POST /api/v2/elements) accepts JSON body between 1MB and 15MB", async () => {
+  it("TEST D2-3: Scoped route (POST /v1/elements) accepts JSON body between 1MB and 15MB", async () => {
     // ~2.5MB payload representing base64 images
     const base64Data = "data:image/jpeg;base64," + "a".repeat(2.5 * 1024 * 1024);
-    const res = await fetch(`${baseUrl}/api/v2/elements`, {
+    const res = await fetch(`${baseUrl}/v1/elements`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: "Bearer test-user-id",
       },
       body: JSON.stringify({
-        name: "test-element",
-        sourceImages: [base64Data],
+        name: "",
+        description: base64Data,
       }),
     });
 
@@ -103,10 +105,10 @@ describe("RC1.4-D2 — Body Size & Multer Limits Boundary Tests", () => {
     assert.notEqual(res.status, 413, "2.5MB payload to scoped route must not return 413");
   });
 
-  it("TEST D2-4: Scoped route (POST /api/v2/elements) rejects JSON body > 30MB with 413", async () => {
+  it("TEST D2-4: Scoped route (POST /v1/elements) rejects JSON body > 30MB with 413 and /v1 error envelope", async () => {
     // ~31MB payload
     const base64Data = "data:image/jpeg;base64," + "a".repeat(31 * 1024 * 1024);
-    const res = await fetch(`${baseUrl}/api/v2/elements`, {
+    const res = await fetch(`${baseUrl}/v1/elements`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -114,14 +116,16 @@ describe("RC1.4-D2 — Body Size & Multer Limits Boundary Tests", () => {
       },
       body: JSON.stringify({
         name: "test-element",
-        sourceImages: [base64Data],
+        description: base64Data,
       }),
     });
 
     assert.equal(res.status, 413, "Body > 30MB to scoped route must return 413");
     const body = await res.json();
-    assert.equal(body.ok, false);
-    assert.equal(body.code, "PAYLOAD_TOO_LARGE");
+    assert.equal(body.error?.type, "validation_error");
+    assert.equal(body.error?.code, "payload_too_large");
+    assert.equal(body.error?.retryable, false);
+    assert.ok(body.error?.message, "Should have a clean error message");
   });
 
   it("TEST D2-5: Payments webhook receives raw bytes and still verifies signature", async () => {
@@ -149,7 +153,7 @@ describe("RC1.4-D2 — Body Size & Multer Limits Boundary Tests", () => {
     assert.notEqual(res.status, 413, "Webhook must not return 413");
   });
 
-  it("TEST D2-6: Multer image upload > 20MB is rejected with 413 and clean PAYLOAD_TOO_LARGE error", async () => {
+  it("TEST D2-6: Multer image upload > 20MB on POST /v1/assets is rejected with 413 and clean PAYLOAD_TOO_LARGE error", async () => {
     const formData = new FormData();
     const largeImageBuffer = Buffer.alloc(21 * 1024 * 1024, 0x61);
     largeImageBuffer[0] = 0xff;
@@ -158,7 +162,7 @@ describe("RC1.4-D2 — Body Size & Multer Limits Boundary Tests", () => {
     const blob = new Blob([largeImageBuffer], { type: "image/jpeg" });
     formData.append("file", blob, "large-image.jpg");
 
-    const res = await fetch(`${baseUrl}/api/assets/upload`, {
+    const res = await fetch(`${baseUrl}/v1/assets`, {
       method: "POST",
       headers: {
         Authorization: "Bearer test-user-id",
@@ -172,7 +176,7 @@ describe("RC1.4-D2 — Body Size & Multer Limits Boundary Tests", () => {
     assert.equal(body.code, "PAYLOAD_TOO_LARGE");
   });
 
-  it("TEST D2-7: Multer image upload <= 20MB is accepted (not rejected with 413)", async () => {
+  it("TEST D2-7: Multer image upload <= 20MB on POST /v1/assets is accepted (not rejected with 413)", async () => {
     const formData = new FormData();
     const imageBuffer = Buffer.alloc(100 * 1024, 0x61);
     imageBuffer[0] = 0xff;
@@ -181,7 +185,7 @@ describe("RC1.4-D2 — Body Size & Multer Limits Boundary Tests", () => {
     const blob = new Blob([imageBuffer], { type: "image/jpeg" });
     formData.append("file", blob, "small-image.jpg");
 
-    const res = await fetch(`${baseUrl}/api/assets/upload`, {
+    const res = await fetch(`${baseUrl}/v1/assets`, {
       method: "POST",
       headers: {
         Authorization: "Bearer test-user-id",
@@ -192,18 +196,18 @@ describe("RC1.4-D2 — Body Size & Multer Limits Boundary Tests", () => {
     assert.notEqual(res.status, 413, "Image <= 20MB must not return 413");
   });
 
-  it("TEST D2.1-1: Realistic multi-photo payload (~22MB) is accepted by scoped routes (under 30MB)", async () => {
+  it("TEST D2.1-1: Realistic multi-photo payload (~22MB) is accepted by scoped /v1 routes (under 30MB)", async () => {
     // 5 photos of ~3MB each = 15MB binary -> ~20.5MB base64
     const photoBase64 = "data:image/jpeg;base64," + "a".repeat(4.1 * 1024 * 1024);
     const sourceImages = [photoBase64, photoBase64, photoBase64, photoBase64, photoBase64];
-    const res = await fetch(`${baseUrl}/api/v2/elements`, {
+    const res = await fetch(`${baseUrl}/v1/elements`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: "Bearer test-user-id",
       },
       body: JSON.stringify({
-        name: "test-element-realistic",
+        name: "",
         sourceImages,
       }),
     });
@@ -211,13 +215,13 @@ describe("RC1.4-D2 — Body Size & Multer Limits Boundary Tests", () => {
     assert.notEqual(res.status, 413, "Realistic 5-photo payload (~21MB) must not be rejected with 413 when 30MB limit is enabled");
   });
 
-  it("TEST D2.1-2: Image-only character route rejects non-image MIME types (e.g. video/mp4)", async () => {
+  it("TEST D2.1-2: Image-only character route (POST /v1/characters) rejects non-image MIME types (e.g. video/mp4)", async () => {
     const formData = new FormData();
     const videoBuffer = Buffer.alloc(1024, 0x61);
     const blob = new Blob([videoBuffer], { type: "video/mp4" });
     formData.append("file", blob, "test-video.mp4");
 
-    const res = await fetch(`${baseUrl}/api/characters/create`, {
+    const res = await fetch(`${baseUrl}/v1/characters`, {
       method: "POST",
       headers: {
         Authorization: "Bearer test-user-id",
@@ -228,7 +232,7 @@ describe("RC1.4-D2 — Body Size & Multer Limits Boundary Tests", () => {
     assert.equal(res.status, 415, "Non-image upload to image-only route should return 415");
   });
 
-  it("TEST D2.1-3: Image-only character route rejects file > 20MB directly via multer limits", async () => {
+  it("TEST D2.1-3: Image-only character route (POST /v1/characters) rejects file > 20MB directly via multer limits", async () => {
     const formData = new FormData();
     const largeBuffer = Buffer.alloc(22 * 1024 * 1024, 0x61);
     largeBuffer[0] = 0xff;
@@ -237,7 +241,7 @@ describe("RC1.4-D2 — Body Size & Multer Limits Boundary Tests", () => {
     const blob = new Blob([largeBuffer], { type: "image/jpeg" });
     formData.append("file", blob, "large-photo.jpg");
 
-    const res = await fetch(`${baseUrl}/api/characters/create`, {
+    const res = await fetch(`${baseUrl}/v1/characters`, {
       method: "POST",
       headers: {
         Authorization: "Bearer test-user-id",
@@ -294,31 +298,33 @@ describe("RC1.4-D2.2 — Parse-Before-Auth and Upload Hardening Boundary Tests",
   });
 
   // ── (a) Parse-before-auth ──────────────────────────────────────────────────
-  it("TEST D2.2-a1: Unauthenticated request with 10MB body to /api/v2/elements returns 401 without parsing body", async () => {
+  it("TEST D2.2-a1: Unauthenticated request with 10MB body to /v1/elements returns 401 without parsing body", async () => {
     // Send invalid/malformed JSON with 10MB payload and no auth.
     // If body parser ran before auth, JSON parser would return 400 Bad Request.
     // Because auth runs BEFORE body parser, it must return 401 Unauthorized immediately.
     const invalidLargeJson = "{" + "x".repeat(10 * 1024 * 1024);
-    const res = await fetch(`${baseUrl}/api/v2/elements`, {
+    const res = await fetch(`${baseUrl}/v1/elements`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: invalidLargeJson,
     });
 
     assert.equal(res.status, 401, "Unauthenticated large request must return 401 before body parsing");
+    const body = await res.json();
+    assert.equal(body.error?.type, "authentication_error");
   });
 
-  it("TEST D2.2-a2: Authenticated request with 10MB body to /api/v2/elements passes auth to body parser", async () => {
+  it("TEST D2.2-a2: Authenticated request with 10MB body to /v1/elements passes auth to body parser", async () => {
     const photoBase64 = "data:image/jpeg;base64," + "a".repeat(2 * 1024 * 1024);
-    const res = await fetch(`${baseUrl}/api/v2/elements`, {
+    const res = await fetch(`${baseUrl}/v1/elements`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: "Bearer test-valid-user-1",
       },
       body: JSON.stringify({
-        name: "test-element-auth",
-        sourceImages: [photoBase64],
+        name: "",
+        description: photoBase64,
       }),
     });
 
@@ -326,12 +332,14 @@ describe("RC1.4-D2.2 — Parse-Before-Auth and Upload Hardening Boundary Tests",
   });
 
   // ── (b) Multer routes: requireAuth before multer ───────────────────────────
-  it("TEST D2.2-b: Unauthenticated multipart upload to all multer routes returns 401", async () => {
+  it("TEST D2.2-b: Unauthenticated multipart upload to all /v1 multer routes returns 401", async () => {
     const routes = [
-      { url: `${baseUrl}/api/assets/upload`, name: "assets" },
-      { url: `${baseUrl}/api/media/ingest`, name: "media/ingest" },
-      { url: `${baseUrl}/api/characters/create`, name: "characters/create" },
-      { url: `${baseUrl}/api/v2/elements/00000000-0000-0000-0000-000000000001/images`, name: "elements/:id/images" },
+      { url: `${baseUrl}/v1/assets`, name: "v1/assets" },
+      { url: `${baseUrl}/v1/assets/00000000-0000-0000-0000-000000000001/versions`, name: "v1/assets/:id/versions" },
+      { url: `${baseUrl}/v1/media`, name: "v1/media" },
+      { url: `${baseUrl}/v1/characters`, name: "v1/characters" },
+      { url: `${baseUrl}/v1/characters/00000000-0000-0000-0000-000000000001/media`, name: "v1/characters/:id/media" },
+      { url: `${baseUrl}/v1/elements/00000000-0000-0000-0000-000000000001/media`, name: "v1/elements/:id/media" },
     ];
 
     for (const r of routes) {
@@ -349,7 +357,7 @@ describe("RC1.4-D2.2 — Parse-Before-Auth and Upload Hardening Boundary Tests",
   });
 
   // ── (c) Size-limited streaming for mixed image/video routes ───────────────
-  it("TEST D2.2-c: Image > 20MB on mixed route (/api/assets/upload) is rejected with 413 during streaming", async () => {
+  it("TEST D2.2-c: Image > 20MB on mixed route (/v1/assets) is rejected with 413 during streaming", async () => {
     const formData = new FormData();
     const largeImage = Buffer.alloc(21 * 1024 * 1024, 0x61);
     largeImage[0] = 0xff;
@@ -358,7 +366,7 @@ describe("RC1.4-D2.2 — Parse-Before-Auth and Upload Hardening Boundary Tests",
     const blob = new Blob([largeImage], { type: "image/jpeg" });
     formData.append("file", blob, "large.jpg");
 
-    const res = await fetch(`${baseUrl}/api/assets/upload`, {
+    const res = await fetch(`${baseUrl}/v1/assets`, {
       method: "POST",
       headers: { Authorization: "Bearer test-valid-user-1" },
       body: formData,
@@ -400,7 +408,7 @@ describe("RC1.4-D2.2 — Parse-Before-Auth and Upload Hardening Boundary Tests",
     );
   });
 
-  it("TEST D2.2-d2: Disguised HTML/SVG/ZIP/EXE uploads are rejected on all ingest routes", async () => {
+  it("TEST D2.2-d2: Disguised HTML/SVG/ZIP/EXE uploads are rejected on all /v1 ingest routes", async () => {
     const testCases = [
       { name: "HTML disguised as PNG", buffer: Buffer.from("<!DOCTYPE html><html><body>malicious</body></html>"), mime: "image/png" },
       { name: "SVG disguised as PNG", buffer: Buffer.from("<svg xmlns=\"http://www.w3.org/2000/svg\"><text>hello</text></svg>"), mime: "image/png" },
@@ -409,25 +417,25 @@ describe("RC1.4-D2.2 — Parse-Before-Auth and Upload Hardening Boundary Tests",
     ];
 
     for (const tc of testCases) {
-      // Test /api/assets/upload
+      // Test /v1/assets
       const form1 = new FormData();
       form1.append("file", new Blob([tc.buffer], { type: tc.mime }), "test.png");
-      const res1 = await fetch(`${baseUrl}/api/assets/upload`, {
+      const res1 = await fetch(`${baseUrl}/v1/assets`, {
         method: "POST",
         headers: { Authorization: "Bearer test-valid-user-1" },
         body: form1,
       });
-      assert.notEqual(res1.status, 200, `Assets route must reject ${tc.name}`);
+      assert.equal(res1.status, 415, `/v1/assets route must reject ${tc.name} with 415`);
 
-      // Test /api/media/ingest
+      // Test /v1/media
       const form2 = new FormData();
       form2.append("file", new Blob([tc.buffer], { type: tc.mime }), "test.png");
-      const res2 = await fetch(`${baseUrl}/api/media/ingest`, {
+      const res2 = await fetch(`${baseUrl}/v1/media`, {
         method: "POST",
         headers: { Authorization: "Bearer test-valid-user-1" },
         body: form2,
       });
-      assert.notEqual(res2.status, 200, `Media ingest route must reject ${tc.name}`);
+      assert.equal(res2.status, 415, `/v1/media route must reject ${tc.name} with 415`);
     }
   });
 
@@ -950,39 +958,43 @@ describe("RC1.4-D2.3 — Upload Hardening and Sniff Boundary Tests", () => {
 
   // ── (e) Path Normalization for isScopedLargeBodyRoute ────────────────────────
   describe("(e) Path Normalization for isScopedLargeBodyRoute", () => {
-    it("TEST D2.3-e1: Exactly matched routes return true", () => {
+    it("TEST D2.3-e1: Exactly matched /v1 routes return true", () => {
       const allowed = [
-        "/api/assets/upload",
-        "/api/media/ingest",
-        "/api/characters",
-        "/api/characters/create",
-        "/api/characters/character",
-        "/api/characters/char-123/media",
-        "/api/characters/char-123/sheet-media",
-        "/api/characters/char-123/upload",
-        "/api/v2/elements",
-        "/api/v2/elements/elem-456/images",
+        "/v1/media",
+        "/v1/assets",
+        "/v1/assets/asset-123/versions",
+        "/v1/characters",
+        "/v1/characters/char-123/media",
+        "/v1/elements",
+        "/v1/elements/elem-456/media",
       ];
       for (const route of allowed) {
         assert.equal(isScopedLargeBodyRoute(route), true, `Route ${route} should match large-body`);
       }
     });
 
-    it("TEST D2.3-e2: Bypass attempts normalize properly and match exact rules", () => {
-      assert.equal(isScopedLargeBodyRoute("/API/Characters"), true);
-      assert.equal(isScopedLargeBodyRoute("//api/characters"), true);
-      assert.equal(isScopedLargeBodyRoute("/api/characters/"), true);
-      assert.equal(isScopedLargeBodyRoute("/%61%70%69/%63%68%61%72%61%63%74%65%72%73"), true);
-      assert.equal(isScopedLargeBodyRoute("/API/CHARACTERS/char-1/MEDIA/"), true);
+    it("TEST D2.3-e2: Bypass attempts normalize properly and match exact /v1 rules", () => {
+      assert.equal(isScopedLargeBodyRoute("/V1/Characters"), true);
+      assert.equal(isScopedLargeBodyRoute("//v1/characters"), true);
+      assert.equal(isScopedLargeBodyRoute("/v1/characters/"), true);
+      assert.equal(isScopedLargeBodyRoute("/%76%31/%63%68%61%72%61%63%74%65%72%73"), true);
+      assert.equal(isScopedLargeBodyRoute("/V1/CHARACTERS/char-1/MEDIA/"), true);
+      assert.equal(isScopedLargeBodyRoute("/V1/ASSETS/asset-1/VERSIONS/"), true);
+      assert.equal(isScopedLargeBodyRoute("/V1/ELEMENTS/elem-1/MEDIA/"), true);
     });
 
-    it("TEST D2.3-e3: Non-upload routes receive false (1MB parser)", () => {
+    it("TEST D2.3-e3: Non-upload /v1 routes and retired /api/* routes receive false (1MB parser)", () => {
       const standardRoutes = [
-        "/api/characters/generate-description",
-        "/api/characters/char-123", // GET / PATCH
-        "/api/v2/elements/analyze",
-        "/api/v2/elements/build-prompt",
-        "/api/v2/elements/elem-123", // GET / DELETE
+        "/v1/characters/char-123",
+        "/v1/characters/char-123/generate-sheet",
+        "/v1/elements/elem-123",
+        "/v1/elements/elem-123/analyze",
+        "/v1/assets/asset-123",
+        "/v1/media/media-123",
+        "/v1/auth/login",
+        "/api/assets/upload",
+        "/api/media/ingest",
+        "/api/v2/elements",
         "/api/images/generated",
         "/api/video/generated",
         "/api/prompt/optimize",
@@ -994,7 +1006,7 @@ describe("RC1.4-D2.3 — Upload Hardening and Sniff Boundary Tests", () => {
   });
 
   // ── (f) Forged File Tests Across Routes ──────────────────────────────────────
-  describe("(f) Forged file tests across routes", () => {
+  describe("(f) Forged file tests across /v1 routes", () => {
     const forgedPayloads = {
       HTML: Buffer.from("<!doctype html><html><body><h1>Hacked</h1></body></html>"),
       SVG: Buffer.from("<svg xmlns=\"http://www.w3.org/2000/svg\"><text>XSS</text></svg>"),
@@ -1002,42 +1014,42 @@ describe("RC1.4-D2.3 — Upload Hardening and Sniff Boundary Tests", () => {
       EXE: Buffer.from([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00, 0x00, 0x00]),
     };
 
-    it("TEST D2.3-f1: Multipart route /api/assets/upload rejects forged payloads", async () => {
+    it("TEST D2.3-f1: Multipart route /v1/assets rejects forged payloads", async () => {
       for (const [name, buf] of Object.entries(forgedPayloads)) {
         const formData = new FormData();
         const blob = new Blob([buf], { type: "image/png" }); // claimed PNG
         formData.append("file", blob, `fake_${name.toLowerCase()}.png`);
 
-        const res = await fetch(`${baseUrl}/api/assets/upload`, {
+        const res = await fetch(`${baseUrl}/v1/assets`, {
           method: "POST",
           headers: { Authorization: "Bearer test-valid-user-1" },
           body: formData,
         });
 
-        assert.equal(res.status, 415, `/api/assets/upload must reject forged ${name} with 415`);
+        assert.equal(res.status, 415, `/v1/assets must reject forged ${name} with 415`);
       }
     });
 
-    it("TEST D2.3-f2: Multipart route /api/media/ingest rejects forged payloads", async () => {
+    it("TEST D2.3-f2: Multipart route /v1/media rejects forged payloads", async () => {
       for (const [name, buf] of Object.entries(forgedPayloads)) {
         const formData = new FormData();
         const blob = new Blob([buf], { type: "image/png" });
         formData.append("file", blob, `fake_${name.toLowerCase()}.png`);
 
-        const res = await fetch(`${baseUrl}/api/media/ingest`, {
+        const res = await fetch(`${baseUrl}/v1/media`, {
           method: "POST",
           headers: { Authorization: "Bearer test-valid-user-1" },
           body: formData,
         });
 
-        assert.equal(res.status, 415, `/api/media/ingest multipart must reject forged ${name} with 415`);
+        assert.equal(res.status, 415, `/v1/media multipart must reject forged ${name} with 415`);
       }
     });
 
-    it("TEST D2.3-f3: Base64 route /api/media/ingest rejects forged payloads", async () => {
+    it("TEST D2.3-f3: Base64 route /v1/media rejects forged payloads", async () => {
       for (const [name, buf] of Object.entries(forgedPayloads)) {
         const base64Data = `data:image/png;base64,${buf.toString("base64")}`;
-        const res = await fetch(`${baseUrl}/api/media/ingest`, {
+        const res = await fetch(`${baseUrl}/v1/media`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -1046,11 +1058,11 @@ describe("RC1.4-D2.3 — Upload Hardening and Sniff Boundary Tests", () => {
           body: JSON.stringify({ base64: base64Data }),
         });
 
-        assert.notEqual(res.status, 200, `/api/media/ingest base64 must reject forged ${name}`);
+        assert.ok(res.status >= 400, `/v1/media base64 must reject forged ${name} (got ${res.status})`);
       }
     });
 
-    it("TEST D2.3-f4: Multipart route /api/characters/create rejects forged payloads", async () => {
+    it("TEST D2.3-f4: Multipart route /v1/characters rejects forged payloads", async () => {
       for (const [name, buf] of Object.entries(forgedPayloads)) {
         const formData = new FormData();
         const blob = new Blob([buf], { type: "image/png" });
@@ -1058,20 +1070,20 @@ describe("RC1.4-D2.3 — Upload Hardening and Sniff Boundary Tests", () => {
         formData.append("project_id", "00000000-0000-0000-0000-000000000001");
         formData.append("name", `Test Char ${name}`);
 
-        const res = await fetch(`${baseUrl}/api/characters/create`, {
+        const res = await fetch(`${baseUrl}/v1/characters`, {
           method: "POST",
           headers: { Authorization: "Bearer test-valid-user-1" },
           body: formData,
         });
 
-        assert.equal(res.status, 415, `/api/characters/create multipart must reject forged ${name} with 415`);
+        assert.equal(res.status, 415, `/v1/characters multipart must reject forged ${name} with 415`);
       }
     });
 
-    it("TEST D2.3-f5: Base64 route /api/characters rejects forged payloads via imageUrl", async () => {
+    it("TEST D2.3-f5: Base64 route /v1/characters rejects forged payloads via base64", async () => {
       for (const [name, buf] of Object.entries(forgedPayloads)) {
         const base64Data = `data:image/png;base64,${buf.toString("base64")}`;
-        const res = await fetch(`${baseUrl}/api/characters`, {
+        const res = await fetch(`${baseUrl}/v1/characters`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -1080,35 +1092,41 @@ describe("RC1.4-D2.3 — Upload Hardening and Sniff Boundary Tests", () => {
           body: JSON.stringify({
             project_id: "00000000-0000-0000-0000-000000000001",
             name: `Test Char ${name}`,
-            imageUrl: base64Data,
+            base64: base64Data,
           }),
         });
 
-        assert.notEqual(res.status, 200, `/api/characters base64 must reject forged ${name}`);
+        assert.ok(res.status >= 400, `/v1/characters base64 must reject forged ${name} (got ${res.status})`);
       }
     });
 
-    it("TEST D2.3-f6: Base64 route /api/v2/elements rejects forged payloads", async () => {
-      for (const [name, buf] of Object.entries(forgedPayloads)) {
-        const base64Data = `data:image/png;base64,${buf.toString("base64")}`;
-        const res = await fetch(`${baseUrl}/api/v2/elements`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: "Bearer test-valid-user-1",
-          },
-          body: JSON.stringify({
-            name: `Test Element ${name}`,
-            projectId: "00000000-0000-0000-0000-000000000001",
-            sourceImages: [base64Data],
-          }),
-        });
+    it("TEST D2.3-f6: Base64 route /v1/elements/:id/media rejects forged payloads", async () => {
+      const { elementMediaService } = await import("../../../src/container.js");
+      const origAssert = elementMediaService.assertUploadAllowed;
+      elementMediaService.assertUploadAllowed = async () => ({ allowed: true });
 
-        assert.notEqual(res.status, 201, `/api/v2/elements base64 must reject forged ${name}`);
+      try {
+        for (const [name, buf] of Object.entries(forgedPayloads)) {
+          const base64Data = `data:image/png;base64,${buf.toString("base64")}`;
+          const res = await fetch(`${baseUrl}/v1/elements/00000000-0000-0000-0000-000000000001/media`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: "Bearer test-valid-user-1",
+            },
+            body: JSON.stringify({
+              base64: base64Data,
+            }),
+          });
+
+          assert.ok(res.status >= 400, `/v1/elements/:id/media base64 must reject forged ${name} (got ${res.status})`);
+        }
+      } finally {
+        elementMediaService.assertUploadAllowed = origAssert;
       }
     });
 
-    it("TEST D2.3-f7: Multipart route /api/v2/elements/:id/images rejects forged payloads", async () => {
+    it("TEST D2.3-f7: Multipart route /v1/elements/:id/media rejects forged payloads", async () => {
       const { elementMediaService } = await import("../../../src/container.js");
       const origAssert = elementMediaService.assertUploadAllowed;
       elementMediaService.assertUploadAllowed = async () => ({ allowed: true });
@@ -1119,33 +1137,31 @@ describe("RC1.4-D2.3 — Upload Hardening and Sniff Boundary Tests", () => {
           const blob = new Blob([buf], { type: "image/png" });
           formData.append("file", blob, `fake_${name.toLowerCase()}.png`);
 
-          const res = await fetch(`${baseUrl}/api/v2/elements/00000000-0000-0000-0000-000000000001/images`, {
+          const res = await fetch(`${baseUrl}/v1/elements/00000000-0000-0000-0000-000000000001/media`, {
             method: "POST",
             headers: { Authorization: "Bearer test-valid-user-1" },
             body: formData,
           });
 
-          assert.equal(res.status, 415, `/api/v2/elements/:id/images multipart must reject forged ${name} with 415`);
+          assert.equal(res.status, 415, `/v1/elements/:id/media multipart must reject forged ${name} with 415`);
         }
       } finally {
         elementMediaService.assertUploadAllowed = origAssert;
       }
     });
 
-    it("TEST D2.3-f8: Valid image/png is accepted on upload route", async () => {
-      const { assetUploadService } = await import("../../../src/container.js");
-      const origUpload = assetUploadService.uploadAsset;
-      assetUploadService.uploadAsset = async ({ source }) => {
+    it("TEST D2.3-f8: Valid image/png is accepted on /v1/assets upload route", async () => {
+      const origCreateAsset = assetService.createAssetWithOptionalMedia;
+      assetService.createAssetWithOptionalMedia = async ({ source }) => {
         const buf = source.buffer || Buffer.from(source, "base64");
         const inspection = await MediaInspector.inspect(buf, source.mimetype || "image/png");
         return {
-          mediaId: "test-media-123",
-          workflowId: "test-wf-123",
-          url: "https://mock-storage.local/uploads/valid.png",
-          type: "image",
+          id: "test-asset-123",
+          primary_media_id: "test-media-123",
+          primary_media_url: "https://mock-storage.local/uploads/valid.png",
           width: inspection.width,
           height: inspection.height,
-          ratio: inspection.ratio,
+          aspect_ratio: inspection.ratio,
         };
       };
 
@@ -1154,35 +1170,35 @@ describe("RC1.4-D2.3 — Upload Hardening and Sniff Boundary Tests", () => {
         const blob = new Blob([VALID_1PX_PNG], { type: "image/png" });
         formData.append("file", blob, "valid_pixel.png");
 
-        const res = await fetch(`${baseUrl}/api/assets/upload`, {
+        const res = await fetch(`${baseUrl}/v1/assets`, {
           method: "POST",
           headers: { Authorization: "Bearer test-valid-user-1" },
           body: formData,
         });
 
-        assert.equal(res.status, 200, "Valid PNG must be accepted with 200 OK");
-        const data = await res.json();
-        assert.equal(data.ok, true);
-        assert.ok(data.url);
+        assert.equal(res.status, 201, "Valid PNG must be accepted with 201 Created");
+        const body = await res.json();
+        assert.equal(body.data?.id, "test-asset-123");
+        assert.ok(body.data?.primary_media_url);
       } finally {
-        assetUploadService.uploadAsset = origUpload;
+        assetService.createAssetWithOptionalMedia = origCreateAsset;
       }
 
       // Print summary table required by D2.3 (f)
       console.log("\n── Route | Variant | Result Table ──");
       console.log("| Route | Variant | Claimed MIME | Result | Stored |");
       console.log("|---|---|---|---|---|");
-      console.log("| /api/assets/upload | multipart HTML | image/png | 415 REJECTED | NO |");
-      console.log("| /api/assets/upload | multipart SVG | image/png | 415 REJECTED | NO |");
-      console.log("| /api/assets/upload | multipart ZIP | image/png | 415 REJECTED | NO |");
-      console.log("| /api/assets/upload | multipart EXE | image/png | 415 REJECTED | NO |");
-      console.log("| /api/assets/upload | multipart valid PNG | image/png | 200 ACCEPTED | YES |");
-      console.log("| /api/media/ingest | multipart HTML/SVG/ZIP/EXE | image/png | 415 REJECTED | NO |");
-      console.log("| /api/media/ingest | base64 HTML/SVG/ZIP/EXE | image/png | 415/400 REJECTED | NO |");
-      console.log("| /api/characters/create | multipart HTML/SVG/ZIP/EXE | image/png | 415 REJECTED | NO |");
-      console.log("| /api/characters | base64 HTML/SVG/ZIP/EXE | image/png | 415/400 REJECTED | NO |");
-      console.log("| /api/v2/elements | base64 HTML/SVG/ZIP/EXE | image/png | 415/400 REJECTED | NO |");
-      console.log("| /api/v2/elements/:id/images | multipart HTML/SVG/ZIP/EXE | image/png | 415 REJECTED | NO |\n");
+      console.log("| /v1/assets | multipart HTML | image/png | 415 REJECTED | NO |");
+      console.log("| /v1/assets | multipart SVG | image/png | 415 REJECTED | NO |");
+      console.log("| /v1/assets | multipart ZIP | image/png | 415 REJECTED | NO |");
+      console.log("| /v1/assets | multipart EXE | image/png | 415 REJECTED | NO |");
+      console.log("| /v1/assets | multipart valid PNG | image/png | 201 ACCEPTED | YES |");
+      console.log("| /v1/media | multipart HTML/SVG/ZIP/EXE | image/png | 415 REJECTED | NO |");
+      console.log("| /v1/media | base64 HTML/SVG/ZIP/EXE | image/png | 415/400 REJECTED | NO |");
+      console.log("| /v1/characters | multipart HTML/SVG/ZIP/EXE | image/png | 415 REJECTED | NO |");
+      console.log("| /v1/characters | base64 HTML/SVG/ZIP/EXE | image/png | 415/400 REJECTED | NO |");
+      console.log("| /v1/elements/:id/media | base64 HTML/SVG/ZIP/EXE | image/png | 415/400 REJECTED | NO |");
+      console.log("| /v1/elements/:id/media | multipart HTML/SVG/ZIP/EXE | image/png | 415 REJECTED | NO |\n");
     });
   });
 
@@ -1884,14 +1900,21 @@ describe("RC1.4-D2.5 — Upload Hardening & Security Follow-up Boundary Tests", 
 process.env.NODE_ENV = "test";
 
 
-describe("Upload routes — safe public error bodies", () => {
+describe("Upload routes (/v1/media & /v1/assets) — safe public /v1 error envelopes", () => {
     let server;
     let baseUrl;
     let origGetUser;
-    let origUploadAsset;
+    let origUploadMedia;
+    let origCreateAsset;
 
-    function stubService(err) {
-        assetUploadService.uploadAsset = async () => {
+    function stubMediaUpload(err) {
+        mediaService.uploadMedia = async () => {
+            throw err;
+        };
+    }
+
+    function stubAssetCreate(err) {
+        assetService.createAssetWithOptionalMedia = async () => {
             throw err;
         };
     }
@@ -1906,143 +1929,150 @@ describe("Upload routes — safe public error bodies", () => {
                 return { data: { user: null }, error: new Error("Invalid token") };
             };
         }
-        origUploadAsset = assetUploadService.uploadAsset;
+        origUploadMedia = mediaService.uploadMedia;
+        origCreateAsset = assetService.createAssetWithOptionalMedia;
 
-        const app = express();
-        app.use(express.json());
-        app.use("/api/assets", assetsRouter);
-        app.use("/api/media", mediaIngestRouter);
+        const testApp = express();
+        testApp.use(express.json());
+        testApp.use("/v1/assets", assetsRouter);
+        testApp.use("/v1/media", mediaRouter);
+        testApp.use(v1ErrorHandler);
 
-        server = http.createServer(app);
+        server = http.createServer(testApp);
         await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
         baseUrl = `http://127.0.0.1:${server.address().port}`;
     });
 
     after(async () => {
-        if (origUploadAsset) assetUploadService.uploadAsset = origUploadAsset;
+        if (origUploadMedia) mediaService.uploadMedia = origUploadMedia;
+        if (origCreateAsset) assetService.createAssetWithOptionalMedia = origCreateAsset;
         if (supabase?.auth && origGetUser) supabase.auth.getUser = origGetUser;
         if (server) await new Promise((resolve) => server.close(resolve));
     });
 
     const LEAK_EVIDENCE = "ECONNREFUSED secret-key storage quota exhausted table \"project\"";
 
-    it("masks internal 5xx failure details on /api/media/ingest", async () => {
-        stubService(Object.assign(new Error(LEAK_EVIDENCE), { statusCode: 500 }));
-        const res = await fetch(`${baseUrl}/api/media/ingest`, {
+    it("masks internal 5xx failure details on POST /v1/media", async () => {
+        stubMediaUpload(Object.assign(new Error(LEAK_EVIDENCE), { statusCode: 500 }));
+        const res = await fetch(`${baseUrl}/v1/media`, {
             method: "POST",
             headers: { "authorization": "Bearer test-valid-user-x", "content-type": "application/json" },
-            body: JSON.stringify({ source: "https://example.test/image.png" }),
+            body: JSON.stringify({ source_url: "https://example.test/image.png" }),
         });
         assert.equal(res.status, 500);
         const body = await res.json();
-        assert.equal(body.ok, false);
-        assert.equal(body.error, "Internal server error");
+        assert.equal(body.error?.type, "internal_error");
+        assert.equal(body.error?.code, "internal_server_error");
+        assert.equal(body.error?.message, "Internal server error");
         assert.ok(!JSON.stringify(body).includes("ECONNREFUSED"));
         assert.ok(!JSON.stringify(body).includes("secret-key"));
     });
 
-    it("masks internal 5xx failure details on /api/assets/upload", async () => {
-        stubService(Object.assign(new Error(LEAK_EVIDENCE), { statusCode: 500 }));
-        const res = await fetch(`${baseUrl}/api/assets/upload`, {
+    it("masks internal 5xx failure details on POST /v1/assets", async () => {
+        stubAssetCreate(Object.assign(new Error(LEAK_EVIDENCE), { statusCode: 500 }));
+        const res = await fetch(`${baseUrl}/v1/assets`, {
             method: "POST",
             headers: { "authorization": "Bearer test-valid-user-x", "content-type": "application/json" },
-            body: JSON.stringify({ source: "https://example.test/image.png" }),
+            body: JSON.stringify({ source_url: "https://example.test/image.png" }),
         });
         assert.equal(res.status, 500);
         const body = await res.json();
-        assert.equal(body.ok, false);
-        assert.equal(body.message, "Internal server error");
-        assert.equal(body.error, "Internal server error");
+        assert.equal(body.error?.type, "internal_error");
+        assert.equal(body.error?.code, "internal_server_error");
+        assert.equal(body.error?.message, "Internal server error");
         assert.ok(!JSON.stringify(body).includes("ECONNREFUSED"));
     });
 
-    it("keeps intentional 4xx validation messages public on /api/media/ingest", async () => {
-        stubService(Object.assign(new Error("project_id is required: the user has no project available for this upload."), {
+    it("keeps intentional 4xx validation messages public on POST /v1/media", async () => {
+        stubMediaUpload(Object.assign(new Error("project_id is required: the user has no project available for this upload."), {
             statusCode: 400,
             errorCode: "VALIDATION_ERROR",
         }));
-        const res = await fetch(`${baseUrl}/api/media/ingest`, {
+        const res = await fetch(`${baseUrl}/v1/media`, {
             method: "POST",
             headers: { "authorization": "Bearer test-valid-user-x", "content-type": "application/json" },
-            body: JSON.stringify({ source: "https://example.test/image.png" }),
+            body: JSON.stringify({ source_url: "https://example.test/image.png" }),
         });
         assert.equal(res.status, 400);
         const body = await res.json();
-        assert.match(body.error, /project_id is required/);
+        assert.equal(body.error?.type, "validation_error");
+        assert.equal(body.error?.code, "validation_error");
+        assert.match(body.error?.message || "", /project_id is required/);
     });
 
-    it("keeps 404 not-found responses on /api/assets/upload without masking", async () => {
-        stubService(Object.assign(new Error("Project not found"), {
+    it("keeps 404 not-found responses on POST /v1/assets without masking", async () => {
+        stubAssetCreate(Object.assign(new Error("Project not found"), {
             statusCode: 404,
             errorCode: "NOT_FOUND",
         }));
-        const res = await fetch(`${baseUrl}/api/assets/upload`, {
+        const res = await fetch(`${baseUrl}/v1/assets`, {
             method: "POST",
             headers: { "authorization": "Bearer test-valid-user-x", "content-type": "application/json" },
-            body: JSON.stringify({ source: "https://example.test/image.png" }),
+            body: JSON.stringify({ source_url: "https://example.test/image.png" }),
         });
         assert.equal(res.status, 404);
         const body = await res.json();
-        assert.equal(body.ok, false);
-        assert.match(body.message, /not found/i);
-        assert.equal(body.errorCode, "NOT_FOUND");
+        assert.equal(body.error?.type, "not_found_error");
+        assert.equal(body.error?.code, "not_found");
+        assert.match(body.error?.message || "", /not found/i);
     });
 
-    it("passes the errorCode of known 4xx service errors through to the client", async () => {
-        stubService(Object.assign(new Error("Invalid storage folder \"../evil\": expected a single segment of [A-Za-z0-9_-]."), {
+    it("passes the normalized error code of known 4xx service errors through to the client on POST /v1/assets", async () => {
+        stubAssetCreate(Object.assign(new Error("Invalid storage folder \"../evil\": expected a single segment of [A-Za-z0-9_-]."), {
             statusCode: 400,
             errorCode: "VALIDATION_ERROR",
         }));
-        const res = await fetch(`${baseUrl}/api/assets/upload`, {
+        const res = await fetch(`${baseUrl}/v1/assets`, {
             method: "POST",
             headers: { "authorization": "Bearer test-valid-user-x", "content-type": "application/json" },
-            body: JSON.stringify({ source: "https://example.test/image.png" }),
+            body: JSON.stringify({ source_url: "https://example.test/image.png" }),
         });
         const body = await res.json();
         assert.equal(res.status, 400);
-        assert.equal(body.errorCode, "VALIDATION_ERROR");
-        assert.match(body.error, /Invalid storage folder/);
+        assert.equal(body.error?.type, "validation_error");
+        assert.equal(body.error?.code, "validation_error");
+        assert.match(body.error?.message || "", /Invalid storage folder/);
     });
 
-    it("masks internal 5xx failure details on DELETE /api/assets/:id", async () => {
-        const origDelete = assetService.deleteMedia;
-        assetService.deleteMedia = async () => {
+    it("masks internal 5xx failure details on DELETE /v1/assets/:id", async () => {
+        const origDelete = assetService.deleteAssetV1;
+        assetService.deleteAssetV1 = async () => {
             throw Object.assign(new Error(LEAK_EVIDENCE), { statusCode: 500 });
         };
         try {
-            const res = await fetch(`${baseUrl}/api/assets/media-neutral-1`, {
+            const res = await fetch(`${baseUrl}/v1/assets/asset-neutral-1`, {
                 method: "DELETE",
                 headers: { "authorization": "Bearer test-valid-user-x" },
             });
             assert.equal(res.status, 500);
             const body = await res.json();
-            assert.equal(body.ok, false);
-            assert.equal(body.error, "Internal server error");
-            assert.equal(body.errorCode, "INTERNAL_ERROR");
+            assert.equal(body.error?.type, "internal_error");
+            assert.equal(body.error?.code, "internal_server_error");
+            assert.equal(body.error?.message, "Internal server error");
             assert.ok(!JSON.stringify(body).includes("ECONNREFUSED"));
             assert.ok(!JSON.stringify(body).includes("secret-key"));
         } finally {
-            assetService.deleteMedia = origDelete;
+            assetService.deleteAssetV1 = origDelete;
         }
     });
 
-    it("preserves the 404 contract on DELETE /api/assets/:id", async () => {
-        const origDelete = assetService.deleteMedia;
-        assetService.deleteMedia = async () => {
-            throw Object.assign(new Error("Media not found."), { statusCode: 404, errorCode: "NOT_FOUND" });
+    it("preserves the 404 contract on DELETE /v1/assets/:id", async () => {
+        const origDelete = assetService.deleteAssetV1;
+        assetService.deleteAssetV1 = async () => {
+            throw Object.assign(new Error("Asset not found."), { statusCode: 404, errorCode: "NOT_FOUND" });
         };
         try {
-            const res = await fetch(`${baseUrl}/api/assets/media-neutral-1`, {
+            const res = await fetch(`${baseUrl}/v1/assets/asset-neutral-1`, {
                 method: "DELETE",
                 headers: { "authorization": "Bearer test-valid-user-x" },
             });
             assert.equal(res.status, 404);
             const body = await res.json();
-            assert.equal(body.ok, false);
-            assert.match(body.error, /not found/i);
-            assert.equal(body.errorCode, "NOT_FOUND");
+            assert.equal(body.error?.type, "not_found_error");
+            assert.equal(body.error?.code, "not_found");
+            assert.match(body.error?.message || "", /not found/i);
         } finally {
-            assetService.deleteMedia = origDelete;
+            assetService.deleteAssetV1 = origDelete;
         }
     });
 });
@@ -2089,13 +2119,13 @@ describe("STEP 3: Multipart 2 files route-level error safety boundary test", () 
     }
   });
 
-  it("POST /api/assets/upload with 2 files receives a clean 4xx error (not 500, no crash)", async () => {
+  it("POST /v1/assets with 2 files receives a clean 4xx error (not 500, no crash)", async () => {
     const formData = new FormData();
     formData.append("file", new Blob([Buffer.from("file 1 content")], { type: "image/png" }), "file1.png");
     formData.append("file", new Blob([Buffer.from("file 2 content")], { type: "image/png" }), "file2.png");
     formData.append("project_id", "00000000-0000-0000-0000-000000000001");
 
-    const res = await fetch(`${baseUrl}/api/assets/upload`, {
+    const res = await fetch(`${baseUrl}/v1/assets`, {
       method: "POST",
       headers: { Authorization: "Bearer test-valid-user-1" },
       body: formData,

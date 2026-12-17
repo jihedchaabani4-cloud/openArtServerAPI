@@ -32,7 +32,7 @@ import { AssetUploadService } from "./services/AssetUploadService.js";
 import { AssetService } from "./services/AssetService.js";
 import { AssetMediaService } from "./services/AssetMediaService.js";
 import { AssetAuthorizationService } from "./services/AssetAuthorizationService.js";
-import { toAssetDto } from "./services/assetDto.js";
+import { toAssetDto, toV1AssetDto, toV1AssetVersionDto } from "./services/assetDto.js";
 import { assertMediaUsable, assertAllowedMediaType } from "./services/mediaGuards.js";
 import { setAssetsServices, getAssetsServices } from "./services/serviceAccessor.js";
 
@@ -730,6 +730,8 @@ export {
 
     // DTO & Guard Helpers
     toAssetDto,
+    toV1AssetDto,
+    toV1AssetVersionDto,
     assertMediaUsable,
     assertAllowedMediaType,
 

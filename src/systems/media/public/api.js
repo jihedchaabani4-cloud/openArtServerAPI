@@ -1,8 +1,14 @@
 /**
- * System 4: Media & Storage — Public HTTP Gateway (Rule 1, Rule 3, Rule 4, Rule 13)
+ * System 4: Media & Storage — Public HTTP Gateway (#media/api)
  *
- * Sealed gateway exposing ONLY assetsRouter, charactersRouter, createUploadMiddleware,
- * elementRoutes, mediaIngestRouter, and workflowsRouter.
+ * Sealed `/v1` gateway exposing ONLY the 4 equal peer-module routers plus
+ * `createUploadMiddleware`:
+ *   - mediaRouter      (/v1/media)
+ *   - assetsRouter     (/v1/assets)
+ *   - charactersRouter (/v1/characters)
+ *   - elementsRouter   (/v1/elements)
+ *
+ * Governed by Rules R1, R10, R13.
  */
 
 import { Router } from "express";
@@ -14,96 +20,70 @@ import {
     CHARACTER_DETAIL_UPLOAD_POLICY,
 } from "../internal/characters/tools.js";
 import { ELEMENT_REFERENCE_UPLOAD_POLICY } from "../internal/elements/tools.js";
-import {
-    handleMediaIngest,
-    handleAssetUpload,
-    handleDeleteMedia,
-    handleMoveToFolder,
-} from "../internal/assets/controllers/assetMediaController.js";
+import * as mediaController from "../internal/media/controllers/mediaController.js";
 import * as assetsController from "../internal/assets/controllers/assetsController.js";
 import * as characterController from "../internal/characters/controllers/characterController.js";
-import {
-    createElement,
-    listProjectElements,
-    getElementById,
-    deleteElement,
-    addImageToElement,
-    removeImageFromElement,
-    updateElement,
-    toggleElementLike,
-    setElementCover,
-    analyzeElement,
-    buildPrompt,
-} from "../internal/elements/controllers/elementController.js";
-import { preUploadElementCapacityGuard } from "../internal/elements/middleware/elementUploadGuard.js";
+import * as elementController from "../internal/elements/controllers/elementController.js";
+import { v1PreUploadElementCapacityGuard } from "../internal/elements/middleware/elementUploadGuard.js";
 
 export { createUploadMiddleware };
 
+export const mediaRouter = Router();
 export const assetsRouter = Router();
-export const mediaIngestRouter = Router();
-export const workflowsRouter = Router();
 export const charactersRouter = Router();
-export const elementRoutes = Router();
+export const elementsRouter = Router();
 
 const upload = createUploadMiddleware(DEFAULT_UPLOAD_POLICY);
 const uploadCharacterSheet = createUploadMiddleware(CHARACTER_SHEET_UPLOAD_POLICY);
 const uploadCharacterDetail = createUploadMiddleware(CHARACTER_DETAIL_UPLOAD_POLICY);
 const elementUpload = createUploadMiddleware(ELEMENT_REFERENCE_UPLOAD_POLICY);
 
-// /api/assets
+// ── /v1/media (Pure Binary/URL Media Primitive) ───────────────────────────────
+mediaRouter.use(requireAuth);
+mediaRouter.get("/", mediaController.listMedia);
+mediaRouter.post("/", upload, mediaController.createMedia);
+mediaRouter.get("/:id", mediaController.getMedia);
+mediaRouter.delete("/:id", mediaController.deleteMedia);
+
+// ── /v1/assets (Versioned Creative Asset Containers) ──────────────────────────
 assetsRouter.use(requireAuth);
-assetsRouter.post("/upload", upload, handleAssetUpload);
-assetsRouter.patch("/:assetId/folder", handleMoveToFolder);
-// Temporary compatibility alias for my-app raw media deletion; canonical endpoint is DELETE /api/media/:id
-assetsRouter.delete("/:id", handleDeleteMedia);
+assetsRouter.get("/", assetsController.v1ListAssets);
+assetsRouter.post("/", upload, assetsController.v1CreateAsset);
+assetsRouter.get("/:id", assetsController.v1GetAsset);
+assetsRouter.patch("/:id", assetsController.v1UpdateAsset);
+assetsRouter.delete("/:id", assetsController.v1DeleteAsset);
+assetsRouter.get("/:id/versions", assetsController.v1ListAssetVersions);
+assetsRouter.post("/:id/versions", upload, assetsController.v1AttachAssetVersion);
+assetsRouter.delete("/:id/versions/:media_id", assetsController.v1DeleteAssetVersion);
+assetsRouter.post("/:id/versions/:media_id/detach", assetsController.v1DetachAssetVersion);
 
-// /api/media
-mediaIngestRouter.use(requireAuth);
-mediaIngestRouter.post("/ingest", upload, handleMediaIngest);
-mediaIngestRouter.delete("/:id", handleDeleteMedia);
-
-// /api/characters
+// ── /v1/characters (Standalone Characters — Pure Role: sheet | detail) ────────
 charactersRouter.use(requireAuth);
-charactersRouter.post("/create", uploadCharacterSheet, characterController.createCharacter);
-charactersRouter.post("/", uploadCharacterSheet, characterController.createCharacter);
-charactersRouter.post("/character", uploadCharacterSheet, characterController.createCharacter);
-charactersRouter.post(
-    "/generate-description",
-    rateLimit("characterDescription"),
-    characterController.generateCharacterDescription
+charactersRouter.get("/", characterController.v1ListCharacters);
+charactersRouter.post("/", uploadCharacterSheet, characterController.v1CreateCharacter);
+charactersRouter.get("/:id", characterController.v1GetCharacter);
+charactersRouter.patch("/:id", characterController.v1UpdateCharacter);
+charactersRouter.delete("/:id", characterController.v1DeleteCharacter);
+charactersRouter.post("/:id/media", uploadCharacterDetail, characterController.v1AddCharacterMedia);
+charactersRouter.delete("/:id/media/:media_id", characterController.v1RemoveCharacterMedia);
+charactersRouter.post("/:id/generate-sheet", characterController.v1GenerateCharacterSheet);
+
+// ── /v1/elements (Standalone Elements — Pure is_cover, Flat Max 6) ────────────
+elementsRouter.use(requireAuth);
+elementsRouter.get("/", elementController.v1ListElements);
+elementsRouter.post("/", elementController.v1CreateElement);
+elementsRouter.get("/:id", elementController.v1GetElement);
+elementsRouter.patch("/:id", elementController.v1UpdateElement);
+elementsRouter.delete("/:id", elementController.v1DeleteElement);
+elementsRouter.post(
+    "/:id/media",
+    v1PreUploadElementCapacityGuard,
+    elementUpload,
+    elementController.v1AddElementMedia
 );
-charactersRouter.patch("/:characterId", characterController.updateCharacter);
-charactersRouter.delete("/:characterId", characterController.deleteCharacter);
-charactersRouter.post("/:characterId/generate-sheet", characterController.generateCharacterSheet);
-charactersRouter.post("/:characterId/media", uploadCharacterDetail, characterController.addMediaToCharacter);
-charactersRouter.delete("/:characterId/media/:mediaId", characterController.removeMediaFromCharacter);
-charactersRouter.post("/:characterId/sheet-media", uploadCharacterSheet, characterController.setCharacterSheetMedia);
-charactersRouter.post("/:characterId/upload", uploadCharacterSheet, characterController.uploadCharacterMedia);
-
-// /api/v2/elements
-elementRoutes.use(requireAuth);
-elementRoutes.post("/", createElement);
-elementRoutes.post("/analyze", rateLimit("elementAnalysis"), analyzeElement);
-elementRoutes.get("/project/:projectId", listProjectElements);
-elementRoutes.post("/build-prompt", buildPrompt);
-elementRoutes.post("/:id/images", preUploadElementCapacityGuard, elementUpload, addImageToElement);
-elementRoutes.delete("/:id/images/:mediaId", removeImageFromElement);
-elementRoutes.patch("/:id/like", toggleElementLike);
-elementRoutes.patch("/:id/cover", setElementCover);
-elementRoutes.get("/:id", getElementById);
-elementRoutes.patch("/:id", updateElement);
-elementRoutes.delete("/:id", deleteElement);
-
-// /api/workflows (Assets CRUD & asset-media mutations)
-workflowsRouter.use(requireAuth);
-workflowsRouter.get("/workflow-by-media/:media_id", assetsController.getAssetByMedia);
-workflowsRouter.post("/detach-media", assetsController.detachMediaToNewAsset);
-workflowsRouter.patch("/workflows/like", assetsController.bulkToggleLike);
-workflowsRouter.delete("/workflows", assetsController.bulkDeleteAssets);
-workflowsRouter.patch("/workflows/:id", assetsController.patchAsset);
-workflowsRouter.patch("/:id", assetsController.patchAsset);
-workflowsRouter.patch("/workflows/:id/like", assetsController.toggleLike);
-workflowsRouter.patch("/workflows/:id/primary-media", assetsController.setPrimaryMedia);
-workflowsRouter.delete("/workflows/:id", assetsController.deleteAsset);
-workflowsRouter.delete("/:id", assetsController.deleteAsset);
-workflowsRouter.delete("/media/:media_id", assetsController.deleteMedia);
+elementsRouter.delete("/:id/media/:media_id", elementController.v1RemoveElementMedia);
+elementsRouter.post(
+    "/:id/analyze",
+    rateLimit("elementAnalysis"),
+    elementController.v1AnalyzeElement
+);

@@ -12,16 +12,29 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { crudOperationLog, CrudServiceError, createLogger } from "#shared";
+import {
+    crudOperationLog,
+    CrudServiceError,
+    ValidationError as SharedValidationError,
+    createLogger,
+    parsePaginationParams,
+} from "#shared";
 import { assertOwns } from "#identity/tools";
 import { elementRepository } from "../db/ElementRepository.js";
 import { elementMediaRepository } from "../db/ElementMediaRepository.js";
-import { MediaRepository } from "../../media/tools.js";
-import { ElementMediaService } from "./ElementMediaService.js";
+import { MediaRepository, hasInFlightMedia } from "../../media/tools.js";
+import { MediaConflictError } from "../../errors.js";
+import { ElementMediaService, getElementMaxMedia } from "./ElementMediaService.js";
 import { ElementAnalysisService } from "./ElementAnalysisService.js";
 import promptBuilderProService, { extractElementTokens } from "./promptBuilderProService.js";
-import { resolveElementCoverMedia } from "./elementMediaDto.js";
+import {
+    resolveElementCoverMedia,
+    toV1ElementDto,
+    toV1ElementMediaItem,
+} from "./elementMediaDto.js";
 import { ElementsError } from "../errors.js";
+
+export { toV1ElementDto, toV1ElementMediaItem };
 
 const logger = createLogger("elements:service");
 
@@ -55,6 +68,7 @@ export class ElementService {
      * @param {Object} [deps.analysisService]  - ElementAnalysisService instance
      * @param {Object} [deps.storageService]   - Optional StorageService (falls back to mediaService.storageService)
      * @param {Function} [deps.assertOwns]     - Ownership assertion function
+     * @param {Function} [deps.resolveProjectId] - IoC callback resolving default/explicit project_id (zero #workspace/tools import per R14)
      */
     constructor({
         db,
@@ -63,6 +77,7 @@ export class ElementService {
         analysisService = null,
         storageService = null,
         assertOwns: assertOwnsFn = assertOwns,
+        resolveProjectId = null,
     } = {}) {
         this.db = {
             elements:     db?.elements     || elementRepository,
@@ -77,14 +92,147 @@ export class ElementService {
                 { statusCode: 500, category: "SERVER_FAULT" }
             );
         }
-        this.mediaService    = resolvedMediaService;
-        this.storageService  = storageService || resolvedMediaService.storageService || null;
-        this.analysisService = analysisService || new ElementAnalysisService({
+        this.mediaService     = resolvedMediaService;
+        this.storageService   = storageService || resolvedMediaService.storageService || null;
+        this.analysisService  = analysisService || new ElementAnalysisService({
             elementRepo: this.db.elements,
             elementMediaRepo: this.db.elementMedia,
             mediaRepo: this.db.media,
         });
-        this.assertOwns      = assertOwnsFn || assertOwns;
+        this.assertOwns       = assertOwnsFn || assertOwns;
+        this.resolveProjectId = typeof resolveProjectId === "function" ? resolveProjectId : null;
+    }
+
+    /**
+     * IoC setter for default project resolution callback wired at container composition root.
+     *
+     * @param {Function|null} fn
+     */
+    setResolveProjectId(fn) {
+        this.resolveProjectId = typeof fn === "function" ? fn : null;
+    }
+
+    async _resolveProjectIdForWrite({ projectId, userId, operation }) {
+        const trimmed = typeof projectId === "string" ? projectId.trim() : "";
+        if (!trimmed || trimmed === "default") {
+            if (!this.resolveProjectId) {
+                throw new CrudServiceError("project_id is required", {
+                    statusCode: 400,
+                    errorCode: "VALIDATION_ERROR",
+                    operation,
+                });
+            }
+            const resolved = await this.resolveProjectId({
+                userId,
+                projectId: trimmed || undefined,
+            });
+            const resolvedId = typeof resolved === "string" ? resolved : resolved?.id;
+            if (!resolvedId) {
+                throw new ElementsError(
+                    "ELEMENTS_PROJECT_RESOLUTION_FAILED",
+                    "Failed to resolve default project",
+                    { statusCode: 500, category: "SERVER_FAULT" }
+                );
+            }
+            return resolvedId;
+        }
+
+        await this.assertOwns("project", trimmed, userId);
+        return trimmed;
+    }
+
+    async _resolveProjectIdForList({ projectId, userId }) {
+        const trimmed = typeof projectId === "string" ? projectId.trim() : "";
+        if (!trimmed) return null;
+
+        if (trimmed === "default") {
+            if (!this.resolveProjectId) {
+                throw new ElementsError(
+                    "ELEMENTS_CONFIGURATION_ERROR",
+                    "resolveProjectId is not configured on ElementService",
+                    { statusCode: 500, category: "SERVER_FAULT" }
+                );
+            }
+            const resolved = await this.resolveProjectId({ userId, projectId: "default" });
+            const resolvedId = typeof resolved === "string" ? resolved : resolved?.id;
+            if (!resolvedId) {
+                throw new ElementsError(
+                    "ELEMENTS_PROJECT_RESOLUTION_FAILED",
+                    "Failed to resolve default project",
+                    { statusCode: 500, category: "SERVER_FAULT" }
+                );
+            }
+            return resolvedId;
+        }
+
+        await this.assertOwns("project", trimmed, userId);
+        return trimmed;
+    }
+
+    async _hydrateBatchElementLinks(elements = []) {
+        const linksByElement = new Map();
+        if (!Array.isArray(elements) || elements.length === 0) return linksByElement;
+
+        const elementIds = elements.map((el) => el.id).filter(Boolean);
+        let allLinks = [];
+
+        if (elementIds.length > 0 && typeof this.db.elementMedia?.findByElementIds === "function") {
+            allLinks = (await this.db.elementMedia.findByElementIds(elementIds).catch(() => [])) || [];
+        } else if (elementIds.length > 0 && typeof this.db.elementMedia?.findByElement === "function") {
+            const perElement = await Promise.all(
+                elementIds.map(async (eid) => {
+                    const rows = (await this.db.elementMedia.findByElement(eid).catch(() => [])) || [];
+                    return rows.map((row) =>
+                        row.element_id || row.elementId ? row : { ...row, element_id: eid }
+                    );
+                })
+            );
+            allLinks = perElement.flat();
+        }
+
+        const hydratedLinks = await this._hydrateElementLinks(allLinks);
+        for (const link of hydratedLinks) {
+            const eid = link?.element_id || link?.elementId;
+            if (!eid) continue;
+            if (!linksByElement.has(eid)) linksByElement.set(eid, []);
+            linksByElement.get(eid).push(link);
+        }
+
+        return linksByElement;
+    }
+
+    async _assertNoInFlightElementMedia(elementId, links = []) {
+        const list = Array.isArray(links) ? links.filter(Boolean) : [];
+        if (list.length === 0) return;
+
+        const mediaToCheck = [...list];
+        const idsMissingStatus = list
+            .filter((l) => l.status === undefined && (l.media_id || l.mediaId || l.id))
+            .map((l) => l.media_id || l.mediaId || l.id);
+
+        if (idsMissingStatus.length > 0 && this.db?.media) {
+            if (typeof this.db.media.findByIds === "function") {
+                const fetched = (await this.db.media.findByIds(idsMissingStatus).catch(() => [])) || [];
+                if (Array.isArray(fetched)) mediaToCheck.push(...fetched);
+            } else if (typeof this.db.media.findById === "function") {
+                for (const mId of idsMissingStatus) {
+                    const rec = await this.db.media.findById(mId).catch(() => null);
+                    if (rec) mediaToCheck.push(rec);
+                }
+            }
+        }
+
+        if (hasInFlightMedia(mediaToCheck)) {
+            throw new MediaConflictError(
+                "Cannot delete element while linked media is still processing",
+                {
+                    code: "media_processing",
+                    errorCode: "MEDIA_PROCESSING",
+                    statusCode: 409,
+                    context: { elementId },
+                }
+            );
+        }
     }
 
     async _resolveLinkMediaUrl(link) {
@@ -131,7 +279,7 @@ export class ElementService {
      * Create and persist a standalone Element in `public.element` (zero workflow container).
      * Initial images are optional; if supplied, they are attached via `element_media`.
      */
-    async createElement({ name, description, projectId, project_id, tags = [], userId, element_type, type, images, imageUrls, sourceImages }) {
+    async createElement({ name, description, projectId, project_id, tags = [], userId, element_type, type, images, imageUrls, sourceImages, autoAnalyze = false }) {
         const traceId     = randomUUID();
         const start       = Date.now();
         const pId         = projectId || project_id;
@@ -194,8 +342,8 @@ export class ElementService {
                 }
             }
 
-            // 3. Background vision analysis if initial images were attached
-            if (this.analysisService && storageUrls.length > 0) {
+            // 3. Background vision analysis is STRICTLY opt-in (`autoAnalyze === true`)
+            if (autoAnalyze === true && this.analysisService && storageUrls.length > 0) {
                 this.analysisService
                     .analyzeElement({
                         projectId: pId,
@@ -589,6 +737,9 @@ export class ElementService {
                 ? (await this.db.elementMedia.findByElement(elementId)) || []
                 : [];
 
+            // Guard against hard-deleting an element while any linked media is in-flight (409 media_processing)
+            await this._assertNoInFlightElementMedia(elementId, links);
+
             const uniqueMediaIds = [...new Set(links.map((l) => l.media_id || l.id).filter(Boolean))];
             let unlinkedMediaCount = 0;
             let deletedOrphanCount = 0;
@@ -647,6 +798,405 @@ export class ElementService {
             crudOperationLog({ traceId, operation: "deleteElement", status: "error", durationMs: Date.now() - start, message: err.message });
             throw err;
         }
+    }
+
+    // ── /v1 Headless API Methods ───────────────────────────────────────────────
+
+    /**
+     * Keyset-paginated element listing for `GET /v1/elements`.
+     * - `projectId === "default"` -> resolves via injected `resolveProjectId`
+     * - explicit `projectId` -> verified via `assertOwns("project", projectId, userId)`
+     * - omitted `projectId` -> user-wide listing
+     */
+    async listElements({
+        userId,
+        projectId = null,
+        elementType = null,
+        favorited = undefined,
+        limit = 20,
+        cursor = null,
+    } = {}) {
+        if (!userId || userId === "anonymous") {
+            throw new CrudServiceError("Authentication required", {
+                statusCode: 401,
+                errorCode: "UNAUTHORIZED",
+                operation: "listElements",
+            });
+        }
+
+        const { limit: safeLimit, decodedCursor } = parsePaginationParams(
+            { limit, cursor },
+            { defaultLimit: 20, maxLimit: 100, mode: "timestamp" }
+        );
+
+        const resolvedProjectId = await this._resolveProjectIdForList({ projectId, userId });
+
+        const { items, hasMore, nextCursor } = await this.db.elements.listPaginated({
+            userId,
+            projectId: resolvedProjectId,
+            elementType,
+            favorited,
+            limit: safeLimit,
+            decodedCursor,
+        });
+
+        const linksByElement = await this._hydrateBatchElementLinks(items);
+        const maxMedia = getElementMaxMedia();
+        const data = items.map((elem) =>
+            toV1ElementDto(elem, linksByElement.get(elem.id) || [], { maxMedia })
+        );
+
+        return {
+            data,
+            meta: {
+                limit: safeLimit,
+                has_more: Boolean(hasMore),
+                next_cursor: nextCursor ?? null,
+            },
+        };
+    }
+
+    async _loadHydratedElementV1(elementId, fallbackRecord = null) {
+        const element = (await this.db.elements.resolveRecord(elementId).catch(() => null)) || fallbackRecord;
+        if (!element) {
+            throw new CrudServiceError(`Element not found: ${elementId}`, {
+                statusCode: 404,
+                errorCode: "NOT_FOUND",
+                operation: "getElementV1",
+            });
+        }
+
+        const rawLinks =
+            typeof this.db.elementMedia?.findByElement === "function"
+                ? (await this.db.elementMedia.findByElement(element.id).catch(() => [])) || []
+                : [];
+        const hydratedLinks = await this._hydrateElementLinks(rawLinks);
+        return toV1ElementDto(element, hydratedLinks, { maxMedia: getElementMaxMedia() });
+    }
+
+    /**
+     * Retrieves a single hydrated v1 Element DTO (`404` if missing or foreign).
+     */
+    async getElementV1({ elementId, userId } = {}) {
+        if (!userId || userId === "anonymous") {
+            throw new CrudServiceError("Authentication required", {
+                statusCode: 401,
+                errorCode: "UNAUTHORIZED",
+                operation: "getElementV1",
+            });
+        }
+        if (!elementId) {
+            throw new CrudServiceError("elementId is required", {
+                statusCode: 400,
+                errorCode: "VALIDATION_ERROR",
+                operation: "getElementV1",
+            });
+        }
+
+        await this.assertOwns("element", elementId, userId);
+        return this._loadHydratedElementV1(elementId);
+    }
+
+    /**
+     * Creates a standalone Element for `POST /v1/elements`.
+     * - Resolves optional `projectId` via injected `resolveProjectId`.
+     * - Enforces `mediaIds.length <= maxMedia (6)`.
+     * - Background Vision AI analysis is STRICTLY opt-in (`autoAnalyze === true`, default `false`).
+     */
+    async createElementV1({
+        userId,
+        name,
+        projectId = null,
+        description = null,
+        elementType = "object",
+        guidelines = "",
+        favorited = false,
+        mediaIds = [],
+        autoAnalyze = false,
+    } = {}) {
+        const traceId = randomUUID();
+        const start = Date.now();
+        crudOperationLog({ traceId, operation: "createElementV1:start", name, projectId, elementType });
+
+        try {
+            if (!userId || userId === "anonymous") {
+                throw new CrudServiceError("Authentication required", {
+                    statusCode: 401,
+                    errorCode: "UNAUTHORIZED",
+                    traceId,
+                    operation: "createElementV1",
+                });
+            }
+
+            const cleanName = typeof name === "string" ? name.trim() : "";
+            if (!cleanName) {
+                const err = new SharedValidationError("invalid_parameter", "name is required.", {
+                    statusCode: 400,
+                    context: { param: "name" },
+                });
+                err.param = "name";
+                throw err;
+            }
+
+            const normalizedMediaIds = Array.isArray(mediaIds)
+                ? [...new Set(mediaIds.map((id) => (typeof id === "string" ? id.trim() : "")).filter(Boolean))]
+                : [];
+            const maxMedia = getElementMaxMedia();
+
+            if (normalizedMediaIds.length > maxMedia) {
+                throw new CrudServiceError(`Maximum ${maxMedia} reference images allowed per element`, {
+                    statusCode: 400,
+                    errorCode: "LIMIT_EXCEEDED",
+                    traceId,
+                    operation: "createElementV1",
+                    details: { max: maxMedia, current: normalizedMediaIds.length },
+                });
+            }
+
+            const targetProjectId = await this._resolveProjectIdForWrite({
+                projectId,
+                userId,
+                operation: "createElementV1",
+            });
+
+            // Fail-closed ownership verification across all supplied media_ids BEFORE creating element row
+            for (const mediaId of normalizedMediaIds) {
+                await this.assertOwns("media", mediaId, userId);
+            }
+
+            const normalizedType =
+                typeof elementType === "string" && elementType.trim()
+                    ? elementType.trim().toLowerCase()
+                    : "object";
+            const normalizedGuidelines = Array.isArray(guidelines)
+                ? guidelines.map((g) => String(g).trim()).filter(Boolean).join("\n")
+                : guidelines === null || guidelines === undefined
+                    ? ""
+                    : String(guidelines).trim();
+            const normalizedDesc =
+                description === null || description === undefined
+                    ? null
+                    : String(description).trim() || null;
+
+            const element = await this.db.elements.create({
+                user_id: userId,
+                project_id: targetProjectId,
+                name: cleanName,
+                element_type: normalizedType,
+                description: normalizedDesc,
+                guidelines: normalizedGuidelines,
+                is_favorited: Boolean(favorited),
+            });
+
+            const attachedMedia = [];
+            const storageUrls = [];
+
+            if (normalizedMediaIds.length > 0 && this.mediaService?.addReferenceMedia) {
+                try {
+                    for (const mediaId of normalizedMediaIds) {
+                        const added = await this.mediaService.addReferenceMedia({
+                            elementId: element.id,
+                            mediaId,
+                            projectId: null,
+                            userId,
+                        });
+                        if (added?.media) {
+                            attachedMedia.push(added.media);
+                            if (added.url || added.media.url) {
+                                storageUrls.push(added.url || added.media.url);
+                            }
+                        }
+                    }
+                } catch (attachErr) {
+                    if (typeof this.db.elementMedia?.unlinkAndReapOrphan === "function") {
+                        for (const item of attachedMedia) {
+                            const mId = item.media_id || item.id;
+                            if (mId) {
+                                await this.db.elementMedia.unlinkAndReapOrphan(element.id, mId).catch(() => {});
+                            }
+                        }
+                    }
+                    if (typeof this.db.elements?.deleteById === "function") {
+                        await this.db.elements.deleteById(element.id).catch(() => {});
+                    }
+                    throw attachErr;
+                }
+            }
+
+            // Background Vision AI analysis is STRICTLY opt-in (`autoAnalyze === true`)
+            if (autoAnalyze === true && this.analysisService && storageUrls.length > 0) {
+                this.analysisService
+                    .analyzeElement({
+                        projectId: targetProjectId,
+                        elementId: element.id,
+                        imageUrls: storageUrls,
+                        elementName: cleanName,
+                        elementType: normalizedType,
+                        userId,
+                    })
+                    .catch((err) =>
+                        logger.warn({ message: err.message }, "[ElementService] Opt-in background vision analysis error")
+                    );
+            }
+
+            crudOperationLog({
+                traceId,
+                operation: "createElementV1:success",
+                status: "ok",
+                durationMs: Date.now() - start,
+                elementId: element.id,
+            });
+
+            return toV1ElementDto(element, attachedMedia, { maxMedia });
+        } catch (err) {
+            crudOperationLog({
+                traceId,
+                operation: "createElementV1:error",
+                status: "error",
+                durationMs: Date.now() - start,
+                errorCode: err.statusCode || 500,
+                message: err.message,
+            });
+            throw err;
+        }
+    }
+
+    /**
+     * Consolidated `PATCH /v1/elements/:id` supporting metadata update, favorite toggle,
+     * AND atomic cover switch (`coverMediaId: uuid`) or clear (`coverMediaId: null`) in one call.
+     */
+    async updateElementV1({
+        elementId,
+        userId,
+        name = undefined,
+        description = undefined,
+        elementType = undefined,
+        guidelines = undefined,
+        favorited = undefined,
+        coverMediaId = undefined,
+    } = {}) {
+        if (!userId || userId === "anonymous") {
+            throw new CrudServiceError("Authentication required", {
+                statusCode: 401,
+                errorCode: "UNAUTHORIZED",
+                operation: "updateElementV1",
+            });
+        }
+
+        const patchData = {};
+        if (name !== undefined) patchData.name = name;
+        if (description !== undefined) patchData.description = description;
+        if (elementType !== undefined) patchData.element_type = elementType;
+        if (guidelines !== undefined) patchData.guidelines = guidelines;
+        if (favorited !== undefined) patchData.favorited = Boolean(favorited);
+        if (coverMediaId !== undefined) patchData.coverMediaId = coverMediaId;
+
+        const updated = await this.updateElement(elementId, patchData, userId);
+        const rawLinks =
+            typeof this.db.elementMedia?.findByElement === "function"
+                ? (await this.db.elementMedia.findByElement(updated.id || elementId).catch(() => [])) || []
+                : [];
+        const hydratedLinks = await this._hydrateElementLinks(rawLinks);
+        return toV1ElementDto(updated, hydratedLinks, { maxMedia: getElementMaxMedia() });
+    }
+
+    /**
+     * Deletes an element after enforcing the `409 media_processing` in-flight guard
+     * and returns the canonical v1 delete receipt.
+     */
+    async deleteElementV1({ elementId, userId } = {}) {
+        if (!userId || userId === "anonymous") {
+            throw new CrudServiceError("Authentication required", {
+                statusCode: 401,
+                errorCode: "UNAUTHORIZED",
+                operation: "deleteElementV1",
+            });
+        }
+
+        const res = await this.deleteElement(elementId, userId);
+        return {
+            id: res.elementId,
+            deleted: true,
+            unlinked_media_count: res.unlinkedMediaCount,
+            reaped_media_count: res.deletedOrphanCount,
+        };
+    }
+
+    /**
+     * Explicit Vision AI analysis of attached element media for `POST /v1/elements/:id/analyze`.
+     * Updates `description` and returns `{ element_id, description, keywords, element }`.
+     */
+    async analyzeElementV1({ elementId, userId, elementType = undefined } = {}) {
+        if (!userId || userId === "anonymous") {
+            throw new CrudServiceError("Authentication required", {
+                statusCode: 401,
+                errorCode: "UNAUTHORIZED",
+                operation: "analyzeElementV1",
+            });
+        }
+        if (!elementId) {
+            throw new CrudServiceError("elementId is required", {
+                statusCode: 400,
+                errorCode: "VALIDATION_ERROR",
+                operation: "analyzeElementV1",
+            });
+        }
+
+        await this.assertOwns("element", elementId, userId);
+
+        const existing = await this.db.elements.resolveRecord(elementId);
+        if (!existing) {
+            throw new CrudServiceError(`Element not found: ${elementId}`, {
+                statusCode: 404,
+                errorCode: "NOT_FOUND",
+                operation: "analyzeElementV1",
+            });
+        }
+
+        const resolvedElementId = existing.id;
+        const resolvedType =
+            typeof elementType === "string" && elementType.trim()
+                ? elementType.trim().toLowerCase()
+                : existing.element_type || "object";
+
+        const analysisResult = await this.analysisService.analyzeElement({
+            projectId: existing.project_id,
+            elementId: resolvedElementId,
+            elementName: existing.name || "Element",
+            elementType: resolvedType,
+            userId,
+        });
+
+        const reloaded = (await this.db.elements.resolveRecord(resolvedElementId).catch(() => null)) || existing;
+        const effectiveElement = {
+            ...reloaded,
+            description: reloaded.description ?? analysisResult.description ?? null,
+        };
+        if (analysisResult.description !== undefined && reloaded.description !== analysisResult.description) {
+            effectiveElement.description = analysisResult.description;
+        }
+
+        const rawLinks =
+            typeof this.db.elementMedia?.findByElement === "function"
+                ? (await this.db.elementMedia.findByElement(resolvedElementId).catch(() => [])) || []
+                : [];
+        const hydratedLinks = await this._hydrateElementLinks(rawLinks);
+        const elementDto = toV1ElementDto(effectiveElement, hydratedLinks, { maxMedia: getElementMaxMedia() });
+
+        return {
+            element_id: resolvedElementId,
+            description: analysisResult.description ?? elementDto.description ?? null,
+            keywords: Array.isArray(analysisResult.keywords) ? analysisResult.keywords : [],
+            element: elementDto,
+        };
+    }
+
+    async addMediaV1({ elementId, userId, mediaId = null, source = null } = {}) {
+        return this.mediaService.addMedia({ elementId, userId, mediaId, source });
+    }
+
+    async removeMediaV1({ elementId, mediaId, userId } = {}) {
+        return this.mediaService.removeMedia({ elementId, mediaId, userId });
     }
 
     // ── AI ANALYSIS ────────────────────────────────────────────────────────────

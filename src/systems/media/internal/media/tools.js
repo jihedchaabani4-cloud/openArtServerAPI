@@ -15,7 +15,7 @@ import {
     MediaStorageError,
 } from "../errors.js";
 import { MediaRepository } from "./db/MediaRepository.js";
-import { MediaService } from "./services/MediaService.js";
+import { MediaService, toV1MediaDto } from "./services/MediaService.js";
 import { MediaUploadService } from "./services/MediaUploadService.js";
 import {
     MediaWorkflowLifecycleService,
@@ -73,6 +73,10 @@ export function configureMedia(services = {}) {
         db: services.db,
         mediaRepo: services.mediaRepo || services.mediaRepository,
         mediaService: services.mediaService,
+        storageService: services.storageService,
+        mediaUploadService: services.mediaUploadService,
+        resolveProjectId: services.resolveProjectId,
+        assertOwnsFn: services.assertOwnsFn,
     });
 }
 
@@ -190,6 +194,7 @@ export async function createPendingMedia({
     const repo = mediaRepository || getMediaRepository();
     const media = await repo.createMedia({
         project_id: projectId,
+        user_id: userId,
         step_id: stepId,
         url: null,
         width: resolvedWidth,
@@ -736,6 +741,7 @@ export {
     // Repositories & Services
     MediaRepository,
     MediaService,
+    toV1MediaDto,
     MediaUploadService,
     MediaWorkflowLifecycleService,
     resolveMediaMetadata,

@@ -24,7 +24,7 @@ import {
 } from "../../../src/systems/generation/internal/errors.js";
 import { sendGenerationControllerError } from "../../../src/systems/generation/internal/controllers/generationControllerHelpers.js";
 import * as generationApiNamespace from "#generation/api";
-import { imagesRouter, videoRouter, v2WorkflowsRouter, workflowsRouter } from "#generation/api";
+import { imagesRouter, videoRouter } from "#generation/api";
 import apiRouter from "../../../src/api/routes.js";
 import express from "express";
 import http from "node:http";
@@ -44,9 +44,7 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
     it("seals #generation/api and #generation/tools to exact production surface (zero handler leaks or internal V3 exports)", () => {
         const expectedApiExports = [
             "imagesRouter",
-            "v2WorkflowsRouter",
             "videoRouter",
-            "workflowsRouter",
         ].sort();
         const expectedToolsExports = [
             "GenerationRequestService",
@@ -60,6 +58,8 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
         assert.deepEqual(Object.keys(generationToolsNamespace).sort(), expectedToolsExports);
 
         for (const forbiddenApi of [
+            "workflowsRouter",
+            "v2WorkflowsRouter",
             "generationRouter",
             "generateImage",
             "relightImage",
@@ -128,29 +128,11 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
     it("should export valid Express routers from #generation/api", () => {
         assert.equal(typeof imagesRouter, "function");
         assert.equal(typeof videoRouter, "function");
-        assert.equal(typeof v2WorkflowsRouter, "function");
-        assert.equal(typeof workflowsRouter, "function");
+        assert.equal(generationApiNamespace.workflowsRouter, undefined, "retired workflowsRouter must not be exported");
+        assert.equal(generationApiNamespace.v2WorkflowsRouter, undefined, "retired v2WorkflowsRouter must not be exported");
 
         assert.ok(Array.isArray(imagesRouter.stack));
         assert.ok(Array.isArray(videoRouter.stack));
-        assert.ok(Array.isArray(v2WorkflowsRouter.stack));
-        assert.ok(Array.isArray(workflowsRouter.stack));
-
-        // Verify Generation's workflowsRouter exposes ONLY Generation's 6 routes and zero nested #media/api Asset CRUD routers
-        const nestedRouters = workflowsRouter.stack.filter((layer) => layer.name === "router");
-        assert.equal(nestedRouters.length, 0, "#generation/api workflowsRouter must not re-mount #media/api workflowsRouter");
-        const generationWorkflowPaths = workflowsRouter.stack
-            .filter((layer) => layer.route)
-            .map((layer) => layer.route.path)
-            .sort();
-        assert.deepEqual(generationWorkflowPaths, [
-            "/assets/:project_id",
-            "/items/:id",
-            "/items/:id/like",
-            "/library",
-            "/library/:workflow_id",
-            "/project-data/:project_id",
-        ]);
     });
 
     it("rejects malformed or PostgREST-injection cursor values in AssetRepository.listProjectAssets", async () => {
@@ -727,7 +709,7 @@ describe("V2 Workflow Run Security & Boundary Tests (Task T3)", () => {
 
     const app = express();
     app.use(express.json());
-    app.use("/api/v2/workflows", v2WorkflowsRouter);
+    app.use("/api", apiRouter);
     app.use((err, req, res, next) => {
       res.status(err.statusCode || 500).json({
         ok: false,
@@ -758,8 +740,8 @@ describe("V2 Workflow Run Security & Boundary Tests (Task T3)", () => {
     delete process.env.ENABLE_V2_WORKFLOW_RUN_ENDPOINT;
   });
 
-  // ── TEST 1: Default configuration rejects POST /api/v2/workflows/run with 404 ──
-  it("TEST 1: Default config: POST /api/v2/workflows/run is disabled and returns 404", async () => {
+  // ── TEST 1: Retired POST /api/v2/workflows/run returns 404 on apiRouter ──
+  it("TEST 1: Default config: retired POST /api/v2/workflows/run returns 404 on apiRouter", async () => {
     delete process.env.ENABLE_V2_WORKFLOW_RUN_ENDPOINT;
 
     const res = await fetch(`${baseUrl}/api/v2/workflows/run`, {
@@ -776,16 +758,14 @@ describe("V2 Workflow Run Security & Boundary Tests (Task T3)", () => {
       }),
     });
 
-    const body = await res.json();
-    assert.strictEqual(res.status, 404, `Expected HTTP 404 for disabled endpoint, got ${res.status}: ${JSON.stringify(body)}`);
-    assert.strictEqual(body.code, "ENDPOINT_DISABLED");
+    assert.strictEqual(res.status, 404, `Expected HTTP 404 for retired endpoint, got ${res.status}`);
   });
 
-  // ── TEST 2: Even when legacy feature flag is set, V2 run endpoint remains disabled ──
-  it("TEST 2: Legacy feature flag ignored: POST /api/v2/workflows/run remains disabled (404 ENDPOINT_DISABLED)", async () => {
+  // ── TEST 2: Even when legacy feature flag is set, retired /api/v2/workflows/* & /api/workflows/* return 404 ──
+  it("TEST 2: Legacy feature flag ignored: retired /api/v2/workflows/run and /api/workflows/* return 404 on apiRouter", async () => {
     process.env.ENABLE_V2_WORKFLOW_RUN_ENDPOINT = "true";
 
-    const res = await fetch(`${baseUrl}/api/v2/workflows/run`, {
+    const v2Res = await fetch(`${baseUrl}/api/v2/workflows/run`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -798,10 +778,15 @@ describe("V2 Workflow Run Security & Boundary Tests (Task T3)", () => {
         },
       }),
     });
+    assert.strictEqual(v2Res.status, 404);
 
-    const body = await res.json();
-    assert.strictEqual(res.status, 404);
-    assert.strictEqual(body.code, "ENDPOINT_DISABLED");
+    const legacyLibRes = await fetch(`${baseUrl}/api/workflows/library`, {
+      method: "GET",
+      headers: {
+        "Authorization": "Bearer token-user-admin",
+      },
+    });
+    assert.strictEqual(legacyLibRes.status, 404);
   });
 });
 }

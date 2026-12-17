@@ -5,9 +5,8 @@ import * as videoController from "../../../src/systems/generation/internal/contr
 import { generateImage } from "../../../src/systems/generation/internal/controllers/imageController.js";
 import { generateVideo } from "../../../src/systems/generation/internal/controllers/videoController.js";
 import { deleteItem, toggleLike } from "../../../src/systems/generation/internal/controllers/generationsMutationController.js";
-import { deleteAsset, bulkDeleteAssets, deleteMedia } from "../../../src/systems/media/internal/assets/controllers/assetsController.js";
-import { imagesRouter, workflowsRouter as generationWorkflowsRouter } from "#generation/api";
-import { workflowsRouter as mediaWorkflowsRouter } from "#media/api";
+import { imagesRouter } from "#generation/api";
+import v1Router from "../../../src/api/v1/routes.js";
 import { generationRequestService, db, assetService, workflowDispatcher, characterService, folderService, trashService } from "../../../src/container.js";
 import { MediaConflictError } from "#media/tools";
 import { validateModelInputs } from "#models/tools";
@@ -1887,13 +1886,13 @@ describe("Generation & Gen-Edit APIs — All Models & Parameters Boundary Suite"
 
 // ─── HTTP Delete Controllers & Routes: 409 MEDIA_PROCESSING Propagation ───
 {
-describe("Generation Delete Endpoints — 409 MEDIA_PROCESSING Error Propagation", () => {
+describe("Asset Delete Endpoints — 409 MEDIA_PROCESSING Error Propagation (/v1/assets + retired /api/workflows)", () => {
   let server;
   let baseUrl;
   let origGetUser;
-  let origDeleteMedia;
-  let origRequestDelete;
-  let origRequestDeleteMany;
+  let origDeleteVersion;
+  let origDeleteAssetV1;
+  let origDetachVersion;
 
   before(async () => {
     origGetUser = supabase.auth.getUser;
@@ -1906,8 +1905,8 @@ describe("Generation Delete Endpoints — 409 MEDIA_PROCESSING Error Propagation
 
     const app = express();
     app.use(express.json());
-    app.use("/api/workflows", mediaWorkflowsRouter);
-    app.use("/api/workflows", generationWorkflowsRouter);
+    app.use("/v1", v1Router);
+    app.use("/api", apiRouter);
 
     server = http.createServer(app);
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -1923,87 +1922,90 @@ describe("Generation Delete Endpoints — 409 MEDIA_PROCESSING Error Propagation
   });
 
   beforeEach(() => {
-    origDeleteMedia = assetService.deleteMedia;
-    origRequestDelete = trashService.requestDelete;
-    origRequestDeleteMany = trashService.requestDeleteMany;
+    origDeleteVersion = assetService.deleteVersion;
+    origDeleteAssetV1 = assetService.deleteAssetV1;
+    origDetachVersion = assetService.detachVersion;
   });
 
   afterEach(() => {
-    assetService.deleteMedia = origDeleteMedia;
-    trashService.requestDelete = origRequestDelete;
-    trashService.requestDeleteMany = origRequestDeleteMany;
+    assetService.deleteVersion = origDeleteVersion;
+    assetService.deleteAssetV1 = origDeleteAssetV1;
+    assetService.detachVersion = origDetachVersion;
   });
 
-  it("DELETE /api/workflows/media/:media_id returns 409 with errorCode MEDIA_PROCESSING", async () => {
-    assetService.deleteMedia = async () => {
-      throw new MediaConflictError("Cannot delete media while it is still processing");
+  it("DELETE /v1/assets/:id/versions/:media_id returns 409 with code media_processing", async () => {
+    assetService.deleteVersion = async () => {
+      throw new MediaConflictError("Cannot delete version while media is still processing");
     };
 
-    const res = await fetch(`${baseUrl}/api/workflows/media/m-proc-1?workflow_id=wf-1`, {
+    const res = await fetch(`${baseUrl}/v1/assets/asset-1/versions/m-proc-1`, {
       method: "DELETE",
       headers: { Authorization: "Bearer token-gen-owner" },
     });
     const body = await res.json();
 
     assert.equal(res.status, 409);
-    assert.equal(body.ok, false);
-    assert.equal(body.errorCode, "MEDIA_PROCESSING");
-    assert.match(body.message, /still processing/i);
+    assert.equal(body.error?.type, "conflict_error");
+    assert.equal(body.error?.code, "media_processing");
+    assert.match(body.error?.message, /still processing/i);
   });
 
-  it("DELETE /api/workflows/items/:id returns 409 with errorCode MEDIA_PROCESSING", async () => {
-    assetService.deleteMedia = async () => {
-      throw new MediaConflictError("Cannot delete media while it is still processing");
+  it("DELETE /v1/assets/:id returns 409 with code media_processing", async () => {
+    assetService.deleteAssetV1 = async () => {
+      throw new MediaConflictError("Cannot delete asset while media is still processing");
     };
 
-    const res = await fetch(`${baseUrl}/api/workflows/items/m-proc-2`, {
+    const res = await fetch(`${baseUrl}/v1/assets/asset-proc-1`, {
       method: "DELETE",
       headers: { Authorization: "Bearer token-gen-owner" },
     });
     const body = await res.json();
 
     assert.equal(res.status, 409);
-    assert.equal(body.ok, false);
-    assert.equal(body.errorCode, "MEDIA_PROCESSING");
-    assert.match(body.message, /still processing/i);
+    assert.equal(body.error?.type, "conflict_error");
+    assert.equal(body.error?.code, "media_processing");
+    assert.match(body.error?.message, /still processing/i);
   });
 
-  it("DELETE /api/workflows/:id returns 409 with errorCode MEDIA_PROCESSING", async () => {
-    trashService.requestDelete = async () => {
-      throw new MediaConflictError("Cannot delete workflow while media is still processing");
+  it("POST /v1/assets/:id/versions/:media_id/detach returns 409 with code media_processing", async () => {
+    assetService.detachVersion = async () => {
+      throw new MediaConflictError("Cannot detach version while media is still processing");
     };
 
-    const res = await fetch(`${baseUrl}/api/workflows/wf-proc-1`, {
-      method: "DELETE",
-      headers: { Authorization: "Bearer token-gen-owner" },
-    });
-    const body = await res.json();
-
-    assert.equal(res.status, 409);
-    assert.equal(body.ok, false);
-    assert.equal(body.errorCode, "MEDIA_PROCESSING");
-    assert.match(body.message, /still processing/i);
-  });
-
-  it("DELETE /api/workflows/workflows returns 409 with errorCode MEDIA_PROCESSING", async () => {
-    trashService.requestDeleteMany = async () => {
-      throw new MediaConflictError("Cannot delete workflow while media is still processing");
-    };
-
-    const res = await fetch(`${baseUrl}/api/workflows/workflows`, {
-      method: "DELETE",
+    const res = await fetch(`${baseUrl}/v1/assets/asset-proc-1/versions/m-proc-2/detach`, {
+      method: "POST",
       headers: {
         Authorization: "Bearer token-gen-owner",
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ workflow_ids: ["wf-proc-1"] }),
+      body: JSON.stringify({}),
     });
     const body = await res.json();
 
     assert.equal(res.status, 409);
-    assert.equal(body.ok, false);
-    assert.equal(body.errorCode, "MEDIA_PROCESSING");
-    assert.match(body.message, /still processing/i);
+    assert.equal(body.error?.type, "conflict_error");
+    assert.equal(body.error?.code, "media_processing");
+    assert.match(body.error?.message, /still processing/i);
+  });
+
+  it("retired /api/workflows/* delete routes return 404 on apiRouter", async () => {
+    const retiredRoutes = [
+      "/api/workflows/media/m-proc-1?workflow_id=wf-1",
+      "/api/workflows/items/m-proc-2",
+      "/api/workflows/wf-proc-1",
+      "/api/workflows/workflows",
+    ];
+    for (const route of retiredRoutes) {
+      const res = await fetch(`${baseUrl}${route}`, {
+        method: "DELETE",
+        headers: {
+          Authorization: "Bearer token-gen-owner",
+          "Content-Type": "application/json",
+        },
+        body: route === "/api/workflows/workflows" ? JSON.stringify({ workflow_ids: ["wf-proc-1"] }) : undefined,
+      });
+      assert.equal(res.status, 404, `Retired route ${route} must return 404 on apiRouter`);
+    }
   });
 });
 }

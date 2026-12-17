@@ -39,4 +39,19 @@ export function createPreUploadElementCapacityGuard(serviceGetter = getElementMe
     };
 }
 
+export function createV1PreUploadElementCapacityGuard(serviceGetter = getElementMediaService) {
+    return async function v1PreUploadElementCapacityGuard(req, res, next) {
+        try {
+            const elementId = req.params?.id || req.params?.elementId;
+            const userId = req.user?.id;
+            const service = typeof serviceGetter === "function" ? serviceGetter() : serviceGetter;
+            await service.assertUploadAllowed({ elementId, userId, incomingCount: 1 });
+            return next();
+        } catch (err) {
+            return next(err);
+        }
+    };
+}
+
 export const preUploadElementCapacityGuard = createPreUploadElementCapacityGuard();
+export const v1PreUploadElementCapacityGuard = createV1PreUploadElementCapacityGuard();

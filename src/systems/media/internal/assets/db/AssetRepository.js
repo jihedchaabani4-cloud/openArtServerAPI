@@ -2,11 +2,28 @@
  * System 4: Media & Storage — Assets Repository (Internal)
  * Exclusive owner of `public.assets`.
  */
+import { encodeCursor } from "#shared";
 import { supabase, supabaseAdmin } from "./assetClient.js";
 import { MediaValidationError, MediaNotFoundError } from "../../errors.js";
 
 const SAFE_ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})$/i;
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const SAFE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function assertValidTimestampCursor(decodedCursor) {
+    if (!decodedCursor) return;
+    if (
+        typeof decodedCursor !== "object" ||
+        Array.isArray(decodedCursor) ||
+        typeof decodedCursor.t !== "string" ||
+        !SAFE_ISO_TIMESTAMP_RE.test(decodedCursor.t) ||
+        Number.isNaN(Date.parse(decodedCursor.t)) ||
+        typeof decodedCursor.id !== "string" ||
+        !SAFE_UUID_RE.test(decodedCursor.id)
+    ) {
+        throw new MediaValidationError("Invalid pagination cursor.", { field: "cursor" });
+    }
+}
 
 function normalizeSourceType(raw) {
     const normalized = String(raw || "").trim().toLowerCase();
@@ -596,5 +613,170 @@ export class AssetRepository {
         const { data, error } = await query;
         if (error) throw error;
         return (data || []).map((row) => row.id).filter(Boolean);
+    }
+
+    /**
+     * Keyset-paginated active assets (`deleted_at IS NULL`) owned by `userId`.
+     * Ordered strictly `create_time DESC, id DESC LIMIT (limit + 1)`.
+     * Supports `folderId === "none"` (`folder_id IS NULL`), `folderIds` array (descendants),
+     * `sourceType`, `favorited`, and `mediaId` lookup.
+     *
+     * @param {Object} params
+     * @returns {Promise<{ items: Object[], hasMore: boolean, nextCursor: string|null }>}
+     */
+    async listPaginated({
+        userId,
+        projectId = null,
+        folderId = undefined,
+        folderIds = null,
+        sourceType = null,
+        favorited = undefined,
+        mediaId = null,
+        assetIds = null,
+        limit = 20,
+        decodedCursor = null,
+    } = {}) {
+        if (!userId) {
+            return { items: [], hasMore: false, nextCursor: null };
+        }
+
+        const safeLimit = Number.isInteger(Number(limit))
+            ? Math.max(1, Math.min(100, Number(limit)))
+            : 20;
+
+        let filterAssetIds = Array.isArray(assetIds) ? [...new Set(assetIds.filter(Boolean))] : null;
+        if (Array.isArray(assetIds) && filterAssetIds.length === 0) {
+            return { items: [], hasMore: false, nextCursor: null };
+        }
+
+        if (mediaId && filterAssetIds === null) {
+            const { data: linkRows, error: linkErr } = await this.client()
+                .from("asset_media")
+                .select("asset_id")
+                .eq("media_id", mediaId);
+            if (linkErr) throw linkErr;
+            filterAssetIds = [...new Set((linkRows || []).map((r) => r.asset_id).filter(Boolean))];
+            if (filterAssetIds.length === 0) {
+                return { items: [], hasMore: false, nextCursor: null };
+            }
+        }
+
+        if (Array.isArray(folderIds) && folderIds.length === 0) {
+            return { items: [], hasMore: false, nextCursor: null };
+        }
+
+        let query = this.client()
+            .from(this.tableName)
+            .select("*")
+            .eq("user_id", userId)
+            .is("deleted_at", null);
+
+        if (projectId) {
+            query = query.eq("project_id", projectId);
+        }
+
+        if (Array.isArray(folderIds)) {
+            query = query.in("folder_id", folderIds);
+        } else if (folderId === "none" || folderId === null) {
+            query = query.is("folder_id", null);
+        } else if (typeof folderId === "string" && folderId.trim() !== "") {
+            query = query.eq("folder_id", folderId.trim());
+        }
+
+        if (sourceType) {
+            query = query.eq("source_type", sourceType);
+        }
+
+        if (typeof favorited === "boolean") {
+            query = query.eq("favorited", favorited);
+        }
+
+        if (filterAssetIds !== null) {
+            query = query.in("id", filterAssetIds);
+        }
+
+        if (decodedCursor) {
+            assertValidTimestampCursor(decodedCursor);
+            query = query.or(
+                `create_time.lt.${decodedCursor.t},and(create_time.eq.${decodedCursor.t},id.lt.${decodedCursor.id})`
+            );
+        }
+
+        query = query
+            .order("create_time", { ascending: false })
+            .order("id", { ascending: false })
+            .limit(safeLimit + 1);
+
+        const { data, error } = await query;
+        if (error) throw error;
+
+        const rows = (data || []).map(normalizeAssetRow);
+        const hasMore = rows.length > safeLimit;
+        const items = hasMore ? rows.slice(0, safeLimit) : rows;
+        const lastItem = items[items.length - 1] || null;
+        const nextCursor =
+            hasMore && lastItem?.create_time && lastItem?.id
+                ? encodeCursor({ v: 1, t: lastItem.create_time, id: lastItem.id })
+                : null;
+
+        return { items, hasMore, nextCursor };
+    }
+
+    /**
+     * Keyset-paginated trashed assets (`deleted_at IS NOT NULL`) owned by `userId`.
+     * Ordered strictly `deleted_at DESC, id DESC LIMIT (limit + 1)`.
+     *
+     * @param {Object} params
+     * @returns {Promise<{ items: Object[], hasMore: boolean, nextCursor: string|null }>}
+     */
+    async listTrashedPaginated({
+        userId,
+        projectId = null,
+        limit = 20,
+        decodedCursor = null,
+    } = {}) {
+        if (!userId) {
+            return { items: [], hasMore: false, nextCursor: null };
+        }
+
+        const safeLimit = Number.isInteger(Number(limit))
+            ? Math.max(1, Math.min(100, Number(limit)))
+            : 20;
+
+        let query = this.client()
+            .from(this.tableName)
+            .select("*")
+            .eq("user_id", userId)
+            .not("deleted_at", "is", null);
+
+        if (projectId) {
+            query = query.eq("project_id", projectId);
+        }
+
+        if (decodedCursor) {
+            assertValidTimestampCursor(decodedCursor);
+            query = query.or(
+                `deleted_at.lt.${decodedCursor.t},and(deleted_at.eq.${decodedCursor.t},id.lt.${decodedCursor.id})`
+            );
+        }
+
+        query = query
+            .order("deleted_at", { ascending: false })
+            .order("id", { ascending: false })
+            .limit(safeLimit + 1);
+
+        const { data, error } = await query;
+        if (error) throw error;
+
+        const rows = (data || []).map(normalizeAssetRow);
+        const hasMore = rows.length > safeLimit;
+        const items = hasMore ? rows.slice(0, safeLimit) : rows;
+        const lastItem = items[items.length - 1] || null;
+        const nextCursor =
+            hasMore && lastItem?.deleted_at && lastItem?.id
+                ? encodeCursor({ v: 1, t: lastItem.deleted_at, id: lastItem.id })
+                : null;
+
+        return { items, hasMore, nextCursor };
     }
 }

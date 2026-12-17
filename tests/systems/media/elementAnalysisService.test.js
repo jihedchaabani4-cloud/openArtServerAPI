@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { LLMService, llmService } from "../../../src/systems/models/internal/services/LLMService.js";
 import { LlmNode } from "../../../src/systems/workflow-engine/internal/nodes/index.js";
 import { ElementAnalysisService } from "#media/tools";
-import { createElement, analyzeElement } from "../../../src/systems/media/internal/elements/controllers/elementController.js";
+import { createElement, analyzeElement, v1CreateElement } from "../../../src/systems/media/internal/elements/controllers/elementController.js";
 import { elementService, characterService, db } from "../../../src/container.js";
 import { redisConnection, workerRedisConnection } from "#shared/redis";
 
@@ -79,10 +79,12 @@ describe("F1 — Element Analysis & LLMService Billing Context Boundary Tests", 
     }
   });
 
-  // ── TEST 3: POST /api/v2/elements still works (LLM mocked) for an authenticated user ──
-  it("TEST 3: POST /api/v2/elements creates element and forwards userId to LLM analysis", async () => {
+  // ── TEST 3: Element creation defaults auto_analyze=false (no surprise LLM charge) and forwards userId when auto_analyze=true ──
+  it("TEST 3: POST /v1/elements skips LLM analysis by default (auto_analyze=false) and forwards userId to LLMService when auto_analyze=true", async () => {
     let capturedAnalysisUserId = null;
+    let llmCallCount = 0;
     llmService.generate = async (params) => {
+      llmCallCount += 1;
       capturedAnalysisUserId = params.userId;
       if (!params.userId) {
         const err = new Error("User billing context required");
@@ -106,37 +108,53 @@ describe("F1 — Element Analysis & LLMService Billing Context Boundary Tests", 
       elements: {
         create: async (data) => ({
           id: "elem-test-1",
+          create_time: "2026-12-17T12:00:00Z",
           ...data,
         }),
       },
       elementMedia: {},
-      media: {},
+      media: {
+        findById: async (id) => ({
+          id,
+          user_id: "user-auth-elem-999",
+          project_id: "proj-elem-test",
+          url: "https://cdn.example.com/elem1.png",
+          status: "success",
+        }),
+      },
     };
 
     elementService.mediaService = {
       addReferenceMedia: async () => ({
-        media: { id: "media-elem-1", url: "https://cdn.example.com/elem1.png" },
+        media: {
+          id: "media-elem-1",
+          media_id: "media-elem-1",
+          url: "https://cdn.example.com/elem1.png",
+          is_cover: true,
+          status: "success",
+        },
         url: "https://cdn.example.com/elem1.png",
       }),
     };
 
     const originalFindByUser = db.projects?.findByUser;
+    const originalFindMedia = db.media?.findById;
     db.projects = {
       ...db.projects,
       findByUser: async (userId, id) => [{ id, user_id: userId }],
     };
+    db.media = {
+      ...db.media,
+      findById: async (id) => ({
+        id,
+        user_id: "user-auth-elem-999",
+        project_id: "proj-elem-test",
+        url: "https://cdn.example.com/elem1.png",
+        status: "success",
+      }),
+    };
 
     try {
-      const mockReq = {
-        user: { id: "user-auth-elem-999" },
-        body: {
-          name: "Neon Chair",
-          projectId: "proj-elem-test",
-          sourceImages: ["https://example.com/chair.png"],
-          element_type: "object",
-        },
-      };
-
       let responseStatusCode = null;
       let responseBody = null;
       const mockRes = {
@@ -150,19 +168,57 @@ describe("F1 — Element Analysis & LLMService Billing Context Boundary Tests", 
         },
       };
 
-      await createElement(mockReq, mockRes);
+      // 3A: Default auto_analyze (omitted -> false) MUST NOT invoke Vision LLM
+      await v1CreateElement(
+        {
+          user: { id: "user-auth-elem-999" },
+          body: {
+            name: "Neon Chair Default",
+            project_id: "proj-elem-test",
+            media_ids: ["media-elem-1"],
+            element_type: "object",
+          },
+        },
+        mockRes,
+        (err) => {
+          throw err;
+        }
+      );
+      assert.strictEqual(responseStatusCode, 201);
+      assert.strictEqual(responseBody?.data?.id, "elem-test-1");
+      await new Promise((r) => setTimeout(r, 30));
+      assert.strictEqual(llmCallCount, 0, "auto_analyze=false default must not trigger LLMService");
+
+      // 3B: Explicit auto_analyze=true forwards authenticated userId to LLMService
+      await v1CreateElement(
+        {
+          user: { id: "user-auth-elem-999" },
+          body: {
+            name: "Neon Chair Opt-In",
+            project_id: "proj-elem-test",
+            media_ids: ["media-elem-1"],
+            element_type: "object",
+            auto_analyze: true,
+          },
+        },
+        mockRes,
+        (err) => {
+          throw err;
+        }
+      );
 
       assert.strictEqual(responseStatusCode, 201, "Element creation must return 201 Created");
-      assert.strictEqual(responseBody?.status, "created");
-      assert.strictEqual(responseBody?.element?.id, "elem-test-1");
+      assert.strictEqual(responseBody?.data?.id, "elem-test-1");
 
       // Give background non-blocking analysis a moment to trigger
       await new Promise((r) => setTimeout(r, 50));
+      assert.strictEqual(llmCallCount, 1);
       assert.strictEqual(capturedAnalysisUserId, "user-auth-elem-999", "Authenticated userId must reach LLMService");
     } finally {
       elementService.db = originalDb;
       elementService.mediaService = originalMediaService;
       if (db.projects) db.projects.findByUser = originalFindByUser;
+      if (db.media) db.media.findById = originalFindMedia;
     }
   });
 

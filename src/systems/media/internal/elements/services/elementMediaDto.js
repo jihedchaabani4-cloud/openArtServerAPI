@@ -6,6 +6,8 @@
  * (ZERO `is_primary` compatibility hacks).
  */
 
+import { envConfig } from "#shared";
+
 function normalizeMediaStatus(status, url) {
     return status || (url ? "success" : "processing");
 }
@@ -131,7 +133,84 @@ export function resolveElementCoverMedia(mediaItems = []) {
     };
 }
 
+/**
+ * Formats an `element_media` row into the canonical /v1 Element Media DTO.
+ * 100% snake_case, pure `is_cover` only, ZERO `role`, ZERO `is_primary`, ZERO camelCase mirrors.
+ *
+ * @param {object} item
+ * @returns {{
+ *   media_id: string|null,
+ *   is_cover: boolean,
+ *   url: string|null,
+ *   status: string,
+ *   media_type: string,
+ *   mime_type: string|null,
+ *   width: number|null,
+ *   height: number|null,
+ *   created_at: string|null,
+ * }}
+ */
+export function toV1ElementMediaItem(item) {
+    const formatted = formatElementMediaItem({ row: item });
+    return {
+        media_id: formatted.media_id ?? null,
+        is_cover: Boolean(formatted.is_cover === true),
+        url: formatted.url ?? null,
+        status: formatted.status ?? "processing",
+        media_type: formatted.media_type ?? "image",
+        mime_type: formatted.mime_type ?? null,
+        width: formatted.width ?? null,
+        height: formatted.height ?? null,
+        created_at: formatted.created_at ?? null,
+    };
+}
+
+/**
+ * Formats a hydrated element row + optional media array into the canonical /v1 Element DTO.
+ * Pure `is_cover` only, flat max 6, ZERO `role`, ZERO `is_primary`, ZERO phantom `tags: []`,
+ * ZERO redundant `reference_images`/`source_images_count`, ZERO camelCase mirrors.
+ *
+ * @param {object} hydratedElem
+ * @param {Array<object>} [mediaItems]
+ * @param {{ maxMedia?: number }} [options]
+ * @returns {object|null}
+ */
+export function toV1ElementDto(hydratedElem, mediaItems = undefined, { maxMedia } = {}) {
+    if (!hydratedElem || typeof hydratedElem !== "object") return null;
+
+    const rawMedia = Array.isArray(mediaItems)
+        ? mediaItems
+        : Array.isArray(hydratedElem.media)
+            ? hydratedElem.media
+            : [];
+    const media = rawMedia.filter(Boolean).map(toV1ElementMediaItem);
+    const { coverMediaId, coverMediaUrl } = resolveElementCoverMedia(media);
+
+    const resolvedMaxMedia =
+        typeof maxMedia === "number" && Number.isInteger(maxMedia) && maxMedia > 0
+            ? maxMedia
+            : envConfig.elementMaxMedia;
+
+    return {
+        id: hydratedElem.id ?? null,
+        project_id: hydratedElem.project_id ?? null,
+        name: hydratedElem.name ?? "",
+        description: hydratedElem.description ?? null,
+        element_type: hydratedElem.element_type ?? "object",
+        guidelines: hydratedElem.guidelines ?? "",
+        favorited: Boolean(hydratedElem.is_favorited ?? hydratedElem.favorited ?? false),
+        cover_media_id: coverMediaId,
+        cover_media_url: coverMediaUrl,
+        media_count: media.length,
+        max_media: resolvedMaxMedia,
+        media,
+        created_at: hydratedElem.create_time ?? hydratedElem.created_at ?? null,
+    };
+}
+
 export default {
     formatElementMediaItem,
     resolveElementCoverMedia,
+    toV1ElementMediaItem,
+    toV1ElementDto,
 };

@@ -3134,21 +3134,31 @@ describe("T6: Versioned asset_media, Non-Shadowed Metadata, Asset Ops RPCs & DEL
         assert.equal(result.is_primary, true);
     });
 
-    it("DELETE /api/media/:id is mounted on mediaIngestRouter without shadowing /api/assets/* routes", async () => {
-        const { mediaIngestRouter, assetsRouter } = await import("#media/api");
+    it("DELETE /v1/media/:id is mounted on mediaRouter without shadowing /v1/assets/* routes", async () => {
+        const mediaApi = await import("#media/api");
+        const { mediaRouter, assetsRouter } = mediaApi;
 
-        const mediaRoutes = mediaIngestRouter.stack
+        assert.equal(mediaApi.mediaIngestRouter, undefined, "Retired mediaIngestRouter must not be exported");
+        assert.equal(mediaApi.workflowsRouter, undefined, "Retired workflowsRouter must not be exported");
+
+        const mediaRoutes = mediaRouter.stack
             .filter((layer) => layer.route)
             .map((layer) => `${Object.keys(layer.route.methods).map((m) => m.toUpperCase()).join(",")} ${layer.route.path}`);
         const assetRoutes = assetsRouter.stack
             .filter((layer) => layer.route)
             .map((layer) => `${Object.keys(layer.route.methods).map((m) => m.toUpperCase()).join(",")} ${layer.route.path}`);
 
-        assert.ok(mediaRoutes.includes("DELETE /:id"), `Expected DELETE /:id on mediaIngestRouter, got: ${JSON.stringify(mediaRoutes)}`);
-        assert.ok(mediaRoutes.includes("POST /ingest"));
-        assert.ok(assetRoutes.includes("POST /upload"));
-        assert.ok(assetRoutes.includes("PATCH /:assetId/folder"));
+        assert.ok(mediaRoutes.includes("GET /"), `Expected GET / on mediaRouter, got: ${JSON.stringify(mediaRoutes)}`);
+        assert.ok(mediaRoutes.includes("POST /"), `Expected POST / on mediaRouter, got: ${JSON.stringify(mediaRoutes)}`);
+        assert.ok(mediaRoutes.includes("GET /:id"), `Expected GET /:id on mediaRouter, got: ${JSON.stringify(mediaRoutes)}`);
+        assert.ok(mediaRoutes.includes("DELETE /:id"), `Expected DELETE /:id on mediaRouter, got: ${JSON.stringify(mediaRoutes)}`);
+        assert.ok(assetRoutes.includes("GET /"));
+        assert.ok(assetRoutes.includes("POST /"));
+        assert.ok(assetRoutes.includes("PATCH /:id"));
         assert.ok(assetRoutes.includes("DELETE /:id"));
+        assert.ok(assetRoutes.includes("POST /:id/versions"));
+        assert.ok(assetRoutes.includes("DELETE /:id/versions/:media_id"));
+        assert.ok(assetRoutes.includes("POST /:id/versions/:media_id/detach"));
     });
 
     it("getAssetPrimaryMedia resolves primary media and falls back to parent_media_id when primary is failed", async () => {

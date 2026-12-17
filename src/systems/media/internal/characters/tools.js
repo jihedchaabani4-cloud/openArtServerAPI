@@ -19,6 +19,8 @@ import { CharacterMediaService } from "./services/CharacterMediaService.js";
 import {
     formatCharacterMediaItem,
     resolveCharacterSheetMedia,
+    toV1CharacterMediaItem,
+    toV1CharacterDto,
 } from "./services/characterMediaDto.js";
 import { setCharacterServices, getCharacterService } from "./services/serviceAccessor.js";
 import {
@@ -724,6 +726,8 @@ export {
     CHARACTER_DETAIL_UPLOAD_POLICY,
     formatCharacterMediaItem,
     resolveCharacterSheetMedia,
+    toV1CharacterMediaItem,
+    toV1CharacterDto,
     CharacterRepository,
     CharacterMediaRepository,
     CharacterService,

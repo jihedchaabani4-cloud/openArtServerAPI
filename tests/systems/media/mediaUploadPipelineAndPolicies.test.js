@@ -11,13 +11,14 @@ import { SourcePolicy } from "../../../src/systems/media/internal/media/ingestio
 import { resetActiveUploadsForTest, resetInFlightBytesForTest } from "../../../src/systems/media/internal/media/ingestion/sizeLimitedStorage.js";
 import { StorageService } from "../../../src/systems/media/internal/media/storage/StorageService.js";
 import { InMemoryStorageProvider } from "../../../src/systems/media/internal/media/storage/providers/InMemoryStorageProvider.js";
-import { createUploadMiddleware, assetsRouter, mediaIngestRouter, elementRoutes, charactersRouter } from "#media/api";
+import { createUploadMiddleware, assetsRouter, mediaRouter, elementsRouter, charactersRouter } from "#media/api";
 import { AssetMediaService } from "#media/tools";
 import dns from "node:dns/promises";
 import http from "node:http";
 import express from "express";
 import { supabase } from "#shared/db/supabase.js";
-import { assetUploadService, elementMediaService, characterService, db } from "../../../src/container.js";
+import { assetService, mediaService, elementMediaService, characterService, db } from "../../../src/container.js";
+import { v1ErrorHandler } from "../../../src/api/v1/middleware/v1ErrorHandler.js";
 import { rateLimitRedisConnection, redisConnection, workerRedisConnection } from "#shared/redis";
 
 // ─── Source: mediaUploadServiceAndPolicy.test.js ───
@@ -1427,25 +1428,24 @@ function buildLegacyReferenceApp() {
     const legacyElementUpload = createUploadMiddleware("element_reference");
     const legacyCharacterUpload = createUploadMiddleware("character_reference");
 
-    legacyApp.post("/api/assets/upload", legacyDefaultUpload, (req, res) => {
-        res.status(200).json({ ok: true, size: req.file?.size });
+    legacyApp.post("/v1/assets", legacyDefaultUpload, (req, res) => {
+        res.status(201).json({ data: { size: req.file?.size } });
     });
-    legacyApp.post("/api/media/ingest", legacyDefaultUpload, (req, res) => {
-        res.status(200).json({ ok: true, size: req.file?.size });
+    legacyApp.post("/v1/assets/:id/versions", legacyDefaultUpload, (req, res) => {
+        res.status(201).json({ data: { size: req.file?.size } });
     });
-    legacyApp.post("/api/v2/elements/:id/images", legacyElementUpload, (req, res) => {
-        res.status(201).json({ status: "created", media: { id: "legacy-elem-media" } });
+    legacyApp.post("/v1/media", legacyDefaultUpload, (req, res) => {
+        res.status(201).json({ data: { size: req.file?.size } });
+    });
+    legacyApp.post("/v1/elements/:id/media", legacyElementUpload, (req, res) => {
+        res.status(201).json({ data: { media_id: "legacy-elem-media" } });
     });
     for (const charPath of [
-        "/api/characters/create",
-        "/api/characters",
-        "/api/characters/character",
-        "/api/characters/:characterId/media",
-        "/api/characters/:characterId/sheet-media",
-        "/api/characters/:characterId/upload",
+        "/v1/characters",
+        "/v1/characters/:id/media",
     ]) {
         legacyApp.post(charPath, legacyCharacterUpload, (req, res) => {
-            res.status(200).json({ ok: true, size: req.file?.size });
+            res.status(201).json({ data: { size: req.file?.size } });
         });
     }
     return legacyApp;
@@ -1537,10 +1537,11 @@ describe("Ticket 02b — Upload Routers Policy Wiring & Route-Level Parity Tests
 
         const app = express();
         app.use(express.json());
-        app.use("/api/assets", assetsRouter);
-        app.use("/api/media", mediaIngestRouter);
-        app.use("/api/v2/elements", elementRoutes);
-        app.use("/api/characters", charactersRouter);
+        app.use("/v1/assets", assetsRouter);
+        app.use("/v1/media", mediaRouter);
+        app.use("/v1/elements", elementsRouter);
+        app.use("/v1/characters", charactersRouter);
+        app.use(v1ErrorHandler);
 
         server = http.createServer(app);
         await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -1570,190 +1571,183 @@ describe("Ticket 02b — Upload Routers Policy Wiring & Route-Level Parity Tests
         resetInFlightBytesForTest();
     });
 
-    describe("1. routes/assets.js — POST /api/assets/upload (DEFAULT_UPLOAD_POLICY)", () => {
+    describe("1. assetsRouter — POST /v1/assets (DEFAULT_UPLOAD_POLICY)", () => {
         it("matches legacy status and error code across valid image, spoofed MIME, oversized file, and application/octet-stream while enforcing DEFAULT_UPLOAD_POLICY stream sniffing", async () => {
-            const origUploadAsset = assetUploadService.uploadAsset;
-            assetUploadService.uploadAsset = async ({ source }) => ({
-                url: "https://cdn.example.com/uploads/asset.png",
-                mediaId: "media-asset-1",
-                workflowId: "wf-asset-1",
-                type: "image",
-                width: 1,
-                height: 1,
-                ratio: "1:1",
-                sizeBytes: source?.size || 67,
-            });
-
-            try {
-                // (a) Valid image -> 200 OK
-                const validRes = await sendMultipartRequest(baseUrl, "/api/assets/upload", {
-                    filename: "valid.png",
-                    contentType: "image/png",
-                    payloadBuffer: VALID_PNG_1X1,
-                });
-                const legacyValidRes = await sendMultipartRequest(legacyDefaultBaseUrl, "/api/assets/upload", {
-                    filename: "valid.png",
-                    contentType: "image/png",
-                    payloadBuffer: VALID_PNG_1X1,
-                });
-                assert.equal(validRes.status, 200);
-                assert.equal(validRes.status, legacyValidRes.status);
-                assert.equal(validRes.body?.ok, true);
-
-                // (b) Spoofed MIME (disallowed HEIC magic bytes declared as image/png) -> 415 UNSUPPORTED_MEDIA_TYPE
-                const spoofRes = await sendMultipartRequest(baseUrl, "/api/assets/upload", {
-                    filename: "spoof.png",
-                    contentType: "image/png",
-                    payloadBuffer: buildMinimalHeicBuffer(),
-                });
-                const legacySpoofRes = await sendMultipartRequest(legacyDefaultBaseUrl, "/api/assets/upload", {
-                    filename: "spoof.png",
-                    contentType: "image/png",
-                    payloadBuffer: buildMinimalHeicBuffer(),
-                });
-                assert.equal(spoofRes.status, 415);
-                assert.equal(spoofRes.status, legacySpoofRes.status);
-                assert.equal(spoofRes.body?.code, "UNSUPPORTED_MEDIA_TYPE");
-                assert.equal(spoofRes.body?.code, legacySpoofRes.body?.code);
-                assert.match(
-                    spoofRes.body?.message || "",
-                    /Unsupported file type: image\/heic/,
-                    "routes/assets.js must be wired to DEFAULT_UPLOAD_POLICY"
-                );
-
-                // (c) Oversized image (> 20MB) -> 413 PAYLOAD_TOO_LARGE
-                const oversizedBuf = buildOversizedPngBuffer();
-                const overRes = await sendMultipartRequest(baseUrl, "/api/assets/upload", {
-                    filename: "huge.png",
-                    contentType: "image/png",
-                    payloadBuffer: oversizedBuf,
-                });
-                const legacyOverRes = await sendMultipartRequest(legacyDefaultBaseUrl, "/api/assets/upload", {
-                    filename: "huge.png",
-                    contentType: "image/png",
-                    payloadBuffer: oversizedBuf,
-                });
-                assert.equal(overRes.status, 413);
-                assert.equal(overRes.status, legacyOverRes.status);
-                assert.equal(overRes.body?.code, "PAYLOAD_TOO_LARGE");
-                assert.equal(overRes.body?.code, legacyOverRes.body?.code);
-
-                // (d1) application/octet-stream with real PNG bytes, (d2) application/octet-stream with garbage bytes,
-                // (e) declared image/png with real JPEG bytes
-                await assertDeclaredMimeMismatchAndOctetStreamParity(
-                    baseUrl,
-                    legacyDefaultBaseUrl,
-                    "/api/assets/upload"
-                );
-            } finally {
-                assetUploadService.uploadAsset = origUploadAsset;
-            }
-        });
-    });
-
-    describe("2. routes/mediaIngestRoutes.js — POST /api/media/ingest (DEFAULT_UPLOAD_POLICY)", () => {
-        it("matches legacy status and error code across valid image, spoofed MIME, oversized file, and application/octet-stream while enforcing DEFAULT_UPLOAD_POLICY stream sniffing", async () => {
-            const origUploadAsset = assetUploadService.uploadAsset;
-            assetUploadService.uploadAsset = async () => ({
-                url: "https://cdn.example.com/uploads/ingested.png",
-                mediaId: "media-ingest-1",
-                workflowId: "wf-ingest-1",
-                type: "image",
-                width: 1,
-                height: 1,
-                ratio: "1:1",
-                format: "PNG",
-                isNew: true,
-                media: { id: "media-ingest-1" },
-            });
-
-            try {
-                // (a) Valid image -> 200 OK
-                const validRes = await sendMultipartRequest(baseUrl, "/api/media/ingest", {
-                    filename: "valid.png",
-                    contentType: "image/png",
-                    payloadBuffer: VALID_PNG_1X1,
-                });
-                const legacyValidRes = await sendMultipartRequest(legacyDefaultBaseUrl, "/api/media/ingest", {
-                    filename: "valid.png",
-                    contentType: "image/png",
-                    payloadBuffer: VALID_PNG_1X1,
-                });
-                assert.equal(validRes.status, 200);
-                assert.equal(validRes.status, legacyValidRes.status);
-                assert.equal(validRes.body?.ok, true);
-
-                // (b) Spoofed MIME (disallowed HEIC magic bytes declared as image/png) -> 415 UNSUPPORTED_MEDIA_TYPE
-                const spoofRes = await sendMultipartRequest(baseUrl, "/api/media/ingest", {
-                    filename: "spoof.png",
-                    contentType: "image/png",
-                    payloadBuffer: buildMinimalHeicBuffer(),
-                });
-                const legacySpoofRes = await sendMultipartRequest(legacyDefaultBaseUrl, "/api/media/ingest", {
-                    filename: "spoof.png",
-                    contentType: "image/png",
-                    payloadBuffer: buildMinimalHeicBuffer(),
-                });
-                assert.equal(spoofRes.status, 415);
-                assert.equal(spoofRes.status, legacySpoofRes.status);
-                assert.equal(spoofRes.body?.code, "UNSUPPORTED_MEDIA_TYPE");
-                assert.equal(spoofRes.body?.code, legacySpoofRes.body?.code);
-                assert.match(
-                    spoofRes.body?.message || "",
-                    /Unsupported file type: image\/heic/,
-                    "routes/mediaIngestRoutes.js must be wired to DEFAULT_UPLOAD_POLICY"
-                );
-
-                // (c) Oversized image (> 20MB) -> 413 PAYLOAD_TOO_LARGE
-                const oversizedBuf = buildOversizedPngBuffer();
-                const overRes = await sendMultipartRequest(baseUrl, "/api/media/ingest", {
-                    filename: "huge.png",
-                    contentType: "image/png",
-                    payloadBuffer: oversizedBuf,
-                });
-                const legacyOverRes = await sendMultipartRequest(legacyDefaultBaseUrl, "/api/media/ingest", {
-                    filename: "huge.png",
-                    contentType: "image/png",
-                    payloadBuffer: oversizedBuf,
-                });
-                assert.equal(overRes.status, 413);
-                assert.equal(overRes.status, legacyOverRes.status);
-                assert.equal(overRes.body?.code, "PAYLOAD_TOO_LARGE");
-                assert.equal(overRes.body?.code, legacyOverRes.body?.code);
-
-                // (d1) application/octet-stream with real PNG bytes, (d2) application/octet-stream with garbage bytes,
-                // (e) declared image/png with real JPEG bytes
-                await assertDeclaredMimeMismatchAndOctetStreamParity(
-                    baseUrl,
-                    legacyDefaultBaseUrl,
-                    "/api/media/ingest"
-                );
-            } finally {
-                assetUploadService.uploadAsset = origUploadAsset;
-            }
-        });
-
-        it("strips client-supplied folder from req.body and logs warning when deprecated purpose is provided", async () => {
-            const origUploadAsset = assetUploadService.uploadAsset;
-            let capturedOptions = null;
-            assetUploadService.uploadAsset = async (opts) => {
-                capturedOptions = opts;
+            const origCreateAsset = assetService.createAssetWithOptionalMedia;
+            assetService.createAssetWithOptionalMedia = async ({ source }) => {
+                assert.ok(source?.buffer, "v1CreateAsset must receive req.file from upload middleware");
                 return {
-                    url: "https://cdn.example.com/uploads/ingested.png",
-                    mediaId: "media-ingest-1",
-                    workflowId: "wf-ingest-1",
-                    type: "image",
-                    width: 1,
-                    height: 1,
-                    ratio: "1:1",
-                    format: "PNG",
-                    isNew: true,
-                    media: { id: "media-ingest-1" },
+                    id: "asset-1",
+                    name: "Asset",
+                    primary_media_id: "media-asset-1",
+                    primary_media_url: "https://cdn.example.com/uploads/asset.png",
                 };
             };
 
             try {
-                const res = await sendMultipartRequest(baseUrl, "/api/media/ingest", {
+                // (a) Valid image -> 201 Created
+                const validRes = await sendMultipartRequest(baseUrl, "/v1/assets", {
+                    filename: "valid.png",
+                    contentType: "image/png",
+                    payloadBuffer: VALID_PNG_1X1,
+                });
+                const legacyValidRes = await sendMultipartRequest(legacyDefaultBaseUrl, "/v1/assets", {
+                    filename: "valid.png",
+                    contentType: "image/png",
+                    payloadBuffer: VALID_PNG_1X1,
+                });
+                assert.equal(validRes.status, 201);
+                assert.equal(validRes.status, legacyValidRes.status);
+                assert.equal(validRes.body?.data?.id, "asset-1");
+
+                // (b) Spoofed MIME (disallowed HEIC magic bytes declared as image/png) -> 415 UNSUPPORTED_MEDIA_TYPE
+                const spoofRes = await sendMultipartRequest(baseUrl, "/v1/assets", {
+                    filename: "spoof.png",
+                    contentType: "image/png",
+                    payloadBuffer: buildMinimalHeicBuffer(),
+                });
+                const legacySpoofRes = await sendMultipartRequest(legacyDefaultBaseUrl, "/v1/assets", {
+                    filename: "spoof.png",
+                    contentType: "image/png",
+                    payloadBuffer: buildMinimalHeicBuffer(),
+                });
+                assert.equal(spoofRes.status, 415);
+                assert.equal(spoofRes.status, legacySpoofRes.status);
+                assert.equal(spoofRes.body?.code, "UNSUPPORTED_MEDIA_TYPE");
+                assert.equal(spoofRes.body?.code, legacySpoofRes.body?.code);
+                assert.match(
+                    spoofRes.body?.message || "",
+                    /Unsupported file type: image\/heic/,
+                    "assetsRouter must be wired to DEFAULT_UPLOAD_POLICY"
+                );
+
+                // (c) Oversized image (> 20MB) -> 413 PAYLOAD_TOO_LARGE
+                const oversizedBuf = buildOversizedPngBuffer();
+                const overRes = await sendMultipartRequest(baseUrl, "/v1/assets", {
+                    filename: "huge.png",
+                    contentType: "image/png",
+                    payloadBuffer: oversizedBuf,
+                });
+                const legacyOverRes = await sendMultipartRequest(legacyDefaultBaseUrl, "/v1/assets", {
+                    filename: "huge.png",
+                    contentType: "image/png",
+                    payloadBuffer: oversizedBuf,
+                });
+                assert.equal(overRes.status, 413);
+                assert.equal(overRes.status, legacyOverRes.status);
+                assert.equal(overRes.body?.code, "PAYLOAD_TOO_LARGE");
+                assert.equal(overRes.body?.code, legacyOverRes.body?.code);
+
+                // (d1) application/octet-stream with real PNG bytes, (d2) application/octet-stream with garbage bytes,
+                // (e) declared image/png with real JPEG bytes
+                await assertDeclaredMimeMismatchAndOctetStreamParity(
+                    baseUrl,
+                    legacyDefaultBaseUrl,
+                    "/v1/assets"
+                );
+            } finally {
+                assetService.createAssetWithOptionalMedia = origCreateAsset;
+            }
+        });
+    });
+
+    describe("2. mediaRouter — POST /v1/media (DEFAULT_UPLOAD_POLICY)", () => {
+        it("matches legacy status and error code across valid image, spoofed MIME, oversized file, and application/octet-stream while enforcing DEFAULT_UPLOAD_POLICY stream sniffing", async () => {
+            const origUploadMedia = mediaService.uploadMedia;
+            mediaService.uploadMedia = async ({ source }) => {
+                assert.ok(source?.buffer, "createMedia must receive req.file from upload middleware");
+                return {
+                    id: "media-ingest-1",
+                    url: "https://cdn.example.com/uploads/ingested.png",
+                    status: "success",
+                    media_type: "image",
+                    width: 1,
+                    height: 1,
+                    aspect_ratio: "1:1",
+                };
+            };
+
+            try {
+                // (a) Valid image -> 201 Created
+                const validRes = await sendMultipartRequest(baseUrl, "/v1/media", {
+                    filename: "valid.png",
+                    contentType: "image/png",
+                    payloadBuffer: VALID_PNG_1X1,
+                });
+                const legacyValidRes = await sendMultipartRequest(legacyDefaultBaseUrl, "/v1/media", {
+                    filename: "valid.png",
+                    contentType: "image/png",
+                    payloadBuffer: VALID_PNG_1X1,
+                });
+                assert.equal(validRes.status, 201);
+                assert.equal(validRes.status, legacyValidRes.status);
+                assert.equal(validRes.body?.data?.id, "media-ingest-1");
+
+                // (b) Spoofed MIME (disallowed HEIC magic bytes declared as image/png) -> 415 UNSUPPORTED_MEDIA_TYPE
+                const spoofRes = await sendMultipartRequest(baseUrl, "/v1/media", {
+                    filename: "spoof.png",
+                    contentType: "image/png",
+                    payloadBuffer: buildMinimalHeicBuffer(),
+                });
+                const legacySpoofRes = await sendMultipartRequest(legacyDefaultBaseUrl, "/v1/media", {
+                    filename: "spoof.png",
+                    contentType: "image/png",
+                    payloadBuffer: buildMinimalHeicBuffer(),
+                });
+                assert.equal(spoofRes.status, 415);
+                assert.equal(spoofRes.status, legacySpoofRes.status);
+                assert.equal(spoofRes.body?.code, "UNSUPPORTED_MEDIA_TYPE");
+                assert.equal(spoofRes.body?.code, legacySpoofRes.body?.code);
+                assert.match(
+                    spoofRes.body?.message || "",
+                    /Unsupported file type: image\/heic/,
+                    "mediaRouter must be wired to DEFAULT_UPLOAD_POLICY"
+                );
+
+                // (c) Oversized image (> 20MB) -> 413 PAYLOAD_TOO_LARGE
+                const oversizedBuf = buildOversizedPngBuffer();
+                const overRes = await sendMultipartRequest(baseUrl, "/v1/media", {
+                    filename: "huge.png",
+                    contentType: "image/png",
+                    payloadBuffer: oversizedBuf,
+                });
+                const legacyOverRes = await sendMultipartRequest(legacyDefaultBaseUrl, "/v1/media", {
+                    filename: "huge.png",
+                    contentType: "image/png",
+                    payloadBuffer: oversizedBuf,
+                });
+                assert.equal(overRes.status, 413);
+                assert.equal(overRes.status, legacyOverRes.status);
+                assert.equal(overRes.body?.code, "PAYLOAD_TOO_LARGE");
+                assert.equal(overRes.body?.code, legacyOverRes.body?.code);
+
+                // (d1) application/octet-stream with real PNG bytes, (d2) application/octet-stream with garbage bytes,
+                // (e) declared image/png with real JPEG bytes
+                await assertDeclaredMimeMismatchAndOctetStreamParity(
+                    baseUrl,
+                    legacyDefaultBaseUrl,
+                    "/v1/media"
+                );
+            } finally {
+                mediaService.uploadMedia = origUploadMedia;
+            }
+        });
+
+        it("strips client-supplied folder and deprecated purpose from multipart req.body on POST /v1/media", async () => {
+            const origUploadMedia = mediaService.uploadMedia;
+            let capturedOptions = null;
+            mediaService.uploadMedia = async (opts) => {
+                capturedOptions = opts;
+                return {
+                    id: "media-ingest-1",
+                    url: "https://cdn.example.com/uploads/ingested.png",
+                    status: "success",
+                    media_type: "image",
+                };
+            };
+
+            try {
+                const res = await sendMultipartRequest(baseUrl, "/v1/media", {
                     filename: "valid.png",
                     contentType: "image/png",
                     payloadBuffer: VALID_PNG_1X1,
@@ -1764,33 +1758,28 @@ describe("Ticket 02b — Upload Routers Policy Wiring & Route-Level Parity Tests
                     },
                 });
 
-                assert.equal(res.status, 200);
-                assert.ok(capturedOptions, "assetUploadService.uploadAsset must be called");
-                assert.equal(capturedOptions.folder, undefined, "routes/mediaIngestRoutes must NOT pass client folder to uploadAsset");
+                assert.equal(res.status, 201);
+                assert.ok(capturedOptions, "mediaService.uploadMedia must be called");
+                assert.equal(capturedOptions.folder, undefined, "mediaRouter must NOT pass client folder to uploadMedia");
+                assert.equal(capturedOptions.purpose, undefined, "mediaRouter must NOT pass deprecated purpose to uploadMedia");
                 assert.equal(capturedOptions.projectId, "proj-1");
             } finally {
-                assetUploadService.uploadAsset = origUploadAsset;
+                mediaService.uploadMedia = origUploadMedia;
             }
         });
 
-        it("sanitizes purpose in warning log: strips control characters and truncates to 64 chars", async () => {
-            const origUploadAsset = assetUploadService.uploadAsset;
-            assetUploadService.uploadAsset = async () => ({
+        it("safely ignores malicious purpose control characters on multipart POST /v1/media", async () => {
+            const origUploadMedia = mediaService.uploadMedia;
+            mediaService.uploadMedia = async () => ({
+                id: "media-ingest-2",
                 url: "https://cdn.example.com/uploads/ingested.png",
-                mediaId: "media-ingest-2",
-                workflowId: "wf-ingest-2",
-                type: "image",
-                width: 1,
-                height: 1,
-                ratio: "1:1",
-                format: "PNG",
-                isNew: true,
-                media: { id: "media-ingest-2" },
+                status: "success",
+                media_type: "image",
             });
 
             try {
                 const maliciousPurpose = "malicious_\x00\r\n\x1b[31mevil_preset_" + "A".repeat(100);
-                const res = await sendMultipartRequest(baseUrl, "/api/media/ingest", {
+                const res = await sendMultipartRequest(baseUrl, "/v1/media", {
                     filename: "valid.png",
                     contentType: "image/png",
                     payloadBuffer: VALID_PNG_1X1,
@@ -1800,20 +1789,20 @@ describe("Ticket 02b — Upload Routers Policy Wiring & Route-Level Parity Tests
                     },
                 });
 
-                assert.equal(res.status, 200);
-                assert.equal(res.body?.ok, true);
+                assert.equal(res.status, 201);
+                assert.equal(res.body?.data?.id, "media-ingest-2");
             } finally {
-                assetUploadService.uploadAsset = origUploadAsset;
+                mediaService.uploadMedia = origUploadMedia;
             }
         });
     });
 
-    describe("3. routes/elementRoutes.js — POST /api/v2/elements/:id/images (ELEMENT_REFERENCE_UPLOAD_POLICY + preUploadElementCapacityGuard ordering)", () => {
+    describe("3. elementsRouter — POST /v1/elements/:id/media (ELEMENT_REFERENCE_UPLOAD_POLICY + v1PreUploadElementCapacityGuard ordering)", () => {
         const ELEMENT_ID = "00000000-0000-0000-0000-000000000001";
 
-        it("runs preUploadElementCapacityGuard BEFORE upload middleware (fail-fast before Multer parses stream) and enforces ELEMENT_REFERENCE_UPLOAD_POLICY", async () => {
+        it("runs v1PreUploadElementCapacityGuard BEFORE upload middleware (fail-fast before Multer parses stream) and enforces ELEMENT_REFERENCE_UPLOAD_POLICY", async () => {
             const origAssertUploadAllowed = elementMediaService.assertUploadAllowed;
-            const origAddReferenceMedia = elementMediaService.addReferenceMedia;
+            const origAddMedia = elementMediaService.addMedia;
             const origElementsRepo = db.elements;
 
             const callOrder = [];
@@ -1821,11 +1810,11 @@ describe("Ticket 02b — Upload Routers Policy Wiring & Route-Level Parity Tests
 
             db.elements = {
                 ...origElementsRepo,
-                findById: async (id) => ({ id, user_id: "test-user-02b", project_id: "proj-1", workflow_id: "wf-elem-1" }),
-                resolveRecord: async (id) => ({ id, user_id: "test-user-02b", project_id: "proj-1", workflow_id: "wf-elem-1" }),
+                findById: async (id) => ({ id, user_id: "test-user-02b", project_id: "proj-1" }),
+                resolveRecord: async (id) => ({ id, user_id: "test-user-02b", project_id: "proj-1" }),
             };
 
-            elementMediaService.assertUploadAllowed = async ({ elementId, userId }) => {
+            elementMediaService.assertUploadAllowed = async ({ elementId }) => {
                 callOrder.push("preUploadElementCapacityGuard");
                 if (guardShouldRejectFull) {
                     const err = new Error("Maximum 6 reference images allowed per element");
@@ -1836,49 +1825,51 @@ describe("Ticket 02b — Upload Routers Policy Wiring & Route-Level Parity Tests
                 return { allowed: true, currentCount: 0, maxAllowed: 6, remainingSlots: 6, workflowId: elementId };
             };
 
-            elementMediaService.addReferenceMedia = async ({ file }) => {
-                assert.ok(file?.buffer, "Multer upload.single('file') must populate req.file before addImageToElement");
-                callOrder.push("upload->addImageToElement");
-                return { media: { id: "media-elem-1", url: "https://cdn.example.com/elem.png" } };
+            elementMediaService.addMedia = async ({ source }) => {
+                assert.ok(source?.buffer, "Multer upload.single('file') must populate req.file before v1AddElementMedia");
+                callOrder.push("upload->v1AddElementMedia");
+                return { media_id: "media-elem-1", url: "https://cdn.example.com/elem.png", is_cover: true };
             };
 
             try {
                 // 1. Order check when Element is full: sending application/octet-stream (which Multer would reject with 415)
-                // must return 400 LIMIT_EXCEEDED from preUploadElementCapacityGuard BEFORE Multer runs
+                // must return 400 limit_exceeded from v1PreUploadElementCapacityGuard BEFORE Multer runs
                 guardShouldRejectFull = true;
-                const fullRes = await sendMultipartRequest(baseUrl, `/api/v2/elements/${ELEMENT_ID}/images`, {
+                const fullRes = await sendMultipartRequest(baseUrl, `/v1/elements/${ELEMENT_ID}/media`, {
                     filename: "raw.bin",
                     contentType: "application/octet-stream",
                     payloadBuffer: VALID_PNG_1X1,
                 });
-                assert.equal(fullRes.status, 400, "preUploadElementCapacityGuard must short-circuit with 400 before Multer 415");
-                assert.equal(fullRes.body?.code, "LIMIT_EXCEEDED");
+                assert.equal(fullRes.status, 400, "v1PreUploadElementCapacityGuard must short-circuit with 400 before Multer 415");
+                assert.equal(fullRes.body?.error?.type, "validation_error");
+                assert.equal(fullRes.body?.error?.code, "limit_exceeded");
                 assert.deepEqual(callOrder, ["preUploadElementCapacityGuard"]);
 
                 // 2. (a) Valid image -> 201 Created and exact middleware execution order
                 guardShouldRejectFull = false;
                 callOrder.length = 0;
-                const validRes = await sendMultipartRequest(baseUrl, `/api/v2/elements/${ELEMENT_ID}/images`, {
+                const validRes = await sendMultipartRequest(baseUrl, `/v1/elements/${ELEMENT_ID}/media`, {
                     filename: "valid.png",
                     contentType: "image/png",
                     payloadBuffer: VALID_PNG_1X1,
                 });
-                const legacyValidRes = await sendMultipartRequest(legacyDefaultBaseUrl, `/api/v2/elements/${ELEMENT_ID}/images`, {
+                const legacyValidRes = await sendMultipartRequest(legacyDefaultBaseUrl, `/v1/elements/${ELEMENT_ID}/media`, {
                     filename: "valid.png",
                     contentType: "image/png",
                     payloadBuffer: VALID_PNG_1X1,
                 });
                 assert.equal(validRes.status, 201);
                 assert.equal(validRes.status, legacyValidRes.status);
-                assert.deepEqual(callOrder, ["preUploadElementCapacityGuard", "upload->addImageToElement"]);
+                assert.equal(validRes.body?.data?.media_id, "media-elem-1");
+                assert.deepEqual(callOrder, ["preUploadElementCapacityGuard", "upload->v1AddElementMedia"]);
 
                 // 3. (b) Spoofed MIME (MP4 video bytes declared as image/png) -> 415 UNSUPPORTED_MEDIA_TYPE
-                const spoofRes = await sendMultipartRequest(baseUrl, `/api/v2/elements/${ELEMENT_ID}/images`, {
+                const spoofRes = await sendMultipartRequest(baseUrl, `/v1/elements/${ELEMENT_ID}/media`, {
                     filename: "spoof.png",
                     contentType: "image/png",
                     payloadBuffer: buildMinimalMp4Buffer(),
                 });
-                const legacySpoofRes = await sendMultipartRequest(legacyDefaultBaseUrl, `/api/v2/elements/${ELEMENT_ID}/images`, {
+                const legacySpoofRes = await sendMultipartRequest(legacyDefaultBaseUrl, `/v1/elements/${ELEMENT_ID}/media`, {
                     filename: "spoof.png",
                     contentType: "image/png",
                     payloadBuffer: buildMinimalMp4Buffer(),
@@ -1890,17 +1881,17 @@ describe("Ticket 02b — Upload Routers Policy Wiring & Route-Level Parity Tests
                 assert.match(
                     spoofRes.body?.message || "",
                     /Unsupported file type: video\/mp4/,
-                    "routes/elementRoutes.js must be wired to ELEMENT_REFERENCE_UPLOAD_POLICY"
+                    "elementsRouter must be wired to ELEMENT_REFERENCE_UPLOAD_POLICY"
                 );
 
                 // 4. (c) Oversized image (> 20MB) -> 413 PAYLOAD_TOO_LARGE
                 const oversizedBuf = buildOversizedPngBuffer();
-                const overRes = await sendMultipartRequest(baseUrl, `/api/v2/elements/${ELEMENT_ID}/images`, {
+                const overRes = await sendMultipartRequest(baseUrl, `/v1/elements/${ELEMENT_ID}/media`, {
                     filename: "huge.png",
                     contentType: "image/png",
                     payloadBuffer: oversizedBuf,
                 });
-                const legacyOverRes = await sendMultipartRequest(legacyDefaultBaseUrl, `/api/v2/elements/${ELEMENT_ID}/images`, {
+                const legacyOverRes = await sendMultipartRequest(legacyDefaultBaseUrl, `/v1/elements/${ELEMENT_ID}/media`, {
                     filename: "huge.png",
                     contentType: "image/png",
                     payloadBuffer: oversizedBuf,
@@ -1915,17 +1906,17 @@ describe("Ticket 02b — Upload Routers Policy Wiring & Route-Level Parity Tests
                 await assertDeclaredMimeMismatchAndOctetStreamParity(
                     baseUrl,
                     legacyDefaultBaseUrl,
-                    `/api/v2/elements/${ELEMENT_ID}/images`
+                    `/v1/elements/${ELEMENT_ID}/media`
                 );
             } finally {
                 elementMediaService.assertUploadAllowed = origAssertUploadAllowed;
-                elementMediaService.addReferenceMedia = origAddReferenceMedia;
+                elementMediaService.addMedia = origAddMedia;
                 db.elements = origElementsRepo;
             }
         });
     });
 
-    describe("4. routes/characters.js — sheet vs detail UploadPolicy wiring & middleware parity guard", () => {
+    describe("4. charactersRouter — sheet vs detail UploadPolicy wiring & middleware parity guard", () => {
         const CHAR_ID = "00000000-0000-0000-0000-000000000009";
 
         it("fails if CHARACTER_SHEET_UPLOAD_POLICY and CHARACTER_DETAIL_UPLOAD_POLICY ever differ in any field consumed by createUploadMiddleware (imageLimit, videoLimit, maxSizeBytes, allowedMimeTypes)", () => {
@@ -1942,62 +1933,46 @@ describe("Ticket 02b — Upload Routers Policy Wiring & Route-Level Parity Tests
             );
 
             // Verify router mounts one middleware instance per policy:
-            // /create, /, /character, /:characterId/sheet-media, and /:characterId/upload share uploadSheet;
-            // /:characterId/media mounts the separate uploadDetail instance.
+            // POST / mounts uploadCharacterSheet; POST /:id/media mounts the separate uploadCharacterDetail instance.
             const routeMiddlewareByPath = new Map();
             for (const layer of charactersRouter.stack) {
                 if (layer.route && layer.route.methods?.post) {
                     routeMiddlewareByPath.set(layer.route.path, layer.route.stack[0]?.handle);
                 }
             }
-            const sheetMwHandle = routeMiddlewareByPath.get("/create");
-            const detailMwHandle = routeMiddlewareByPath.get("/:characterId/media");
+            const sheetMwHandle = routeMiddlewareByPath.get("/");
+            const detailMwHandle = routeMiddlewareByPath.get("/:id/media");
             assert.equal(typeof sheetMwHandle, "function");
             assert.equal(typeof detailMwHandle, "function");
             assert.notEqual(
                 sheetMwHandle,
                 detailMwHandle,
-                "/:characterId/media must use a dedicated uploadDetail middleware instance distinct from uploadSheet"
+                "/:id/media must use a dedicated uploadCharacterDetail middleware instance distinct from uploadCharacterSheet"
             );
-            for (const sheetRoutePath of ["/create", "/", "/character", "/:characterId/sheet-media", "/:characterId/upload"]) {
-                assert.equal(
-                    routeMiddlewareByPath.get(sheetRoutePath),
-                    sheetMwHandle,
-                    `${sheetRoutePath} must use the uploadSheet (CHARACTER_SHEET_UPLOAD_POLICY) middleware instance`
-                );
-            }
         });
 
-        it("wires all 6 character upload endpoints to CHARACTER_SHEET_UPLOAD_POLICY / CHARACTER_DETAIL_UPLOAD_POLICY and matches legacy status and error codes", async () => {
-            const origCreateCharacter = characterService.createCharacter;
-            const origAddMedia = characterService.addMediaToCharacter;
-            const origSetSheet = characterService.setCharacterSheetMedia;
+        it("wires /v1/characters upload endpoints to CHARACTER_SHEET_UPLOAD_POLICY / CHARACTER_DETAIL_UPLOAD_POLICY and matches legacy status and error codes", async () => {
+            const origCreateCharacterV1 = characterService.createCharacterV1;
+            const origAddMediaV1 = characterService.addMediaV1;
 
-            characterService.createCharacter = async ({ file }) => {
-                assert.ok(file?.buffer, "createCharacter must receive req.file from uploadSheet");
-                return { characterId: CHAR_ID, media: { id: "media-char-sheet" } };
+            characterService.createCharacterV1 = async ({ source }) => {
+                assert.ok(source?.buffer, "createCharacterV1 must receive req.file from uploadCharacterSheet");
+                return { id: CHAR_ID, name: "Hero", sheet_media_id: "media-char-sheet" };
             };
-            characterService.addMediaToCharacter = async ({ file }) => {
-                assert.ok(file?.buffer, "addMediaToCharacter must receive req.file from uploadDetail");
-                return { media: { id: "media-char-detail" } };
-            };
-            characterService.setCharacterSheetMedia = async ({ file }) => {
-                assert.ok(file?.buffer, "setCharacterSheetMedia must receive req.file from uploadSheet");
-                return { media: { id: "media-char-sheet-replace" } };
+            characterService.addMediaV1 = async ({ source, role }) => {
+                assert.ok(source?.buffer, "addMediaV1 must receive req.file from uploadCharacterDetail");
+                return { media_id: `media-char-${role}`, role };
             };
 
             const endpoints = [
-                { path: "/api/characters/create", fields: { project_id: "proj-1", name: "Hero" } },
-                { path: "/api/characters", fields: { project_id: "proj-1", name: "Hero" } },
-                { path: "/api/characters/character", fields: { project_id: "proj-1", name: "Hero" } },
-                { path: `/api/characters/${CHAR_ID}/media`, fields: { projectId: "proj-1" } },
-                { path: `/api/characters/${CHAR_ID}/sheet-media`, fields: { projectId: "proj-1" } },
-                { path: `/api/characters/${CHAR_ID}/upload`, fields: { projectId: "proj-1", type: "sheet" } },
+                { path: "/v1/characters", fields: { project_id: "proj-1", name: "Hero" } },
+                { path: `/v1/characters/${CHAR_ID}/media`, fields: { role: "detail" } },
+                { path: `/v1/characters/${CHAR_ID}/media`, fields: { role: "sheet" } },
             ];
 
             try {
                 for (const { path, fields } of endpoints) {
-                    // (a) Valid image -> 200 OK
+                    // (a) Valid image -> 201 Created
                     const validRes = await sendMultipartRequest(baseUrl, path, {
                         filename: "valid.png",
                         contentType: "image/png",
@@ -2010,9 +1985,9 @@ describe("Ticket 02b — Upload Routers Policy Wiring & Route-Level Parity Tests
                         payloadBuffer: VALID_PNG_1X1,
                         fields,
                     });
-                    assert.equal(validRes.status, 200, `${path}: valid image must return 200`);
+                    assert.equal(validRes.status, 201, `${path}: valid image must return 201`);
                     assert.equal(validRes.status, legacyValidRes.status);
-                    assert.equal(validRes.body?.ok, true);
+                    assert.ok(validRes.body?.data, `${path}: response must return canonical { data } envelope`);
 
                     // (b) Spoofed MIME (MP4 bytes declared as image/png) -> 415 UNSUPPORTED_MEDIA_TYPE
                     const spoofRes = await sendMultipartRequest(baseUrl, path, {
@@ -2047,9 +2022,9 @@ describe("Ticket 02b — Upload Routers Policy Wiring & Route-Level Parity Tests
                     );
                 }
 
-                // (c) Oversized image (> 20MB) on sheet route (/create) and detail route (/:characterId/media) -> 413 PAYLOAD_TOO_LARGE
+                // (c) Oversized image (> 20MB) on sheet route (/v1/characters) and detail route (/v1/characters/:id/media) -> 413 PAYLOAD_TOO_LARGE
                 const oversizedBuf = buildOversizedPngBuffer();
-                for (const path of ["/api/characters/create", `/api/characters/${CHAR_ID}/media`]) {
+                for (const path of ["/v1/characters", `/v1/characters/${CHAR_ID}/media`]) {
                     const overRes = await sendMultipartRequest(baseUrl, path, {
                         filename: "huge.png",
                         contentType: "image/png",
@@ -2068,9 +2043,8 @@ describe("Ticket 02b — Upload Routers Policy Wiring & Route-Level Parity Tests
                     assert.equal(overRes.body?.code, legacyOverRes.body?.code);
                 }
             } finally {
-                characterService.createCharacter = origCreateCharacter;
-                characterService.addMediaToCharacter = origAddMedia;
-                characterService.setCharacterSheetMedia = origSetSheet;
+                characterService.createCharacterV1 = origCreateCharacterV1;
+                characterService.addMediaV1 = origAddMediaV1;
             }
         });
     });

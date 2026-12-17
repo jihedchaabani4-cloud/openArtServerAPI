@@ -4,13 +4,14 @@ import { AssetRepository, AssetAuthorizationService } from "#media/tools";
 import { ResolveRefsNode } from "../../../src/systems/workflow-engine/internal/nodes/index.js";
 import express from "express";
 import http from "node:http";
-import { workflowsRouter, imagesRouter, videoRouter } from "#generation/api";
+import { imagesRouter, videoRouter } from "#generation/api";
 import { db, workflowDispatcher, elementService, assetMediaService } from "../../../src/container.js";
 import { rateLimitRedisConnection, redisConnection, workerRedisConnection } from "#shared/redis";
 import { supabase } from "#shared/db/supabase.js";
 import { toMediaIdList } from "#identity/tools";
 import { resetLimitersForTest } from "../../../src/systems/identity/internal/middleware/rateLimit.js";
 import apiRouter from "../../../src/api/routes.js";
+import v1Router from "../../../src/api/v1/routes.js";
 
 // ─── Source: workflowAuthorizationFailClosed.test.js ───
 {
@@ -143,15 +144,21 @@ describe("AssetAuthorizationService — fail-closed ownership", () => {
 
 // ─── Source: collectionItemOwnershipBoundary.test.js ───
 {
-describe("RC1.1-R2 — Collection Items Ownership & Generic Delete Helpers Boundary Tests", () => {
+describe("RC1.1-R2 — Asset Ownership & Retired Workflow Item Routes Boundary Tests", () => {
   let server;
   let baseUrl;
   let activeUserId = "user-alice";
   let origGetUser;
 
   // Spies and original mocks
-  let originalCollectionItems;
-  let deletedItemIds = [];
+  let origAssetsFindOwnershipByIds;
+  let origAssetsFindById;
+  let origAssetsSoftDeleteAsset;
+  let origAssetsUpdateFields;
+  let origAssetMediaFindStatuses;
+  let origAssetMediaFindByAssetIds;
+  let deletedAssetIds = [];
+  let assetRows = new Map();
 
   after(async () => {
     supabase.auth.getUser = origGetUser;
@@ -179,7 +186,8 @@ describe("RC1.1-R2 — Collection Items Ownership & Generic Delete Helpers Bound
 
     const app = express();
     app.use(express.json());
-    app.use("/api/workflows", workflowsRouter);
+    app.use("/v1", v1Router);
+    app.use("/api", apiRouter);
     app.use((err, req, res, next) => {
       res.status(err.statusCode || 500).json({
         ok: false,
@@ -194,36 +202,79 @@ describe("RC1.1-R2 — Collection Items Ownership & Generic Delete Helpers Bound
   });
 
   beforeEach(() => {
-    deletedItemIds = [];
-    originalCollectionItems = db.collection_items;
+    deletedAssetIds = [];
+    assetRows = new Map([
+      [
+        "asset-alice-1",
+        {
+          id: "asset-alice-1",
+          project_id: "proj-alice",
+          user_id: "user-alice",
+          display_name: "Alice Asset",
+          source_type: "generation",
+          favorited: false,
+          deleted_at: null,
+          project: { user_id: "user-alice" },
+        },
+      ],
+      [
+        "asset-bob-1",
+        {
+          id: "asset-bob-1",
+          project_id: "proj-bob",
+          user_id: "user-bob",
+          display_name: "Bob Asset",
+          source_type: "generation",
+          favorited: false,
+          deleted_at: null,
+          project: { user_id: "user-bob" },
+        },
+      ],
+    ]);
 
-    // Mock collection_items repository
-    db.collection_items = {
-      findById: async (id) => {
-        if (id === "item-alice-1") {
-          return { id: "item-alice-1", user_id: "user-alice" };
-        }
-        if (id === "item-bob-1") {
-          return { id: "item-bob-1", user_id: "user-bob" };
-        }
-        return null;
-      },
-      delete: async (id) => {
-        deletedItemIds.push(id);
-        return true;
-      },
+    origAssetsFindOwnershipByIds = db.assets.findOwnershipByIds;
+    origAssetsFindById = db.assets.findById;
+    origAssetsSoftDeleteAsset = db.assets.softDeleteAsset;
+    origAssetsUpdateFields = db.assets.updateFields;
+    origAssetMediaFindStatuses = db.assetMedia.findMediaStatusesByAssetIds;
+    origAssetMediaFindByAssetIds = db.assetMedia.findByAssetIds;
+
+    db.assets.findOwnershipByIds = async (ids) =>
+      (ids || []).map((id) => assetRows.get(id)).filter(Boolean);
+    db.assets.findById = async (id) => assetRows.get(id) || null;
+    db.assets.softDeleteAsset = async ({ assetId }) => {
+      deletedAssetIds.push(assetId);
+      const row = assetRows.get(assetId);
+      const deleted_at = new Date().toISOString();
+      if (row) row.deleted_at = deleted_at;
+      return { ...row, deleted_at };
     };
+    db.assets.updateFields = async (id, patch) => {
+      const row = assetRows.get(id);
+      if (!row) return null;
+      const updated = { ...row, ...patch };
+      assetRows.set(id, updated);
+      return updated;
+    };
+    db.assetMedia.findMediaStatusesByAssetIds = async (ids) =>
+      new Map((ids || []).map((id) => [id, [{ id: `m-${id}`, status: "success" }]]));
+    db.assetMedia.findByAssetIds = async () => [];
   });
 
   afterEach(() => {
-    db.collection_items = originalCollectionItems;
+    db.assets.findOwnershipByIds = origAssetsFindOwnershipByIds;
+    db.assets.findById = origAssetsFindById;
+    db.assets.softDeleteAsset = origAssetsSoftDeleteAsset;
+    db.assets.updateFields = origAssetsUpdateFields;
+    db.assetMedia.findMediaStatusesByAssetIds = origAssetMediaFindStatuses;
+    db.assetMedia.findByAssetIds = origAssetMediaFindByAssetIds;
   });
 
-  // ── TEST 1: Foreign user deleting collection item returns 404 and prevents deletion ──
-  it("TEST 1: Foreign user calling DELETE /api/workflows/items/:id gets 404 and item is NOT deleted", async () => {
-    activeUserId = "user-alice"; // Alice attempts to delete Bob's item
+  // ── TEST 1: Foreign user deleting asset returns 404 and prevents deletion ──
+  it("TEST 1: Foreign user calling DELETE /v1/assets/:id gets 404 and asset is NOT deleted", async () => {
+    activeUserId = "user-alice"; // Alice attempts to delete Bob's asset
 
-    const res = await fetch(`${baseUrl}/api/workflows/items/item-bob-1`, {
+    const res = await fetch(`${baseUrl}/v1/assets/asset-bob-1`, {
       method: "DELETE",
       headers: {
         "Authorization": `Bearer token-${activeUserId}`,
@@ -232,16 +283,16 @@ describe("RC1.1-R2 — Collection Items Ownership & Generic Delete Helpers Bound
 
     const body = await res.json();
     assert.equal(res.status, 404, `Expected 404, got ${res.status}: ${JSON.stringify(body)}`);
-    assert.equal(body.ok, false);
-    assert.match(body.message, /not found/i);
-    assert.equal(deletedItemIds.length, 0, "No deletion should have occurred for foreign item");
+    assert.equal(body.error?.type, "not_found_error");
+    assert.match(body.error?.message, /not found/i);
+    assert.equal(deletedAssetIds.length, 0, "No deletion should have occurred for foreign asset");
   });
 
-  // ── TEST 2: Owner deleting collection item succeeds ──
-  it("TEST 2: Owner calling DELETE /api/workflows/items/:id succeeds with 200", async () => {
-    activeUserId = "user-alice"; // Alice deletes her own item
+  // ── TEST 2: Owner deleting asset succeeds ──
+  it("TEST 2: Owner calling DELETE /v1/assets/:id succeeds with 200", async () => {
+    activeUserId = "user-alice"; // Alice deletes her own asset
 
-    const res = await fetch(`${baseUrl}/api/workflows/items/item-alice-1`, {
+    const res = await fetch(`${baseUrl}/v1/assets/asset-alice-1`, {
       method: "DELETE",
       headers: {
         "Authorization": `Bearer token-${activeUserId}`,
@@ -250,42 +301,60 @@ describe("RC1.1-R2 — Collection Items Ownership & Generic Delete Helpers Bound
 
     const body = await res.json();
     assert.equal(res.status, 200, `Expected 200, got ${res.status}: ${JSON.stringify(body)}`);
-    assert.equal(body.ok, true);
-    assert.deepEqual(deletedItemIds, ["item-alice-1"], "Expected item-alice-1 to be deleted");
+    assert.equal(body.data?.trashed, true);
+    assert.deepEqual(deletedAssetIds, ["asset-alice-1"], "Expected asset-alice-1 to be trashed");
   });
 
-  // ── TEST 3: Foreign user toggling like on collection item returns 404 ──
-  it("TEST 3: Foreign user calling PATCH /api/workflows/items/:id/like gets 404", async () => {
-    activeUserId = "user-alice"; // Alice attempts to toggle like on Bob's item
+  // ── TEST 3: Foreign user updating favorited on asset returns 404 ──
+  it("TEST 3: Foreign user calling PATCH /v1/assets/:id gets 404", async () => {
+    activeUserId = "user-alice"; // Alice attempts to favorite Bob's asset
 
-    const res = await fetch(`${baseUrl}/api/workflows/items/item-bob-1/like`, {
+    const res = await fetch(`${baseUrl}/v1/assets/asset-bob-1`, {
       method: "PATCH",
       headers: {
         "Authorization": `Bearer token-${activeUserId}`,
+        "Content-Type": "application/json",
       },
+      body: JSON.stringify({ favorited: true }),
     });
 
     const body = await res.json();
     assert.equal(res.status, 404, `Expected 404, got ${res.status}: ${JSON.stringify(body)}`);
-    assert.equal(body.ok, false);
-    assert.match(body.message, /not found/i);
+    assert.equal(body.error?.type, "not_found_error");
+    assert.match(body.error?.message, /not found/i);
   });
 
-  // ── TEST 4: Owner toggling like on collection item succeeds ──
-  it("TEST 4: Owner calling PATCH /api/workflows/items/:id/like returns 501 NOT_SUPPORTED", async () => {
-    activeUserId = "user-alice"; // Alice toggles like on her own item
+  // ── TEST 4: Owner toggling favorite on asset succeeds ──
+  it("TEST 4: Owner calling PATCH /v1/assets/:id with favorited succeeds with 200", async () => {
+    activeUserId = "user-alice"; // Alice favorites her own asset
 
-    const res = await fetch(`${baseUrl}/api/workflows/items/item-alice-1/like`, {
+    const res = await fetch(`${baseUrl}/v1/assets/asset-alice-1`, {
       method: "PATCH",
       headers: {
         "Authorization": `Bearer token-${activeUserId}`,
+        "Content-Type": "application/json",
       },
+      body: JSON.stringify({ favorited: true }),
     });
 
     const body = await res.json();
-    assert.equal(res.status, 501, `Expected 501, got ${res.status}: ${JSON.stringify(body)}`);
-    assert.equal(body.ok, false);
-    assert.equal(body.errorCode, "NOT_SUPPORTED");
+    assert.equal(res.status, 200, `Expected 200, got ${res.status}: ${JSON.stringify(body)}`);
+    assert.equal(body.data?.favorited, true);
+  });
+
+  // ── TEST 5: Retired /api/workflows/items/* routes return 404 on apiRouter ──
+  it("TEST 5: Retired DELETE /api/workflows/items/:id and PATCH /api/workflows/items/:id/like return 404 on apiRouter", async () => {
+    const delRes = await fetch(`${baseUrl}/api/workflows/items/asset-alice-1`, {
+      method: "DELETE",
+      headers: { "Authorization": "Bearer token-user-alice" },
+    });
+    assert.equal(delRes.status, 404);
+
+    const likeRes = await fetch(`${baseUrl}/api/workflows/items/asset-alice-1/like`, {
+      method: "PATCH",
+      headers: { "Authorization": "Bearer token-user-alice" },
+    });
+    assert.equal(likeRes.status, 404);
   });
 });
 }
@@ -865,6 +934,7 @@ describe("Workflow user_id Persistence, updateFolderId Hardening, and UUID Valid
 
     const app = express();
     app.use(express.json());
+    app.use("/v1", v1Router);
     app.use("/api", apiRouter);
     app.use("/api/images", imagesRouter);
     app.use("/api/video", videoRouter);
@@ -894,7 +964,22 @@ describe("Workflow user_id Persistence, updateFolderId Hardening, and UUID Valid
     }
   });
 
+  let origDbMethods;
+
   beforeEach(() => {
+    origDbMethods = {
+      projectsFindByUser: db.projects.findByUser,
+      projectsFindById: db.projects.findById,
+      projectsFindOwnedProject: db.projects.findOwnedProject,
+      foldersFindOwned: db.folders.findOwned,
+      foldersFindOwnedInProject: db.folders.findOwnedInProject,
+      assetsFindById: db.assets.findById,
+      assetsFindOwnershipByIds: db.assets.findOwnershipByIds,
+      assetsUpdateFields: db.assets.updateFields,
+      assetsUpdateFolderId: db.assets.updateFolderId,
+      assetMediaFindByAssetIds: db.assetMedia.findByAssetIds,
+    };
+
     const userA = "00000000-0000-0000-0000-000000000001";
     const userB = "00000000-0000-0000-0000-000000000002";
     const projA = "11111111-1111-1111-1111-111111111111";
@@ -924,6 +1009,7 @@ describe("Workflow user_id Persistence, updateFolderId Hardening, and UUID Valid
         user_id: null, // Legacy / unpopulated user_id
         folder_id: null,
         display_name: "Legacy Workflow",
+        source_type: "generation",
         create_time: new Date().toISOString(),
       },
     ];
@@ -934,6 +1020,9 @@ describe("Workflow user_id Persistence, updateFolderId Hardening, and UUID Valid
     };
     db.projects.findById = async (projectId) => {
       return projects.find((proj) => proj.id === projectId) || null;
+    };
+    db.projects.findOwnedProject = async (projectId, userId) => {
+      return projects.find((proj) => proj.id === projectId && proj.user_id === userId) || null;
     };
 
     db.folders.findOwned = async (folderId, userId) => {
@@ -950,6 +1039,22 @@ describe("Workflow user_id Persistence, updateFolderId Hardening, and UUID Valid
     db.assets.findById = async (id) => {
       return workflows.find((w) => w.id === id) || null;
     };
+    db.assets.findOwnershipByIds = async (ids) => {
+      return (ids || [])
+        .map((id) => {
+          const wf = workflows.find((w) => w.id === id);
+          if (!wf) return null;
+          const proj = projects.find((p) => p.id === wf.project_id);
+          return { id: wf.id, project: proj ? { user_id: proj.user_id } : null };
+        })
+        .filter(Boolean);
+    };
+    db.assets.updateFields = async (id, patch) => {
+      const wf = workflows.find((w) => w.id === id);
+      if (!wf) return null;
+      Object.assign(wf, patch);
+      return wf;
+    };
     db.assets.updateFolderId = async (workflowId, folderId, userId, projectId) => {
       if (!workflowId || !userId || !projectId) {
         throw new Error("workflowId, userId, and projectId are required");
@@ -965,6 +1070,22 @@ describe("Workflow user_id Persistence, updateFolderId Hardening, and UUID Valid
       wf.user_id = userId;
       return wf;
     };
+    db.assetMedia.findByAssetIds = async () => [];
+  });
+
+  afterEach(() => {
+    if (origDbMethods) {
+      db.projects.findByUser = origDbMethods.projectsFindByUser;
+      db.projects.findById = origDbMethods.projectsFindById;
+      db.projects.findOwnedProject = origDbMethods.projectsFindOwnedProject;
+      db.folders.findOwned = origDbMethods.foldersFindOwned;
+      db.folders.findOwnedInProject = origDbMethods.foldersFindOwnedInProject;
+      db.assets.findById = origDbMethods.assetsFindById;
+      db.assets.findOwnershipByIds = origDbMethods.assetsFindOwnershipByIds;
+      db.assets.updateFields = origDbMethods.assetsUpdateFields;
+      db.assets.updateFolderId = origDbMethods.assetsUpdateFolderId;
+      db.assetMedia.findByAssetIds = origDbMethods.assetMediaFindByAssetIds;
+    }
   });
 
   describe("1. Workflow user_id population on creation", () => {
@@ -1058,29 +1179,29 @@ describe("Workflow user_id Persistence, updateFolderId Hardening, and UUID Valid
   });
 
   describe("2. Workflow with user_id NULL in project owned by User A", () => {
-    it("User A moves it to User A's folder -> 200", async () => {
-      const res = await fetch(`${baseUrl}/api/assets/44444444-4444-4444-4444-444444444444/folder`, {
+    it("User A moves it to User A's folder via PATCH /v1/assets/:id -> 200", async () => {
+      const res = await fetch(`${baseUrl}/v1/assets/44444444-4444-4444-4444-444444444444`, {
         method: "PATCH",
         headers: {
           Authorization: "Bearer token-user-A",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ folderId: "33333333-3333-3333-3333-333333333333" }),
+        body: JSON.stringify({ folder_id: "33333333-3333-3333-3333-333333333333" }),
       });
 
       assert.equal(res.status, 200, `Expected 200, got ${res.status}`);
       const body = await res.json();
-      assert.equal(body.folderId, "33333333-3333-3333-3333-333333333333");
+      assert.equal(body.data?.folder_id, "33333333-3333-3333-3333-333333333333");
     });
 
-    it("User B attempts to move it -> 404", async () => {
-      const res = await fetch(`${baseUrl}/api/assets/44444444-4444-4444-4444-444444444444/folder`, {
+    it("User B attempts to move it via PATCH /v1/assets/:id -> 404", async () => {
+      const res = await fetch(`${baseUrl}/v1/assets/44444444-4444-4444-4444-444444444444`, {
         method: "PATCH",
         headers: {
           Authorization: "Bearer token-user-B",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ folderId: null }),
+        body: JSON.stringify({ folder_id: null }),
       });
 
       assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
@@ -1162,21 +1283,21 @@ describe("Workflow user_id Persistence, updateFolderId Hardening, and UUID Valid
   });
 
   describe("4. folderId UUID Validation (invalid -> 400)", () => {
-    it("PATCH /api/assets/:assetId/folder rejects non-UUID folderId with 400", async () => {
-      const res = await fetch(`${baseUrl}/api/assets/44444444-4444-4444-4444-444444444444/folder`, {
+    it("PATCH /v1/assets/:assetId rejects non-UUID folder_id with 400", async () => {
+      const res = await fetch(`${baseUrl}/v1/assets/44444444-4444-4444-4444-444444444444`, {
         method: "PATCH",
         headers: {
           Authorization: "Bearer token-user-A",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ folderId: "invalid-not-a-uuid" }),
+        body: JSON.stringify({ folder_id: "invalid-not-a-uuid" }),
       });
 
       assert.equal(res.status, 400, `Expected 400, got ${res.status}`);
     });
 
-    it("POST /api/assets/upload rejects non-UUID folderId with 400", async () => {
-      const res = await fetch(`${baseUrl}/api/assets/upload`, {
+    it("POST /v1/assets rejects non-UUID folder_id with 400", async () => {
+      const res = await fetch(`${baseUrl}/v1/assets`, {
         method: "POST",
         headers: {
           Authorization: "Bearer token-user-A",
@@ -1184,12 +1305,34 @@ describe("Workflow user_id Persistence, updateFolderId Hardening, and UUID Valid
         },
         body: JSON.stringify({
           project_id: "11111111-1111-1111-1111-111111111111",
-          folderId: "invalid-not-a-uuid",
+          folder_id: "invalid-not-a-uuid",
           base64: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
         }),
       });
 
       assert.equal(res.status, 400, `Expected 400, got ${res.status}`);
+    });
+
+    it("retired /api/assets/:assetId/folder and /api/assets/upload return 404 on apiRouter", async () => {
+      const patchRes = await fetch(`${baseUrl}/api/assets/44444444-4444-4444-4444-444444444444/folder`, {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer token-user-A",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ folderId: "33333333-3333-3333-3333-333333333333" }),
+      });
+      assert.equal(patchRes.status, 404);
+
+      const uploadRes = await fetch(`${baseUrl}/api/assets/upload`, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer token-user-A",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ project_id: "11111111-1111-1111-1111-111111111111" }),
+      });
+      assert.equal(uploadRes.status, 404);
     });
 
     it("POST /api/images/generated rejects non-UUID folderId with 400", async () => {

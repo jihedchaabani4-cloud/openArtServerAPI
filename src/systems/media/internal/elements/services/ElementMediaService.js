@@ -13,21 +13,28 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { crudOperationLog, CrudServiceError, envConfig } from "#shared";
+import {
+    crudOperationLog,
+    CrudServiceError,
+    ValidationError as SharedValidationError,
+    envConfig,
+} from "#shared";
 import { ELEMENT_REFERENCE_UPLOAD_POLICY } from "../policies.js";
 import { assertOwns as defaultAssertOwns } from "#identity/tools";
+import { hasInFlightMedia } from "../../media/tools.js";
+import { MediaConflictError } from "../../errors.js";
 import { elementMediaRepository } from "../db/ElementMediaRepository.js";
+import { resolveElementCoverMedia, toV1ElementMediaItem } from "./elementMediaDto.js";
 import { ElementsError, isElementMediaQuotaError } from "../errors.js";
-
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function getElementMaxMedia() {
     return envConfig.elementMaxMedia;
 }
 
-function buildUploadedMediaPayload(uploadedFile, projectId) {
+function buildUploadedMediaPayload(uploadedFile, projectId, userId = null) {
     return {
         project_id: projectId || null,
+        ...(userId ? { user_id: userId } : {}),
         url: uploadedFile.url,
         step_id: "upload",
         width: uploadedFile.width,
@@ -156,7 +163,7 @@ export class ElementMediaService {
         return element;
     }
 
-    async _resolveOwnedSourceMedia({ mediaId, userId, projectId = null, traceId, operation }) {
+    async _resolveOwnedSourceMedia({ mediaId, userId, projectId = null, enforceProjectMatch = false, traceId, operation }) {
         let sourceMedia = null;
         if (this.db.media?.findById) {
             sourceMedia = await this.db.media.findById(mediaId).catch(() => null);
@@ -198,7 +205,7 @@ export class ElementMediaService {
             throw err;
         }
 
-        if (projectId && sourceMedia.project_id && sourceMedia.project_id !== projectId) {
+        if (enforceProjectMatch && projectId && sourceMedia.project_id && sourceMedia.project_id !== projectId) {
             throw new CrudServiceError("Media not found", {
                 statusCode: 404,
                 errorCode: "NOT_FOUND",
@@ -300,7 +307,14 @@ export class ElementMediaService {
                 errorCode: "LIMIT_EXCEEDED",
                 traceId,
                 operation: "assertUploadAllowed",
-                details: { currentCount, incomingCount: normalizedIncoming, maxAllowed, remainingSlots },
+                details: {
+                    max: maxAllowed,
+                    current: currentCount,
+                    currentCount,
+                    incomingCount: normalizedIncoming,
+                    maxAllowed,
+                    remainingSlots,
+                },
             });
         }
 
@@ -337,8 +351,8 @@ export class ElementMediaService {
                 });
             }
 
-            if (!elementId || !UUID_REGEX.test(elementId)) {
-                throw new CrudServiceError(`Invalid element ID: "${elementId}" — must be a valid UUID`, {
+            if (!elementId || typeof elementId !== "string" || !elementId.trim()) {
+                throw new CrudServiceError("Element ID is required", {
                     statusCode: 400,
                     errorCode: "VALIDATION_ERROR",
                     traceId,
@@ -378,7 +392,13 @@ export class ElementMediaService {
                     errorCode: "LIMIT_EXCEEDED",
                     traceId,
                     operation: "addReferenceMedia",
-                    details: { currentCount, maxAllowed, remainingSlots: 0 },
+                    details: {
+                        max: maxAllowed,
+                        current: currentCount,
+                        currentCount,
+                        maxAllowed,
+                        remainingSlots: 0,
+                    },
                 });
             }
 
@@ -387,7 +407,8 @@ export class ElementMediaService {
                 targetMedia = await this._resolveOwnedSourceMedia({
                     mediaId,
                     userId,
-                    projectId: effectiveProjectId,
+                    projectId: projectId || null,
+                    enforceProjectMatch: Boolean(projectId),
                     traceId,
                     operation: "addReferenceMedia",
                 });
@@ -412,7 +433,7 @@ export class ElementMediaService {
                 uploadedStorageKey = uploadedFile.storageKey || null;
 
                 targetMedia = await this.db.media.createMedia(
-                    buildUploadedMediaPayload(uploadedFile, effectiveProjectId)
+                    buildUploadedMediaPayload(uploadedFile, effectiveProjectId, userId)
                 );
                 createdMediaId = targetMedia?.id || null;
             }
@@ -457,6 +478,7 @@ export class ElementMediaService {
                     step_id: targetMedia.step_id || "upload",
                     is_cover: isCover,
                     isCover,
+                    created_at: attachRes?.created_at || targetMedia.create_time || new Date().toISOString(),
                 },
                 url: targetMedia.url,
             };
@@ -500,8 +522,63 @@ export class ElementMediaService {
     }
 
     /**
+     * Unified v1 media attachment entrypoint accepting owned `mediaId` OR `source`
+     * (multipart file, Buffer, `source_url`, or `base64`), enforcing flat max 6
+     * (`ELEMENT_MAX_MEDIA = 6`) and auto-claiming `is_cover = true` on the first image.
+     *
+     * @param {Object} params
+     * @param {string} params.elementId
+     * @param {string} params.userId
+     * @param {string|null} [params.mediaId=null]
+     * @param {any} [params.source=null]
+     * @param {string|null} [params.projectId=null]
+     * @returns {Promise<Object>} Clean v1 Element Media DTO
+     */
+    async addMedia({ elementId, userId, mediaId = null, source = null, projectId = null } = {}) {
+        const cleanMediaId = typeof mediaId === "string" && mediaId.trim() ? mediaId.trim() : null;
+        const hasSource = source !== null && source !== undefined && source !== "";
+
+        if (cleanMediaId && hasSource) {
+            const err = new SharedValidationError(
+                "invalid_parameter",
+                "Provide either media_id or a media source (file/source_url/base64), not both.",
+                { statusCode: 400, context: { param: "media_id" } }
+            );
+            err.param = "media_id";
+            throw err;
+        }
+
+        if (!cleanMediaId && !hasSource) {
+            const err = new SharedValidationError(
+                "invalid_parameter",
+                "Either media_id, file, source_url, or base64 is required.",
+                { statusCode: 400, context: { param: "media_id" } }
+            );
+            err.param = "media_id";
+            throw err;
+        }
+
+        const isBinaryFile =
+            hasSource &&
+            (Buffer.isBuffer(source) || (typeof source === "object" && Buffer.isBuffer(source.buffer)));
+
+        const res = await this.addReferenceMedia({
+            elementId,
+            userId,
+            projectId,
+            mediaId: cleanMediaId,
+            file: isBinaryFile ? source : null,
+            imageUrl: hasSource && !isBinaryFile ? source : null,
+        });
+
+        return toV1ElementMediaItem(res.media);
+    }
+
+    /**
      * Remove a reference image from an element using 3-table safe orphan reaping.
-     * Preserves zero auto-promotion when the active cover is deleted (`cover_media_id` becomes null).
+     * Enforces `409 media_processing` in-flight guard BEFORE unlinking.
+     * Surfaces `was_cover`, `media_reaped`, and current `cover_media_id`
+     * (`null` if cover was removed — ZERO auto-promotion).
      */
     async removeReferenceMedia({ elementId, mediaId, userId }) {
         const traceId = randomUUID();
@@ -537,9 +614,38 @@ export class ElementMediaService {
             const resolvedElementId = element.id || elementId;
             const elemMediaRepo = this._getElementMediaRepo();
 
+            // Check in-flight status BEFORE unlinking (both media record and joined link row)
+            const mediaRec = await this.db.media?.findById?.(mediaId).catch(() => null);
+            let elemLink = null;
+            if (typeof elemMediaRepo.findByElement === "function") {
+                const links = (await elemMediaRepo.findByElement(resolvedElementId).catch(() => [])) || [];
+                elemLink = links.find((r) => (r.media_id || r.mediaId || r.id) === mediaId) || null;
+            }
+
+            if (hasInFlightMedia([mediaRec, elemLink].filter(Boolean))) {
+                throw new MediaConflictError("Cannot unlink media while it is still processing", {
+                    code: "media_processing",
+                    errorCode: "MEDIA_PROCESSING",
+                    statusCode: 409,
+                    context: { elementId: resolvedElementId, mediaId },
+                });
+            }
+
             // Atomic 3-table cross-junction unlink and orphan reaping protocol
             const reapResult = await elemMediaRepo.unlinkAndReapOrphan(resolvedElementId, mediaId);
-            if (reapResult?.unlinked === true && reapResult.is_orphan === true && reapResult.storage_url) {
+            if (reapResult?.unlinked !== true) {
+                throw new CrudServiceError("Media is not linked to this element", {
+                    statusCode: 404,
+                    errorCode: "NOT_FOUND",
+                    traceId,
+                    operation: "removeReferenceMedia",
+                });
+            }
+
+            const wasCover = Boolean(reapResult.was_cover === true);
+            const mediaReaped = Boolean(reapResult.is_orphan === true);
+
+            if (mediaReaped && reapResult.storage_url) {
                 if (this.storageService?.deleteByUrl) {
                     await this.storageService.deleteByUrl(reapResult.storage_url).catch((err) => {
                         crudOperationLog({
@@ -554,6 +660,18 @@ export class ElementMediaService {
                 }
             }
 
+            // Resolve current cover_media_id AFTER unlink (null if cover was removed — ZERO auto-promote)
+            let coverMediaId = null;
+            if (!wasCover) {
+                if (typeof elemMediaRepo.getCoverMedia === "function") {
+                    const currentCover = await elemMediaRepo.getCoverMedia(resolvedElementId).catch(() => null);
+                    coverMediaId = currentCover?.media_id || currentCover?.id || null;
+                } else if (typeof elemMediaRepo.findByElement === "function") {
+                    const remaining = (await elemMediaRepo.findByElement(resolvedElementId).catch(() => [])) || [];
+                    coverMediaId = resolveElementCoverMedia(remaining).coverMediaId;
+                }
+            }
+
             crudOperationLog({
                 traceId,
                 operation: "removeReferenceMedia",
@@ -561,9 +679,21 @@ export class ElementMediaService {
                 durationMs: Date.now() - start,
                 elementId: resolvedElementId,
                 mediaId,
+                wasCover,
+                mediaReaped,
+                coverMediaId,
             });
 
-            return { ok: true, deletedMediaId: mediaId };
+            return {
+                ok: true,
+                deletedMediaId: mediaId,
+                element_id: resolvedElementId,
+                media_id: mediaId,
+                unlinked: true,
+                was_cover: wasCover,
+                media_reaped: mediaReaped,
+                cover_media_id: coverMediaId,
+            };
         } catch (err) {
             crudOperationLog({
                 traceId,
@@ -575,6 +705,21 @@ export class ElementMediaService {
             });
             throw err;
         }
+    }
+
+    /**
+     * Pure v1 unlink receipt wrapper over `removeReferenceMedia` (100% snake_case, zero legacy keys).
+     */
+    async removeMedia({ elementId, mediaId, userId } = {}) {
+        const res = await this.removeReferenceMedia({ elementId, mediaId, userId });
+        return {
+            element_id: res.element_id,
+            media_id: res.media_id,
+            unlinked: true,
+            was_cover: res.was_cover,
+            media_reaped: res.media_reaped,
+            cover_media_id: res.cover_media_id,
+        };
     }
 }
 

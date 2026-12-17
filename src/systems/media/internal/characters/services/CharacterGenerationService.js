@@ -87,7 +87,17 @@ export class CharacterGenerationService {
      * Prepare input, create pending media linked in `character_media`, and dispatch
      * background UseCase job ("character-sheet-v3") with polymorphic target context.
      */
-    async enqueueSheetGeneration({ characterId, workflowId, prompt, references = [], projectId, userId, name }) {
+    async enqueueSheetGeneration({
+        characterId,
+        workflowId,
+        prompt,
+        references = [],
+        projectId,
+        userId,
+        name,
+        webhookUrl = null,
+        throwOnInsufficientCredits = false,
+    }) {
         const traceId = randomUUID();
         const start = Date.now();
         const targetCharId = characterId || workflowId;
@@ -115,6 +125,7 @@ export class CharacterGenerationService {
                 if (this.db?.media?.createMedia) {
                     placeholderMedia = await this.db.media.createMedia({
                         project_id: projectId,
+                        ...(userId ? { user_id: userId } : {}),
                         step_id: "image_generation",
                         status: "processing",
                         url: null,
@@ -125,6 +136,7 @@ export class CharacterGenerationService {
                     const repo = getMediaRepository();
                     const created = await repo.createMedia({
                         project_id: projectId,
+                        ...(userId ? { user_id: userId } : {}),
                         step_id: "image_generation",
                         status: "processing",
                         url: null,
@@ -188,6 +200,7 @@ export class CharacterGenerationService {
                 references: toMediaIdList(references),
                 characters: [{ name: charName, description: charPrompt }],
                 verify_ownership: false,
+                ...(webhookUrl ? { webhook_url: webhookUrl } : {}),
             };
 
             // 3. Dispatch workflow job via WorkflowDispatchService (no container workflow_id needed)
@@ -210,6 +223,7 @@ export class CharacterGenerationService {
                             characterId: targetCharId,
                             mediaIds: serverMediaIds,
                             projectId,
+                            ...(webhookUrl ? { webhookUrl } : {}),
                         },
                     });
                     taskId = prepared?.executionId || prepared?.runId || prepared?.workflowRunId || executionId;
@@ -219,7 +233,7 @@ export class CharacterGenerationService {
                         serviceErr?.code === "INSUFFICIENT_CREDITS" ||
                         serviceErr?.code === "BILLING_HOLD_REQUIRED";
 
-                    if (isInsufficientCredits) {
+                    if (isInsufficientCredits && throwOnInsufficientCredits !== true) {
                         crudOperationLog({
                             traceId,
                             operation: "enqueueSheetGeneration:credit",
@@ -243,6 +257,9 @@ export class CharacterGenerationService {
                                 status: "failed",
                                 errorMessage: serviceErr.message,
                             });
+                        }
+                        if (isInsufficientCredits && !serviceErr.statusCode) {
+                            serviceErr.statusCode = 402;
                         }
                         throw serviceErr;
                     }

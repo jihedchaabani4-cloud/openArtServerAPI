@@ -7,11 +7,30 @@
  */
 
 import { supabase, supabaseAdmin } from "./elementClient.js";
-import { createLogger } from "#shared";
+import { createLogger, encodeCursor, decodeCursor } from "#shared";
 
 const elementRepositoryLogger = createLogger("elements:repository");
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const STRICT_ISO_UTC_Z_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
+
+function toIsoUtcTimestamp(value) {
+    if (typeof value === "string") {
+        const normalized = value
+            .trim()
+            .replace(" ", "T")
+            .replace(/\+00(?::00)?$/, "Z");
+        if (STRICT_ISO_UTC_Z_RE.test(normalized)) {
+            return normalized;
+        }
+    }
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.getTime())) {
+        return parsed.toISOString();
+    }
+    return null;
+}
 
 // ─── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -115,6 +134,93 @@ export class ElementRepository {
 
     async list({ projectId } = {}) {
         return this.findByProject(projectId);
+    }
+
+    /**
+     * Keyset-paginated element listing scoped to a user with optional project, element_type, and favorite filters.
+     * Uses `ORDER BY create_time DESC, id DESC LIMIT (limit + 1)` backed by composite cursor indexes.
+     *
+     * @param {Object} params
+     * @param {string} params.userId
+     * @param {string|null} [params.projectId=null]
+     * @param {string|null} [params.elementType=null]
+     * @param {boolean|undefined} [params.favorited=undefined]
+     * @param {number} [params.limit=20]
+     * @param {{ v: 1, t: string, id: string }|null} [params.decodedCursor=null]
+     * @param {string|null} [params.cursor=null]
+     * @returns {Promise<{ items: Array<Object>, hasMore: boolean, nextCursor: string|null }>}
+     */
+    async listPaginated({
+        userId,
+        projectId = null,
+        elementType = null,
+        favorited = undefined,
+        limit = 20,
+        decodedCursor = null,
+        cursor = null,
+    } = {}) {
+        if (!userId || !SAFE_ID_RE.test(String(userId))) {
+            return { items: [], hasMore: false, nextCursor: null };
+        }
+        if (projectId && !SAFE_ID_RE.test(String(projectId))) {
+            return { items: [], hasMore: false, nextCursor: null };
+        }
+
+        const parsedLimit = Number(limit);
+        const safeLimit =
+            Number.isInteger(parsedLimit) && parsedLimit >= 1
+                ? Math.min(parsedLimit, 100)
+                : 20;
+
+        const resolvedCursor =
+            decodedCursor && typeof decodedCursor === "object"
+                ? decodedCursor
+                : typeof cursor === "string" && cursor.trim()
+                    ? decodeCursor(cursor.trim(), { mode: "timestamp" })
+                    : null;
+
+        let query = this.client()
+            .from("elements")
+            .select("*")
+            .eq("user_id", String(userId));
+
+        if (projectId) {
+            query = query.eq("project_id", String(projectId));
+        }
+        if (typeof elementType === "string" && elementType.trim()) {
+            query = query.eq("element_type", elementType.trim().toLowerCase());
+        }
+        if (favorited !== undefined && favorited !== null) {
+            query = query.eq("is_favorited", Boolean(favorited));
+        }
+        if (resolvedCursor) {
+            const cursorTs = toIsoUtcTimestamp(resolvedCursor.t);
+            if (cursorTs && resolvedCursor.id) {
+                query = query.or(
+                    `create_time.lt.${cursorTs},and(create_time.eq.${cursorTs},id.lt.${resolvedCursor.id})`
+                );
+            }
+        }
+
+        const { data, error } = await query
+            .order("create_time", { ascending: false })
+            .order("id", { ascending: false })
+            .limit(safeLimit + 1);
+        if (error) throw error;
+
+        const rows = Array.isArray(data) ? data : [];
+        const hasMore = rows.length > safeLimit;
+        const pageRows = hasMore ? rows.slice(0, safeLimit) : rows;
+
+        const lastRow = pageRows[pageRows.length - 1] || null;
+        const rawTs = lastRow?.create_time ?? lastRow?.created_at ?? null;
+        const lastTs = rawTs ? toIsoUtcTimestamp(rawTs) : null;
+        const nextCursor =
+            hasMore && lastTs && lastRow?.id
+                ? encodeCursor({ v: 1, t: lastTs, id: lastRow.id })
+                : null;
+
+        return { items: pageRows, hasMore, nextCursor };
     }
 
     /**

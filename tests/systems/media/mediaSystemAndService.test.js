@@ -27,7 +27,7 @@ import {
     hasInFlightMedia,
     areAllWorkflowMediaFailed,
 } from "#media/tools";
-import { assetsRouter, mediaIngestRouter, elementRoutes, createUploadMiddleware } from "#media/api";
+import { assetsRouter, charactersRouter, createUploadMiddleware, elementsRouter, mediaRouter } from "#media/api";
 import { saveTypeRegistry, SAVE_TYPES, RETENTION_POLICIES } from "../../../src/systems/media/internal/media/services/saveTypes.js";
 import { StorageService } from "../../../src/systems/media/internal/media/storage/StorageService.js";
 import { StoragePathResolver } from "../../../src/systems/media/internal/media/storage/StoragePathResolver.js";
@@ -35,13 +35,20 @@ import { InMemoryStorageProvider } from "../../../src/systems/media/internal/med
 import { StorageValidationError } from "../../../src/systems/media/internal/errors.js";
 import { getMediaService } from "../../../src/systems/media/internal/media/services/serviceAccessor.js";
 import { MEDIA_IN_FLIGHT_STATUSES, isMediaFailed } from "../../../src/systems/media/internal/media/services/MediaLifecycleService.js";
-import { handleGetMedia } from "../../../src/systems/media/internal/media/controllers/mediaController.js";
+import {
+    handleGetMedia,
+    listMedia as v1ListMedia,
+    createMedia as v1CreateMedia,
+    getMedia as v1GetMedia,
+    deleteMedia as v1DeleteMedia,
+} from "../../../src/systems/media/internal/media/controllers/mediaController.js";
+import { toV1MediaDto } from "../../../src/systems/media/internal/media/tools.js";
 import { handleDeleteMedia } from "../../../src/systems/media/internal/assets/controllers/assetMediaController.js";
 import { assertOwns, IdentityForbiddenError, configureOwnershipResolvers } from "#identity/tools";
 import { createOwnershipResolvers } from "../../../src/container.js";
 const setIdentityDb = (targetDb) => configureOwnershipResolvers(createOwnershipResolvers(targetDb));
 import { randomUUID } from "node:crypto";
-import { AppError, calculateAspectRatio } from "#shared";
+import { AppError, calculateAspectRatio, decodeCursor, encodeCursor } from "#shared";
 
 // ─── Source: mediaSystem.test.js ───
 {
@@ -208,20 +215,21 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
     });
 
     describe("4. Media Public API & Tools Sealed Surface (#media/api, #media/tools)", () => {
-        it("seals #media/api to exact production surface (assetsRouter, charactersRouter, elementRoutes, mediaIngestRouter, workflowsRouter, createUploadMiddleware)", () => {
+        it("seals #media/api to exact production /v1 surface (assetsRouter, charactersRouter, createUploadMiddleware, elementsRouter, mediaRouter)", () => {
             assert.deepEqual(
                 Object.keys(mediaApiNamespace).sort(),
-                ["assetsRouter", "charactersRouter", "createUploadMiddleware", "elementRoutes", "mediaIngestRouter", "workflowsRouter"]
+                ["assetsRouter", "charactersRouter", "createUploadMiddleware", "elementsRouter", "mediaRouter"]
             );
             assert.equal(typeof assetsRouter, "function");
-            assert.equal(typeof mediaApiNamespace.charactersRouter, "function");
-            assert.equal(typeof mediaIngestRouter, "function");
-            assert.equal(typeof elementRoutes, "function");
-            assert.equal(typeof mediaApiNamespace.workflowsRouter, "function");
+            assert.equal(typeof charactersRouter, "function");
             assert.equal(typeof createUploadMiddleware, "function");
+            assert.equal(typeof elementsRouter, "function");
+            assert.equal(typeof mediaRouter, "function");
 
             for (const forbidden of [
-                "mediaRouter",
+                "mediaIngestRouter",
+                "elementRoutes",
+                "workflowsRouter",
                 "resolveMiddlewarePolicy",
                 "handleDeleteMedia",
                 "handleGetMedia",
@@ -667,14 +675,24 @@ describe("MediaService — Canonical public.media Ownership & Error Propagation"
         const dto = await defaultService.getOwnedMedia({ mediaId: created.id, userId: "user-alice" });
         assert.deepEqual(dto, {
             id: created.id,
+            project_id: "proj-alice",
             url: "https://cdn.example.com/alice/out.png",
+            status: "success",
+            media_type: "image",
+            mime_type: null,
+            file_size: null,
             width: 1280,
             height: 720,
-            status: "success",
-            stepId: "image_generation",
-            projectId: "proj-alice",
-            createTime: "2026-01-01T12:00:00.000Z",
-            errorMessage: null,
+            aspect_ratio: "16:9",
+            error_message: null,
+            metadata: {
+                duration_ms: null,
+                fps: null,
+                has_audio: null,
+                codec: null,
+                thumbnail_url: null,
+            },
+            created_at: "2026-01-01T12:00:00.000Z",
         });
 
         // Foreign/unowned media fails closed with 404 MediaNotFoundError
@@ -794,14 +812,24 @@ describe("MediaService — Canonical public.media Ownership & Error Propagation"
             assert.equal(owned.body.ok, true);
             assert.deepEqual(owned.body.media, {
                 id: created.id,
+                project_id: "proj-owner",
                 url: "https://cdn.example.com/owner/pic.png",
+                status: "success",
+                media_type: "image",
+                mime_type: null,
+                file_size: null,
                 width: 512,
                 height: 512,
-                status: "success",
-                stepId: "upload",
-                projectId: "proj-owner",
-                createTime: "2026-02-01T00:00:00.000Z",
-                errorMessage: null,
+                aspect_ratio: "1:1",
+                error_message: null,
+                metadata: {
+                    duration_ms: null,
+                    fps: null,
+                    has_audio: null,
+                    codec: null,
+                    thumbnail_url: null,
+                },
+                created_at: "2026-02-01T00:00:00.000Z",
             });
 
             // 2. Foreign/unowned media -> 404 fail-closed
@@ -987,7 +1015,7 @@ describe("MediaRepository — Ownership, Listing, and Stale Placeholder Queries"
         });
         const preserved = await repoPreserve.reapIfOrphan("m-shared");
         assert.deepEqual(rpcCalls, [{ fn: "reap_media_if_orphan", params: { p_media_id: "m-shared" } }]);
-        assert.deepEqual(preserved, { deleted: false, remainingLinks: 2, storageUrl: null });
+        assert.deepEqual(preserved, { deleted: false, isOrphan: false, remainingLinks: 2, storageUrl: null });
 
         const repoOrphan = new MediaRepository({
             rpc: async () => ({
@@ -999,7 +1027,7 @@ describe("MediaRepository — Ownership, Listing, and Stale Placeholder Queries"
             },
         });
         const reaped = await repoOrphan.reapIfOrphan("m-orphan");
-        assert.deepEqual(reaped, { deleted: true, remainingLinks: 0, storageUrl: "https://cdn/orphan.png" });
+        assert.deepEqual(reaped, { deleted: true, isOrphan: true, remainingLinks: 0, storageUrl: "https://cdn/orphan.png" });
 
         const repoFallback = new MediaRepository({
             rpc: async () => ({ data: null, error: { code: "PGRST202", message: "Could not find the function reap_media_if_orphan" } }),
@@ -1018,7 +1046,7 @@ describe("MediaRepository — Ownership, Listing, and Stale Placeholder Queries"
         });
         const fallbackRes = await repoFallback.reapIfOrphan("m-fallback");
         assert.equal(directDeleteId, "m-fallback");
-        assert.deepEqual(fallbackRes, { deleted: true, remainingLinks: 0, storageUrl: null });
+        assert.deepEqual(fallbackRes, { deleted: true, isOrphan: true, remainingLinks: 0, storageUrl: null });
     });
 
     it("ValidationError, UploadError, and QuotaError inherit from MediaError and AppError while preserving error contract", () => {
@@ -1557,6 +1585,505 @@ describe("D2.6 — Media Ratio & Dimension Preservation Boundary Tests", () => {
     assert.equal(createdMediaRow.width, 1344);
     assert.equal(createdMediaRow.height, 768);
   });
+});
+}
+
+// ─── Source: v1MediaApiAndOrphanDelete.test.js ───
+{
+const TEST_PNG_1X1 = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+    0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+    0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+    0x42, 0x60, 0x82,
+]);
+
+describe("Ticket #36 (T4) — Pure /v1/media Service, Repository, DTO, Orphan Delete & Controller", () => {
+    it("toV1MediaDto maps image, video, and audio rows cleanly with zero legacy or camelCase keys", () => {
+        const imgDto = toV1MediaDto({
+            id: "11111111-1111-4111-8111-111111111111",
+            project_id: "22222222-2222-4222-8222-222222222222",
+            step_id: "UPLOAD",
+            workflow_id: "legacy-wf",
+            file_url: "legacy-file-url",
+            url: "https://cdn.example.com/u1/uploads/pic.webp",
+            status: "success",
+            media_type: "image",
+            mime_type: "image/webp",
+            file_size: 248192,
+            metadata: { width: 1920, height: 1080 },
+            error_message: null,
+            create_time: "2026-12-17T10:00:00.000Z",
+        });
+
+        assert.deepEqual(imgDto, {
+            id: "11111111-1111-4111-8111-111111111111",
+            project_id: "22222222-2222-4222-8222-222222222222",
+            url: "https://cdn.example.com/u1/uploads/pic.webp",
+            status: "success",
+            media_type: "image",
+            mime_type: "image/webp",
+            file_size: 248192,
+            width: 1920,
+            height: 1080,
+            aspect_ratio: "16:9",
+            error_message: null,
+            metadata: {
+                duration_ms: null,
+                fps: null,
+                has_audio: null,
+                codec: null,
+                thumbnail_url: null,
+            },
+            created_at: "2026-12-17T10:00:00.000Z",
+        });
+        for (const forbidden of ["step_id", "stepId", "workflow_id", "file_url", "projectId", "createTime", "errorMessage"]) {
+            assert.equal(forbidden in imgDto, false, `toV1MediaDto must not expose ${forbidden}`);
+        }
+
+        const audioDto = toV1MediaDto({
+            id: "33333333-3333-4333-8333-333333333333",
+            project_id: "22222222-2222-4222-8222-222222222222",
+            url: "https://cdn.example.com/u1/audio/clip.wav",
+            status: "success",
+            media_type: "audio",
+            mime_type: "audio/wav",
+            file_size: 48000,
+            metadata: { duration_ms: 4200, has_audio: true, codec: "pcm" },
+            create_time: "2026-12-17T11:00:00.000Z",
+        });
+        assert.equal(audioDto.width, null);
+        assert.equal(audioDto.height, null);
+        assert.equal(audioDto.aspect_ratio, null);
+        assert.deepEqual(audioDto.metadata, {
+            duration_ms: 4200,
+            fps: null,
+            has_audio: true,
+            codec: "pcm",
+            thumbnail_url: null,
+        });
+    });
+
+    it("MediaRepository.createMedia persists user_id and listPaginated builds keyset query + nextCursor", async () => {
+        const insertedPayloads = [];
+        const queryOps = [];
+        const id1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+        const id2 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
+        const id3 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3";
+        const projId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
+
+        const repo = new MediaRepository({
+            from(table) {
+                assert.equal(table, "media");
+                const builder = {
+                    insert(payload) {
+                        insertedPayloads.push(payload);
+                        return {
+                            select: () => ({
+                                single: async () => ({ data: { id: id1, ...payload }, error: null }),
+                            }),
+                        };
+                    },
+                    select(cols) {
+                        queryOps.push(["select", cols]);
+                        return builder;
+                    },
+                    eq(col, val) {
+                        queryOps.push(["eq", col, val]);
+                        return builder;
+                    },
+                    or(expr) {
+                        queryOps.push(["or", expr]);
+                        return builder;
+                    },
+                    order(col, opts) {
+                        queryOps.push(["order", col, opts]);
+                        return builder;
+                    },
+                    limit(n) {
+                        queryOps.push(["limit", n]);
+                        return builder;
+                    },
+                    then(resolve) {
+                        return resolve({
+                            data: [
+                                { id: id1, user_id: "user-1", project_id: projId, media_type: "image", status: "success", create_time: "2026-12-17T12:03:00.000Z", metadata: { width: 512, height: 512 } },
+                                { id: id2, user_id: "user-1", project_id: projId, media_type: "image", status: "success", create_time: "2026-12-17T12:02:00.000Z", metadata: { width: 512, height: 512 } },
+                                { id: id3, user_id: "user-1", project_id: projId, media_type: "image", status: "success", create_time: "2026-12-17T12:01:00.000Z", metadata: { width: 512, height: 512 } },
+                            ],
+                            error: null,
+                        });
+                    },
+                };
+                return builder;
+            },
+        });
+
+        const created = await repo.createMedia({
+            userId: "user-1",
+            project_id: projId,
+            step_id: "UPLOAD",
+            url: "https://cdn.example.com/u1/img.png",
+        });
+        assert.equal(insertedPayloads[0].user_id, "user-1");
+        assert.equal(created.user_id, "user-1");
+
+        const cursorInput = encodeCursor({ v: 1, t: "2026-12-17T12:04:00.000Z", id: id1 });
+        const decoded = decodeCursor(cursorInput, { mode: "timestamp" });
+        const page = await repo.listPaginated({
+            userId: "user-1",
+            projectId: projId,
+            mediaType: "image",
+            status: "success",
+            limit: 2,
+            decodedCursor: decoded,
+        });
+
+        assert.equal(page.items.length, 2);
+        assert.equal(page.hasMore, true);
+        assert.ok(page.nextCursor);
+        assert.deepEqual(decodeCursor(page.nextCursor, { mode: "timestamp" }), {
+            v: 1,
+            t: "2026-12-17T12:02:00.000Z",
+            id: id2,
+        });
+        assert.deepEqual(queryOps, [
+            ["select", "*"],
+            ["eq", "user_id", "user-1"],
+            ["eq", "project_id", projId],
+            ["eq", "media_type", "image"],
+            ["eq", "status", "success"],
+            ["or", `create_time.lt.2026-12-17T12:04:00.000Z,and(create_time.eq.2026-12-17T12:04:00.000Z,id.lt.${id1})`],
+            ["order", "create_time", { ascending: false }],
+            ["order", "id", { ascending: false }],
+            ["limit", 3],
+        ]);
+    });
+
+    it("MediaService.uploadMedia creates ONLY public.media (zero Asset container), resolves default project via IoC, and discards storage on DB failure", async () => {
+        const defaultProjId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        const createdMediaPayloads = [];
+        const discardedKeys = [];
+        const resolverCalls = [];
+        let assetTouched = false;
+
+        const forbidAssetsProxy = new Proxy({}, {
+            get() {
+                assetTouched = true;
+                throw new Error("Pure MediaService.uploadMedia must NOT create Asset containers");
+            },
+        });
+
+        const mediaRepo = {
+            async createMedia(payload) {
+                createdMediaPayloads.push(payload);
+                if (payload.url.includes("fail-db")) {
+                    throw new Error("DB insert exploded");
+                }
+                return {
+                    id: "11111111-1111-4111-8111-111111111111",
+                    ...payload,
+                    create_time: "2026-12-17T12:00:00.000Z",
+                };
+            },
+        };
+
+        const mediaUploadService = {
+            async upload({ files, policy, maxFiles, userId }) {
+                assert.equal(files.length, 1);
+                assert.equal(maxFiles, 1);
+                assert.equal(userId, "user-1");
+                assert.equal(policy.maxFilesPerRequest, 1);
+                const isFail = files[0] === "https://example.com/fail-db.png";
+                return {
+                    uploaded: [{
+                        url: isFail ? "https://cdn.example.com/fail-db.webp" : "https://cdn.example.com/ok.webp",
+                        storageKey: isFail ? "user-1/uploads/fail-db.webp" : "user-1/uploads/ok.webp",
+                        mimeType: "image/webp",
+                        size: 5432,
+                        type: "image",
+                        width: 1024,
+                        height: 768,
+                        ratio: "4:3",
+                    }],
+                };
+            },
+            async discard(keys) {
+                discardedKeys.push(...keys);
+            },
+        };
+
+        const service = new MediaService({
+            db: { media: mediaRepo, assets: forbidAssetsProxy, assetMedia: forbidAssetsProxy },
+            mediaUploadService,
+            resolveProjectId: async ({ userId, projectId }) => {
+                resolverCalls.push({ userId, projectId });
+                return defaultProjId;
+            },
+        });
+
+        const dto = await service.uploadMedia({
+            source: { buffer: TEST_PNG_1X1, originalname: "pic.png", mimetype: "image/png" },
+            userId: "user-1",
+            projectId: null,
+        });
+
+        assert.equal(assetTouched, false);
+        assert.deepEqual(resolverCalls, [{ userId: "user-1", projectId: null }]);
+        assert.equal(createdMediaPayloads[0].user_id, "user-1");
+        assert.equal(createdMediaPayloads[0].project_id, defaultProjId);
+        assert.equal(createdMediaPayloads[0].step_id, "UPLOAD");
+        assert.equal(createdMediaPayloads[0].status, "success");
+        assert.equal(dto.project_id, defaultProjId);
+        assert.equal(dto.aspect_ratio, "4:3");
+        assert.equal(dto.file_size, 5432);
+        assert.equal("step_id" in dto, false);
+
+        // Compensating discard on DB failure
+        await assert.rejects(
+            () => service.uploadMedia({ source: "https://example.com/fail-db.png", userId: "user-1" }),
+            /DB insert exploded/
+        );
+        assert.deepEqual(discardedKeys, ["user-1/uploads/fail-db.webp"]);
+    });
+
+    it("MediaService.deleteOrphanMedia enforces 404 ownership, 409 media_processing, 409 media_in_use, and deletes storage when orphan", async () => {
+        const deletedStoragePaths = [];
+        const records = new Map([
+            ["m-proc", { id: "m-proc", user_id: "user-1", project_id: "p-1", status: "processing", url: null }],
+            ["m-used", { id: "m-used", user_id: "user-1", project_id: "p-1", status: "success", url: "https://cdn.example.com/test-bucket/user-1/uploads/used.webp" }],
+            ["m-orphan", { id: "m-orphan", user_id: "user-1", project_id: "p-1", status: "success", url: "https://cdn.example.com/test-bucket/user-1/uploads/orphan.webp" }],
+        ]);
+
+        const service = new MediaService({
+            mediaRepo: {
+                async createMedia() {},
+                async findById(id) {
+                    return records.get(id) || null;
+                },
+                async reapIfOrphan(mediaId) {
+                    if (mediaId === "m-used") {
+                        return { deleted: false, isOrphan: false, remainingLinks: 2, storageUrl: null };
+                    }
+                    const rec = records.get(mediaId);
+                    records.delete(mediaId);
+                    return { deleted: true, isOrphan: true, remainingLinks: 0, storageUrl: rec?.url || null };
+                },
+            },
+            storageService: {
+                extractStoragePath(url) {
+                    return url.replace("https://cdn.example.com/test-bucket/", "");
+                },
+                async delete(path) {
+                    deletedStoragePaths.push(path);
+                },
+            },
+        });
+
+        // 1. Foreign / missing -> 404
+        await assert.rejects(
+            () => service.deleteOrphanMedia({ mediaId: "m-orphan", userId: "user-other" }),
+            (err) => err instanceof MediaNotFoundError && err.statusCode === 404
+        );
+        await assert.rejects(
+            () => service.deleteOrphanMedia({ mediaId: "m-missing", userId: "user-1" }),
+            (err) => err instanceof MediaNotFoundError && err.statusCode === 404
+        );
+
+        // 2. Processing -> 409 media_processing
+        await assert.rejects(
+            () => service.deleteOrphanMedia({ mediaId: "m-proc", userId: "user-1" }),
+            (err) => err instanceof MediaConflictError && err.statusCode === 409 && err.code === "media_processing"
+        );
+
+        // 3. In use across asset_media / character_media / element_media -> 409 media_in_use + remaining_links
+        await assert.rejects(
+            () => service.deleteOrphanMedia({ mediaId: "m-used", userId: "user-1" }),
+            (err) =>
+                err instanceof MediaConflictError &&
+                err.statusCode === 409 &&
+                err.code === "media_in_use" &&
+                err.details?.remaining_links === 2
+        );
+        assert.equal(deletedStoragePaths.length, 0);
+
+        // 4. Orphan -> deletes row & best-effort deletes storage object
+        const deleted = await service.deleteOrphanMedia({ mediaId: "m-orphan", userId: "user-1" });
+        assert.deepEqual(deleted, { id: "m-orphan", deleted: true });
+        assert.deepEqual(deletedStoragePaths, ["user-1/uploads/orphan.webp"]);
+        assert.equal(records.has("m-orphan"), false);
+    });
+
+    it("MediaService.listOwnedMedia supports default project resolution, explicit ownership, user-wide listing, and cursor pagination", async () => {
+        const defaultProj = "11111111-1111-4111-8111-111111111111";
+        const customProj = "22222222-2222-4222-8222-222222222222";
+        const rows = [
+            { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1", user_id: "user-1", project_id: defaultProj, media_type: "image", status: "success", url: "https://cdn/1.png", metadata: { width: 100, height: 100 }, create_time: "2026-12-17T12:03:00.000Z" },
+            { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2", user_id: "user-1", project_id: customProj, media_type: "video", status: "success", url: "https://cdn/2.mp4", metadata: { width: 1280, height: 720 }, create_time: "2026-12-17T12:02:00.000Z" },
+            { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3", user_id: "user-1", project_id: defaultProj, media_type: "image", status: "failed", url: null, metadata: { width: 1024, height: 1024 }, create_time: "2026-12-17T12:01:00.000Z" },
+        ];
+
+        const mediaRepo = {
+            async createMedia() {},
+            async listPaginated({ userId, projectId, mediaType, status, limit, decodedCursor }) {
+                let filtered = rows.filter((r) => r.user_id === userId);
+                if (projectId) filtered = filtered.filter((r) => r.project_id === projectId);
+                if (mediaType) filtered = filtered.filter((r) => r.media_type === mediaType);
+                if (status) filtered = filtered.filter((r) => r.status === status);
+                if (decodedCursor) {
+                    filtered = filtered.filter(
+                        (r) =>
+                            r.create_time < decodedCursor.t ||
+                            (r.create_time === decodedCursor.t && r.id < decodedCursor.id)
+                    );
+                }
+                const hasMore = filtered.length > limit;
+                const items = hasMore ? filtered.slice(0, limit) : filtered;
+                const last = items[items.length - 1];
+                return {
+                    items,
+                    hasMore,
+                    nextCursor: hasMore && last ? encodeCursor({ v: 1, t: last.create_time, id: last.id }) : null,
+                };
+            },
+        };
+
+        const service = new MediaService({
+            mediaRepo,
+            resolveProjectId: async ({ userId, projectId }) => {
+                if (projectId === "default" || !projectId) return defaultProj;
+                if (projectId === customProj && userId === "user-1") return customProj;
+                throw new MediaNotFoundError("Project not found");
+            },
+        });
+
+        // 1. User-wide page 1 & page 2
+        const p1 = await service.listOwnedMedia({ userId: "user-1", limit: 2 });
+        assert.equal(p1.data.length, 2);
+        assert.equal(p1.meta.has_more, true);
+        assert.ok(p1.meta.next_cursor);
+
+        const p2 = await service.listOwnedMedia({ userId: "user-1", limit: 2, cursor: p1.meta.next_cursor });
+        assert.equal(p2.data.length, 1);
+        assert.equal(p2.meta.has_more, false);
+        assert.equal(p2.meta.next_cursor, null);
+
+        // 2. "default" project filter + media_type + status
+        const defRes = await service.listOwnedMedia({
+            userId: "user-1",
+            projectId: "default",
+            mediaType: "image",
+            status: "success",
+        });
+        assert.equal(defRes.data.length, 1);
+        assert.equal(defRes.data[0].project_id, defaultProj);
+
+        // 3. Invalid cursor / filter throws 400
+        await assert.rejects(
+            () => service.listOwnedMedia({ userId: "user-1", cursor: "tampered!!!" }),
+            (err) => err.statusCode === 400 && err.code === "invalid_cursor"
+        );
+        await assert.rejects(
+            () => service.listOwnedMedia({ userId: "user-1", mediaType: "pdf" }),
+            (err) => err.statusCode === 400 && err.code === "invalid_parameter"
+        );
+    });
+
+    it("mediaController v1 handlers emit { data } / { data, meta }, 201 on create, 200 on get/list/delete, and forward errors to next(err)", async () => {
+        const previousMediaService = getMediaService();
+        const calls = [];
+        const stubService = {
+            setResolveProjectId() {},
+            async listOwnedMedia(args) {
+                calls.push({ fn: "listOwnedMedia", args });
+                return { data: [{ id: "m-1" }], meta: { limit: 20, has_more: false, next_cursor: null } };
+            },
+            async uploadMedia(args) {
+                calls.push({ fn: "uploadMedia", args });
+                return { id: "m-new", url: "https://cdn/new.webp" };
+            },
+            async getOwnedMedia(args) {
+                calls.push({ fn: "getOwnedMedia", args });
+                if (args.mediaId === "m-err") throw new MediaNotFoundError("Media not found");
+                return { id: args.mediaId };
+            },
+            async deleteOrphanMedia(args) {
+                calls.push({ fn: "deleteOrphanMedia", args });
+                return { id: args.mediaId, deleted: true };
+            },
+        };
+        configureMedia({ mediaService: stubService });
+
+        const invokeCtrl = async (handler, req) => {
+            let status = 200;
+            let body = null;
+            let forwardedErr = null;
+            const res = {
+                status(code) { status = code; return this; },
+                json(payload) { body = payload; return this; },
+            };
+            await handler(req, res, (err) => { forwardedErr = err; });
+            return { status, body, forwardedErr };
+        };
+
+        try {
+            const listRes = await invokeCtrl(v1ListMedia, {
+                user: { id: "user-1" },
+                query: { project_id: "default", media_type: "image", limit: "10" },
+            });
+            assert.equal(listRes.status, 200);
+            assert.deepEqual(listRes.body, {
+                data: [{ id: "m-1" }],
+                meta: { limit: 20, has_more: false, next_cursor: null },
+            });
+
+            const createJsonRes = await invokeCtrl(v1CreateMedia, {
+                user: { id: "user-1" },
+                body: { source_url: "https://example.com/a.png", project_id: "default" },
+            });
+            assert.equal(createJsonRes.status, 201);
+            assert.deepEqual(createJsonRes.body, { data: { id: "m-new", url: "https://cdn/new.webp" } });
+
+            const createFileRes = await invokeCtrl(v1CreateMedia, {
+                user: { id: "user-1" },
+                file: { buffer: TEST_PNG_1X1, originalname: "a.png", mimetype: "image/png" },
+                body: {},
+            });
+            assert.equal(createFileRes.status, 201);
+
+            const invalidCreateRes = await invokeCtrl(v1CreateMedia, {
+                user: { id: "user-1" },
+                body: {},
+            });
+            assert.equal(invalidCreateRes.forwardedErr.statusCode, 400);
+
+            const getRes = await invokeCtrl(v1GetMedia, {
+                user: { id: "user-1" },
+                params: { id: "m-1" },
+            });
+            assert.equal(getRes.status, 200);
+            assert.deepEqual(getRes.body, { data: { id: "m-1" } });
+
+            const errGetRes = await invokeCtrl(v1GetMedia, {
+                user: { id: "user-1" },
+                params: { id: "m-err" },
+            });
+            assert.equal(errGetRes.forwardedErr.statusCode, 404);
+
+            const delRes = await invokeCtrl(v1DeleteMedia, {
+                user: { id: "user-1" },
+                params: { id: "m-1" },
+            });
+            assert.equal(delRes.status, 200);
+            assert.deepEqual(delRes.body, { data: { id: "m-1", deleted: true } });
+        } finally {
+            configureMedia({ mediaService: previousMediaService });
+        }
+    });
 });
 }
 after(() => {

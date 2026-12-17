@@ -920,7 +920,7 @@ describe("Characters Peer Module — Basic CRUD & Role-Media Tools (T2 / #30)", 
             );
         });
 
-        it("delegates cleanly to CharacterService.removeMediaFromCharacter and enforces detail-only deletion & ownership", async () => {
+        it("delegates cleanly to CharacterService.removeMediaFromCharacter (detail-only legacy compat) while CharacterMediaService.removeMedia unlinks BOTH sheet and detail roles", async () => {
             const charRecord = { id: "char-rm-1", project_id: "proj-1", user_id: "user-1" };
             const charMediaStore = [
                 { character_id: "char-rm-1", media_id: "m-detail", role: "detail" },
@@ -930,9 +930,10 @@ describe("Characters Peer Module — Basic CRUD & Role-Media Tools (T2 / #30)", 
             const mockDb = {
                 characters: { findByCharacterId: async (id) => (id === charRecord.id ? charRecord : null) },
                 media: {
-                    findById: async (id) => ({ id, url: `https://cdn.example/${id}.png`, step_id: "upload" }),
+                    findById: async (id) => ({ id, url: `https://cdn.example/${id}.png`, step_id: "upload", status: "success" }),
                 },
                 characterMedia: {
+                    findByCharacter: async (cid) => charMediaStore.filter((r) => r.character_id === cid),
                     findByMedia: async (mid) => charMediaStore.filter((r) => r.media_id === mid),
                     unlinkAndReapOrphan: async (cid, mid, role) => {
                         const idx = charMediaStore.findIndex(
@@ -980,7 +981,7 @@ describe("Characters Peer Module — Basic CRUD & Role-Media Tools (T2 / #30)", 
                 (err) => err.statusCode === 404
             );
 
-            // Sheet media cannot be removed via removeCharacterMedia (detail-only)
+            // Legacy removeCharacterMedia -> removeDetailMedia still guards detail-only
             await assert.rejects(
                 () =>
                     charTools.removeCharacterMedia({
@@ -992,17 +993,39 @@ describe("Characters Peer Module — Basic CRUD & Role-Media Tools (T2 / #30)", 
                 (err) => err.statusCode === 400 && err.errorCode === "INVALID_OPERATION"
             );
 
-            // Detail media removed and orphan storage reaped
-            const res = await charTools.removeCharacterMedia({
+            // Detail media removed and orphan storage reaped while sheet_media_id remains intact
+            const detailRes = await charTools.removeCharacterMedia({
                 characterId: "char-rm-1",
                 mediaId: "m-detail",
                 userId: "user-1",
                 characterService: realService,
             });
-            assert.deepEqual(res, { ok: true });
+            assert.equal(detailRes.ok, true);
+            assert.equal(detailRes.unlinked, true);
+            assert.equal(detailRes.media_reaped, true);
+            assert.equal(detailRes.sheet_media_id, "m-sheet");
             assert.deepEqual(deletedStorageUrls, ["https://cdn.example/m-detail.png"]);
             assert.equal(charMediaStore.length, 1);
             assert.equal(charMediaStore[0].media_id, "m-sheet");
+
+            // Generalized v1 removeMedia unlinks sheet media cleanly -> sheet_media_id becomes null
+            const sheetRes = await mediaService.removeMedia({
+                characterId: "char-rm-1",
+                mediaId: "m-sheet",
+                userId: "user-1",
+            });
+            assert.deepEqual(sheetRes, {
+                character_id: "char-rm-1",
+                media_id: "m-sheet",
+                unlinked: true,
+                media_reaped: true,
+                sheet_media_id: null,
+            });
+            assert.deepEqual(deletedStorageUrls, [
+                "https://cdn.example/m-detail.png",
+                "https://cdn.example/m-sheet.png",
+            ]);
+            assert.equal(charMediaStore.length, 0);
         });
     });
 

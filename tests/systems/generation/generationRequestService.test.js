@@ -6,6 +6,7 @@ import { redisConnection, workerRedisConnection, rateLimitRedisConnection } from
 import express from "express";
 import http from "node:http";
 import apiRouter from "../../../src/api/routes.js";
+import v1Router from "../../../src/api/v1/routes.js";
 import { db, walletService, workflowDispatcher, folderService, assetService } from "../../../src/container.js";
 import { createWorkflowEngine } from "#workflow-engine/tools";
 import { supabase } from "#shared/db/supabase.js";
@@ -975,6 +976,11 @@ describe("Generation & Upload Endpoints with folderId & Worker Fallback (Task F-
   let origHoldCredits;
   let origDbMethods;
 
+  const PROJ_A = "11111111-1111-4111-8111-111111111111";
+  const PROJ_B = "22222222-2222-4222-8222-222222222222";
+  const FOLDER_A = "00000000-0000-4000-8000-000000000001";
+  const FOLDER_B = "00000000-0000-4000-8000-000000000002";
+
   before(async () => {
     origVerifyWorkflowOwnership = assetService.authService.verifyAssetOwnership;
     assetService.authService.verifyAssetOwnership = async (wfId, userId) => {
@@ -988,7 +994,9 @@ describe("Generation & Upload Endpoints with folderId & Worker Fallback (Task F-
     origDbMethods = {
       findByUser: db.projects.findByUser,
       findById: db.projects.findById,
+      findOwnedProject: db.projects.findOwnedProject,
       findOwnedInProject: db.folders.findOwnedInProject,
+      findOwned: db.folders.findOwned,
       createAsset: db.assets.createAsset,
       findAssetById: db.assets.findById,
       updatePrimaryMedia: db.assets.updatePrimaryMedia,
@@ -1008,6 +1016,7 @@ describe("Generation & Upload Endpoints with folderId & Worker Fallback (Task F-
 
     const app = express();
     app.use(express.json());
+    app.use("/v1", v1Router);
     app.use("/api", apiRouter);
     app.use((err, req, res, next) => {
       res.status(err.statusCode || 500).json({
@@ -1031,7 +1040,9 @@ describe("Generation & Upload Endpoints with folderId & Worker Fallback (Task F-
     if (origDbMethods) {
       db.projects.findByUser = origDbMethods.findByUser;
       db.projects.findById = origDbMethods.findById;
+      db.projects.findOwnedProject = origDbMethods.findOwnedProject;
       db.folders.findOwnedInProject = origDbMethods.findOwnedInProject;
+      db.folders.findOwned = origDbMethods.findOwned;
       db.assets.createAsset = origDbMethods.createAsset;
       db.assets.findById = origDbMethods.findAssetById;
       db.assets.updatePrimaryMedia = origDbMethods.updatePrimaryMedia;
@@ -1050,13 +1061,13 @@ describe("Generation & Upload Endpoints with folderId & Worker Fallback (Task F-
 
   beforeEach(() => {
     projects = [
-      { id: "proj-A", user_id: "user-A", project_name: "Project A" },
-      { id: "proj-B", user_id: "user-B", project_name: "Project B" },
+      { id: PROJ_A, user_id: "user-A", project_name: "Project A" },
+      { id: PROJ_B, user_id: "user-B", project_name: "Project B" },
     ];
 
     folders = [
-      { id: "00000000-0000-4000-8000-000000000001", project_id: "proj-A", user_id: "user-A", name: "Valid Folder" },
-      { id: "00000000-0000-4000-8000-000000000002", project_id: "proj-B", user_id: "user-B", name: "Foreign Folder" },
+      { id: FOLDER_A, project_id: PROJ_A, user_id: "user-A", name: "Valid Folder" },
+      { id: FOLDER_B, project_id: PROJ_B, user_id: "user-B", name: "Foreign Folder" },
     ];
 
     workflows = [];
@@ -1070,10 +1081,16 @@ describe("Generation & Upload Endpoints with folderId & Worker Fallback (Task F-
     db.projects.findById = async (id) => {
       return projects.find((p) => p.id === id) || null;
     };
+    db.projects.findOwnedProject = async (projectId, userId) => {
+      return projects.find((p) => p.id === projectId && p.user_id === userId) || null;
+    };
 
     // Mock db.folders
     db.folders.findOwnedInProject = async (folderId, projectId, userId) => {
       return folders.find((f) => f.id === folderId && f.project_id === projectId && f.user_id === userId) || null;
+    };
+    db.folders.findOwned = async (folderId, userId) => {
+      return folders.find((f) => f.id === folderId && f.user_id === userId) || null;
     };
 
     // Mock db.assets
@@ -1120,8 +1137,8 @@ describe("Generation & Upload Endpoints with folderId & Worker Fallback (Task F-
         body: JSON.stringify({
           prompt: "A beautiful mountain",
           model: "seedream_v5",
-          project_id: "proj-A",
-          folder_id: "00000000-0000-4000-8000-000000000002",
+          project_id: PROJ_A,
+          folder_id: FOLDER_B,
         }),
       });
 
@@ -1140,15 +1157,15 @@ describe("Generation & Upload Endpoints with folderId & Worker Fallback (Task F-
         body: JSON.stringify({
           prompt: "A beautiful forest",
           model: "seedream_5_pro",
-          project_id: "proj-A",
-          folder_id: "00000000-0000-4000-8000-000000000001",
+          project_id: PROJ_A,
+          folder_id: FOLDER_A,
         }),
       });
 
       const data = await res.json();
       assert.equal(res.status, 200, `Expected 200, got ${res.status}: ${JSON.stringify(data)}`);
       assert.equal(workflows.length, 1);
-      assert.equal(workflows[0].folder_id, "00000000-0000-4000-8000-000000000001");
+      assert.equal(workflows[0].folder_id, FOLDER_A);
     });
   });
 
@@ -1163,8 +1180,8 @@ describe("Generation & Upload Endpoints with folderId & Worker Fallback (Task F-
         body: JSON.stringify({
           prompt: "A river flowing",
           model: "seedance_2_5",
-          project_id: "proj-A",
-          folder_id: "00000000-0000-4000-8000-000000000002",
+          project_id: PROJ_A,
+          folder_id: FOLDER_B,
         }),
       });
 
@@ -1173,8 +1190,73 @@ describe("Generation & Upload Endpoints with folderId & Worker Fallback (Task F-
     });
   });
 
-  describe("POST /api/assets/upload with folderId", () => {
-    it("rejects foreign folderId with 404 and creates 0 workflows", async () => {
+  describe("POST /v1/assets with folder_id (and retired /api/assets/upload)", () => {
+    const TINY_PNG_DATA_URI =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+    it("rejects foreign folder_id with 404 and creates 0 assets", async () => {
+      const res = await fetch(`${baseUrl}/v1/assets`, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer token-user-A",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          base64: TINY_PNG_DATA_URI,
+          project_id: PROJ_A,
+          folder_id: FOLDER_B,
+        }),
+      });
+
+      assert.equal(res.status, 404);
+      const body = await res.json();
+      assert.equal(body.error?.type, "not_found_error");
+      assert.equal(workflows.length, 0);
+    });
+
+    it("accepts valid folder_id on POST /v1/assets and associates asset to folder", async () => {
+      const res = await fetch(`${baseUrl}/v1/assets`, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer token-user-A",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          base64: TINY_PNG_DATA_URI,
+          project_id: PROJ_A,
+          folder_id: FOLDER_A,
+        }),
+      });
+
+      const body = await res.json();
+      assert.equal(res.status, 201, `Expected 201, got ${res.status}: ${JSON.stringify(body)}`);
+      assert.equal(body.data?.folder_id, FOLDER_A);
+      assert.equal(workflows.length, 1);
+      assert.equal(workflows[0].folder_id, FOLDER_A);
+    });
+
+    it("resolves project_id from valid folder_id when project_id is omitted on POST /v1/assets", async () => {
+      const res = await fetch(`${baseUrl}/v1/assets`, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer token-user-A",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          base64: TINY_PNG_DATA_URI,
+          folder_id: FOLDER_A,
+        }),
+      });
+
+      const body = await res.json();
+      assert.equal(res.status, 201, `Expected 201, got ${res.status}: ${JSON.stringify(body)}`);
+      assert.equal(body.data?.project_id, PROJ_A);
+      assert.equal(body.data?.folder_id, FOLDER_A);
+      assert.equal(workflows.length, 1);
+      assert.equal(workflows[0].folder_id, FOLDER_A);
+    });
+
+    it("retired POST /api/assets/upload returns 404 on apiRouter", async () => {
       const res = await fetch(`${baseUrl}/api/assets/upload`, {
         method: "POST",
         headers: {
@@ -1182,55 +1264,14 @@ describe("Generation & Upload Endpoints with folderId & Worker Fallback (Task F-
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          base64: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-          project_id: "proj-A",
-          folder_id: "00000000-0000-4000-8000-000000000002",
+          base64: TINY_PNG_DATA_URI,
+          project_id: PROJ_A,
+          folder_id: FOLDER_A,
         }),
       });
 
       assert.equal(res.status, 404);
       assert.equal(workflows.length, 0);
-    });
-
-    it("accepts valid folderId on upload and associates workflow to folder", async () => {
-      const res = await fetch(`${baseUrl}/api/assets/upload`, {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer token-user-A",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          base64: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-          project_id: "proj-A",
-          folder_id: "00000000-0000-4000-8000-000000000001",
-        }),
-      });
-
-      assert.equal(res.status, 200);
-      const body = await res.json();
-      assert.equal(body.folder_id, "00000000-0000-4000-8000-000000000001");
-      assert.equal(body.folderId, "00000000-0000-4000-8000-000000000001");
-      assert.equal(workflows.length, 1);
-      assert.equal(workflows[0].folder_id, "00000000-0000-4000-8000-000000000001");
-    });
-
-    it("accepts valid collection_id and source on upload as alias for folder_id", async () => {
-      const res = await fetch(`${baseUrl}/api/assets/upload`, {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer token-user-A",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          source: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-          project_id: "proj-A",
-          collection_id: "00000000-0000-4000-8000-000000000001",
-        }),
-      });
-
-      assert.equal(res.status, 200);
-      assert.equal(workflows.length, 1);
-      assert.equal(workflows[0].folder_id, "00000000-0000-4000-8000-000000000001");
     });
   });
 });

@@ -13,20 +13,25 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { crudOperationLog, CrudServiceError, envConfig } from "#shared";
+import { crudOperationLog, CrudServiceError, ValidationError as SharedValidationError, envConfig } from "#shared";
 import {
     CHARACTER_SHEET_UPLOAD_POLICY,
     CHARACTER_DETAIL_UPLOAD_POLICY,
 } from "../policies.js";
 import { assertOwns as defaultAssertOwns } from "#identity/tools";
+import { hasInFlightMedia } from "../../media/tools.js";
+import { MediaConflictError } from "../../errors.js";
 import { characterMediaRepository } from "../db/CharacterMediaRepository.js";
+import { resolveCharacterSheetMedia, toV1CharacterMediaItem } from "./characterMediaDto.js";
 import { CharactersError, isCharacterMediaQuotaError } from "../errors.js";
 
 export const CHARACTER_MAX_DETAIL_MEDIA = envConfig.characterMaxDetailMedia;
+const ALLOWED_CHARACTER_MEDIA_ROLES = new Set(["sheet", "detail"]);
 
-function buildUploadedMediaPayload(uploadedFile, projectId) {
+function buildUploadedMediaPayload(uploadedFile, projectId, userId = null) {
     return {
         project_id: projectId || null,
+        ...(userId ? { user_id: userId } : {}),
         url: uploadedFile.url,
         step_id: "upload",
         width: uploadedFile.width,
@@ -159,7 +164,7 @@ export class CharacterMediaService {
         return charRecord;
     }
 
-    async _resolveOwnedSourceMedia({ mediaId, userId, projectId = null, traceId, operation }) {
+    async _resolveOwnedSourceMedia({ mediaId, userId, projectId = null, enforceProjectMatch = false, traceId, operation }) {
         let sourceMedia = null;
         if (this.db.media?.findById) {
             sourceMedia = await this.db.media.findById(mediaId).catch(() => null);
@@ -201,7 +206,7 @@ export class CharacterMediaService {
             throw err;
         }
 
-        if (projectId && sourceMedia.project_id && sourceMedia.project_id !== projectId) {
+        if (enforceProjectMatch && projectId && sourceMedia.project_id && sourceMedia.project_id !== projectId) {
             throw new CrudServiceError("Media not found", {
                 statusCode: 404,
                 errorCode: "NOT_FOUND",
@@ -287,14 +292,15 @@ export class CharacterMediaService {
                 uploadedStorageKey = uploadedFile.storageKey || null;
 
                 targetMedia = await this.db.media.createMedia(
-                    buildUploadedMediaPayload(uploadedFile, effectiveProjectId)
+                    buildUploadedMediaPayload(uploadedFile, effectiveProjectId, userId)
                 );
                 createdMediaId = targetMedia?.id || null;
             } else {
                 targetMedia = await this._resolveOwnedSourceMedia({
                     mediaId,
                     userId,
-                    projectId: effectiveProjectId,
+                    projectId: projectId || null,
+                    enforceProjectMatch: Boolean(projectId),
                     traceId,
                     operation: "uploadSheetMedia",
                 });
@@ -326,6 +332,7 @@ export class CharacterMediaService {
                     role: "sheet",
                     mediaRole: "sheet",
                     step_id: targetMedia.step_id || "upload",
+                    created_at: attachRes?.created_at || targetMedia.create_time || new Date().toISOString(),
                 },
                 ok: true,
                 url: targetMedia.url,
@@ -433,6 +440,7 @@ export class CharacterMediaService {
                     errorCode: "LIMIT_EXCEEDED",
                     traceId,
                     operation: "uploadDetailMedia",
+                    details: { max: CHARACTER_MAX_DETAIL_MEDIA, current: currentDetailCount },
                 });
             }
 
@@ -457,14 +465,15 @@ export class CharacterMediaService {
                 uploadedStorageKey = uploadedFile.storageKey || null;
 
                 targetMedia = await this.db.media.createMedia(
-                    buildUploadedMediaPayload(uploadedFile, effectiveProjectId)
+                    buildUploadedMediaPayload(uploadedFile, effectiveProjectId, userId)
                 );
                 createdMediaId = targetMedia?.id || null;
             } else {
                 targetMedia = await this._resolveOwnedSourceMedia({
                     mediaId,
                     userId,
-                    projectId: effectiveProjectId,
+                    projectId: projectId || null,
+                    enforceProjectMatch: Boolean(projectId),
                     traceId,
                     operation: "uploadDetailMedia",
                 });
@@ -508,6 +517,7 @@ export class CharacterMediaService {
                     role: "detail",
                     mediaRole: "detail",
                     step_id: targetMedia.step_id || "upload",
+                    created_at: attachRes?.created_at || targetMedia.create_time || new Date().toISOString(),
                 },
                 ok: true,
                 url: targetMedia.url,
@@ -552,13 +562,98 @@ export class CharacterMediaService {
     }
 
     /**
-     * Remove a detail reference image from character using 3-table safe orphan reaping.
+     * Unified v1 attachment entrypoint supporting owned `mediaId` OR `source`
+     * (multipart file, Buffer, `source_url`, or `base64`), enforcing max 5 `detail` media
+     * and promoting `role = "sheet"` cleanly when `role === "sheet"`.
+     *
+     * @param {Object} params
+     * @param {string} params.characterId
+     * @param {string} params.userId
+     * @param {string|null} [params.mediaId=null]
+     * @param {any} [params.source=null]
+     * @param {"sheet"|"detail"} [params.role="detail"]
+     * @param {string|null} [params.projectId=null]
+     * @returns {Promise<Object>} Clean v1 Character Media DTO
      */
-    async removeDetailMedia({ characterId, mediaId, userId }) {
+    async addMedia({
+        characterId,
+        userId,
+        mediaId = null,
+        source = null,
+        role = "detail",
+        projectId = null,
+    } = {}) {
+        const normalizedRole = typeof role === "string" ? role.trim().toLowerCase() : "";
+        if (!ALLOWED_CHARACTER_MEDIA_ROLES.has(normalizedRole)) {
+            const err = new SharedValidationError(
+                "invalid_parameter",
+                `Invalid role "${role}". Allowed roles: sheet, detail.`,
+                { statusCode: 400, context: { param: "role" } }
+            );
+            err.param = "role";
+            throw err;
+        }
+
+        const cleanMediaId = typeof mediaId === "string" && mediaId.trim() ? mediaId.trim() : null;
+        const hasSource = source !== null && source !== undefined && source !== "";
+
+        if (cleanMediaId && hasSource) {
+            const err = new SharedValidationError(
+                "invalid_parameter",
+                "Provide either media_id or a media source (file/source_url/base64), not both.",
+                { statusCode: 400, context: { param: "media_id" } }
+            );
+            err.param = "media_id";
+            throw err;
+        }
+
+        if (!cleanMediaId && !hasSource) {
+            const err = new SharedValidationError(
+                "invalid_parameter",
+                "Either media_id, file, source_url, or base64 is required.",
+                { statusCode: 400, context: { param: "media_id" } }
+            );
+            err.param = "media_id";
+            throw err;
+        }
+
+        const isBinaryFile =
+            hasSource &&
+            (Buffer.isBuffer(source) || (typeof source === "object" && Buffer.isBuffer(source.buffer)));
+        const payload = {
+            characterId,
+            userId,
+            projectId,
+            mediaId: cleanMediaId,
+            file: isBinaryFile ? source : null,
+            imageUrl: hasSource && !isBinaryFile ? source : null,
+        };
+
+        const result =
+            normalizedRole === "sheet"
+                ? await this.uploadSheetMedia(payload)
+                : await this.uploadDetailMedia(payload);
+
+        return toV1CharacterMediaItem(result.media);
+    }
+
+    /**
+     * Unlink media of EITHER `sheet` or `detail` role from a character after verifying ownership
+     * and enforcing the `409 media_processing` in-flight guard, then reap orphan media via
+     * 3-table safe `unlink_character_media_and_reap_orphan(characterId, mediaId, null)`.
+     *
+     * @param {Object} params
+     * @param {string} params.characterId
+     * @param {string} params.mediaId
+     * @param {string} params.userId
+     * @param {"sheet"|"detail"|null} [params.role=null]
+     * @returns {Promise<{ character_id: string, media_id: string, unlinked: true, media_reaped: boolean, sheet_media_id: string|null }>}
+     */
+    async removeMedia({ characterId, mediaId, userId, role = null } = {}) {
         const traceId = randomUUID();
         const start = Date.now();
 
-        crudOperationLog({ traceId, operation: "removeDetailMedia", characterId, mediaId });
+        crudOperationLog({ traceId, operation: "removeMedia", characterId, mediaId });
 
         try {
             if (!characterId || !mediaId) {
@@ -566,7 +661,7 @@ export class CharacterMediaService {
                     statusCode: 400,
                     errorCode: "VALIDATION_ERROR",
                     traceId,
-                    operation: "removeDetailMedia",
+                    operation: "removeMedia",
                 });
             }
             if (!userId || userId === "anonymous") {
@@ -574,7 +669,7 @@ export class CharacterMediaService {
                     statusCode: 401,
                     errorCode: "UNAUTHORIZED",
                     traceId,
-                    operation: "removeDetailMedia",
+                    operation: "removeMedia",
                 });
             }
 
@@ -582,34 +677,62 @@ export class CharacterMediaService {
                 characterId,
                 userId,
                 traceId,
-                operation: "removeDetailMedia",
+                operation: "removeMedia",
             });
             const resolvedCharId = charRecord.id || characterId;
             const charMediaRepo = this._getCharMediaRepo();
 
-            const mediaRec = await this.db.media?.findById?.(mediaId, "id, url, step_id").catch(() => null);
-            const charLinks = charMediaRepo.findByMedia
-                ? await charMediaRepo.findByMedia(mediaId).catch(() => [])
-                : [];
-            const charLink = charLinks.find((r) => (r.character_id || r.characterId) === resolvedCharId);
-            const mediaRole = charLink?.role || mediaRec?.mediaRole || mediaRec?.role;
-            if (mediaRole && mediaRole !== "detail") {
-                throw new CrudServiceError("Cannot delete non-detail media with removeDetailMedia", {
-                    statusCode: 400,
-                    errorCode: "INVALID_OPERATION",
-                    traceId,
-                    operation: "removeDetailMedia",
+            // Check in-flight status BEFORE unlinking (both media row and joined link row)
+            const mediaRec = await this.db.media?.findById?.(mediaId).catch(() => null);
+            let charLink = null;
+            if (typeof charMediaRepo.findByCharacter === "function") {
+                const links = (await charMediaRepo.findByCharacter(resolvedCharId).catch(() => [])) || [];
+                charLink = links.find((r) => (r.media_id || r.mediaId || r.id) === mediaId) || null;
+            }
+            if (!charLink && typeof charMediaRepo.findByMedia === "function") {
+                const charLinks = (await charMediaRepo.findByMedia(mediaId).catch(() => [])) || [];
+                charLink = charLinks.find((r) => (r.character_id || r.characterId) === resolvedCharId) || null;
+            }
+
+            if (hasInFlightMedia([mediaRec, charLink].filter(Boolean))) {
+                throw new MediaConflictError("Cannot unlink media while it is still processing", {
+                    code: "media_processing",
+                    errorCode: "MEDIA_PROCESSING",
+                    statusCode: 409,
+                    context: { characterId: resolvedCharId, mediaId },
                 });
             }
 
-            // Atomic 3-table cross-junction unlink and orphan reaping protocol
-            const reapResult = await charMediaRepo.unlinkAndReapOrphan(resolvedCharId, mediaId, "detail");
-            if (reapResult?.unlinked === true && reapResult.is_orphan === true && reapResult.storage_url) {
+            if (role) {
+                const mediaRole = charLink?.role || mediaRec?.mediaRole || mediaRec?.role;
+                if (mediaRole && mediaRole !== role) {
+                    throw new CrudServiceError(`Cannot delete non-${role} media with removeDetailMedia`, {
+                        statusCode: 400,
+                        errorCode: "INVALID_OPERATION",
+                        traceId,
+                        operation: "removeMedia",
+                    });
+                }
+            }
+
+            // Atomic 3-table cross-junction unlink and orphan reaping protocol (role = null -> supports BOTH sheet and detail)
+            const reapResult = await charMediaRepo.unlinkAndReapOrphan(resolvedCharId, mediaId, role);
+            if (reapResult?.unlinked !== true) {
+                throw new CrudServiceError("Media is not linked to this character", {
+                    statusCode: 404,
+                    errorCode: "NOT_FOUND",
+                    traceId,
+                    operation: "removeMedia",
+                });
+            }
+
+            const mediaReaped = Boolean(reapResult.is_orphan === true);
+            if (mediaReaped && reapResult.storage_url) {
                 if (this.storageService?.deleteByUrl) {
                     await this.storageService.deleteByUrl(reapResult.storage_url).catch((err) => {
                         crudOperationLog({
                             traceId,
-                            operation: "removeDetailMedia:storageDelete",
+                            operation: "removeMedia:storageDelete",
                             status: "warning",
                             characterId: resolvedCharId,
                             mediaId,
@@ -619,20 +742,38 @@ export class CharacterMediaService {
                 }
             }
 
+            // Resolve current active sheet_media_id after unlinking
+            let sheetMediaId = null;
+            if (typeof charMediaRepo.getLatestSheetMedia === "function") {
+                const latestSheet = await charMediaRepo.getLatestSheetMedia(resolvedCharId).catch(() => null);
+                sheetMediaId = latestSheet?.media_id || latestSheet?.id || null;
+            } else if (typeof charMediaRepo.findByCharacter === "function") {
+                const remaining = (await charMediaRepo.findByCharacter(resolvedCharId).catch(() => [])) || [];
+                sheetMediaId = resolveCharacterSheetMedia(remaining).sheetMediaId;
+            }
+
             crudOperationLog({
                 traceId,
-                operation: "removeDetailMedia",
+                operation: "removeMedia",
                 status: "ok",
                 durationMs: Date.now() - start,
                 characterId: resolvedCharId,
                 mediaId,
+                mediaReaped,
+                sheetMediaId,
             });
 
-            return { ok: true };
+            return {
+                character_id: resolvedCharId,
+                media_id: mediaId,
+                unlinked: true,
+                media_reaped: mediaReaped,
+                sheet_media_id: sheetMediaId,
+            };
         } catch (err) {
             crudOperationLog({
                 traceId,
-                operation: "removeDetailMedia",
+                operation: "removeMedia",
                 status: "error",
                 durationMs: Date.now() - start,
                 errorCode: err.errorCode || err.statusCode || 500,
@@ -640,6 +781,15 @@ export class CharacterMediaService {
             });
             throw err;
         }
+    }
+
+    /**
+     * Backwards-compatible delegation wrapper for `removeMedia` restricted to `detail` role
+     * (preserves legacy tools tests while v1 `removeMedia` unlinks BOTH `sheet` and `detail` roles).
+     */
+    async removeDetailMedia({ characterId, mediaId, userId }) {
+        const result = await this.removeMedia({ characterId, mediaId, userId, role: "detail" });
+        return { ok: true, ...result };
     }
 }
 

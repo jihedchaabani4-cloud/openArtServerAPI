@@ -166,7 +166,102 @@ export function resolveCharacterSheetMedia(mediaItems = []) {
     };
 }
 
+/**
+ * Formats a character media row into the canonical /v1 Character Media DTO.
+ * 100% snake_case, pure `role: "sheet" | "detail"`, ZERO `is_primary` or camelCase mirrors.
+ *
+ * @param {object} item
+ * @returns {{
+ *   media_id: string|null,
+ *   role: "sheet"|"detail",
+ *   url: string|null,
+ *   status: string,
+ *   media_type: string,
+ *   mime_type: string|null,
+ *   width: number|null,
+ *   height: number|null,
+ *   created_at: string|null,
+ * }}
+ */
+export function toV1CharacterMediaItem(item) {
+    const formatted = formatCharacterMediaItem({ row: item });
+    const role = formatted.role === "sheet" ? "sheet" : "detail";
+    return {
+        media_id: formatted.media_id ?? null,
+        role,
+        url: formatted.url ?? null,
+        status: formatted.status ?? "processing",
+        media_type: formatted.media_type ?? "image",
+        mime_type: formatted.mime_type ?? null,
+        width: formatted.width ?? null,
+        height: formatted.height ?? null,
+        created_at: formatted.created_at ?? null,
+    };
+}
+
+/**
+ * Formats a hydrated character row + optional media array into the canonical /v1 Character DTO.
+ * Pure `role: "sheet" | "detail"`, ZERO `is_primary`, ZERO `primary_media_*`,
+ * ZERO legacy `title`/`character_info`/hardcoded `style: "Realistic"`, ZERO camelCase mirrors.
+ *
+ * @param {object} hydratedChar
+ * @param {Array<object>} [mediaItems]
+ * @returns {object}
+ */
+export function toV1CharacterDto(hydratedChar, mediaItems = undefined) {
+    if (!hydratedChar || typeof hydratedChar !== "object") return null;
+
+    const rawProfile =
+        hydratedChar.profile &&
+        typeof hydratedChar.profile === "object" &&
+        !Array.isArray(hydratedChar.profile)
+            ? hydratedChar.profile
+            : {};
+
+    const profile = {
+        archetype: rawProfile.archetype ?? null,
+        gender: rawProfile.gender ?? null,
+        style: rawProfile.style ?? null,
+        traits:
+            rawProfile.traits &&
+            typeof rawProfile.traits === "object" &&
+            !Array.isArray(rawProfile.traits)
+                ? { ...rawProfile.traits }
+                : {},
+        keywords: Array.isArray(rawProfile.keywords) ? [...rawProfile.keywords] : [],
+        guidelines: Array.isArray(rawProfile.guidelines)
+            ? [...rawProfile.guidelines]
+            : typeof rawProfile.guidelines === "string" && rawProfile.guidelines.trim()
+                ? [rawProfile.guidelines.trim()]
+                : [],
+    };
+
+    const rawMedia = Array.isArray(mediaItems)
+        ? mediaItems
+        : Array.isArray(hydratedChar.media)
+            ? hydratedChar.media
+            : [];
+    const media = rawMedia.filter(Boolean).map(toV1CharacterMediaItem);
+    const { sheetMediaId, sheetMediaUrl } = resolveCharacterSheetMedia(media);
+
+    return {
+        id: hydratedChar.id ?? null,
+        project_id: hydratedChar.project_id ?? null,
+        name: hydratedChar.name ?? "",
+        description: hydratedChar.description ?? null,
+        favorited: Boolean(hydratedChar.is_favorited ?? hydratedChar.favorited ?? false),
+        profile,
+        sheet_media_id: sheetMediaId,
+        sheet_media_url: sheetMediaUrl,
+        media,
+        created_at: hydratedChar.created_at ?? null,
+        updated_at: hydratedChar.updated_at ?? hydratedChar.created_at ?? null,
+    };
+}
+
 export default {
     formatCharacterMediaItem,
     resolveCharacterSheetMedia,
+    toV1CharacterMediaItem,
+    toV1CharacterDto,
 };

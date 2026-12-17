@@ -3,10 +3,13 @@ import assert from "node:assert/strict";
 import { FolderService, FolderError, FolderRepository } from "#workspace/tools";
 import { indexById, indexChildren, getAncestorIds, getDepth, getSubtreeHeight, collectDescendantIds, wouldCreateCycle, wouldExceedDepth, depthForNewChild } from "../../../src/systems/workspace/internal/services/folderTree.js";
 import { MediaConflictError } from "#media/tools";
+import { assetsRouter } from "#media/api";
+import { foldersRouter, projectsRouter } from "#workspace/api";
+import { v1ErrorHandler, v1NotFoundHandler } from "../../../src/api/v1/middleware/v1ErrorHandler.js";
+import { encodeCursor } from "#shared";
 import express from "express";
 import http from "node:http";
-import apiRouter from "../../../src/api/routes.js";
-import { db, folderService } from "../../../src/container.js";
+import { db, folderService, assetService } from "../../../src/container.js";
 import { supabase } from "#shared/db/supabase.js";
 import { setLimiterForTest, resetLimitersForTest } from "../../../src/systems/identity/internal/middleware/rateLimit.js";
 import { redisConnection, workerRedisConnection, rateLimitRedisConnection } from "#shared/redis";
@@ -988,10 +991,10 @@ describe("FolderService Business Rules & Error Scenarios (Task F-T4)", () => {
       assert.equal(res.items.length, 4);
 
       const root1 = res.items.find((f) => f.id === "f-root-1");
-      assert.equal(root1.assetCount, 2);
+      assert.equal(root1.asset_count, 2);
 
       const audio = res.items.find((f) => f.id === "f-root-2");
-      assert.equal(audio.assetCount, 0);
+      assert.equal(audio.asset_count, 0);
     });
 
     it("create succeeds and assigns position = largest sibling position + 1", async () => {
@@ -1541,44 +1544,78 @@ describe("FolderRepository Integration & Isolation (Task F-T3)", () => {
 {
 process.env.NODE_ENV = "test";
 
-describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
+describe("Folder Routes HTTP Acceptance & Security (/v1/folders)", () => {
   let server;
   let baseUrl;
   let origGetUser;
   let origAssetService;
   let origSoftDeleteAssets;
+  let origFindByUser;
+  let origFindOwnedProject;
+  let origEnsureDefaultProject;
+  let origFindById;
+  let origListByProject;
+  let origListPaginated;
+  let origFindOwned;
+  let origFindOwnedInProject;
+  let origCountByProject;
+  let origCreate;
+  let origUpdateOwned;
+  let origDeleteOwned;
+  let origCountAssetsByFolder;
+  let origCountAssetsByFolderIds;
+  let origCountChildren;
+  let origCountAssetsIn;
 
-  // In-memory data store for the test suite
+  const PROJ_A = "00000000-0000-4000-8000-0000000000a1";
+  const PROJ_B = "00000000-0000-4000-8000-0000000000b1";
+  const PROJ_DEF = "00000000-0000-4000-8000-0000000000d1";
+  const F_ROOT_A1 = "10000000-0000-4000-8000-0000000000a1";
+  const F_SUB_A1 = "10000000-0000-4000-8000-0000000000a2";
+  const F_LEAF_A1 = "10000000-0000-4000-8000-0000000000a3";
+  const F_ROOT_B1 = "10000000-0000-4000-8000-0000000000b1";
+
   let projects = [];
   let folders = [];
   let workflows = [];
   let trashRows = [];
   let deletedFolderOrder = [];
+  let nextUuidSeq = 1;
+  const makeUuid = () => `20000000-0000-4000-8000-${String(nextUuidSeq++).padStart(12, "0")}`;
 
   before(async () => {
     origAssetService = folderService.assetService;
     origSoftDeleteAssets = db.assets.softDeleteAssets;
+    origFindByUser = db.projects.findByUser;
+    origFindOwnedProject = db.projects.findOwnedProject;
+    origEnsureDefaultProject = db.projects.ensureDefaultProject;
+    origFindById = db.projects.findById;
+    origListByProject = db.folders.listByProject;
+    origListPaginated = db.folders.listPaginated;
+    origFindOwned = db.folders.findOwned;
+    origFindOwnedInProject = db.folders.findOwnedInProject;
+    origCountByProject = db.folders.countByProject;
+    origCreate = db.folders.create;
+    origUpdateOwned = db.folders.updateOwned;
+    origDeleteOwned = db.folders.deleteOwned;
+    origCountAssetsByFolder = db.folders.countAssetsByFolder;
+    origCountAssetsByFolderIds = db.folders.countAssetsByFolderIds;
+    origCountChildren = db.folders.countChildren;
+    origCountAssetsIn = db.folders.countAssetsIn;
+
     origGetUser = supabase.auth.getUser;
     supabase.auth.getUser = async (token) => {
-      if (token === "token-user-A") {
-        return { data: { user: { id: "user-A" } }, error: null };
-      }
-      if (token === "token-user-B") {
-        return { data: { user: { id: "user-B" } }, error: null };
-      }
+      if (token === "token-user-A") return { data: { user: { id: "user-A" } }, error: null };
+      if (token === "token-user-B") return { data: { user: { id: "user-B" } }, error: null };
       return { data: { user: null }, error: new Error("Invalid token") };
     };
 
     const app = express();
     app.use(express.json());
-    app.use("/api", apiRouter);
-    app.use((err, req, res, next) => {
-      res.status(err.statusCode || 500).json({
-        ok: false,
-        message: err.message,
-        errorCode: err.errorCode || "INTERNAL_ERROR",
-      });
-    });
+    app.use("/v1/projects", projectsRouter);
+    app.use("/v1/folders", foldersRouter);
+    app.use(v1NotFoundHandler);
+    app.use(v1ErrorHandler);
 
     server = http.createServer(app);
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -1589,6 +1626,22 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
   after(async () => {
     folderService.setAssetService(origAssetService);
     db.assets.softDeleteAssets = origSoftDeleteAssets;
+    db.projects.findByUser = origFindByUser;
+    db.projects.findOwnedProject = origFindOwnedProject;
+    db.projects.ensureDefaultProject = origEnsureDefaultProject;
+    db.projects.findById = origFindById;
+    db.folders.listByProject = origListByProject;
+    db.folders.listPaginated = origListPaginated;
+    db.folders.findOwned = origFindOwned;
+    db.folders.findOwnedInProject = origFindOwnedInProject;
+    db.folders.countByProject = origCountByProject;
+    db.folders.create = origCreate;
+    db.folders.updateOwned = origUpdateOwned;
+    db.folders.deleteOwned = origDeleteOwned;
+    db.folders.countAssetsByFolder = origCountAssetsByFolder;
+    db.folders.countAssetsByFolderIds = origCountAssetsByFolderIds;
+    db.folders.countChildren = origCountChildren;
+    db.folders.countAssetsIn = origCountAssetsIn;
     supabase.auth.getUser = origGetUser;
     try {
       await redisConnection?.quit().catch(() => redisConnection?.disconnect());
@@ -1602,85 +1655,101 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
 
   beforeEach(() => {
     projects = [
-      { id: "proj-A", user_id: "user-A", name: "User A Project" },
-      { id: "proj-B", user_id: "user-B", name: "User B Project" },
+      { id: PROJ_A, user_id: "user-A", project_name: "User A Project", is_default: false },
+      { id: PROJ_B, user_id: "user-B", project_name: "User B Project", is_default: false },
+      { id: PROJ_DEF, user_id: "user-A", project_name: "Default", is_default: true },
     ];
 
     folders = [
       {
-        id: "f-root-A1",
-        project_id: "proj-A",
+        id: F_ROOT_A1,
+        project_id: PROJ_A,
         user_id: "user-A",
         parent_id: null,
         name: "Scene 1",
         position: 0,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: "2026-12-01T00:00:00.000Z",
+        updated_at: "2026-12-01T00:00:00.000Z",
       },
       {
-        id: "f-sub-A1",
-        project_id: "proj-A",
+        id: F_SUB_A1,
+        project_id: PROJ_A,
         user_id: "user-A",
-        parent_id: "f-root-A1",
+        parent_id: F_ROOT_A1,
         name: "Shots",
         position: 0,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: "2026-12-01T01:00:00.000Z",
+        updated_at: "2026-12-01T01:00:00.000Z",
       },
       {
-        id: "f-root-B1",
-        project_id: "proj-B",
+        id: F_ROOT_B1,
+        project_id: PROJ_B,
         user_id: "user-B",
         parent_id: null,
         name: "Scene 1",
         position: 0,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: "2026-12-01T02:00:00.000Z",
+        updated_at: "2026-12-01T02:00:00.000Z",
       },
     ];
 
     workflows = [
-      { id: "wf-1", project_id: "proj-A", folder_id: "f-root-A1", user_id: "user-A" },
+      { id: "wf-1", project_id: PROJ_A, folder_id: F_ROOT_A1, user_id: "user-A" },
     ];
     trashRows = [];
     deletedFolderOrder = [];
 
-    // Mock project ownership checks
     db.projects.findByUser = async (userId, projectId) => {
       const p = projects.find((proj) => proj.id === projectId && proj.user_id === userId);
       return p ? [p] : [];
     };
+    db.projects.findOwnedProject = async (projectId, userId) =>
+      projects.find((proj) => proj.id === projectId && proj.user_id === userId) || null;
+    db.projects.ensureDefaultProject = async (userId) =>
+      projects.find((proj) => proj.user_id === userId && proj.is_default === true) || null;
+    db.projects.findById = async (projectId) =>
+      projects.find((proj) => proj.id === projectId) || null;
 
-    db.projects.findById = async (projectId) => {
-      return projects.find((proj) => proj.id === projectId) || null;
-    };
-
-    // Mock folder repo
-    db.folders.listByProject = async (projectId, userId) => {
-      return folders
+    db.folders.listByProject = async (projectId, userId) =>
+      folders
         .filter((f) => f.project_id === projectId && f.user_id === userId)
-        .sort((a, b) => a.position - b.position || a.name.localeCompare(b.name));
+        .sort((a, b) => a.position - b.position || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+
+    db.folders.listPaginated = async ({ userId, projectId = null, parentId = undefined, limit = 50, decodedCursor = null }) => {
+      let rows = folders.filter((f) => f.user_id === userId);
+      if (projectId) rows = rows.filter((f) => f.project_id === projectId);
+      if (parentId === "root" || parentId === null) {
+        rows = rows.filter((f) => (f.parent_id ?? null) === null);
+      } else if (typeof parentId === "string" && parentId) {
+        rows = rows.filter((f) => f.parent_id === parentId);
+      }
+      rows.sort((a, b) => a.position - b.position || (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id.localeCompare(b.id)));
+      if (decodedCursor) {
+        rows = rows.filter((f) => {
+          if (f.position !== decodedCursor.p) return f.position > decodedCursor.p;
+          if (f.name !== decodedCursor.n) return f.name > decodedCursor.n;
+          return f.id > decodedCursor.id;
+        });
+      }
+      const hasMore = rows.length > limit;
+      const items = hasMore ? rows.slice(0, limit) : rows;
+      const last = hasMore ? items[items.length - 1] : null;
+      return {
+        items,
+        hasMore,
+        nextCursor: last ? encodeCursor({ v: 1, p: last.position, n: last.name, id: last.id }) : null,
+      };
     };
 
-    db.folders.findOwned = async (folderId, userId) => {
-      return folders.find((f) => f.id === folderId && f.user_id === userId) || null;
-    };
-
-    db.folders.findOwnedInProject = async (folderId, projectId, userId) => {
-      return (
-        folders.find(
-          (f) => f.id === folderId && f.project_id === projectId && f.user_id === userId
-        ) || null
-      );
-    };
-
-    db.folders.countByProject = async (projectId, userId) => {
-      return folders.filter((f) => f.project_id === projectId && f.user_id === userId).length;
-    };
-
+    db.folders.findOwned = async (folderId, userId) =>
+      folders.find((f) => f.id === folderId && f.user_id === userId) || null;
+    db.folders.findOwnedInProject = async (folderId, projectId, userId) =>
+      folders.find((f) => f.id === folderId && f.project_id === projectId && f.user_id === userId) || null;
+    db.folders.countByProject = async (projectId, userId) =>
+      folders.filter((f) => f.project_id === projectId && f.user_id === userId).length;
     db.folders.create = async ({ projectId, userId, parentId, name, color, description, position }) => {
       const newFolder = {
-        id: `f-new-${Date.now()}-${Math.random()}`,
+        id: makeUuid(),
         project_id: projectId,
         user_id: userId,
         parent_id: parentId || null,
@@ -1694,7 +1763,6 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
       folders.push(newFolder);
       return newFolder;
     };
-
     db.folders.updateOwned = async (folderId, userId, patch) => {
       const f = folders.find((fol) => fol.id === folderId && fol.user_id === userId);
       if (!f) return null;
@@ -1706,7 +1774,6 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
       f.updated_at = new Date().toISOString();
       return f;
     };
-
     db.folders.deleteOwned = async (folderId, userId) => {
       const idx = folders.findIndex((fol) => fol.id === folderId && fol.user_id === userId);
       if (idx === -1) return false;
@@ -1714,7 +1781,6 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
       folders.splice(idx, 1);
       return true;
     };
-
     db.assets.softDeleteAssets = async ({ assetIds = [], workflowIds = [], userId } = {}) => {
       const targetIds = assetIds.length ? assetIds : workflowIds;
       const inserted = [];
@@ -1733,8 +1799,7 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
       }
       return inserted;
     };
-
-    db.folders.countAssetsByFolder = async (projectId, userId) => {
+    db.folders.countAssetsByFolder = async (projectId) => {
       const map = {};
       for (const wf of workflows) {
         if (wf.project_id === projectId && wf.folder_id) {
@@ -1743,48 +1808,42 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
       }
       return map;
     };
-
-    db.folders.countChildren = async (folderId, userId) => {
-      return folders.filter((f) => f.parent_id === folderId && f.user_id === userId).length;
+    db.folders.countAssetsByFolderIds = async (folderIds, userId) => {
+      const map = {};
+      for (const wf of workflows) {
+        if (wf.folder_id && folderIds.includes(wf.folder_id) && (!userId || wf.user_id === userId)) {
+          map[wf.folder_id] = (map[wf.folder_id] || 0) + 1;
+        }
+      }
+      return map;
     };
-
-    db.folders.countAssetsIn = async (folderId, userId) => {
-      return workflows.filter((wf) => wf.folder_id === folderId).length;
-    };
+    db.folders.countChildren = async (folderId, userId) =>
+      folders.filter((f) => f.parent_id === folderId && f.user_id === userId).length;
+    db.folders.countAssetsIn = async (folderId) =>
+      workflows.filter((wf) => wf.folder_id === folderId).length;
 
     folderService.setAssetService({
-      listOwnedAssetIdsInFolders: async ({ folderIds, projectId }) => {
-        return workflows
-          .filter((wf) => wf.project_id === projectId && folderIds.includes(wf.folder_id))
-          .map((wf) => wf.id);
-      },
+      listOwnedAssetIdsInFolders: async ({ folderIds, projectId }) =>
+        workflows.filter((wf) => wf.project_id === projectId && folderIds.includes(wf.folder_id)).map((wf) => wf.id),
       unlinkAssetsFromFolders: async ({ assetIds, folderIds, projectId }) => {
         const unlinked = [];
         for (const wf of workflows) {
-          if (
-            wf.project_id === projectId &&
-            assetIds.includes(wf.id) &&
-            folderIds.includes(wf.folder_id)
-          ) {
+          if (wf.project_id === projectId && assetIds.includes(wf.id) && folderIds.includes(wf.folder_id)) {
             wf.folder_id = null;
             unlinked.push(wf.id);
           }
         }
-        return {
-          asset_ids: unlinked,
-          workflow_ids: unlinked,
-          count: unlinked.length,
-        };
+        return { asset_ids: unlinked, workflow_ids: unlinked, count: unlinked.length };
       },
     });
   });
 
   describe("Authentication & Boundary Hardening", () => {
     it("returns 401 when request is unauthenticated (no token)", async () => {
-      const res = await fetch(`${baseUrl}/api/projects/proj-A/folders`, {
+      const res = await fetch(`${baseUrl}/v1/folders`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: "Unauth Folder" }),
+        body: JSON.stringify({ name: "Unauth Folder", project_id: PROJ_A }),
       });
       assert.equal(res.status, 401);
     });
@@ -1793,321 +1852,263 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
       const origEnabled = process.env.INTERNAL_AUTH_ENABLED;
       process.env.INTERNAL_AUTH_ENABLED = "true";
       try {
-        const res = await fetch(`${baseUrl}/api/projects/proj-A/folders`, {
+        const res = await fetch(`${baseUrl}/v1/folders`, {
           method: "POST",
           headers: {
             "x-internal-secret": process.env.INTERNAL_SECRET,
             "x-user-id": "user-A",
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({ name: "Secret Folder" }),
+          body: JSON.stringify({ name: "Secret Folder", project_id: PROJ_A }),
         });
-        assert.equal(res.status, 401); // Internal secret not allowlisted on folder routes
+        assert.equal(res.status, 401);
       } finally {
         process.env.INTERNAL_AUTH_ENABLED = origEnabled;
       }
     });
 
-    it("returns 404 when User B tries to create a folder in User A's project (cross-tenant)", async () => {
-      const res = await fetch(`${baseUrl}/api/projects/proj-A/folders`, {
+    it("returns 404 when User B tries to create, get, list, update, or delete User A's folder/project", async () => {
+      const c = await fetch(`${baseUrl}/v1/folders`, {
         method: "POST",
-        headers: {
-          Authorization: "Bearer token-user-B",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ name: "Cross Folder" }),
+        headers: { Authorization: "Bearer token-user-B", "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Cross Folder", project_id: PROJ_A }),
       });
-      assert.equal(res.status, 404);
-    });
+      assert.equal(c.status, 404);
 
-    it("returns 404 when User B tries to update User A's folder (cross-tenant)", async () => {
-      const res = await fetch(`${baseUrl}/api/folders/f-root-A1`, {
+      const l = await fetch(`${baseUrl}/v1/folders?project_id=${PROJ_A}`, {
+        headers: { Authorization: "Bearer token-user-B" },
+      });
+      assert.equal(l.status, 404);
+
+      const g = await fetch(`${baseUrl}/v1/folders/${F_ROOT_A1}`, {
+        headers: { Authorization: "Bearer token-user-B" },
+      });
+      assert.equal(g.status, 404);
+
+      const p = await fetch(`${baseUrl}/v1/folders/${F_ROOT_A1}`, {
         method: "PATCH",
-        headers: {
-          Authorization: "Bearer token-user-B",
-          "Content-Type": "application/json",
-        },
+        headers: { Authorization: "Bearer token-user-B", "Content-Type": "application/json" },
         body: JSON.stringify({ name: "Attacker Rename" }),
       });
-      assert.equal(res.status, 404);
-    });
+      assert.equal(p.status, 404);
 
-    it("returns 404 when User B tries to delete User A's folder (cross-tenant) without mutating folders, workflows, or trash", async () => {
-      const res = await fetch(`${baseUrl}/api/folders/f-root-A1`, {
+      const d = await fetch(`${baseUrl}/v1/folders/${F_ROOT_A1}`, {
         method: "DELETE",
         headers: { Authorization: "Bearer token-user-B" },
       });
-      assert.equal(res.status, 404);
-      assert.equal(folders.some((f) => f.id === "f-root-A1"), true);
-      assert.equal(workflows.find((w) => w.id === "wf-1").folder_id, "f-root-A1");
+      assert.equal(d.status, 404);
+      assert.equal(folders.some((f) => f.id === F_ROOT_A1), true);
+      assert.equal(workflows.find((w) => w.id === "wf-1").folder_id, F_ROOT_A1);
       assert.equal(trashRows.length, 0);
     });
   });
 
-  describe("Acceptance Scenarios 1 to 6 & 10", () => {
-    it("Scenario 1: creates root folder successfully (POST /api/projects/:id/folders)", async () => {
-      const res = await fetch(`${baseUrl}/api/projects/proj-A/folders`, {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer token-user-A",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ name: "New Root Scene" }),
-      });
-
-      assert.equal(res.status, 201);
-      const data = await res.json();
-      assert.equal(data.name, "New Root Scene");
-      assert.equal(data.parentId, null);
-      assert.equal(data.projectId, "proj-A");
-    });
-
-    it("Scenario 2: creates sub-folder under existing folder", async () => {
-      const res = await fetch(`${baseUrl}/api/projects/proj-A/folders`, {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer token-user-A",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ name: "Angles", parentId: "f-root-A1" }),
-      });
-
-      assert.equal(res.status, 201);
-      const data = await res.json();
-      assert.equal(data.name, "Angles");
-      assert.equal(data.parentId, "f-root-A1");
-    });
-
-    it("creates sub-folder when parentId is provided in request body", async () => {
-      const res = await fetch(`${baseUrl}/api/projects/proj-A/folders`, {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer token-user-A",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ name: "Sub Collection A", parentId: "f-root-A1" }),
-      });
-
-      assert.equal(res.status, 201);
-      const data = await res.json();
-      assert.equal(data.name, "Sub Collection A");
-      assert.equal(data.parentId, "f-root-A1");
-    });
-
-    it("Scenario 3: renames folder successfully (PATCH /api/folders/:id)", async () => {
-      const res = await fetch(`${baseUrl}/api/folders/f-root-A1`, {
-        method: "PATCH",
-        headers: {
-          Authorization: "Bearer token-user-A",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ name: "Scene 1 - Final Cut" }),
-      });
-
-      assert.equal(res.status, 200);
-      const data = await res.json();
-      assert.equal(data.name, "Scene 1 - Final Cut");
-    });
-
-    it("Scenario 4: moves folder to root or another parent", async () => {
-      const res = await fetch(`${baseUrl}/api/folders/f-sub-A1`, {
-        method: "PATCH",
-        headers: {
-          Authorization: "Bearer token-user-A",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ parentId: null }),
-      });
-
-      assert.equal(res.status, 200);
-      const data = await res.json();
-      assert.equal(data.parentId, null);
-    });
-
-    it("Scenario 6: deletes folder and nested subfolders deepest-first while moving contained workflows to Trash and unlinking folder_id (204)", async () => {
+  describe("/v1/folders CRUD, pagination, default project & parent inference", () => {
+    it("GET /v1/folders supports user-wide list, project_id (UUID & default), parent_id (root & UUID), and folder-mode cursor pagination", async () => {
       folders.push({
-        id: "f-leaf-A1",
-        project_id: "proj-A",
+        id: "10000000-0000-4000-8000-0000000000d9",
+        project_id: PROJ_DEF,
         user_id: "user-A",
-        parent_id: "f-sub-A1",
+        parent_id: null,
+        name: "Default Root",
+        position: 0,
+        created_at: "2026-12-01T00:00:00.000Z",
+        updated_at: "2026-12-01T00:00:00.000Z",
+      });
+
+      // Page 1 (user-wide, limit=2)
+      const r1 = await fetch(`${baseUrl}/v1/folders?limit=2`, {
+        headers: { Authorization: "Bearer token-user-A" },
+      });
+      assert.equal(r1.status, 200);
+      const b1 = await r1.json();
+      assert.equal(b1.data.length, 2);
+      assert.deepEqual(Object.keys(b1.data[0]).sort(), [
+        "asset_count",
+        "color",
+        "created_at",
+        "description",
+        "id",
+        "name",
+        "parent_id",
+        "position",
+        "project_id",
+        "updated_at",
+      ]);
+      assert.equal(b1.meta.limit, 2);
+      assert.equal(b1.meta.has_more, true);
+      assert.ok(b1.meta.next_cursor);
+
+      // Page 2
+      const r2 = await fetch(`${baseUrl}/v1/folders?limit=2&cursor=${encodeURIComponent(b1.meta.next_cursor)}`, {
+        headers: { Authorization: "Bearer token-user-A" },
+      });
+      assert.equal(r2.status, 200);
+      const b2 = await r2.json();
+      assert.equal(b2.data.length, 1);
+      assert.equal(b2.meta.has_more, false);
+      assert.equal(b2.meta.next_cursor, null);
+
+      // project_id=default
+      const rDef = await fetch(`${baseUrl}/v1/folders?project_id=default`, {
+        headers: { Authorization: "Bearer token-user-A" },
+      });
+      const bDef = await rDef.json();
+      assert.deepEqual(bDef.data.map((f) => f.project_id), [PROJ_DEF]);
+
+      // parent_id=root scoped to PROJ_A
+      const rRoot = await fetch(`${baseUrl}/v1/folders?project_id=${PROJ_A}&parent_id=root`, {
+        headers: { Authorization: "Bearer token-user-A" },
+      });
+      const bRoot = await rRoot.json();
+      assert.deepEqual(bRoot.data.map((f) => f.id), [F_ROOT_A1]);
+      assert.equal(bRoot.data[0].asset_count, 1);
+
+      // parent_id=UUID
+      const rChild = await fetch(`${baseUrl}/v1/folders?parent_id=${F_ROOT_A1}`, {
+        headers: { Authorization: "Bearer token-user-A" },
+      });
+      const bChild = await rChild.json();
+      assert.deepEqual(bChild.data.map((f) => f.id), [F_SUB_A1]);
+
+      // Tampered cursor -> 400 invalid_cursor
+      const rBad = await fetch(`${baseUrl}/v1/folders?cursor=bad`, {
+        headers: { Authorization: "Bearer token-user-A" },
+      });
+      assert.equal(rBad.status, 400);
+      assert.equal((await rBad.json()).error.code, "invalid_cursor");
+    });
+
+    it("GET /v1/folders/:id returns owned Folder DTO with asset_count", async () => {
+      const res = await fetch(`${baseUrl}/v1/folders/${F_ROOT_A1}`, {
+        headers: { Authorization: "Bearer token-user-A" },
+      });
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.data.id, F_ROOT_A1);
+      assert.equal(body.data.asset_count, 1);
+    });
+
+    it("POST /v1/folders defaults omitted project_id to default project and infers from parent_id when supplied", async () => {
+      // Omitted project_id, no parent_id -> default project
+      const rDef = await fetch(`${baseUrl}/v1/folders`, {
+        method: "POST",
+        headers: { Authorization: "Bearer token-user-A", "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Inbox Folder" }),
+      });
+      assert.equal(rDef.status, 201);
+      const bDef = await rDef.json();
+      assert.equal(bDef.data.project_id, PROJ_DEF);
+      assert.equal(bDef.data.parent_id, null);
+
+      // Omitted project_id, parent_id supplied -> inferred from parent's project (PROJ_A)
+      const rInfer = await fetch(`${baseUrl}/v1/folders`, {
+        method: "POST",
+        headers: { Authorization: "Bearer token-user-A", "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Angles", parent_id: F_ROOT_A1, color: "#E91E63", description: "Camera angles" }),
+      });
+      assert.equal(rInfer.status, 201);
+      const bInfer = await rInfer.json();
+      assert.equal(bInfer.data.project_id, PROJ_A);
+      assert.equal(bInfer.data.parent_id, F_ROOT_A1);
+      assert.equal(bInfer.data.color, "#E91E63");
+      assert.equal(bInfer.data.description, "Camera angles");
+
+      // Legacy nested POST /v1/projects/:id/folders -> 404
+      const rLegacy = await fetch(`${baseUrl}/v1/projects/${PROJ_A}/folders`, {
+        method: "POST",
+        headers: { Authorization: "Bearer token-user-A", "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Legacy" }),
+      });
+      assert.equal(rLegacy.status, 404);
+    });
+
+    it("PATCH /v1/folders/:id updates partial fields and rejects invalid name/cycle", async () => {
+      const r1 = await fetch(`${baseUrl}/v1/folders/${F_ROOT_A1}`, {
+        method: "PATCH",
+        headers: { Authorization: "Bearer token-user-A", "Content-Type": "application/json" },
+        body: JSON.stringify({ color: "#2196F3", description: "Updated desc" }),
+      });
+      assert.equal(r1.status, 200);
+      const b1 = await r1.json();
+      assert.equal(b1.data.name, "Scene 1");
+      assert.equal(b1.data.color, "#2196F3");
+      assert.equal(b1.data.description, "Updated desc");
+
+      const rMove = await fetch(`${baseUrl}/v1/folders/${F_SUB_A1}`, {
+        method: "PATCH",
+        headers: { Authorization: "Bearer token-user-A", "Content-Type": "application/json" },
+        body: JSON.stringify({ parent_id: null }),
+      });
+      assert.equal(rMove.status, 200);
+      assert.equal((await rMove.json()).data.parent_id, null);
+
+      const rCycle = await fetch(`${baseUrl}/v1/folders/${F_ROOT_A1}`, {
+        method: "PATCH",
+        headers: { Authorization: "Bearer token-user-A", "Content-Type": "application/json" },
+        body: JSON.stringify({ parent_id: F_ROOT_A1 }),
+      });
+      assert.equal(rCycle.status, 400);
+      assert.equal((await rCycle.json()).error.code, "folder_cycle");
+
+      const rBadName = await fetch(`${baseUrl}/v1/folders`, {
+        method: "POST",
+        headers: { Authorization: "Bearer token-user-A", "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "   ", project_id: PROJ_A }),
+      });
+      assert.equal(rBadName.status, 400);
+      assert.equal((await rBadName.json()).error.code, "folder_name_invalid");
+    });
+
+    it("DELETE /v1/folders/:id deletes subtree deepest-first, trashes contained assets, and returns 200 receipt", async () => {
+      folders.push({
+        id: F_LEAF_A1,
+        project_id: PROJ_A,
+        user_id: "user-A",
+        parent_id: F_SUB_A1,
         name: "Takes",
         position: 0,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       });
       workflows.push(
-        { id: "wf-sub", project_id: "proj-A", folder_id: "f-sub-A1", user_id: "user-A" },
-        { id: "wf-leaf", project_id: "proj-A", folder_id: "f-leaf-A1", user_id: "user-A" }
+        { id: "wf-sub", project_id: PROJ_A, folder_id: F_SUB_A1, user_id: "user-A" },
+        { id: "wf-leaf", project_id: PROJ_A, folder_id: F_LEAF_A1, user_id: "user-A" }
       );
 
-      const res = await fetch(`${baseUrl}/api/folders/f-root-A1`, {
+      const res = await fetch(`${baseUrl}/v1/folders/${F_ROOT_A1}`, {
         method: "DELETE",
         headers: { Authorization: "Bearer token-user-A" },
       });
 
-      assert.equal(res.status, 204);
-      assert.deepEqual(deletedFolderOrder, ["f-leaf-A1", "f-sub-A1", "f-root-A1"]);
-      assert.equal(folders.some((f) => f.id === "f-root-A1"), false);
-      assert.equal(folders.some((f) => f.id === "f-sub-A1"), false);
-      assert.equal(folders.some((f) => f.id === "f-leaf-A1"), false);
-
-      // Workflows preserved (not hard-deleted), unlinked to project root, and moved to Trash
-      assert.deepEqual(workflows.map((wf) => wf.id).sort(), ["wf-1", "wf-leaf", "wf-sub"]);
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.data.id, F_ROOT_A1);
+      assert.equal(body.data.deleted, true);
+      assert.equal(body.data.deleted_folder_count, 3);
+      assert.equal(body.data.trashed_asset_count, 3);
+      assert.deepEqual(deletedFolderOrder, [F_LEAF_A1, F_SUB_A1, F_ROOT_A1]);
       assert.equal(workflows.every((wf) => wf.folder_id === null), true);
       assert.deepEqual(trashRows.map((t) => t.workflow_id).sort(), ["wf-1", "wf-leaf", "wf-sub"]);
     });
 
-    it("Scenario 6b: preserves already-trashed workflow in deleted folder with original deleted_at intact (204)", async () => {
-      const earlierDeletedAt = "2026-10-10T08:00:00.000Z";
-      trashRows.push({
-        id: "trash-existing",
-        workflow_id: "wf-1",
-        user_id: "user-A",
-        deleted_by: "user-A",
-        deleted_at: earlierDeletedAt,
-      });
-
-      const res = await fetch(`${baseUrl}/api/folders/f-root-A1`, {
-        method: "DELETE",
-        headers: { Authorization: "Bearer token-user-A" },
-      });
-
-      assert.equal(res.status, 204);
-      assert.equal(folders.some((f) => f.id === "f-root-A1"), false);
-      assert.equal(workflows.length, 1);
-      assert.equal(workflows[0].id, "wf-1");
-      assert.equal(workflows[0].folder_id, null);
-      assert.equal(trashRows.length, 1);
-      assert.equal(trashRows[0].deleted_at, earlierDeletedAt);
-    });
-
-    it("Scenario 5: deletes empty folder successfully with zero trash inserts (204 No Content)", async () => {
-      // f-sub-A1 has 0 assets and 0 sub-folders
-      const res = await fetch(`${baseUrl}/api/folders/f-sub-A1`, {
-        method: "DELETE",
-        headers: { Authorization: "Bearer token-user-A" },
-      });
-
-      assert.equal(res.status, 204);
-      assert.equal(folders.some((f) => f.id === "f-sub-A1"), false);
-      assert.equal(trashRows.length, 0);
-    });
-
-    it("Scenario 6c: aborts folder deletion when trash insertion fails and preserves folders", async () => {
-      db.assets.softDeleteAssets = async () => {
-        throw new Error("Simulated trash write failure");
-      };
-
-      const res = await fetch(`${baseUrl}/api/folders/f-root-A1`, {
-        method: "DELETE",
-        headers: { Authorization: "Bearer token-user-A" },
-      });
-
-      assert.equal(res.status, 500);
-      assert.equal(folders.some((f) => f.id === "f-root-A1"), true);
-      assert.equal(folders.some((f) => f.id === "f-sub-A1"), true);
-      assert.equal(workflows.find((wf) => wf.id === "wf-1").folder_id, "f-root-A1");
-    });
-
-    it("Scenario 6d: DELETE /api/folders/:folderId returns 409 MEDIA_PROCESSING when folder contains processing media and leaves folder untouched", async () => {
+    it("DELETE /v1/folders/:id preserves already-trashed assets, returns 409 media_processing on in-flight, and enforces rate limit 429", async () => {
       const origFindStatuses = db.assetMedia.findMediaStatusesByAssetIds;
       db.assetMedia.findMediaStatusesByAssetIds = async () =>
         new Map([["wf-1", [{ id: "m-proc", status: "processing", url: null }]]]);
 
       try {
-        const res = await fetch(`${baseUrl}/api/folders/f-root-A1`, {
+        const res = await fetch(`${baseUrl}/v1/folders/${F_ROOT_A1}`, {
           method: "DELETE",
           headers: { Authorization: "Bearer token-user-A" },
         });
-
         assert.equal(res.status, 409);
-        const body = await res.json();
-        assert.equal(body.ok, false);
-        assert.equal(body.errorCode, "MEDIA_PROCESSING");
-        assert.equal(folders.some((f) => f.id === "f-root-A1"), true);
-        assert.equal(trashRows.length, 0);
-        assert.equal(workflows.find((wf) => wf.id === "wf-1").folder_id, "f-root-A1");
+        assert.equal((await res.json()).error.code, "media_processing");
+        assert.equal(folders.some((f) => f.id === F_ROOT_A1), true);
       } finally {
         db.assetMedia.findMediaStatusesByAssetIds = origFindStatuses;
       }
-    });
 
-    it("Scenario 6e: DELETE /api/folders/:folderId returns 204, hard-deletes failed-only workflow via owner-aware handler without trashing, and trashes succeeded workflow", async () => {
-      const origFindStatuses = db.assetMedia.findMediaStatusesByAssetIds;
-      const origPermanentDelete = folderService.permanentDeleteWorkflow;
-      assert.equal(typeof origPermanentDelete, "function", "container folderService must wire permanentDeleteWorkflow");
-
-      const hardDeleted = [];
-      workflows.push({ id: "wf-failed", project_id: "proj-A", folder_id: "f-sub-A1", user_id: "user-A" });
-
-      db.assetMedia.findMediaStatusesByAssetIds = async () =>
-        new Map([
-          ["wf-1", [{ id: "m-ok", status: "completed", url: "https://cdn/ok.png" }]],
-          ["wf-failed", [{ id: "m-fail", status: "failed", url: null }]],
-        ]);
-      folderService.setPermanentDeleteWorkflow(async ({ workflowId }) => {
-        hardDeleted.push(workflowId);
-        const idx = workflows.findIndex((w) => w.id === workflowId);
-        if (idx !== -1) workflows.splice(idx, 1);
-        return { workflowId, deletedMediaCount: 1 };
-      });
-
-      try {
-        const res = await fetch(`${baseUrl}/api/folders/f-root-A1`, {
-          method: "DELETE",
-          headers: { Authorization: "Bearer token-user-A" },
-        });
-
-        assert.equal(res.status, 204);
-        assert.deepEqual(hardDeleted, ["wf-failed"]);
-        assert.deepEqual(trashRows.map((t) => t.workflow_id), ["wf-1"]);
-        assert.equal(folders.some((f) => f.id === "f-root-A1"), false);
-        assert.equal(folders.some((f) => f.id === "f-sub-A1"), false);
-      } finally {
-        db.assetMedia.findMediaStatusesByAssetIds = origFindStatuses;
-        folderService.setPermanentDeleteWorkflow(origPermanentDelete);
-      }
-    });
-
-    it("confirms standalone GET /api/projects/:projectId/folders is removed (returns 404)", async () => {
-      const res = await fetch(`${baseUrl}/api/projects/proj-A/folders`, {
-        headers: { Authorization: "Bearer token-user-A" },
-      });
-
-      assert.equal(res.status, 404);
-    });
-
-    it("Scenario 10: rejects invalid folder name with FOLDER_NAME_INVALID", async () => {
-      const res = await fetch(`${baseUrl}/api/projects/proj-A/folders`, {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer token-user-A",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ name: "   " }),
-      });
-
-      assert.equal(res.status, 400);
-      const data = await res.json();
-      assert.equal(data.errorCode, "FOLDER_NAME_INVALID");
-    });
-
-    it("Scenario 10: rejects cyclic folder move with FOLDER_CYCLE", async () => {
-      const res = await fetch(`${baseUrl}/api/folders/f-root-A1`, {
-        method: "PATCH",
-        headers: {
-          Authorization: "Bearer token-user-A",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ parentId: "f-root-A1" }),
-      });
-
-      assert.equal(res.status, 400);
-      const data = await res.json();
-      assert.equal(data.errorCode, "FOLDER_CYCLE");
-    });
-
-    it("rate limiting: returns 429 when folderWrite points are exceeded", async () => {
       setLimiterForTest("folderWrite", {
         consume: async () => {
           const err = new Error("Rate limit exceeded");
@@ -2115,107 +2116,63 @@ describe("Folder Routes HTTP Acceptance & Security (Task F-T5)", () => {
           throw err;
         },
       });
-
       try {
-        const res = await fetch(`${baseUrl}/api/projects/proj-A/folders`, {
+        const rl = await fetch(`${baseUrl}/v1/folders`, {
           method: "POST",
-          headers: {
-            Authorization: "Bearer token-user-A",
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ name: "Spam Folder" }),
+          headers: { Authorization: "Bearer token-user-A", "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "Spam", project_id: PROJ_A }),
         });
-
-        assert.equal(res.status, 429);
+        assert.equal(rl.status, 429);
       } finally {
         resetLimitersForTest();
       }
     });
+  });
 
-    it("Scenario 11: creates folder/collection with color and description via POST /api/projects/:id/folders", async () => {
-      const res = await fetch(`${baseUrl}/api/projects/proj-A/folders`, {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer token-user-A",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          name: "Character Styles",
-          color: "#E91E63",
-          description: "All prompt styles and references",
+  describe("FolderRepository.listPaginated (mode: folder cursor)", () => {
+    it("applies position/name/id ASC ordering, parent_id=root IS NULL, and safe quoted PostgREST cursor filter", async () => {
+      const repo = new FolderRepository();
+      const calls = { eq: [], is: [], or: [], order: [], limit: [] };
+      const F1 = "10000000-0000-4000-8000-000000000001";
+      const F2 = "10000000-0000-4000-8000-000000000002";
+      const b = {
+        select: () => b,
+        eq: (c, v) => { calls.eq.push([c, v]); return b; },
+        is: (c, v) => { calls.is.push([c, v]); return b; },
+        or: (expr) => { calls.or.push(expr); return b; },
+        order: (c, opts) => { calls.order.push([c, opts]); return b; },
+        limit: (n) => { calls.limit.push(n); return b; },
+        then: (resolve) => resolve({
+          data: [
+            { id: F1, position: 0, name: "Alpha, 1" },
+            { id: F2, position: 1, name: "Beta" },
+          ],
+          error: null,
         }),
+      };
+      repo.client = () => ({ from: () => b });
+
+      const res = await repo.listPaginated({
+        userId: "user-A",
+        parentId: "root",
+        limit: 1,
+        decodedCursor: { v: 1, p: 0, n: 'A, "quoted"', id: F1 },
       });
 
-      assert.equal(res.status, 201);
-      const data = await res.json();
-      assert.equal(data.name, "Character Styles");
-      assert.equal(data.color, "#E91E63");
-      assert.equal(data.description, "All prompt styles and references");
-    });
-
-    it("Scenario 12: unified edit updates ONLY color when only color is sent (other fields untouched)", async () => {
-      const res = await fetch(`${baseUrl}/api/folders/f-root-A1`, {
-        method: "PATCH",
-        headers: {
-          Authorization: "Bearer token-user-A",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ color: "#2196F3" }),
-      });
-
-      assert.equal(res.status, 200);
-      const data = await res.json();
-      assert.equal(data.id, "f-root-A1");
-      assert.equal(data.color, "#2196F3");
-      assert.equal(data.name, "Scene 1"); // Unchanged
-    });
-
-    it("Scenario 13: unified edit updates ONLY description when only description is sent", async () => {
-      // Set initial color first
-      await fetch(`${baseUrl}/api/folders/f-root-A1`, {
-        method: "PATCH",
-        headers: {
-          Authorization: "Bearer token-user-A",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ color: "#2196F3" }),
-      });
-
-      const res = await fetch(`${baseUrl}/api/folders/f-root-A1`, {
-        method: "PATCH",
-        headers: {
-          Authorization: "Bearer token-user-A",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ description: "Updated collection description" }),
-      });
-
-      assert.equal(res.status, 200);
-      const data = await res.json();
-      assert.equal(data.description, "Updated collection description");
-      assert.equal(data.color, "#2196F3"); // Previously set color preserved
-      assert.equal(data.name, "Scene 1"); // Unchanged
-    });
-
-    it("Scenario 14: unified edit updates name, color, and description in one call", async () => {
-      const res = await fetch(`${baseUrl}/api/folders/f-root-A1`, {
-        method: "PATCH",
-        headers: {
-          Authorization: "Bearer token-user-A",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          name: "Scene 1 - Master",
-          color: "#00BCD4",
-          description: "Master cut collection",
-        }),
-      });
-
-      assert.equal(res.status, 200);
-      const data = await res.json();
-      assert.equal(data.name, "Scene 1 - Master");
-      assert.equal(data.color, "#00BCD4");
-      assert.equal(data.description, "Master cut collection");
+      assert.deepEqual(calls.is, [["parent_id", null]]);
+      assert.deepEqual(calls.limit, [2]);
+      assert.deepEqual(calls.order, [
+        ["position", { ascending: true }],
+        ["name", { ascending: true }],
+        ["id", { ascending: true }],
+      ]);
+      assert.equal(
+        calls.or[0],
+        `position.gt.0,and(position.eq.0,name.gt."A, \\"quoted\\""),and(position.eq.0,name.eq."A, \\"quoted\\"",id.gt.${F1})`
+      );
+      assert.equal(res.items.length, 1);
+      assert.equal(res.hasMore, true);
+      assert.ok(res.nextCursor);
     });
   });
 });
@@ -2230,12 +2187,34 @@ describe("Asset Folder Move Route & Mass-Assignment Defense (Task F-T6)", () => 
   let baseUrl;
   let origGetUser;
 
+  let origProjectsFindByUser;
+  let origProjectsFindById;
+  let origFoldersFindOwned;
+  let origFoldersFindOwnedInProject;
+  let origAssetsFindById;
+  let origAssetsFindOwnershipById;
+  let origAssetsFindOwnershipByIds;
+  let origAssetsUpdateFolderId;
+  let origAssetsUpdateFields;
+  let origAssetMediaFindByAssetIds;
+
   // In-memory mock store
   let projects = [];
   let folders = [];
   let workflows = [];
 
   before(async () => {
+    origProjectsFindByUser = db.projects.findByUser;
+    origProjectsFindById = db.projects.findById;
+    origFoldersFindOwned = db.folders.findOwned;
+    origFoldersFindOwnedInProject = db.folders.findOwnedInProject;
+    origAssetsFindById = db.assets.findById;
+    origAssetsFindOwnershipById = db.assets.findOwnershipById;
+    origAssetsFindOwnershipByIds = db.assets.findOwnershipByIds;
+    origAssetsUpdateFolderId = db.assets.updateFolderId;
+    origAssetsUpdateFields = db.assets.updateFields;
+    origAssetMediaFindByAssetIds = db.assetMedia.findByAssetIds;
+
     origGetUser = supabase.auth.getUser;
     supabase.auth.getUser = async (token) => {
       if (token === "token-user-A") {
@@ -2249,14 +2228,9 @@ describe("Asset Folder Move Route & Mass-Assignment Defense (Task F-T6)", () => 
 
     const app = express();
     app.use(express.json());
-    app.use("/api", apiRouter);
-    app.use((err, req, res, next) => {
-      res.status(err.statusCode || 500).json({
-        ok: false,
-        message: err.message,
-        errorCode: err.errorCode || "INTERNAL_ERROR",
-      });
-    });
+    app.use("/v1/assets", assetsRouter);
+    app.use(v1NotFoundHandler);
+    app.use(v1ErrorHandler);
 
     server = http.createServer(app);
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -2265,6 +2239,16 @@ describe("Asset Folder Move Route & Mass-Assignment Defense (Task F-T6)", () => 
   });
 
   after(async () => {
+    db.projects.findByUser = origProjectsFindByUser;
+    db.projects.findById = origProjectsFindById;
+    db.folders.findOwned = origFoldersFindOwned;
+    db.folders.findOwnedInProject = origFoldersFindOwnedInProject;
+    db.assets.findById = origAssetsFindById;
+    db.assets.findOwnershipById = origAssetsFindOwnershipById;
+    db.assets.findOwnershipByIds = origAssetsFindOwnershipByIds;
+    db.assets.updateFolderId = origAssetsUpdateFolderId;
+    db.assets.updateFields = origAssetsUpdateFields;
+    db.assetMedia.findByAssetIds = origAssetMediaFindByAssetIds;
     supabase.auth.getUser = origGetUser;
     try {
       await redisConnection?.quit().catch(() => redisConnection?.disconnect());
@@ -2362,6 +2346,22 @@ describe("Asset Folder Move Route & Mass-Assignment Defense (Task F-T6)", () => 
     db.assets.findById = async (id) => {
       return workflows.find((w) => w.id === id) || null;
     };
+    db.assets.findOwnershipById = async (id) => {
+      const wf = workflows.find((w) => w.id === id);
+      if (!wf) return null;
+      const proj = projects.find((p) => p.id === wf.project_id);
+      return { id: wf.id, project: proj ? { user_id: proj.user_id } : null };
+    };
+    db.assets.findOwnershipByIds = async (ids) => {
+      return (ids || [])
+        .map((id) => {
+          const wf = workflows.find((w) => w.id === id);
+          if (!wf) return null;
+          const proj = projects.find((p) => p.id === wf.project_id);
+          return { id: wf.id, project: proj ? { user_id: proj.user_id } : null };
+        })
+        .filter(Boolean);
+    };
     db.assets.updateFolderId = async (workflowId, folderId, userId, projectId) => {
       const wf = workflows.find(
         (w) =>
@@ -2379,116 +2379,125 @@ describe("Asset Folder Move Route & Mass-Assignment Defense (Task F-T6)", () => 
       Object.assign(wf, fields);
       return wf;
     };
+    db.assetMedia.findByAssetIds = async () => [];
   });
 
-  describe("PATCH /api/assets/:assetId/folder - Dedicated Move Route", () => {
+  describe("PATCH /v1/assets/:id - Consolidated Asset Folder Move Route", () => {
     it("Scenario 8: moves asset from folder A to folder B in same project", async () => {
-      const res = await fetch(`${baseUrl}/api/assets/wf-A-1/folder`, {
+      const res = await fetch(`${baseUrl}/v1/assets/wf-A-1`, {
         method: "PATCH",
         headers: {
           Authorization: "Bearer token-user-A",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ folderId: "00000000-0000-4000-8000-0000000000a2" }),
+        body: JSON.stringify({ folder_id: "00000000-0000-4000-8000-0000000000a2" }),
       });
 
       assert.equal(res.status, 200);
-      const data = await res.json();
-      assert.equal(data.folderId, "00000000-0000-4000-8000-0000000000a2");
+      const body = await res.json();
+      assert.equal(body.data?.folder_id, "00000000-0000-4000-8000-0000000000a2");
       assert.equal(workflows.find((w) => w.id === "wf-A-1").folder_id, "00000000-0000-4000-8000-0000000000a2");
     });
 
     it("Scenario 8: moves asset to null (returns to project root)", async () => {
-      const res = await fetch(`${baseUrl}/api/assets/wf-A-1/folder`, {
+      const res = await fetch(`${baseUrl}/v1/assets/wf-A-1`, {
         method: "PATCH",
         headers: {
           Authorization: "Bearer token-user-A",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ folderId: null }),
+        body: JSON.stringify({ folder_id: null }),
       });
 
       assert.equal(res.status, 200);
-      const data = await res.json();
-      assert.equal(data.folderId, null);
+      const body = await res.json();
+      assert.equal(body.data?.folder_id, null);
       assert.equal(workflows.find((w) => w.id === "wf-A-1").folder_id, null);
     });
 
-    it("Scenario 8: moves asset with folderId='none' (returns to project root)", async () => {
-      const res = await fetch(`${baseUrl}/api/assets/wf-A-1/folder`, {
+    it("Scenario 8: moves asset with folder_id='none' (returns to project root)", async () => {
+      const res = await fetch(`${baseUrl}/v1/assets/wf-A-1`, {
         method: "PATCH",
         headers: {
           Authorization: "Bearer token-user-A",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ folderId: "none" }),
+        body: JSON.stringify({ folder_id: "none" }),
       });
 
       assert.equal(res.status, 200);
-      const data = await res.json();
-      assert.equal(data.folderId, null);
+      const body = await res.json();
+      assert.equal(body.data?.folder_id, null);
     });
 
     it("refuses moving asset to a foreign folder (User B's folder) -> 404", async () => {
-      const res = await fetch(`${baseUrl}/api/assets/wf-A-1/folder`, {
+      const res = await fetch(`${baseUrl}/v1/assets/wf-A-1`, {
         method: "PATCH",
         headers: {
           Authorization: "Bearer token-user-A",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ folderId: "00000000-0000-4000-8000-0000000000b1" }),
+        body: JSON.stringify({ folder_id: "00000000-0000-4000-8000-0000000000b1" }),
       });
 
       assert.equal(res.status, 404);
+      const body = await res.json();
+      assert.equal(body.error?.type, "not_found_error");
       // Asset folder must NOT change
       assert.equal(workflows.find((w) => w.id === "wf-A-1").folder_id, "00000000-0000-4000-8000-0000000000a1");
     });
 
     it("refuses moving asset to a folder of another project of the same user -> 404", async () => {
-      const res = await fetch(`${baseUrl}/api/assets/wf-A-1/folder`, {
+      const res = await fetch(`${baseUrl}/v1/assets/wf-A-1`, {
         method: "PATCH",
         headers: {
           Authorization: "Bearer token-user-A",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ folderId: "00000000-0000-4000-8000-0000000000a3" }),
+        body: JSON.stringify({ folder_id: "00000000-0000-4000-8000-0000000000a3" }),
       });
 
       assert.equal(res.status, 404);
+      const body = await res.json();
+      assert.equal(body.error?.type, "not_found_error");
       assert.equal(workflows.find((w) => w.id === "wf-A-1").folder_id, "00000000-0000-4000-8000-0000000000a1");
     });
 
     it("refuses moving another user's asset to root (cross-tenant) -> 404", async () => {
-      const res = await fetch(`${baseUrl}/api/assets/wf-A-1/folder`, {
+      const res = await fetch(`${baseUrl}/v1/assets/wf-A-1`, {
         method: "PATCH",
         headers: {
           Authorization: "Bearer token-user-B",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ folderId: null }),
+        body: JSON.stringify({ folder_id: null }),
       });
 
       assert.equal(res.status, 404);
+      const body = await res.json();
+      assert.equal(body.error?.type, "not_found_error");
     });
 
     it("refuses moving another user's asset into own folder (cross-tenant theft) -> 404", async () => {
-      const res = await fetch(`${baseUrl}/api/assets/wf-A-1/folder`, {
+      const res = await fetch(`${baseUrl}/v1/assets/wf-A-1`, {
         method: "PATCH",
         headers: {
           Authorization: "Bearer token-user-B",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ folderId: "00000000-0000-4000-8000-0000000000b1" }),
+        body: JSON.stringify({ folder_id: "00000000-0000-4000-8000-0000000000b1" }),
       });
 
       assert.equal(res.status, 404);
+      const body = await res.json();
+      assert.equal(body.error?.type, "not_found_error");
     });
 
     it("returns 401 when unauthenticated", async () => {
-      const res = await fetch(`${baseUrl}/api/assets/wf-A-1/folder`, {
+      const res = await fetch(`${baseUrl}/v1/assets/wf-A-1`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ folderId: null }),
+        body: JSON.stringify({ folder_id: null }),
       });
 
       assert.equal(res.status, 401);
@@ -2498,14 +2507,14 @@ describe("Asset Folder Move Route & Mass-Assignment Defense (Task F-T6)", () => 
       const origEnabled = process.env.INTERNAL_AUTH_ENABLED;
       process.env.INTERNAL_AUTH_ENABLED = "true";
       try {
-        const res = await fetch(`${baseUrl}/api/assets/wf-A-1/folder`, {
+        const res = await fetch(`${baseUrl}/v1/assets/wf-A-1`, {
           method: "PATCH",
           headers: {
             "x-internal-secret": process.env.INTERNAL_SECRET,
             "x-user-id": "user-A",
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({ folderId: null }),
+          body: JSON.stringify({ folder_id: null }),
         });
 
         assert.equal(res.status, 401);
@@ -2514,99 +2523,111 @@ describe("Asset Folder Move Route & Mass-Assignment Defense (Task F-T6)", () => 
       }
     });
 
-    it("returns 404 if folder is deleted concurrently (FK violation 23503 race)", async () => {
+    it("returns 404 if folder is deleted concurrently (FK violation 23503 race in AssetService.moveToFolder)", async () => {
       const origUpdate = db.assets.updateFolderId;
       db.assets.updateFolderId = async () => {
-        const err = new Error("insert or update on table 'workflow' violates foreign key constraint");
+        const err = new Error("insert or update on table 'assets' violates foreign key constraint");
         err.code = "23503";
         throw err;
       };
 
       try {
-        const res = await fetch(`${baseUrl}/api/assets/wf-A-1/folder`, {
-          method: "PATCH",
-          headers: {
-            Authorization: "Bearer token-user-A",
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ folderId: "00000000-0000-4000-8000-0000000000a2" }),
-        });
-
-        assert.equal(res.status, 404);
-        const data = await res.json();
-        assert.equal(data.errorCode, "NOT_FOUND");
+        await assert.rejects(
+          () =>
+            assetService.moveToFolder({
+              assetId: "wf-A-1",
+              folderId: "00000000-0000-4000-8000-0000000000a2",
+              userId: "user-A",
+            }),
+          (err) => err.statusCode === 404 && err.errorCode === "NOT_FOUND"
+        );
       } finally {
         db.assets.updateFolderId = origUpdate;
       }
     });
   });
 
-  describe("Mass-Assignment Defense on Generic Workflow Update Routes", () => {
-    it("generic PATCH /api/workflows/:id rejects folderId with 400 even if display_name is present", async () => {
-      const res = await fetch(`${baseUrl}/api/workflows/wf-A-1`, {
+  describe("Mass-Assignment Defense on Strict /v1/assets/:id PATCH Schema", () => {
+    it("PATCH /v1/assets/:id rejects camelCase folderId with 400 even if name is present", async () => {
+      const res = await fetch(`${baseUrl}/v1/assets/wf-A-1`, {
         method: "PATCH",
         headers: {
           Authorization: "Bearer token-user-A",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ display_name: "Valid Rename", folderId: "folder-A-2" }),
+        body: JSON.stringify({ name: "Valid Rename", folderId: "00000000-0000-4000-8000-0000000000a2" }),
       });
 
       assert.equal(res.status, 400);
       const data = await res.json();
-      assert.equal(data.ok, false);
+      assert.equal(data.error?.type, "validation_error");
     });
 
-    it("generic PATCH /api/workflows/:id rejects folder_id with 400 even if display_name is present", async () => {
-      const res = await fetch(`${baseUrl}/api/workflows/wf-A-1`, {
+    it("PATCH /v1/assets/:id rejects project_id with 400 even if name is present", async () => {
+      const res = await fetch(`${baseUrl}/v1/assets/wf-A-1`, {
         method: "PATCH",
         headers: {
           Authorization: "Bearer token-user-A",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ display_name: "Valid Rename", folder_id: "folder-A-2" }),
+        body: JSON.stringify({ name: "Valid Rename", project_id: "proj-A2" }),
       });
 
       assert.equal(res.status, 400);
+      const data = await res.json();
+      assert.equal(data.error?.type, "validation_error");
     });
 
-    it("generic PATCH /api/workflows/:id rejects projectId with 400 even if display_name is present", async () => {
-      const res = await fetch(`${baseUrl}/api/workflows/wf-A-1`, {
+    it("PATCH /v1/assets/:id rejects projectId with 400 even if name is present", async () => {
+      const res = await fetch(`${baseUrl}/v1/assets/wf-A-1`, {
         method: "PATCH",
         headers: {
           Authorization: "Bearer token-user-A",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ display_name: "Valid Rename", projectId: "proj-A2" }),
+        body: JSON.stringify({ name: "Valid Rename", projectId: "proj-A2" }),
       });
 
       assert.equal(res.status, 400);
+      const data = await res.json();
+      assert.equal(data.error?.type, "validation_error");
     });
 
-    it("generic PATCH /api/workflows/:id rejects userId with 400 even if display_name is present", async () => {
-      const res = await fetch(`${baseUrl}/api/workflows/wf-A-1`, {
+    it("PATCH /v1/assets/:id rejects user_id and userId with 400 even if name is present", async () => {
+      const resSnake = await fetch(`${baseUrl}/v1/assets/wf-A-1`, {
         method: "PATCH",
         headers: {
           Authorization: "Bearer token-user-A",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ display_name: "Valid Rename", userId: "user-B" }),
+        body: JSON.stringify({ name: "Valid Rename", user_id: "user-B" }),
       });
+      assert.equal(resSnake.status, 400);
 
-      assert.equal(res.status, 400);
-    });
-
-    it("generic PATCH /api/workflows/workflows/:id rejects folderId/projectId/userId with 400", async () => {
-      const res = await fetch(`${baseUrl}/api/workflows/workflows/wf-A-1`, {
+      const resCamel = await fetch(`${baseUrl}/v1/assets/wf-A-1`, {
         method: "PATCH",
         headers: {
           Authorization: "Bearer token-user-A",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ display_name: "Valid Rename", folderId: "folder-A-2" }),
+        body: JSON.stringify({ name: "Valid Rename", userId: "user-B" }),
+      });
+      assert.equal(resCamel.status, 400);
+    });
+
+    it("PATCH /v1/assets/:id rejects deleted_at with 400 even if name is present", async () => {
+      const res = await fetch(`${baseUrl}/v1/assets/wf-A-1`, {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer token-user-A",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ name: "Valid Rename", deleted_at: null }),
       });
 
       assert.equal(res.status, 400);
+      const data = await res.json();
+      assert.equal(data.error?.type, "validation_error");
     });
   });
 

@@ -1,8 +1,8 @@
 /**
  * System 8: Workspace — FolderService (Internal)
- * @owns System 8: Workspace — folder tree hierarchy, lifecycle, and validations
+ * @owns System 8: Workspace — folder tree hierarchy, lifecycle, pagination, and validations
  */
-import { envConfig } from "#shared";
+import { envConfig, parsePaginationParams } from "#shared";
 import {
   hasInFlightMedia,
   areAllWorkflowMediaFailed,
@@ -40,6 +40,7 @@ export class FolderService {
     assetMediaRepo = null,
     workflowMediaRepo = null,
     permanentDeleteWorkflow = null,
+    resolveProjectId = null,
     maxDepth = envConfig.folderMaxDepth,
     maxFoldersPerProject = envConfig.folderMaxPerProject,
   } = {}) {
@@ -51,6 +52,7 @@ export class FolderService {
     this.mediaRepo = mediaRepo;
     this.assetMediaRepo = assetMediaRepo || workflowMediaRepo;
     this.permanentDeleteWorkflow = permanentDeleteWorkflow;
+    this.resolveProjectIdFn = typeof resolveProjectId === "function" ? resolveProjectId : null;
     this.maxDepth = Number.isFinite(maxDepth) && maxDepth > 0 ? maxDepth : 3;
     this.maxFoldersPerProject =
       Number.isFinite(maxFoldersPerProject) && maxFoldersPerProject > 0
@@ -79,14 +81,15 @@ export class FolderService {
    */
   _validateName(name) {
     if (typeof name !== "string") {
-      throw new FolderError("Folder name must be a string", 400, "FOLDER_NAME_INVALID");
+      throw new FolderError("Folder name must be a string", 400, "FOLDER_NAME_INVALID", { param: "name" });
     }
     const trimmed = name.trim();
     if (trimmed.length === 0 || trimmed.length > 100) {
       throw new FolderError(
         "Folder name must be between 1 and 100 characters",
         400,
-        "FOLDER_NAME_INVALID"
+        "FOLDER_NAME_INVALID",
+        { param: "name", details: { max: 100 } }
       );
     }
     return trimmed;
@@ -98,11 +101,16 @@ export class FolderService {
   _validateColor(color) {
     if (color === null || color === undefined) return null;
     if (typeof color !== "string") {
-      throw new FolderError("Folder color must be a string", 400, "FOLDER_COLOR_INVALID");
+      throw new FolderError("Folder color must be a string", 400, "FOLDER_COLOR_INVALID", { param: "color" });
     }
     const trimmed = color.trim();
     if (trimmed.length > 50) {
-      throw new FolderError("Folder color cannot exceed 50 characters", 400, "FOLDER_COLOR_INVALID");
+      throw new FolderError(
+        "Folder color cannot exceed 50 characters",
+        400,
+        "FOLDER_COLOR_INVALID",
+        { param: "color", details: { max: 50 } }
+      );
     }
     return trimmed;
   }
@@ -113,47 +121,170 @@ export class FolderService {
   _validateDescription(description) {
     if (description === null || description === undefined) return null;
     if (typeof description !== "string") {
-      throw new FolderError("Folder description must be a string", 400, "FOLDER_DESCRIPTION_INVALID");
+      throw new FolderError(
+        "Folder description must be a string",
+        400,
+        "FOLDER_DESCRIPTION_INVALID",
+        { param: "description" }
+      );
     }
     const trimmed = description.trim();
     if (trimmed.length > 2000) {
-      throw new FolderError("Folder description cannot exceed 2000 characters", 400, "FOLDER_DESCRIPTION_INVALID");
+      throw new FolderError(
+        "Folder description cannot exceed 2000 characters",
+        400,
+        "FOLDER_DESCRIPTION_INVALID",
+        { param: "description", details: { max: 2000 } }
+      );
     }
     return trimmed;
   }
 
   /**
-   * Maps raw database folder row to camelCase public Folder DTO.
+   * Maps raw database folder row to canonical /v1 snake_case Folder DTO (zero camelCase mirrors).
    */
   _toFolderDto(folder, assetCount = 0) {
     return {
       id: folder.id,
-      projectId: folder.project_id,
-      parentId: folder.parent_id ?? null,
+      project_id: folder.project_id,
+      parent_id: folder.parent_id ?? null,
       name: folder.name,
       color: folder.color ?? null,
       description: folder.description ?? null,
       position: folder.position ?? 0,
-      assetCount,
-      createdAt: folder.created_at,
-      updatedAt: folder.updated_at,
+      asset_count: assetCount,
+      created_at: folder.created_at ?? null,
+      updated_at: folder.updated_at ?? null,
+    };
+  }
+
+  async _assertProjectOwned(projectId, userId) {
+    if (!this.projectRepo) return;
+    if (typeof this.projectRepo.findOwnedProject === "function") {
+      const owned = await this.projectRepo.findOwnedProject(projectId, userId);
+      if (!owned) {
+        throw new FolderError(`Project ${projectId} not found or not owned by user`, 404, "NOT_FOUND");
+      }
+      return;
+    }
+    if (typeof this.projectRepo.findByUser === "function") {
+      const projects = await this.projectRepo.findByUser(userId, projectId);
+      if (!projects || projects.length === 0) {
+        throw new FolderError(`Project ${projectId} not found or not owned by user`, 404, "NOT_FOUND");
+      }
+    }
+  }
+
+  async _ensureDefaultProjectId(userId) {
+    if (this.resolveProjectIdFn) {
+      return this.resolveProjectIdFn({ userId, projectId: "default" });
+    }
+    if (typeof this.projectRepo?.ensureDefaultProject === "function") {
+      const defaultProject = await this.projectRepo.ensureDefaultProject(userId);
+      if (defaultProject?.id) return defaultProject.id;
+    }
+    throw new FolderError(
+      "Default project could not be resolved",
+      500,
+      "WORKSPACE_CONFIGURATION_ERROR"
+    );
+  }
+
+  async _countActiveAssetsForFolders(folders = [], userId, projectId = null) {
+    const folderIds = (folders || []).map((f) => f.id).filter(Boolean);
+    if (folderIds.length === 0) return {};
+
+    if (typeof this.folderRepo?.countAssetsByFolderIds === "function") {
+      return this.folderRepo.countAssetsByFolderIds(folderIds, userId);
+    }
+    if (projectId && typeof this.folderRepo?.countAssetsByFolder === "function") {
+      return this.folderRepo.countAssetsByFolder(projectId, userId);
+    }
+    return {};
+  }
+
+  /**
+   * Retrieves a single owned folder by ID with active asset_count.
+   * Throws 404 if missing or foreign.
+   */
+  async getFolder({ folderId, userId } = {}) {
+    if (!userId) {
+      throw new FolderError("Authentication required", 401, "UNAUTHORIZED");
+    }
+    if (!folderId) {
+      throw new FolderError("Folder ID is required", 400, "VALIDATION_ERROR", { param: "id" });
+    }
+
+    const folder = await this.folderRepo.findOwned(folderId, userId);
+    if (!folder) {
+      throw new FolderError("Folder not found", 404, "NOT_FOUND");
+    }
+
+    const counts = await this._countActiveAssetsForFolders([folder], userId, folder.project_id);
+    return this._toFolderDto(folder, counts[folder.id] || 0);
+  }
+
+  /**
+   * Keyset-paginated /v1 folder list ordered by `position ASC, name ASC, id ASC`.
+   * Supports optional `projectId` (`"default"` -> default project; UUID -> owned check or 404; omitted -> user-wide)
+   * and optional `parentId` (`"root"` -> root folders; UUID -> children; omitted -> all).
+   */
+  async listFolders({ userId, projectId = null, parentId = undefined, limit = 50, cursor = null } = {}) {
+    if (!userId) {
+      throw new FolderError("Authentication required", 401, "UNAUTHORIZED");
+    }
+
+    const { limit: parsedLimit, decodedCursor } = parsePaginationParams(
+      { limit, cursor },
+      { defaultLimit: 50, maxLimit: 100, mode: "folder" }
+    );
+
+    const cleanProjectId = typeof projectId === "string" ? projectId.trim() : "";
+    let resolvedProjectId = null;
+
+    if (cleanProjectId === "default") {
+      resolvedProjectId = await this._ensureDefaultProjectId(userId);
+    } else if (cleanProjectId) {
+      await this._assertProjectOwned(cleanProjectId, userId);
+      resolvedProjectId = cleanProjectId;
+    }
+
+    let normalizedParentId = undefined;
+    if (parentId === "root" || parentId === null) {
+      normalizedParentId = "root";
+    } else if (typeof parentId === "string" && parentId.trim().length > 0) {
+      normalizedParentId = parentId.trim();
+    }
+
+    const { items, hasMore, nextCursor } = await this.folderRepo.listPaginated({
+      userId,
+      projectId: resolvedProjectId,
+      parentId: normalizedParentId,
+      limit: parsedLimit,
+      decodedCursor,
+    });
+
+    const counts = await this._countActiveAssetsForFolders(items, userId, resolvedProjectId);
+
+    return {
+      data: (items || []).map((f) => this._toFolderDto(f, counts[f.id] || 0)),
+      meta: {
+        limit: parsedLimit,
+        has_more: Boolean(hasMore),
+        next_cursor: hasMore ? (nextCursor ?? null) : null,
+      },
     };
   }
 
   /**
-   * Lists all folders in a project with direct asset counts.
+   * Lists all folders in a project with direct asset counts (internal/legacy helper).
    */
   async list({ projectId, userId }) {
     if (!projectId || !userId) {
       throw new FolderError("Project and User ID required", 400, "VALIDATION_ERROR");
     }
 
-    if (this.projectRepo?.findByUser) {
-      const projects = await this.projectRepo.findByUser(userId, projectId);
-      if (!projects || projects.length === 0) {
-        throw new FolderError(`Project ${projectId} not found or not owned by user`, 404, "NOT_FOUND");
-      }
-    }
+    await this._assertProjectOwned(projectId, userId);
 
     const [folders, counts] = await Promise.all([
       this.folderRepo.listByProject(projectId, userId),
@@ -165,38 +296,55 @@ export class FolderService {
   }
 
   /**
-   * Creates a new folder within a project.
+   * Creates a new folder.
+   * `projectId` is OPTIONAL:
+   *   - Explicit UUID: verifies ownership (404 on foreign).
+   *   - `"default"`: resolves user's default project via `ensureDefaultProject`.
+   *   - Omitted + `parentId` supplied: infers `project_id` from owned parent folder (404 on foreign/missing).
+   *   - Omitted + no `parentId`: resolves user's default project via `ensureDefaultProject`.
    */
-  async create({ projectId, userId, parentId = null, name, color = null, description = null }) {
-    if (!projectId || !userId) {
-      throw new FolderError("Project and User ID required", 400, "VALIDATION_ERROR");
+  async createFolder({ userId, projectId = null, parentId = null, name, color = null, description = null } = {}) {
+    if (!userId) {
+      throw new FolderError("Authentication required", 401, "UNAUTHORIZED");
     }
 
-    if (this.projectRepo?.findByUser) {
-      const projects = await this.projectRepo.findByUser(userId, projectId);
-      if (!projects || projects.length === 0) {
-        throw new FolderError(`Project ${projectId} not found or not owned by user`, 404, "NOT_FOUND");
+    const cleanProjectId = typeof projectId === "string" ? projectId.trim() : "";
+    const normalizedParentId = typeof parentId === "string" ? (parentId.trim() || null) : (parentId || null);
+
+    let resolvedProjectId = null;
+    if (cleanProjectId && cleanProjectId !== "default") {
+      await this._assertProjectOwned(cleanProjectId, userId);
+      resolvedProjectId = cleanProjectId;
+    } else if (cleanProjectId === "default") {
+      resolvedProjectId = await this._ensureDefaultProjectId(userId);
+    } else if (normalizedParentId) {
+      const ownedParent = await this.folderRepo.findOwned(normalizedParentId, userId);
+      if (!ownedParent) {
+        throw new FolderError("Parent folder not found", 404, "NOT_FOUND");
       }
+      resolvedProjectId = ownedParent.project_id;
+    } else {
+      resolvedProjectId = await this._ensureDefaultProjectId(userId);
     }
 
     const resolvedName = (name === undefined || name === null) ? "Untitled collection" : name;
     let cleanName = this._validateName(resolvedName);
     const cleanColor = color !== undefined && color !== null ? this._validateColor(color) : null;
     const cleanDescription = description !== undefined && description !== null ? this._validateDescription(description) : null;
-    const normalizedParentId = parentId || null;
 
     // Check project total folder limit
-    const currentCount = await this.folderRepo.countByProject(projectId, userId);
+    const currentCount = await this.folderRepo.countByProject(resolvedProjectId, userId);
     if (currentCount >= this.maxFoldersPerProject) {
       throw new FolderError(
         `Project cannot exceed ${this.maxFoldersPerProject} folders`,
         400,
-        "FOLDER_LIMIT_REACHED"
+        "FOLDER_LIMIT_REACHED",
+        { details: { max: this.maxFoldersPerProject, current: currentCount } }
       );
     }
 
     // Load existing folders for sibling and depth validation
-    const existingFolders = await this.folderRepo.listByProject(projectId, userId);
+    const existingFolders = await this.folderRepo.listByProject(resolvedProjectId, userId);
     const byId = indexById(existingFolders);
 
     // If parentId provided, verify it exists and is owned in this project
@@ -212,7 +360,8 @@ export class FolderService {
         throw new FolderError(
           `Folder depth cannot exceed ${this.maxDepth}`,
           400,
-          "FOLDER_DEPTH_EXCEEDED"
+          "FOLDER_DEPTH_EXCEEDED",
+          { details: { max: this.maxDepth } }
         );
       }
     }
@@ -250,7 +399,7 @@ export class FolderService {
 
     try {
       const created = await this.folderRepo.create({
-        projectId,
+        projectId: resolvedProjectId,
         userId,
         parentId: normalizedParentId,
         name: cleanName,
@@ -273,11 +422,21 @@ export class FolderService {
   }
 
   /**
+   * Compatibility alias for `createFolder`.
+   */
+  async create(params = {}) {
+    return this.createFolder(params);
+  }
+
+  /**
    * Updates an existing folder (rename, move, reorder, color, description).
    */
-  async update({ folderId, userId, patch = {} }) {
-    if (!folderId || !userId) {
-      throw new FolderError("Folder and User ID required", 400, "VALIDATION_ERROR");
+  async updateFolder({ folderId, userId, patch = {} } = {}) {
+    if (!userId) {
+      throw new FolderError("Authentication required", 401, "UNAUTHORIZED");
+    }
+    if (!folderId) {
+      throw new FolderError("Folder ID is required", 400, "VALIDATION_ERROR", { param: "id" });
     }
 
     const folder = await this.folderRepo.findOwned(folderId, userId);
@@ -305,12 +464,12 @@ export class FolderService {
     // 4. Position reorder
     if (patch.position !== undefined) {
       if (!Number.isInteger(patch.position) || patch.position < 0) {
-        throw new FolderError("Position must be a non-negative integer", 400, "VALIDATION_ERROR");
+        throw new FolderError("Position must be a non-negative integer", 400, "VALIDATION_ERROR", { param: "position" });
       }
       cleanPatch.position = patch.position;
     }
 
-    // 3. Move / parent change validation
+    // 5. Move / parent change validation
     const hasParentChange = patch.parentId !== undefined || patch.parent_id !== undefined;
     const targetParentId = hasParentChange
       ? (patch.parentId ?? patch.parent_id ?? null)
@@ -320,7 +479,7 @@ export class FolderService {
       cleanPatch.parentId = targetParentId;
 
       if (targetParentId === folderId) {
-        throw new FolderError("Cannot move folder into itself", 400, "FOLDER_CYCLE");
+        throw new FolderError("Cannot move folder into itself", 400, "FOLDER_CYCLE", { param: "parent_id" });
       }
 
       const existingFolders = await this.folderRepo.listByProject(folder.project_id, userId);
@@ -339,7 +498,8 @@ export class FolderService {
         throw new FolderError(
           "Moving folder would create a parent-child cycle",
           400,
-          "FOLDER_CYCLE"
+          "FOLDER_CYCLE",
+          { param: "parent_id" }
         );
       }
 
@@ -348,12 +508,13 @@ export class FolderService {
         throw new FolderError(
           `Moving folder exceeds maximum allowed depth of ${this.maxDepth}`,
           400,
-          "FOLDER_DEPTH_EXCEEDED"
+          "FOLDER_DEPTH_EXCEEDED",
+          { param: "parent_id", details: { max: this.maxDepth } }
         );
       }
     }
 
-    // 4. Sibling uniqueness check under target parent
+    // 6. Sibling uniqueness check under target parent
     if (cleanPatch.name !== undefined || hasParentChange) {
       const existingFolders = await this.folderRepo.listByProject(folder.project_id, userId);
       const effectiveName = cleanPatch.name || folder.name;
@@ -381,7 +542,8 @@ export class FolderService {
       if (!updated) {
         throw new FolderError("Folder not found", 404, "NOT_FOUND");
       }
-      return this._toFolderDto(updated, 0);
+      const counts = await this._countActiveAssetsForFolders([updated], userId, updated.project_id);
+      return this._toFolderDto(updated, counts[updated.id] || 0);
     } catch (err) {
       if (err.code === "23505") {
         throw new FolderError(
@@ -395,12 +557,18 @@ export class FolderService {
   }
 
   /**
-   * Permanently deletes a folder and every descendant subfolder after
-   * idempotently moving all contained workflows to Trash and clearing their folder_id.
+   * Compatibility alias for `updateFolder`.
    */
-  async remove({ folderId, userId }) {
-    if (!folderId || !userId) {
-      throw new FolderError("Folder and User ID required", 400, "VALIDATION_ERROR");
+  async update(params = {}) {
+    return this.updateFolder(params);
+  }
+
+  async _deleteFolderTree({ folderId, userId }) {
+    if (!userId) {
+      throw new FolderError("Authentication required", 401, "UNAUTHORIZED");
+    }
+    if (!folderId) {
+      throw new FolderError("Folder ID is required", 400, "VALIDATION_ERROR", { param: "id" });
     }
 
     const folder = await this.folderRepo.findOwned(folderId, userId);
@@ -412,6 +580,7 @@ export class FolderService {
     const byId = indexById(projectFolders);
     const children = indexChildren(projectFolders);
     const treeIds = [...collectDescendantIds(children, folderId)];
+    let trashedAssetCount = 0;
 
     const listOwnedAssetsInFolders =
       typeof this.assetService?.listOwnedAssetIdsInFolders === "function"
@@ -533,6 +702,7 @@ export class FolderService {
             userId,
             projectId: folder.project_id,
           });
+          trashedAssetCount = trashableWorkflowIds.length;
         }
 
         // 3b. Permanently delete failed-only assets directly (via canonical owner when wired, bypassing trash)
@@ -557,7 +727,12 @@ export class FolderService {
           throw new FolderError("Folder not found", 404, "NOT_FOUND");
         }
       }
-      return true;
+      return {
+        id: folderId,
+        deleted: true,
+        deleted_folder_count: deepestFirst.length,
+        trashed_asset_count: trashedAssetCount,
+      };
     } catch (err) {
       if (err instanceof FolderError) throw err;
       if (err.code === "23503") {
@@ -569,6 +744,23 @@ export class FolderService {
       }
       throw err;
     }
+  }
+
+  /**
+   * Permanently deletes a folder and every descendant subfolder after
+   * idempotently moving all contained assets to Trash and clearing their folder_id.
+   * Returns a canonical /v1 delete receipt.
+   */
+  async deleteFolder({ folderId, userId } = {}) {
+    return this._deleteFolderTree({ folderId, userId });
+  }
+
+  /**
+   * Compatibility alias returning `true` on successful subtree deletion.
+   */
+  async remove({ folderId, userId } = {}) {
+    await this._deleteFolderTree({ folderId, userId });
+    return true;
   }
 
   /**

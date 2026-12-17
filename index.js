@@ -11,6 +11,8 @@ import {
 import { waitForRedis, waitForRateLimitRedis } from "#shared/redis";
 import { requireAuth, rateLimit } from "#identity/tools";
 import apiRouter from "./src/api/routes.js";
+import v1Router from "./src/api/v1/routes.js";
+import { v1NotFoundHandler, v1ErrorHandler } from "./src/api/v1/middleware/v1ErrorHandler.js";
 import healthRouter from "./src/api/probes/health.js";
 import readyRouter from "./src/api/probes/ready.js";
 import "./src/container.js";
@@ -70,6 +72,16 @@ app.use(
             }
         },
         methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+        allowedHeaders: ["Authorization", "Content-Type", "Idempotency-Key", "X-Request-Id"],
+        exposedHeaders: [
+            "X-Request-Id",
+            "X-API-Version",
+            "RateLimit-Limit",
+            "RateLimit-Remaining",
+            "RateLimit-Reset",
+            "Retry-After",
+            "Idempotency-Replayed",
+        ],
         credentials: true,
     })
 );
@@ -113,19 +125,16 @@ export function normalizeRoutePath(rawPath) {
 }
 
 const EXACT_LARGE_BODY_ROUTES = new Set([
-    "/api/assets/upload",
-    "/api/media/ingest",
-    "/api/characters",
-    "/api/characters/create",
-    "/api/characters/character",
-    "/api/v2/elements",
+    "/v1/media",
+    "/v1/assets",
+    "/v1/characters",
+    "/v1/elements",
 ]);
 
 const PARAM_LARGE_BODY_ROUTES = [
-    /^\/api\/characters\/[^/]+\/media$/,
-    /^\/api\/characters\/[^/]+\/sheet-media$/,
-    /^\/api\/characters\/[^/]+\/upload$/,
-    /^\/api\/v2\/elements\/[^/]+\/images$/,
+    /^\/v1\/assets\/[^/]+\/versions$/,
+    /^\/v1\/characters\/[^/]+\/media$/,
+    /^\/v1\/elements\/[^/]+\/media$/,
 ];
 
 export function isScopedLargeBodyRoute(path) {
@@ -168,15 +177,28 @@ app.use((req, res, next) => {
 // ── Routes ──────────────────────────────────────────────────
 app.use("/health", healthRouter);
 app.use("/ready", readyRouter);
+app.use("/v1", v1Router);
 app.use("/api", apiRouter);
 
+function isV1Path(req) {
+    const raw = req?.originalUrl || req?.url || req?.path || "";
+    const normalized = normalizeRoutePath(raw);
+    return normalized === "/v1" || normalized.startsWith("/v1/");
+}
+
 // ── 404 handler ─────────────────────────────────────────────
-app.use((req, res) => {
-    res.status(404).json({ ok: false, message: "Route not found" });
+app.use((req, res, next) => {
+    if (isV1Path(req)) {
+        return v1NotFoundHandler(req, res, next);
+    }
+    return res.status(404).json({ ok: false, message: "Route not found" });
 });
 
 // ── Global error handler ─────────────────────────────────────
 app.use((err, req, res, next) => {
+    if (isV1Path(req)) {
+        return v1ErrorHandler(err, req, res, next);
+    }
     // 413 Payload Too Large / Multer LIMIT_FILE_SIZE handling
     if (err.type === "entity.too.large" || err.statusCode === 413 || err.status === 413 || err.code === "LIMIT_FILE_SIZE") {
         return res.status(413).json({

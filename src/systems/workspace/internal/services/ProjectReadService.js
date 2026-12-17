@@ -727,7 +727,9 @@ export class ProjectReadService {
         const formattedFolders = rawFolders.map((f) => {
             const count = f.assetCount !== undefined
                 ? f.assetCount
-                : (workflows || []).filter((w) => w.folder_id === f.id).length;
+                : f.asset_count !== undefined
+                    ? f.asset_count
+                    : (workflows || []).filter((w) => w.folder_id === f.id).length;
             return {
                 id: f.id,
                 projectId: f.projectId || f.project_id || projectId,
@@ -737,7 +739,7 @@ export class ProjectReadService {
                 description: f.description ?? null,
                 position: f.position ?? 0,
                 assetCount: count,
-                createdAt: f.createdAt || f.create_time || null,
+                createdAt: f.createdAt || f.created_at || f.create_time || null,
                 updatedAt: f.updatedAt || f.updated_at || null,
             };
         });

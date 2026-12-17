@@ -9,18 +9,25 @@ import { folderRepository } from "../db/FolderRepository.js";
 let _projectService = null;
 let _folderService = null;
 let _trashService = null;
-let _generationService = null;
 
-export function setWorkspaceServices({ projectService, folderService, trashService, generationService } = {}) {
-    if (projectService) _projectService = projectService;
-    if (folderService) _folderService = folderService;
-    if (trashService) _trashService = trashService;
-    if (generationService) _generationService = generationService;
+/**
+ * Configures Workspace internal service singletons.
+ * Safely ignores extra keys (e.g. legacy `generationService` / `projectReadService`)
+ * while composition-root cutover completes.
+ */
+export function setWorkspaceServices(services = {}) {
+    if (!services || typeof services !== "object") return;
+    if ("projectService" in services) _projectService = services.projectService || null;
+    if ("folderService" in services) _folderService = services.folderService || null;
+    if ("trashService" in services) _trashService = services.trashService || null;
 }
 
 export function getProjectService() {
     if (!_projectService) {
-        _projectService = new ProjectService({ projectRepo: projectRepository });
+        _projectService = new ProjectService({
+            projectRepo: projectRepository,
+            folderRepo: folderRepository,
+        });
     }
     return _projectService;
 }
@@ -37,8 +44,4 @@ export function getFolderService() {
 
 export function getTrashService() {
     return _trashService;
-}
-
-export function getGenerationService() {
-    return _generationService;
 }

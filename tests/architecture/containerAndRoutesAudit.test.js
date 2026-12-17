@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import http from "node:http";
 import apiRouter from "../../src/api/routes.js";
+import v1Router from "../../src/api/v1/routes.js";
 import { extractRoutes } from "../../scripts/dump-routes.js";
 import { supabase, supabaseAdmin } from "#shared/db/supabase.js";
 import { redisConnection, workerRedisConnection, rateLimitRedisConnection } from "#shared/redis";
@@ -401,12 +402,14 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
   let baseUrl;
   let origGetUser;
 
-  const ALICE_ID         = "00000000-0000-0000-0000-000000000099";
-  const FOREIGN_WF_ID    = "00000000-0000-0000-0000-000000000001";
-  const FOREIGN_MEDIA_ID = "00000000-0000-0000-0000-000000000002";
-  const FOREIGN_PROJ_ID  = "00000000-0000-0000-0000-000000000003";
-  const FOREIGN_RUN_ID   = "00000000-0000-0000-0000-000000000004";
-  const FOREIGN_USER_ID  = "00000000-0000-0000-0000-000000000005";
+  const ALICE_ID          = "00000000-0000-0000-0000-000000000099";
+  const FOREIGN_ASSET_ID  = "00000000-0000-0000-0000-000000000001";
+  const FOREIGN_MEDIA_ID  = "00000000-0000-0000-0000-000000000002";
+  const FOREIGN_PROJ_ID   = "00000000-0000-0000-0000-000000000003";
+  const FOREIGN_FOLDER_ID = "00000000-0000-0000-0000-000000000088";
+  const FOREIGN_CHAR_ID   = "00000000-0000-0000-0000-000000000031";
+  const FOREIGN_ELEM_ID   = "00000000-0000-0000-0000-000000000041";
+  const FOREIGN_USER_ID   = "00000000-0000-0000-0000-000000000005";
 
   after(async () => {
     supabase.auth.getUser = origGetUser;
@@ -431,7 +434,11 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
 
     const app = express();
     app.use(express.json());
+    app.use("/v1", v1Router);
     app.use("/api", apiRouter);
+    app.use((req, res) => {
+      res.status(404).json({ ok: false, message: "Route not found" });
+    });
     app.use((err, req, res, next) => {
       res.status(err.statusCode || 500).json({
         ok: false,
@@ -446,8 +453,8 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
   });
 
   // Authenticated requests as Alice without internal S2S secret bypass
-  const reqAlice = (path, options = {}) => {
-    return fetch(`${baseUrl}${path}`, {
+  const reqAlice = (routePath, options = {}) => {
+    return fetch(`${baseUrl}${routePath}`, {
       ...options,
       headers: {
         "Content-Type": "application/json",
@@ -457,6 +464,22 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     });
   };
 
+  async function assertV1ForeignNotFound(res, label) {
+    assert.equal(res.status, 404, `${label}: expected HTTP 404, got ${res.status}`);
+    const body = await res.json();
+    assert.equal(
+      body.error?.type,
+      "not_found_error",
+      `${label}: expected canonical v1 error.type="not_found_error", got ${JSON.stringify(body)}`
+    );
+    assert.notEqual(
+      body.error?.code,
+      "route_not_found",
+      `${label}: route must match live handler and refuse ownership, not hit v1NotFoundHandler`
+    );
+    return body;
+  }
+
   // Mock repositories to return foreign ownership for test entities
   let origVerifyAsset;
   let origVerifyAssetBulk;
@@ -464,16 +487,23 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
   let origProjectReadVerifyMedia;
   let origDbProjectsFindByUser;
   let origDbProjectsFindById;
+  let origDbProjectsFindOwnedProject;
+  let origDbProjectsFindOwnedWithThumbnail;
   let origDbAssetsFindByProjectsPaginated;
   let origDbAssetsFindByIdInProjects;
   let origDbAssetsFindById;
-  let origDbMediaFindById;
-  let origDevAuthBypass;
-  let origRunRepoGetRun;
-  let origDbCollectionItemsFindById;
-  let origDbFoldersFindOwned;
-  let origDbFoldersListByProject;
   let origDbAssetsRestoreAsset;
+  let origDbAssetMediaFindByMedia;
+  let origDbMediaFindById;
+  let origDbMediaFindOwnershipRecord;
+  let origDbCharactersFindByCharacterId;
+  let origDbCharactersFindById;
+  let origDbElementsResolveRecord;
+  let origDbElementsFindById;
+  let origDbFoldersFindOwned;
+  let origDbFoldersFindOwnedInProject;
+  let origDbFoldersListByProject;
+  let origDevAuthBypass;
 
   let origSupabaseFrom;
   let origSupabaseAdminFrom;
@@ -513,25 +543,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
           }),
         };
       }
-      if (table === "session") {
-        return {
-          select: () => ({
-            eq: () => ({
-              single: async () => ({ data: null, error: { message: "Session not found" } }),
-            }),
-          }),
-          delete: () => ({
-            eq: async () => ({ error: null }),
-          }),
-          update: () => ({
-            eq: () => ({
-              select: () => ({
-                single: async () => ({ data: null, error: { message: "Session not found" } }),
-              }),
-            }),
-          }),
-        };
-      }
       if (origSupabaseFrom) return origSupabaseFrom.call(supabase, table);
       return {};
     };
@@ -556,47 +567,65 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     if (db?.projects) {
       origDbProjectsFindByUser = db.projects.findByUser;
       origDbProjectsFindById = db.projects.findById;
+      origDbProjectsFindOwnedProject = db.projects.findOwnedProject;
+      origDbProjectsFindOwnedWithThumbnail = db.projects.findOwnedWithThumbnail;
       db.projects.findByUser = async (userId, projectId) => {
         if (projectId === FOREIGN_PROJ_ID) return [];
         return [{ id: "alice-proj-1", user_id: userId }];
       };
       db.projects.findById = async (id) => {
-        if (id === FOREIGN_PROJ_ID) return { id: FOREIGN_PROJ_ID, user_id: "user-bob" };
+        if (id === FOREIGN_PROJ_ID) return { id: FOREIGN_PROJ_ID, user_id: FOREIGN_USER_ID };
         return null;
       };
+      db.projects.findOwnedProject = async () => null;
+      db.projects.findOwnedWithThumbnail = async () => null;
     }
 
     if (db?.assets) {
       origDbAssetsFindByProjectsPaginated = db.assets.findByProjectsPaginated;
       origDbAssetsFindByIdInProjects = db.assets.findByIdInProjects;
       origDbAssetsFindById = db.assets.findById;
+      origDbAssetsRestoreAsset = db.assets.restoreAsset;
 
       db.assets.findByProjectsPaginated = async () => ({ workflows: [], total: 0 });
       db.assets.findByIdInProjects = async () => null;
       db.assets.findById = async () => null;
+      db.assets.restoreAsset = async () => null;
+    }
+
+    if (db?.assetMedia) {
+      origDbAssetMediaFindByMedia = db.assetMedia.findByMedia;
+      db.assetMedia.findByMedia = async () => [];
     }
 
     if (db?.media) {
       origDbMediaFindById = db.media.findById;
+      origDbMediaFindOwnershipRecord = db.media.findMediaOwnershipRecord;
       db.media.findById = async () => null;
+      db.media.findMediaOwnershipRecord = async () => null;
     }
 
-    if (db) {
-      if (!db.collection_items) db.collection_items = {};
-      origDbCollectionItemsFindById = db.collection_items.findById;
-      db.collection_items.findById = async () => null;
+    if (db?.characters) {
+      origDbCharactersFindByCharacterId = db.characters.findByCharacterId;
+      origDbCharactersFindById = db.characters.findById;
+      db.characters.findByCharacterId = async () => null;
+      db.characters.findById = async () => null;
+    }
+
+    if (db?.elements) {
+      origDbElementsResolveRecord = db.elements.resolveRecord;
+      origDbElementsFindById = db.elements.findById;
+      db.elements.resolveRecord = async () => null;
+      db.elements.findById = async () => null;
     }
 
     if (db?.folders) {
       origDbFoldersFindOwned = db.folders.findOwned;
+      origDbFoldersFindOwnedInProject = db.folders.findOwnedInProject;
       origDbFoldersListByProject = db.folders.listByProject;
       db.folders.findOwned = async () => null;
+      db.folders.findOwnedInProject = async () => null;
       db.folders.listByProject = async () => [];
-    }
-
-    if (db?.assets) {
-      origDbAssetsRestoreAsset = db.assets.restoreAsset;
-      db.assets.restoreAsset = async () => null;
     }
   });
 
@@ -613,24 +642,34 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     if (db?.projects) {
       if (origDbProjectsFindByUser) db.projects.findByUser = origDbProjectsFindByUser;
       if (origDbProjectsFindById) db.projects.findById = origDbProjectsFindById;
+      if (origDbProjectsFindOwnedProject) db.projects.findOwnedProject = origDbProjectsFindOwnedProject;
+      if (origDbProjectsFindOwnedWithThumbnail) db.projects.findOwnedWithThumbnail = origDbProjectsFindOwnedWithThumbnail;
     }
     if (db?.assets) {
       if (origDbAssetsFindByProjectsPaginated) db.assets.findByProjectsPaginated = origDbAssetsFindByProjectsPaginated;
       if (origDbAssetsFindByIdInProjects) db.assets.findByIdInProjects = origDbAssetsFindByIdInProjects;
       if (origDbAssetsFindById) db.assets.findById = origDbAssetsFindById;
+      if (origDbAssetsRestoreAsset) db.assets.restoreAsset = origDbAssetsRestoreAsset;
     }
-    if (db?.media && origDbMediaFindById) {
-      db.media.findById = origDbMediaFindById;
+    if (db?.assetMedia && origDbAssetMediaFindByMedia) {
+      db.assetMedia.findByMedia = origDbAssetMediaFindByMedia;
     }
-    if (db?.collection_items && origDbCollectionItemsFindById) {
-      db.collection_items.findById = origDbCollectionItemsFindById;
+    if (db?.media) {
+      if (origDbMediaFindById) db.media.findById = origDbMediaFindById;
+      if (origDbMediaFindOwnershipRecord) db.media.findMediaOwnershipRecord = origDbMediaFindOwnershipRecord;
+    }
+    if (db?.characters) {
+      if (origDbCharactersFindByCharacterId) db.characters.findByCharacterId = origDbCharactersFindByCharacterId;
+      if (origDbCharactersFindById) db.characters.findById = origDbCharactersFindById;
+    }
+    if (db?.elements) {
+      if (origDbElementsResolveRecord) db.elements.resolveRecord = origDbElementsResolveRecord;
+      if (origDbElementsFindById) db.elements.findById = origDbElementsFindById;
     }
     if (db?.folders) {
       if (origDbFoldersFindOwned) db.folders.findOwned = origDbFoldersFindOwned;
+      if (origDbFoldersFindOwnedInProject) db.folders.findOwnedInProject = origDbFoldersFindOwnedInProject;
       if (origDbFoldersListByProject) db.folders.listByProject = origDbFoldersListByProject;
-    }
-    if (db?.assets && origDbAssetsRestoreAsset) {
-      db.assets.restoreAsset = origDbAssetsRestoreAsset;
     }
     if (origSupabaseFrom) {
       supabase.from = origSupabaseFrom;
@@ -640,427 +679,236 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     }
   });
 
-  // ── PART 1: Service-Checked Route Boundary Tests (Foreign User => 404/Empty) ──
+  // ── PART 1: Service-Checked `/v1/*` Route Boundary Tests (Foreign User => 404 not_found_error) ──
 
-  it("TEST R4-1: GET /api/workflows/library with foreign project filter returns empty items", async () => {
-    const res = await reqAlice(`/api/workflows/library?project_id=${FOREIGN_PROJ_ID}`);
-    const body = await res.json();
-    assert.equal(res.status, 200);
-    assert.equal(body.ok, true);
-    assert.deepEqual(body.data || body.items, [], "Foreign project query must return empty items");
+  // Projects (/v1/projects/:id)
+  it("TEST R4-1: GET /v1/projects/:id for foreign project returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/projects/${FOREIGN_PROJ_ID}`);
+    await assertV1ForeignNotFound(res, "GET /v1/projects/:id");
   });
 
-  it("TEST R4-2: GET /api/workflows/library/:workflow_id for foreign workflow returns 404", async () => {
-    const res = await reqAlice(`/api/workflows/library/${FOREIGN_WF_ID}`);
-    const body = await res.json();
-    assert.equal(res.status, 404);
-    assert.equal(body.ok, false);
-  });
-
-  it("TEST R4-3: GET /api/workflows/assets/:project_id for foreign project returns 404", async () => {
-    const res = await reqAlice(`/api/workflows/assets/${FOREIGN_PROJ_ID}`);
-    const body = await res.json();
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-    assert.equal(body.ok, false);
-  });
-
-  it("TEST R4-4: GET /api/workflows/workflow-by-media/:media_id for foreign media returns 404", async () => {
-    const res = await reqAlice(`/api/workflows/workflow-by-media/${FOREIGN_MEDIA_ID}`);
-    const body = await res.json();
-    assert.equal(res.status, 404);
-    assert.equal(body.ok, false);
-  });
-
-  it("TEST R4-5: POST /api/workflows/detach-media for foreign media returns 404 and does not detach", async () => {
-    const res = await reqAlice("/api/workflows/detach-media", {
-      method: "POST",
-      body: JSON.stringify({ media_id: FOREIGN_MEDIA_ID, project_id: FOREIGN_PROJ_ID }),
-    });
-    const body = await res.json();
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-    assert.equal(body.ok, false);
-  });
-
-  it("TEST R4-6: PATCH /api/workflows/workflows/:id for foreign workflow returns 404 and does not mutate", async () => {
-    const res = await reqAlice(`/api/workflows/workflows/${FOREIGN_WF_ID}`, {
-      method: "PATCH",
-      body: JSON.stringify({ display_name: "Hacked" }),
-    });
-    const body = await res.json();
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-    assert.equal(body.ok, false);
-  });
-
-  it("TEST R4-7: Retired legacy endpoint PATCH /api/workflows/workflows/:id/move returns 404", async () => {
-    const res = await reqAlice(`/api/workflows/workflows/${FOREIGN_WF_ID}/move`, {
-      method: "PATCH",
-      body: JSON.stringify({ project_id: FOREIGN_PROJ_ID }),
-    });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-  });
-
-  it("TEST R4-8: PATCH /api/workflows/workflows/:id/like for foreign workflow returns 404", async () => {
-    const res = await reqAlice(`/api/workflows/workflows/${FOREIGN_WF_ID}/like`, {
-      method: "PATCH",
-    });
-    const body = await res.json();
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-    assert.equal(body.ok, false);
-  });
-
-  it("TEST R4-9: PATCH /api/workflows/workflows/like (bulk) with foreign workflow returns 404", async () => {
-    const res = await reqAlice("/api/workflows/workflows/like", {
-      method: "PATCH",
-      body: JSON.stringify({ workflow_ids: [FOREIGN_WF_ID] }),
-    });
-    const body = await res.json();
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-    assert.equal(body.ok, false);
-  });
-
-  it("TEST R4-10: PATCH /api/workflows/workflows/:id/primary-media for foreign workflow returns 404", async () => {
-    const res = await reqAlice(`/api/workflows/workflows/${FOREIGN_WF_ID}/primary-media`, {
-      method: "PATCH",
-      body: JSON.stringify({ media_id: FOREIGN_MEDIA_ID }),
-    });
-    const body = await res.json();
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-    assert.equal(body.ok, false);
-  });
-
-  it("TEST R4-11: DELETE /api/workflows/workflows/:id for foreign workflow returns 404", async () => {
-    const res = await reqAlice(`/api/workflows/workflows/${FOREIGN_WF_ID}`, {
-      method: "DELETE",
-    });
-    const body = await res.json();
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-    assert.equal(body.ok, false);
-  });
-
-  it("TEST R4-12: DELETE /api/workflows/workflows (bulk) with foreign workflow returns 404", async () => {
-    const res = await reqAlice("/api/workflows/workflows", {
-      method: "DELETE",
-      body: JSON.stringify({ workflow_ids: [FOREIGN_WF_ID] }),
-    });
-    const body = await res.json();
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-    assert.equal(body.ok, false);
-  });
-
-  it("TEST R4-13: DELETE /api/workflows/media/:media_id for foreign media returns 404", async () => {
-    const res = await reqAlice(`/api/workflows/media/${FOREIGN_MEDIA_ID}`, {
-      method: "DELETE",
-    });
-    const body = await res.json();
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-    assert.equal(body.ok, false);
-  });
-
-  it("TEST R4-14: DELETE /api/assets/:id for foreign asset returns 404", async () => {
-    const res = await reqAlice(`/api/assets/${FOREIGN_MEDIA_ID}`, {
-      method: "DELETE",
-    });
-    const body = await res.json();
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-    assert.equal(body.ok, false);
-  });
-
-  it("TEST R4-15: POST /api/media/ingest with foreign workflow_id returns 404", async () => {
-    const res = await reqAlice("/api/media/ingest", {
-      method: "POST",
-      body: JSON.stringify({
-        workflow_id: FOREIGN_WF_ID,
-        project_id: FOREIGN_PROJ_ID,
-        source: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
-      }),
-    });
-    const body = await res.json();
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-    assert.equal(body.ok, false);
-  });
-
-  it("TEST R4-19: DELETE /api/workflows/:id for foreign workflow returns 404", async () => {
-    const res = await reqAlice(`/api/workflows/${FOREIGN_WF_ID}`, {
-      method: "DELETE",
-    });
-    const body = await res.json();
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-    assert.equal(body.ok, false);
-  });
-
-  it("TEST R4-20: PATCH /api/workflows/:id for foreign workflow returns 404", async () => {
-    const res = await reqAlice(`/api/workflows/${FOREIGN_WF_ID}`, {
-      method: "PATCH",
-      body: JSON.stringify({ display_name: "Hacked" }),
-    });
-    const body = await res.json();
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-    assert.equal(body.ok, false);
-  });
-
-  it("TEST R4-21: DELETE /api/workflows/items/:id for foreign item returns 404", async () => {
-    const res = await reqAlice("/api/workflows/items/00000000-0000-0000-0000-000000000010", {
-      method: "DELETE",
-    });
-    const body = await res.json();
-    assert.equal(res.status, 404);
-    assert.equal(body.ok, false);
-  });
-
-  it("TEST R4-22: PATCH /api/workflows/items/:id/like for foreign item returns 404", async () => {
-    const res = await reqAlice("/api/workflows/items/00000000-0000-0000-0000-000000000010/like", {
-      method: "PATCH",
-    });
-    const body = await res.json();
-    assert.equal(res.status, 404);
-    assert.equal(body.ok, false);
-  });
-
-  it("TEST R4-23: GET /api/workflows/project-data/:project_id for foreign project returns 404", async () => {
-    const res = await reqAlice(`/api/workflows/project-data/${FOREIGN_PROJ_ID}`);
-    const body = await res.json();
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-    assert.equal(body.ok, false);
-  });
-
-  it("TEST R4-24: DELETE /api/projects/:id for foreign project returns 404", async () => {
-    const res = await reqAlice(`/api/projects/${FOREIGN_PROJ_ID}`, { method: "DELETE" });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-    const body = await res.json();
-    assert.equal(body.ok, false);
-  });
-
-  it("TEST R4-25: PATCH /api/projects/:id for foreign project returns 404", async () => {
-    const res = await reqAlice(`/api/projects/${FOREIGN_PROJ_ID}`, {
+  it("TEST R4-2: PATCH /v1/projects/:id for foreign project returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/projects/${FOREIGN_PROJ_ID}`, {
       method: "PATCH",
       body: JSON.stringify({ name: "Hacked" }),
     });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-    const body = await res.json();
-    assert.equal(body.ok, false);
+    await assertV1ForeignNotFound(res, "PATCH /v1/projects/:id");
   });
 
-  it("TEST R4-26: DELETE /api/sessions/:id for foreign session returns 404", async () => {
-    const res = await reqAlice("/api/sessions/00000000-0000-0000-0000-000000000020", { method: "DELETE" });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
+  it("TEST R4-3: DELETE /v1/projects/:id for foreign project returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/projects/${FOREIGN_PROJ_ID}`, { method: "DELETE" });
+    await assertV1ForeignNotFound(res, "DELETE /v1/projects/:id");
   });
 
-  it("TEST R4-27: PATCH /api/sessions/:id for foreign session returns 404", async () => {
-    const res = await reqAlice("/api/sessions/00000000-0000-0000-0000-000000000020", {
+  // Folders (/v1/folders/:id)
+  it("TEST R4-4: GET /v1/folders/:id for foreign folder returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/folders/${FOREIGN_FOLDER_ID}`);
+    await assertV1ForeignNotFound(res, "GET /v1/folders/:id");
+  });
+
+  it("TEST R4-5: PATCH /v1/folders/:id for foreign folder returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/folders/${FOREIGN_FOLDER_ID}`, {
       method: "PATCH",
       body: JSON.stringify({ name: "Hacked" }),
     });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
+    await assertV1ForeignNotFound(res, "PATCH /v1/folders/:id");
   });
 
-  it("TEST R4-27b: POST /api/sessions for foreign project returns 404", async () => {
-    const res = await reqAlice("/api/sessions", {
-      method: "POST",
-      body: JSON.stringify({ project_id: FOREIGN_PROJ_ID, name: "Intruder Session" }),
-    });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
+  it("TEST R4-6: DELETE /v1/folders/:id for foreign folder returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/folders/${FOREIGN_FOLDER_ID}`, { method: "DELETE" });
+    await assertV1ForeignNotFound(res, "DELETE /v1/folders/:id");
   });
 
-  it("TEST R4-28: POST /api/characters/:characterId/media for foreign character returns 404", async () => {
-    const res = await reqAlice("/api/characters/char-foreign/media", {
-      method: "POST",
-      body: JSON.stringify({ imageUrl: "https://example.com/test.png" }),
-    });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
+  // Trash (/v1/trash/:asset_id/* & bulk)
+  it("TEST R4-7: POST /v1/trash/:asset_id/restore for foreign asset returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/trash/${FOREIGN_ASSET_ID}/restore`, { method: "POST" });
+    await assertV1ForeignNotFound(res, "POST /v1/trash/:asset_id/restore");
   });
 
-  it("TEST R4-29: DELETE /api/characters/:characterId/media/:mediaId for foreign character returns 404", async () => {
-    const res = await reqAlice("/api/characters/char-foreign/media/media-1", { method: "DELETE" });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
+  it("TEST R4-8: DELETE /v1/trash/:asset_id for foreign asset returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/trash/${FOREIGN_ASSET_ID}`, { method: "DELETE" });
+    await assertV1ForeignNotFound(res, "DELETE /v1/trash/:asset_id");
   });
 
-  it("TEST R4-30: POST /api/characters/:characterId/sheet-media for foreign character returns 404", async () => {
-    const res = await reqAlice("/api/characters/char-foreign/sheet-media", {
-      method: "POST",
-      body: JSON.stringify({ imageUrl: "https://example.com/test.png" }),
-    });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-  });
-
-  it("TEST R4-31: POST /api/characters/:characterId/upload for foreign character returns 404", async () => {
-    const res = await reqAlice("/api/characters/char-foreign/upload", {
-      method: "POST",
-      body: JSON.stringify({}),
-    });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-  });
-
-  it("TEST R4-32: POST /api/v2/elements/:id/images for foreign element returns 404", async () => {
-    const res = await reqAlice("/api/v2/elements/elem-foreign/images", {
-      method: "POST",
-      body: JSON.stringify({ imageUrl: "https://example.com/test.png" }),
-    });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-  });
-
-  it("TEST R4-33: DELETE /api/v2/elements/:id/images/:mediaId for foreign element returns 404", async () => {
-    const res = await reqAlice("/api/v2/elements/elem-foreign/images/media-1", { method: "DELETE" });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-  });
-
-  it("TEST R4-34: DELETE /api/characters/:characterId for foreign character returns 404", async () => {
-    const res = await reqAlice("/api/characters/char-foreign", { method: "DELETE" });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-  });
-
-  it("TEST R4-35: PATCH /api/characters/:characterId for foreign character returns 404", async () => {
-    const res = await reqAlice("/api/characters/char-foreign", {
-      method: "PATCH",
-      body: JSON.stringify({ name: "Hacked" }),
-    });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-  });
-
-  it("TEST R4-36: POST /api/characters/:characterId/generate-sheet for foreign character returns 404", async () => {
-    const res = await reqAlice("/api/characters/char-foreign/generate-sheet", {
-      method: "POST",
-      body: JSON.stringify({}),
-    });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-  });
-
-  it("TEST R4-37: DELETE /api/v2/elements/:id for foreign element returns 404", async () => {
-    const res = await reqAlice("/api/v2/elements/elem-foreign", { method: "DELETE" });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-  });
-
-  it("TEST R4-38: GET /api/v2/elements/:id for foreign element returns 404", async () => {
-    const res = await reqAlice("/api/v2/elements/elem-foreign");
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-  });
-
-  it("TEST R4-39: PATCH /api/v2/elements/:id for foreign element returns 404", async () => {
-    const res = await reqAlice("/api/v2/elements/elem-foreign", {
-      method: "PATCH",
-      body: JSON.stringify({ name: "Hacked" }),
-    });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-  });
-
-  it("TEST R4-40: GET /api/v2/elements/project/:projectId for foreign project returns 404", async () => {
-    const res = await reqAlice(`/api/v2/elements/project/${FOREIGN_PROJ_ID}`);
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-  });
-
-  it("TEST R4-42: POST /api/projects/:projectId/folders for foreign project returns 404", async () => {
-    const res = await reqAlice(`/api/projects/${FOREIGN_PROJ_ID}/folders`, {
-      method: "POST",
-      body: JSON.stringify({ name: "Subfolder" }),
-    });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-  });
-
-  it("TEST R4-43: PATCH /api/folders/:folderId for foreign folder returns 404", async () => {
-    const res = await reqAlice("/api/folders/00000000-0000-0000-0000-000000000088", {
-      method: "PATCH",
-      body: JSON.stringify({ name: "Hacked" }),
-    });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-  });
-
-  it("TEST R4-44: DELETE /api/folders/:folderId for foreign folder returns 404", async () => {
-    const res = await reqAlice("/api/folders/00000000-0000-0000-0000-000000000088", {
+  it("TEST R4-9: DELETE /v1/trash with foreign asset_ids or foreign project_id returns 404 not_found_error", async () => {
+    const resAsset = await reqAlice("/v1/trash", {
       method: "DELETE",
+      body: JSON.stringify({ asset_ids: [FOREIGN_ASSET_ID] }),
     });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-  });
+    await assertV1ForeignNotFound(resAsset, "DELETE /v1/trash (asset_ids)");
 
-  it("TEST R4-45: PATCH /api/assets/:assetId/folder for foreign asset returns 404", async () => {
-    const res = await reqAlice("/api/assets/00000000-0000-0000-0000-000000000001/folder", {
-      method: "PATCH",
-      body: JSON.stringify({ folderId: null }),
-    });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-  });
-
-  it("TEST R4-46: GET /api/projects/:projectId/assets for foreign project returns 404", async () => {
-    const res = await reqAlice(`/api/projects/${FOREIGN_PROJ_ID}/assets`, {
-      method: "GET",
-    });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-  });
-
-  it("TEST R4-47: PATCH /api/v2/elements/:id/cover for foreign element returns 404", async () => {
-    const res = await reqAlice("/api/v2/elements/elem-foreign/cover", {
-      method: "PATCH",
-      body: JSON.stringify({ mediaId: "media-1" }),
-    });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-  });
-
-  it("TEST R4-48: POST /api/trash/:workflowId/restore for foreign workflow returns 404", async () => {
-    const res = await reqAlice(`/api/trash/${FOREIGN_WF_ID}/restore`, {
-      method: "POST",
-    });
-    const body = await res.json();
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-    assert.equal(body.ok, false);
-  });
-
-  it("TEST R4-49: POST /api/workspace/bulk-delete with foreign folder or workflow returns 404", async () => {
-    const resFolder = await reqAlice("/api/workspace/bulk-delete", {
-      method: "POST",
-      body: JSON.stringify({ folder_ids: ["00000000-0000-0000-0000-000000000088"] }),
-    });
-    const bodyFolder = await resFolder.json();
-    assert.equal(resFolder.status, 404, `Expected 404, got ${resFolder.status}`);
-    assert.equal(bodyFolder.ok, false);
-
-    const resWf = await reqAlice("/api/workspace/bulk-delete", {
-      method: "POST",
-      body: JSON.stringify({ workflow_ids: [FOREIGN_WF_ID] }),
-    });
-    const bodyWf = await resWf.json();
-    assert.equal(resWf.status, 404, `Expected 404, got ${resWf.status}`);
-    assert.equal(bodyWf.ok, false);
-  });
-
-  it("TEST R4-50: POST /api/trash/delete with foreign workflow or foreign project_id returns 404", async () => {
-    const resWf = await reqAlice("/api/trash/delete", {
-      method: "POST",
-      body: JSON.stringify({ workflow_ids: [FOREIGN_WF_ID] }),
-    });
-    const bodyWf = await resWf.json();
-    assert.equal(resWf.status, 404, `Expected 404, got ${resWf.status}`);
-    assert.equal(bodyWf.ok, false);
-
-    const resProj = await reqAlice("/api/trash/delete", {
-      method: "POST",
+    const resProj = await reqAlice("/v1/trash", {
+      method: "DELETE",
       body: JSON.stringify({ all: true, project_id: FOREIGN_PROJ_ID }),
     });
-    const bodyProj = await resProj.json();
-    assert.equal(resProj.status, 404, `Expected 404, got ${resProj.status}`);
-    assert.equal(bodyProj.ok, false);
+    await assertV1ForeignNotFound(resProj, "DELETE /v1/trash (project_id)");
   });
 
-  it("TEST R4-51: PATCH /api/v2/elements/:id/like for foreign element returns 404", async () => {
-    const res = await reqAlice("/api/v2/elements/elem-foreign/like", {
+  // Media (/v1/media/:id)
+  it("TEST R4-10: GET /v1/media/:id for foreign media returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/media/${FOREIGN_MEDIA_ID}`);
+    await assertV1ForeignNotFound(res, "GET /v1/media/:id");
+  });
+
+  it("TEST R4-11: DELETE /v1/media/:id for foreign media returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/media/${FOREIGN_MEDIA_ID}`, { method: "DELETE" });
+    await assertV1ForeignNotFound(res, "DELETE /v1/media/:id");
+  });
+
+  // Assets (/v1/assets/:id/*)
+  it("TEST R4-12: GET /v1/assets/:id for foreign asset returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/assets/${FOREIGN_ASSET_ID}`);
+    await assertV1ForeignNotFound(res, "GET /v1/assets/:id");
+  });
+
+  it("TEST R4-13: PATCH /v1/assets/:id for foreign asset returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/assets/${FOREIGN_ASSET_ID}`, {
       method: "PATCH",
-      body: JSON.stringify({ is_favorited: true }),
+      body: JSON.stringify({ name: "Hacked" }),
     });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
+    await assertV1ForeignNotFound(res, "PATCH /v1/assets/:id");
   });
 
-  it("TEST R4-52: PATCH /api/v2/elements/:id/cover for foreign element returns 404", async () => {
-    const res = await reqAlice("/api/v2/elements/elem-foreign/cover", {
-      method: "PATCH",
-      body: JSON.stringify({ mediaId: FOREIGN_MEDIA_ID }),
-    });
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
+  it("TEST R4-14: DELETE /v1/assets/:id for foreign asset returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/assets/${FOREIGN_ASSET_ID}`, { method: "DELETE" });
+    await assertV1ForeignNotFound(res, "DELETE /v1/assets/:id");
   });
 
-  it("TEST R4-53: DELETE /api/media/:id for foreign media returns 404", async () => {
-    const res = await reqAlice(`/api/media/${FOREIGN_MEDIA_ID}`, {
+  it("TEST R4-15: GET /v1/assets/:id/versions for foreign asset returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/assets/${FOREIGN_ASSET_ID}/versions`);
+    await assertV1ForeignNotFound(res, "GET /v1/assets/:id/versions");
+  });
+
+  it("TEST R4-16: POST /v1/assets/:id/versions for foreign asset returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/assets/${FOREIGN_ASSET_ID}/versions`, {
+      method: "POST",
+      body: JSON.stringify({ media_id: FOREIGN_MEDIA_ID }),
+    });
+    await assertV1ForeignNotFound(res, "POST /v1/assets/:id/versions");
+  });
+
+  it("TEST R4-17: DELETE /v1/assets/:id/versions/:media_id for foreign asset returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/assets/${FOREIGN_ASSET_ID}/versions/${FOREIGN_MEDIA_ID}`, {
       method: "DELETE",
     });
-    const body = await res.json();
-    assert.equal(res.status, 404, `Expected 404, got ${res.status}`);
-    assert.equal(body.ok, false);
+    await assertV1ForeignNotFound(res, "DELETE /v1/assets/:id/versions/:media_id");
+  });
+
+  it("TEST R4-18: POST /v1/assets/:id/versions/:media_id/detach for foreign asset returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/assets/${FOREIGN_ASSET_ID}/versions/${FOREIGN_MEDIA_ID}/detach`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    await assertV1ForeignNotFound(res, "POST /v1/assets/:id/versions/:media_id/detach");
+  });
+
+  // Characters (/v1/characters/:id/*)
+  it("TEST R4-19: GET /v1/characters/:id for foreign character returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/characters/${FOREIGN_CHAR_ID}`);
+    await assertV1ForeignNotFound(res, "GET /v1/characters/:id");
+  });
+
+  it("TEST R4-20: PATCH /v1/characters/:id for foreign character returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/characters/${FOREIGN_CHAR_ID}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name: "Hacked" }),
+    });
+    await assertV1ForeignNotFound(res, "PATCH /v1/characters/:id");
+  });
+
+  it("TEST R4-21: DELETE /v1/characters/:id for foreign character returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/characters/${FOREIGN_CHAR_ID}`, { method: "DELETE" });
+    await assertV1ForeignNotFound(res, "DELETE /v1/characters/:id");
+  });
+
+  it("TEST R4-22: POST /v1/characters/:id/media for foreign character returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/characters/${FOREIGN_CHAR_ID}/media`, {
+      method: "POST",
+      body: JSON.stringify({ media_id: FOREIGN_MEDIA_ID, role: "detail" }),
+    });
+    await assertV1ForeignNotFound(res, "POST /v1/characters/:id/media");
+  });
+
+  it("TEST R4-23: DELETE /v1/characters/:id/media/:media_id for foreign character returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/characters/${FOREIGN_CHAR_ID}/media/${FOREIGN_MEDIA_ID}`, {
+      method: "DELETE",
+    });
+    await assertV1ForeignNotFound(res, "DELETE /v1/characters/:id/media/:media_id");
+  });
+
+  it("TEST R4-24: POST /v1/characters/:id/generate-sheet for foreign character returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/characters/${FOREIGN_CHAR_ID}/generate-sheet`, {
+      method: "POST",
+      body: JSON.stringify({ prompt: "Hacked sheet" }),
+    });
+    await assertV1ForeignNotFound(res, "POST /v1/characters/:id/generate-sheet");
+  });
+
+  // Elements (/v1/elements/:id/*)
+  it("TEST R4-25: GET /v1/elements/:id for foreign element returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/elements/${FOREIGN_ELEM_ID}`);
+    await assertV1ForeignNotFound(res, "GET /v1/elements/:id");
+  });
+
+  it("TEST R4-26: PATCH /v1/elements/:id for foreign element returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/elements/${FOREIGN_ELEM_ID}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name: "Hacked" }),
+    });
+    await assertV1ForeignNotFound(res, "PATCH /v1/elements/:id");
+  });
+
+  it("TEST R4-27: DELETE /v1/elements/:id for foreign element returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/elements/${FOREIGN_ELEM_ID}`, { method: "DELETE" });
+    await assertV1ForeignNotFound(res, "DELETE /v1/elements/:id");
+  });
+
+  it("TEST R4-28: POST /v1/elements/:id/media for foreign element returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/elements/${FOREIGN_ELEM_ID}/media`, {
+      method: "POST",
+      body: JSON.stringify({ media_id: FOREIGN_MEDIA_ID }),
+    });
+    await assertV1ForeignNotFound(res, "POST /v1/elements/:id/media");
+  });
+
+  it("TEST R4-29: DELETE /v1/elements/:id/media/:media_id for foreign element returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/elements/${FOREIGN_ELEM_ID}/media/${FOREIGN_MEDIA_ID}`, {
+      method: "DELETE",
+    });
+    await assertV1ForeignNotFound(res, "DELETE /v1/elements/:id/media/:media_id");
+  });
+
+  it("TEST R4-30: POST /v1/elements/:id/analyze for foreign element returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/elements/${FOREIGN_ELEM_ID}/analyze`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    await assertV1ForeignNotFound(res, "POST /v1/elements/:id/analyze");
+  });
+
+  // ── PART 1B: Retired Phase-1 Legacy Routes Return 404 ──
+
+  it("TEST R4-RETIRED: Retired Phase-1 legacy /api/* routes return 404", async () => {
+    const retiredRequests = [
+      { method: "GET", path: `/api/workflows/project-data/${FOREIGN_PROJ_ID}` },
+      { method: "GET", path: `/api/v2/elements/${FOREIGN_ELEM_ID}` },
+      { method: "POST", path: "/api/workspace/bulk-delete", body: JSON.stringify({ asset_ids: [FOREIGN_ASSET_ID] }) },
+      { method: "GET", path: "/api/auth/wallet/balance" },
+      { method: "POST", path: "/api/assets/upload", body: JSON.stringify({}) },
+      { method: "POST", path: "/api/characters/create", body: JSON.stringify({ project_id: FOREIGN_PROJ_ID, name: "Legacy" }) },
+    ];
+
+    for (const reqSpec of retiredRequests) {
+      const res = await reqAlice(reqSpec.path, {
+        method: reqSpec.method,
+        ...(reqSpec.body ? { body: reqSpec.body } : {}),
+      });
+      assert.equal(
+        res.status,
+        404,
+        `Retired legacy route ${reqSpec.method} ${reqSpec.path} must return 404, got ${res.status}`
+      );
+    }
   });
 
   // ── PART 2: Generic Automated Test — Walks Dumped Route Table & Asserts 100% Foreign Refusal Coverage ──
@@ -1068,46 +916,38 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
   it("TEST R4-GENERIC: Every authenticated route touching a resource ID has an explicit foreign-refusal test asserting 404/403", () => {
     const allRoutes = extractRoutes();
     const explicitRefusalRoutes = new Set([
-      "DELETE /api/assets/:id",
-      "PATCH /api/assets/:assetId/folder",
-      "DELETE /api/characters/:characterId",
-      "PATCH /api/characters/:characterId",
-      "POST /api/characters/:characterId/generate-sheet",
-      "POST /api/characters/:characterId/media",
-      "DELETE /api/characters/:characterId/media/:mediaId",
-      "POST /api/characters/:characterId/sheet-media",
-      "POST /api/characters/:characterId/upload",
-      "DELETE /api/folders/:folderId",
-      "PATCH /api/folders/:folderId",
-      "DELETE /api/media/:id",
-      "GET /api/projects/:projectId/assets",
-      "POST /api/projects/:projectId/folders",
-      "DELETE /api/projects/:id",
-      "PATCH /api/projects/:id",
-      "POST /api/trash/:workflowId/restore",
-      "DELETE /api/v2/elements/:id",
-      "GET /api/v2/elements/:id",
-      "PATCH /api/v2/elements/:id",
-      "PATCH /api/v2/elements/:id/like",
-      "PATCH /api/v2/elements/:id/cover",
-      "POST /api/v2/elements/:id/images",
-      "DELETE /api/v2/elements/:id/images/:mediaId",
-      "GET /api/v2/elements/project/:projectId",
-      "DELETE /api/workflows/:id",
-      "PATCH /api/workflows/:id",
-      "GET /api/workflows/assets/:project_id",
-      "DELETE /api/workflows/items/:id",
-      "PATCH /api/workflows/items/:id/like",
-      "GET /api/workflows/library/:workflow_id",
-      "DELETE /api/workflows/media/:media_id",
-      "GET /api/workflows/project-data/:project_id",
-      "GET /api/workflows/workflow-by-media/:media_id",
-      "DELETE /api/workflows/workflows/:id",
-      "PATCH /api/workflows/workflows/:id",
-      "PATCH /api/workflows/workflows/:id/like",
-      "PATCH /api/workflows/workflows/:id/primary-media",
+      "DELETE /v1/assets/:id",
+      "GET /v1/assets/:id",
+      "PATCH /v1/assets/:id",
+      "GET /v1/assets/:id/versions",
+      "POST /v1/assets/:id/versions",
+      "DELETE /v1/assets/:id/versions/:media_id",
+      "POST /v1/assets/:id/versions/:media_id/detach",
+      "DELETE /v1/characters/:id",
+      "GET /v1/characters/:id",
+      "PATCH /v1/characters/:id",
+      "POST /v1/characters/:id/generate-sheet",
+      "POST /v1/characters/:id/media",
+      "DELETE /v1/characters/:id/media/:media_id",
+      "DELETE /v1/elements/:id",
+      "GET /v1/elements/:id",
+      "PATCH /v1/elements/:id",
+      "POST /v1/elements/:id/analyze",
+      "POST /v1/elements/:id/media",
+      "DELETE /v1/elements/:id/media/:media_id",
+      "DELETE /v1/folders/:id",
+      "GET /v1/folders/:id",
+      "PATCH /v1/folders/:id",
+      "DELETE /v1/media/:id",
+      "GET /v1/media/:id",
+      "DELETE /v1/projects/:id",
+      "GET /v1/projects/:id",
+      "PATCH /v1/projects/:id",
+      "DELETE /v1/trash/:asset_id",
+      "POST /v1/trash/:asset_id/restore",
     ]);
 
+    const liveAuthParamRoutes = new Set();
     const violations = [];
 
     for (const r of allRoutes) {
@@ -1117,8 +957,11 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       const hasIdParam = r.path.includes(":");
       const routeKey = `${r.method} ${r.path}`;
 
-      if (hasIdParam && !explicitRefusalRoutes.has(routeKey)) {
-        violations.push(routeKey);
+      if (hasIdParam) {
+        liveAuthParamRoutes.add(routeKey);
+        if (!explicitRefusalRoutes.has(routeKey)) {
+          violations.push(routeKey);
+        }
       }
     }
 
@@ -1126,6 +969,13 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       violations.length,
       0,
       `Unprotected routes touching resource IDs found in router stack without explicit foreign refusal test:\n${violations.join("\n")}`
+    );
+
+    const staleRoutes = [...explicitRefusalRoutes].filter((r) => !liveAuthParamRoutes.has(r));
+    assert.deepEqual(
+      staleRoutes,
+      [],
+      `Stale routes in explicitRefusalRoutes no longer present in router stack:\n${staleRoutes.join("\n")}`
     );
   });
 });

@@ -1,5 +1,6 @@
 import express from "express";
 import apiRouter from "../src/api/routes.js";
+import v1Router from "../src/api/v1/routes.js";
 
 export function extractRoutes(appOrRouter, basePath = "") {
   const routes = [];
@@ -74,11 +75,16 @@ export function extractRoutes(appOrRouter, basePath = "") {
     }
   }
 
-  // Mount apiRouter on a dummy express app to get full /api tree
-  const app = express();
-  app.use("/api", apiRouter);
-
-  traverse(app._router.stack, "");
+  if (appOrRouter) {
+    const stack = appOrRouter._router?.stack || appOrRouter.stack || [];
+    traverse(stack, basePath);
+  } else {
+    // Mount both `/v1` and remaining Phase-2 `/api` trees on a dummy express app
+    const app = express();
+    app.use("/v1", v1Router);
+    app.use("/api", apiRouter);
+    traverse(app._router.stack, "");
+  }
 
   // Sort by path then method
   routes.sort((a, b) => a.path.localeCompare(b.path) || a.method.localeCompare(b.method));

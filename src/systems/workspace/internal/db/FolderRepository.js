@@ -4,8 +4,25 @@
  * Data access layer for hierarchical folder management.
  * Strictly scoped by user_id and project_id on all operations.
  */
+import { encodeCursor, ValidationError } from "#shared";
 import { getWorkspaceDbClient } from "./workspaceClient.js";
 import { WorkspaceValidationError, WorkspaceUnauthorizedError } from "../errors.js";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function quotePostgrestValue(val) {
+  const escaped = String(val).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return `"${escaped}"`;
+}
+
+function createInvalidCursorError() {
+  const err = new ValidationError("invalid_cursor", "Invalid pagination cursor.", {
+    statusCode: 400,
+    context: { param: "cursor" },
+  });
+  err.param = "cursor";
+  return err;
+}
 
 export class FolderRepository {
   constructor(client = null) {
@@ -15,6 +32,87 @@ export class FolderRepository {
 
   client() {
     return this.dbClient || getWorkspaceDbClient();
+  }
+
+  /**
+   * Keyset-paginated folder listing for userId ordered by `position ASC, name ASC, id ASC`.
+   * Supports optional `projectId` (user-wide when omitted) and optional `parentId`
+   * (`"root"` / `null` -> `parent_id IS NULL`, UUID -> `parent_id = uuid`, `undefined` -> all).
+   */
+  async listPaginated({
+    userId,
+    projectId = null,
+    parentId = undefined,
+    limit = 50,
+    decodedCursor = null,
+  } = {}) {
+    if (!userId) {
+      return { items: [], hasMore: false, nextCursor: null };
+    }
+
+    const safeLimit = Number.isInteger(limit) && limit > 0 ? limit : 50;
+
+    let query = this.client()
+      .from(this.tableName)
+      .select("*")
+      .eq("user_id", userId);
+
+    if (projectId) {
+      query = query.eq("project_id", projectId);
+    }
+
+    if (parentId === "root" || parentId === null) {
+      query = query.is("parent_id", null);
+    } else if (typeof parentId === "string" && parentId.trim().length > 0) {
+      query = query.eq("parent_id", parentId.trim());
+    }
+
+    if (decodedCursor !== null && decodedCursor !== undefined) {
+      const safeP = decodedCursor.p;
+      const safeN = decodedCursor.n;
+      const safeId = typeof decodedCursor.id === "string" ? decodedCursor.id.trim() : "";
+      if (
+        typeof safeP !== "number" ||
+        !Number.isInteger(safeP) ||
+        !Number.isSafeInteger(safeP) ||
+        safeP < 0 ||
+        typeof safeN !== "string" ||
+        safeN.length < 1 ||
+        safeN.length > 100 ||
+        !UUID_RE.test(safeId)
+      ) {
+        throw createInvalidCursorError();
+      }
+      const quotedN = quotePostgrestValue(safeN);
+      query = query.or(
+        `position.gt.${safeP},and(position.eq.${safeP},name.gt.${quotedN}),and(position.eq.${safeP},name.eq.${quotedN},id.gt.${safeId})`
+      );
+    }
+
+    query = query
+      .order("position", { ascending: true })
+      .order("name", { ascending: true })
+      .order("id", { ascending: true })
+      .limit(safeLimit + 1);
+
+    const { data, error } = await query;
+    if (error) throw error;
+
+    const rows = data || [];
+    const hasMore = rows.length > safeLimit;
+    const items = hasMore ? rows.slice(0, safeLimit) : rows;
+    const lastItem = hasMore && items.length > 0 ? items[items.length - 1] : null;
+    const nextCursor =
+      lastItem && lastItem.id && typeof lastItem.name === "string"
+        ? encodeCursor({
+            v: 1,
+            p: Number.isInteger(lastItem.position) ? lastItem.position : 0,
+            n: lastItem.name,
+            id: lastItem.id,
+          })
+        : null;
+
+    return { items, hasMore, nextCursor };
   }
 
   /**
@@ -183,6 +281,36 @@ export class FolderRepository {
       .not("folder_id", "is", null)
       .is("deleted_at", null);
 
+    if (error) throw error;
+
+    const counts = {};
+    for (const row of data || []) {
+      if (row.folder_id) {
+        counts[row.folder_id] = (counts[row.folder_id] || 0) + 1;
+      }
+    }
+    return counts;
+  }
+
+  /**
+   * Returns a map of folderId -> direct active (non-trashed) asset count for the specified folder IDs.
+   * Used by user-wide /v1/folders pagination and GET /v1/folders/:id hydration.
+   */
+  async countAssetsByFolderIds(folderIds = [], userId = null) {
+    const cleanIds = [...new Set((Array.isArray(folderIds) ? folderIds : []).filter(Boolean))];
+    if (cleanIds.length === 0) return {};
+
+    let query = this.client()
+      .from("assets")
+      .select("id, folder_id")
+      .in("folder_id", cleanIds)
+      .is("deleted_at", null);
+
+    if (userId) {
+      query = query.eq("user_id", userId);
+    }
+
+    const { data, error } = await query;
     if (error) throw error;
 
     const counts = {};

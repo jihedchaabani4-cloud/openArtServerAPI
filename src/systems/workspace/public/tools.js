@@ -22,14 +22,56 @@ import {
     FolderError,
 } from "../internal/errors.js";
 
-import { setWorkspaceServices } from "../internal/services/serviceAccessor.js";
+import { setWorkspaceServices, getProjectService } from "../internal/services/serviceAccessor.js";
 
 // System-managed singletons (configured by container at bootstrap)
 let _defaultTrashService = null;
 
 export function configureWorkspace(services = {}) {
-    if ("trashService" in services) _defaultTrashService = services.trashService || null;
+    if (services && typeof services === "object" && "trashService" in services) {
+        _defaultTrashService = services.trashService || null;
+    }
     setWorkspaceServices(services);
+}
+
+/**
+ * Atomically provisions or returns the authenticated user's single default project.
+ * Designed for IoC injection at the composition root (`src/container.js`) into
+ * Identity & Media systems without introducing circular imports (Rule R14).
+ *
+ * @param {string|{ userId: string }} userIdOrParams
+ * @returns {Promise<{ id: string, name: string, is_default: boolean, thumbnail_url: string|null, created_at: string|null }>}
+ */
+export async function ensureDefaultProject(userIdOrParams) {
+    const userId =
+        typeof userIdOrParams === "string" ? userIdOrParams : userIdOrParams?.userId;
+    if (!userId) {
+        throw new WorkspaceValidationError("User ID is required to ensure default project", {
+            field: "user_id",
+        });
+    }
+    return getProjectService().ensureDefaultProject(userId);
+}
+
+/**
+ * Resolves an optional `projectId` / `folderId` into a verified owned project UUID:
+ *   - Explicit `projectId` (not `"default"`): verifies ownership (404 if missing/foreign).
+ *   - Omitted/`"default"` `projectId` + `folderId`: verifies owned folder (404 if missing/foreign) and returns `folder.project_id`.
+ *   - Omitted/`"default"` `projectId` with no `folderId`: ensures and returns the default project ID.
+ *
+ * Designed for IoC injection at the composition root (`src/container.js`) into
+ * Media & Generation systems without introducing circular imports (Rule R14).
+ *
+ * @param {{ userId: string, projectId?: string|null, folderId?: string|null }} params
+ * @returns {Promise<string>}
+ */
+export async function resolveProjectId({ userId, projectId = null, folderId = null } = {}) {
+    if (!userId) {
+        throw new WorkspaceValidationError("User ID is required to resolve project ID", {
+            field: "user_id",
+        });
+    }
+    return getProjectService().resolveProjectId({ userId, projectId, folderId });
 }
 
 

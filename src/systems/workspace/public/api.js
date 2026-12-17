@@ -1,9 +1,12 @@
 /**
  * System 8: Workspace — Public API Gateway (#workspace/api)
  *
- * Sealed HTTP gateway exposing ONLY the 4 Express routers mounted by src/api/routes.js:
- * projectsRouter, foldersRouter, trashRouter, workspaceBulkRouter.
- * Isolates express web framework strictly to public/api.js per Rule 13.
+ * Sealed HTTP gateway exposing ONLY the 3 canonical /v1 Express routers:
+ *   - projectsRouter (`/v1/projects`)
+ *   - foldersRouter (`/v1/folders`)
+ *   - trashRouter (`/v1/trash`)
+ *
+ * Isolates express web framework strictly to public/api.js per Rule R13.
  */
 
 import express from "express";
@@ -12,34 +15,32 @@ import * as foldersController from "../internal/controllers/foldersController.js
 import * as trashController from "../internal/controllers/trashController.js";
 import { requireAuth, rateLimit } from "#identity/tools";
 
-// ── Projects Router ─────────────────────────────────────────────────
+// ── Projects Router (/v1/projects) ──────────────────────────────────
 export const projectsRouter = express.Router();
 projectsRouter.use(requireAuth);
 
-projectsRouter.post("/:projectId/folders", rateLimit("folderWrite"), foldersController.createProjectFolder);
-projectsRouter.get("/:projectId/assets", projectsController.listAssets);
-projectsRouter.get("/", projectsController.getAll);
-projectsRouter.post("/", projectsController.create);
-projectsRouter.patch("/:id", projectsController.update);
-projectsRouter.delete("/:id", projectsController.remove);
+projectsRouter.get("/", projectsController.listProjects);
+projectsRouter.post("/", projectsController.createProject);
+projectsRouter.get("/:id", projectsController.getProject);
+projectsRouter.patch("/:id", projectsController.updateProject);
+projectsRouter.delete("/:id", projectsController.deleteProject);
 
-// ── Folders Router ──────────────────────────────────────────────────
+// ── Folders Router (/v1/folders) ────────────────────────────────────
 export const foldersRouter = express.Router();
 foldersRouter.use(requireAuth);
 
-foldersRouter.patch("/:folderId", rateLimit("folderWrite"), foldersController.updateFolder);
-foldersRouter.delete("/:folderId", rateLimit("folderWrite"), foldersController.deleteFolder);
+foldersRouter.get("/", foldersController.listFolders);
+foldersRouter.post("/", rateLimit("folderWrite"), foldersController.createFolder);
+foldersRouter.get("/:id", foldersController.getFolder);
+foldersRouter.patch("/:id", rateLimit("folderWrite"), foldersController.updateFolder);
+foldersRouter.delete("/:id", rateLimit("folderWrite"), foldersController.deleteFolder);
 
-// ── Trash Router ────────────────────────────────────────────────────
+// ── Trash Router (/v1/trash) ────────────────────────────────────────
 export const trashRouter = express.Router();
 trashRouter.use(requireAuth);
 
-trashRouter.post("/delete", rateLimit("bulkDelete"), trashController.deleteTrashed);
-trashRouter.post("/restore-all", trashController.restoreAllWorkflows);
-trashRouter.post("/:workflowId/restore", trashController.restoreWorkflow);
-
-// ── Workspace Bulk Operations Router ────────────────────────────────
-export const workspaceBulkRouter = express.Router();
-workspaceBulkRouter.use(requireAuth);
-
-workspaceBulkRouter.post("/bulk-delete", rateLimit("bulkDelete"), trashController.bulkDeleteWorkspace);
+trashRouter.get("/", trashController.listTrash);
+trashRouter.post("/restore", trashController.restoreTrashBulk);
+trashRouter.post("/:asset_id/restore", trashController.restoreTrashOne);
+trashRouter.delete("/", rateLimit("bulkDelete"), trashController.deleteTrashBulk);
+trashRouter.delete("/:asset_id", rateLimit("bulkDelete"), trashController.deleteTrashOne);

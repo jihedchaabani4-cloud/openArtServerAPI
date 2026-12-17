@@ -41,6 +41,7 @@ export class AssetUploadService {
         authService,
         mediaService = null,
         folderService = null,
+        resolveProjectId = null,
     } = {}) {
         if (!mediaUploadService || typeof mediaUploadService.upload !== "function") {
             throw new MediaValidationError("AssetUploadService requires mediaUploadService with an upload method.");
@@ -57,6 +58,16 @@ export class AssetUploadService {
         this.authService = authService;
         this.mediaService = mediaService;
         this.folderService = folderService;
+        this.resolveProjectId = typeof resolveProjectId === "function" ? resolveProjectId : null;
+    }
+
+    /**
+     * Late-binds the IoC project resolver callback (configured by container.js without importing #workspace/tools).
+     *
+     * @param {Function|null} fn
+     */
+    setResolveProjectId(fn) {
+        this.resolveProjectId = typeof fn === "function" ? fn : null;
     }
 
     _assetRepo() {
@@ -96,12 +107,17 @@ export class AssetUploadService {
                 });
             }
 
-            // Project ownership verification
-            if (projectId) {
+            // Project ownership verification & optional "default" resolution
+            let resolvedExplicitProjectId = projectId;
+            if (resolvedExplicitProjectId === "default" && this.resolveProjectId) {
+                resolvedExplicitProjectId = await this.resolveProjectId({ userId, projectId: "default" });
+            }
+
+            if (resolvedExplicitProjectId) {
                 if (this.db?.projects?.findByUser) {
-                    const projects = await this.db.projects.findByUser(userId, projectId);
+                    const projects = await this.db.projects.findByUser(userId, resolvedExplicitProjectId);
                     if (!projects || projects.length === 0) {
-                        throw new CrudServiceError(`Project ${projectId} not found`, {
+                        throw new CrudServiceError(`Project ${resolvedExplicitProjectId} not found`, {
                             statusCode: 404,
                             errorCode: "NOT_FOUND",
                             traceId,
@@ -109,9 +125,9 @@ export class AssetUploadService {
                         });
                     }
                 } else if (this.db?.projects?.findById) {
-                    const record = await this.db.projects.findById(projectId);
+                    const record = await this.db.projects.findById(resolvedExplicitProjectId);
                     if (!record || record.user_id !== userId) {
-                        throw new CrudServiceError(`Project ${projectId} not found`, {
+                        throw new CrudServiceError(`Project ${resolvedExplicitProjectId} not found`, {
                             statusCode: 404,
                             errorCode: "NOT_FOUND",
                             traceId,
@@ -126,7 +142,7 @@ export class AssetUploadService {
             let validatedFolderId = null;
 
             if (rawFolderId && !["none", "null", "undefined"].includes(String(rawFolderId).trim().toLowerCase())) {
-                if (!projectId) {
+                if (!resolvedExplicitProjectId) {
                     throw new CrudServiceError("project_id is required when folderId is specified", {
                         statusCode: 400,
                         errorCode: "VALIDATION_ERROR",
@@ -136,7 +152,7 @@ export class AssetUploadService {
                 }
                 if (this.folderService) {
                     try {
-                        validatedFolderId = await this.folderService.validateAndAssertUsable(rawFolderId, userId, projectId);
+                        validatedFolderId = await this.folderService.validateAndAssertUsable(rawFolderId, userId, resolvedExplicitProjectId);
                     } catch (folderErr) {
                         throw new CrudServiceError(folderErr.message, {
                             statusCode: folderErr.statusCode || (folderErr.status === 404 ? 404 : 400),
@@ -156,9 +172,9 @@ export class AssetUploadService {
                         });
                     }
                     if (this.db?.folders?.findOwnedInProject) {
-                        const folderRecord = await this.db.folders.findOwnedInProject(rawFolderId.trim(), projectId, userId);
+                        const folderRecord = await this.db.folders.findOwnedInProject(rawFolderId.trim(), resolvedExplicitProjectId, userId);
                         if (!folderRecord) {
-                            throw new CrudServiceError(`Folder ${rawFolderId} not found in project ${projectId}`, {
+                            throw new CrudServiceError(`Folder ${rawFolderId} not found in project ${resolvedExplicitProjectId}`, {
                                 statusCode: 404,
                                 errorCode: "NOT_FOUND",
                                 traceId,
@@ -254,22 +270,30 @@ export class AssetUploadService {
             }
 
             // ── Case 2: New Ingestion via pure binary pipeline ───────────────────
-            let targetProjectId = projectId || null;
+            let targetProjectId = resolvedExplicitProjectId || null;
 
             if (!targetProjectId && !requestedAssetId) {
-                const latestProject = await this.db.projects.findMostRecentForUser(userId);
-                if (!latestProject?.id) {
-                    throw new CrudServiceError(
-                        "project_id is required: the user has no project available for this upload.",
-                        {
-                            statusCode: 400,
-                            errorCode: "VALIDATION_ERROR",
-                            traceId,
-                            operation: "assetUpload",
-                        }
-                    );
+                if (this.resolveProjectId) {
+                    targetProjectId = await this.resolveProjectId({
+                        userId,
+                        projectId: null,
+                        folderId: validatedFolderId,
+                    });
+                } else {
+                    const latestProject = await this.db.projects.findMostRecentForUser(userId);
+                    if (!latestProject?.id) {
+                        throw new CrudServiceError(
+                            "project_id is required: the user has no project available for this upload.",
+                            {
+                                statusCode: 400,
+                                errorCode: "VALIDATION_ERROR",
+                                traceId,
+                                operation: "assetUpload",
+                            }
+                        );
+                    }
+                    targetProjectId = latestProject.id;
                 }
-                targetProjectId = latestProject.id;
             }
 
             const uploadResult = await this.mediaUploadService.upload({

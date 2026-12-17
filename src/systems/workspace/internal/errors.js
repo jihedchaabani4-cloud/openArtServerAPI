@@ -41,25 +41,29 @@ export class WorkspaceError extends AppError {
 }
 
 export class WorkspaceValidationError extends WorkspaceError {
-    constructor(message = "Invalid workspace parameters", { field = null, context = {} } = {}) {
-        super("WORKSPACE_VALIDATION_ERROR", message, {
+    constructor(message = "Invalid workspace parameters", { field = null, param = null, code = "WORKSPACE_VALIDATION_ERROR", context = {}, details = undefined } = {}) {
+        const resolvedParam = param || field || undefined;
+        super(code, message, {
             type: "OPERATIONAL",
             category: "USER_FAULT",
             statusCode: 400,
             retryable: false,
             billingAction: "NONE",
-            context: { field, ...context },
+            context: { ...(field ? { field } : {}), ...(resolvedParam ? { param: resolvedParam } : {}), ...context },
         });
         this.name = "WorkspaceValidationError";
-        this.errorCode = "WORKSPACE_VALIDATION_ERROR";
+        this.code = code;
+        this.errorCode = code;
         this.safeMessage = message;
         this.field = field;
+        if (resolvedParam) this.param = resolvedParam;
+        if (details) this.details = details;
     }
 }
 
 export class WorkspaceNotFoundError extends WorkspaceError {
-    constructor(message = "Workspace resource not found", { resourceId = null, context = {} } = {}) {
-        super("WORKSPACE_NOT_FOUND", message, {
+    constructor(message = "Workspace resource not found", { resourceId = null, code = "WORKSPACE_NOT_FOUND", context = {} } = {}) {
+        super(code, message, {
             type: "OPERATIONAL",
             category: "USER_FAULT",
             statusCode: 404,
@@ -68,15 +72,16 @@ export class WorkspaceNotFoundError extends WorkspaceError {
             context: { resourceId, ...context },
         });
         this.name = "WorkspaceNotFoundError";
-        this.errorCode = "WORKSPACE_NOT_FOUND";
+        this.code = code;
+        this.errorCode = code;
         this.safeMessage = message;
         this.resourceId = resourceId;
     }
 }
 
 export class WorkspaceConflictError extends WorkspaceError {
-    constructor(message = "Workspace conflict or quota reached", { context = {} } = {}) {
-        super("WORKSPACE_CONFLICT", message, {
+    constructor(message = "Workspace conflict or quota reached", { code = "WORKSPACE_CONFLICT", context = {}, details = undefined } = {}) {
+        super(code, message, {
             type: "OPERATIONAL",
             category: "USER_FAULT",
             statusCode: 409,
@@ -85,8 +90,10 @@ export class WorkspaceConflictError extends WorkspaceError {
             context,
         });
         this.name = "WorkspaceConflictError";
-        this.errorCode = "WORKSPACE_CONFLICT";
+        this.code = code;
+        this.errorCode = code;
         this.safeMessage = message;
+        if (details) this.details = details;
     }
 }
 
@@ -110,9 +117,12 @@ export class WorkspaceUnauthorizedError extends WorkspaceError {
  * Domain error class for folder tree & lifecycle validations with structured status and error codes.
  */
 export class FolderError extends AppError {
-    constructor(message, statusCode = 400, errorCode = "FOLDER_ERROR") {
-        super(message, statusCode);
+    constructor(message, statusCode = 400, errorCode = "FOLDER_ERROR", options = {}) {
+        super(message, statusCode, { code: errorCode, ...options });
         this.name = "FolderError";
+        this.code = errorCode;
         this.errorCode = errorCode;
+        if (options.param) this.param = options.param;
+        if (options.details) this.details = options.details;
     }
 }

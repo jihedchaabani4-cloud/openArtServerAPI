@@ -845,7 +845,7 @@ describe("Workflow ID resolution to media relation in Character & Element servic
     assert.equal(updatedElement, null, "Must NOT dual-write dropped element.primary_media_id or source_images");
   });
 
-  it("CharacterMediaService.removeDetailMedia unlinks character_media via 3-table RPC and keeps storage intact when NOT orphaned", async () => {
+  it("CharacterMediaService.removeMedia (and removeDetailMedia) unlinks character_media via 3-table RPC (role=null for both sheet & detail) and keeps storage intact when NOT orphaned", async () => {
     let unlinkCall = null;
     let storageDeleteCalled = false;
 
@@ -893,8 +893,19 @@ describe("Workflow ID resolution to media relation in Character & Element servic
     });
 
     assert.equal(result.ok, true);
+    assert.equal(result.unlinked, true);
+    assert.equal(result.media_reaped, false);
     assert.deepEqual(unlinkCall, { charId: "char-1", mediaId: "media-uuid-456", role: "detail" });
     assert.equal(storageDeleteCalled, false, "Must NOT delete storage file when media still has links elsewhere");
+
+    // And generalized removeMedia unlinks with role=null (both sheet and detail)
+    const v1Result = await service.removeMedia({
+      characterId: "char-1",
+      mediaId: "media-uuid-456",
+      userId: "user-1",
+    });
+    assert.equal(v1Result.unlinked, true);
+    assert.deepEqual(unlinkCall, { charId: "char-1", mediaId: "media-uuid-456", role: null });
   });
 
   it("CharacterMediaService.removeDetailMedia deletes storage ONLY when 3-table RPC confirms is_orphan=true", async () => {

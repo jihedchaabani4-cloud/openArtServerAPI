@@ -638,9 +638,10 @@ describe("Boundary — global error handler never leaks internal 5xx messages", 
     let server;
     let baseUrl;
     let origGetUser;
-    let origMoveToFolder;
+    let origUpdateAssetV1;
 
     before(async () => {
+        origUpdateAssetV1 = assetService.updateAssetV1;
         origGetUser = supabase?.auth?.getUser;
         if (supabase?.auth) {
             supabase.auth.getUser = async (token) => {
@@ -657,8 +658,12 @@ describe("Boundary — global error handler never leaks internal 5xx messages", 
         baseUrl = `http://127.0.0.1:${port}`;
     });
 
+    afterEach(() => {
+        assetService.updateAssetV1 = origUpdateAssetV1;
+    });
+
     after(async () => {
-        assetService.moveToFolder = origMoveToFolder;
+        assetService.updateAssetV1 = origUpdateAssetV1;
         if (supabase?.auth && origGetUser) {
             supabase.auth.getUser = origGetUser;
         }
@@ -671,66 +676,65 @@ describe("Boundary — global error handler never leaks internal 5xx messages", 
         }
     });
 
-    it("masks an unexpected 5xx passed through next(err): no internal message, generic errorCode", async () => {
+    it("masks an unexpected 5xx passed through next(err): no internal message, generic code", async () => {
         const LEAK_EVIDENCE = 'connect ECONNREFUSED 10.0.0.4:5432 secret-key="sk-internal-77"';
-        origMoveToFolder = assetService.moveToFolder;
-        assetService.moveToFolder = async () => {
+        assetService.updateAssetV1 = async () => {
             throw Object.assign(new Error(LEAK_EVIDENCE), { statusCode: 502 });
         };
-        const res = await fetch(`${baseUrl}/api/assets/asset-neutral-1/folder`, {
+        const res = await fetch(`${baseUrl}/v1/assets/asset-neutral-1`, {
             method: "PATCH",
             headers: { "authorization": "Bearer test-valid-user-x", "content-type": "application/json" },
-            body: JSON.stringify({ folderId: null }),
+            body: JSON.stringify({ folder_id: null }),
         });
         assert.equal(res.status, 502);
         const body = await res.json();
-        assert.equal(body.ok, false);
-        assert.equal(body.message, "Internal server error");
-        assert.equal(body.errorCode, "INTERNAL_ERROR");
+        assert.equal(body.error?.type, "upstream_error");
+        assert.equal(body.error?.code, "internal_server_error");
+        assert.equal(body.error?.message, "Internal server error");
+        assert.equal(body.error?.retryable, false);
         const serialized = JSON.stringify(body);
         assert.ok(!serialized.includes("ECONNREFUSED"), "internal connection details leaked");
         assert.ok(!serialized.includes("sk-internal-77"), "secret-like value leaked");
     });
 
-    it("preserves the public 4xx contract through next(err): message and errorCode stay visible", async () => {
-        origMoveToFolder = assetService.moveToFolder;
-        assetService.moveToFolder = async () => {
+    it("preserves the public 4xx contract through next(err): message and code stay visible", async () => {
+        assetService.updateAssetV1 = async () => {
             throw Object.assign(new Error("Asset not found."), {
                 statusCode: 404,
                 code: "NOT_FOUND",
             });
         };
-        const res = await fetch(`${baseUrl}/api/assets/asset-neutral-1/folder`, {
+        const res = await fetch(`${baseUrl}/v1/assets/asset-neutral-1`, {
             method: "PATCH",
             headers: { "authorization": "Bearer test-valid-user-x", "content-type": "application/json" },
-            body: JSON.stringify({ folderId: null }),
+            body: JSON.stringify({ folder_id: null }),
         });
         assert.equal(res.status, 404);
         const body = await res.json();
-        assert.equal(body.ok, false);
-        assert.match(body.message, /not found/i);
-        assert.equal(body.errorCode, "NOT_FOUND");
+        assert.equal(body.error?.type, "not_found_error");
+        assert.equal(body.error?.code, "not_found");
+        assert.match(body.error?.message, /not found/i);
     });
 
-    it("preserves the intentional 503 retry contract (message + Retry-After) with a public errorCode", async () => {
-        origMoveToFolder = assetService.moveToFolder;
-        assetService.moveToFolder = async () => {
+    it("preserves the intentional 503 retry contract (message + Retry-After) with a public code", async () => {
+        assetService.updateAssetV1 = async () => {
             throw Object.assign(
                 new Error("Server upload capacity temporarily exceeded. Please retry shortly."),
                 { statusCode: 503, code: "SERVICE_UNAVAILABLE", retryAfter: 5 }
             );
         };
-        const res = await fetch(`${baseUrl}/api/assets/asset-neutral-1/folder`, {
+        const res = await fetch(`${baseUrl}/v1/assets/asset-neutral-1`, {
             method: "PATCH",
             headers: { "authorization": "Bearer test-valid-user-x", "content-type": "application/json" },
-            body: JSON.stringify({ folderId: null }),
+            body: JSON.stringify({ folder_id: null }),
         });
         assert.equal(res.status, 503);
         assert.equal(res.headers.get("retry-after"), "5");
         const body = await res.json();
-        assert.equal(body.ok, false);
-        assert.match(body.message, /retry shortly/i);
-        assert.equal(body.errorCode, "SERVICE_UNAVAILABLE");
+        assert.equal(body.error?.type, "upstream_error");
+        assert.equal(body.error?.code, "service_unavailable");
+        assert.equal(body.error?.retryable, true);
+        assert.match(body.error?.message, /retry shortly/i);
     });
 });
 }

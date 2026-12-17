@@ -1,149 +1,179 @@
-import { createLogger, safePublicRouteError } from "#shared";
+/**
+ * System 8: Workspace — /v1/trash Controller (Internal)
+ *
+ * Pure HTTP adapter: validates inbound params/query/body with Zod, delegates to TrashService,
+ * emits canonical /v1 { data } / { data, meta } envelopes in 100% snake_case, and forwards
+ * all errors to Express error middleware via next(err).
+ */
+import { validateSchema, z } from "#shared";
 import { getTrashService } from "../services/serviceAccessor.js";
+import { WorkspaceError } from "../errors.js";
 
-const controllerLogger = createLogger("workspace:trash_controller");
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const uuidSchema = z.string().regex(UUID_REGEX, "Must be a valid UUID.");
+const projectIdRefSchema = z.union([z.literal("default"), uuidSchema]);
+
+const assetIdParamSchema = z.object({
+    asset_id: uuidSchema,
+});
+
+const listTrashQuerySchema = z.object({
+    project_id: projectIdRefSchema.optional(),
+});
+
+const bulkTrashBodySchema = z
+    .object({
+        asset_ids: z
+            .array(uuidSchema)
+            .min(1, "asset_ids must contain at least one asset ID.")
+            .max(100, "Cannot process more than 100 assets per request.")
+            .optional(),
+        all: z.boolean().optional(),
+        project_id: projectIdRefSchema.nullable().optional(),
+    })
+    .superRefine((val, ctx) => {
+        const isAll = val.all === true;
+        const hasIds = val.asset_ids !== undefined;
+        if (isAll && hasIds) {
+            ctx.addIssue({
+                code: "custom",
+                path: ["asset_ids"],
+                message: "Cannot specify both 'asset_ids' and 'all: true'.",
+            });
+        } else if (!isAll && !hasIds) {
+            ctx.addIssue({
+                code: "custom",
+                path: ["asset_ids"],
+                message: "Either 'asset_ids' or 'all: true' is required.",
+            });
+        }
+    });
+
+function requireTrashService() {
+    const trashService = getTrashService();
+    if (!trashService) {
+        throw new WorkspaceError("WORKSPACE_CONFIGURATION_ERROR", "TrashService not initialized", {
+            statusCode: 500,
+        });
+    }
+    return trashService;
+}
+
+function normalizeOptionalQueryParam(value) {
+    if (value === undefined || value === null || value === "") return undefined;
+    return value;
+}
 
 /**
- * POST /api/trash/:workflowId/restore
- * Restores an asset (workflow) from the authenticated user's Trash.
+ * GET /v1/trash
+ * Lists trashed assets for the authenticated user with keyset pagination.
  */
-export async function restoreWorkflow(req, res) {
+export async function listTrash(req, res, next) {
     try {
-        const trashService = getTrashService();
-        if (!trashService) {
-            controllerLogger.error({ event: "trash_controller.restoreWorkflow_uninitialized" }, "TrashService not initialized");
-            return res.status(500).json({ ok: false, errorCode: "INTERNAL_ERROR", message: "Internal server error" });
-        }
-        const targetId =
-            req.params?.assetId ||
-            req.params?.id ||
-            req.params?.workflowId ||
-            req.body?.asset_id ||
-            req.body?.assetId ||
-            req.body?.workflow_id ||
-            req.body?.workflowId;
-        const result = await trashService.restore({
-            assetId: targetId,
-            workflowId: targetId,
+        const trashService = requireTrashService();
+        const rawQuery = req.query && typeof req.query === "object" ? req.query : {};
+        const query = validateSchema(
+            listTrashQuerySchema,
+            { project_id: normalizeOptionalQueryParam(rawQuery.project_id) },
+            "query"
+        );
+
+        const result = await trashService.listTrashed({
             userId: req.user?.id,
+            projectId: query.project_id ?? null,
+            limit: rawQuery.limit,
+            cursor: rawQuery.cursor,
         });
-        const resolvedId = result.asset_id || result.workflow_id;
-        return res.json({
-            ok: true,
-            asset_id: resolvedId,
-            workflow_id: resolvedId,
-            restored: true,
+
+        return res.status(200).json({
+            data: result.data,
+            meta: result.meta,
         });
     } catch (err) {
-        controllerLogger.error({ assetId: req.params?.workflowId, workflowId: req.params?.workflowId, err }, `restoreWorkflow error: ${err.message}`);
-        const { statusCode, errorCode, publicMessage } = safePublicRouteError(err);
-        return res.status(statusCode).json({ ok: false, errorCode, message: publicMessage });
+        return next(err);
     }
 }
 
 /**
- * POST /api/trash/restore-all
- * Restores all assets (workflows) from the authenticated user's Trash, optionally scoped to a project.
+ * POST /v1/trash/:asset_id/restore
+ * Restores a single trashed asset owned by the authenticated user.
  */
-export async function restoreAllWorkflows(req, res) {
+export async function restoreTrashOne(req, res, next) {
     try {
-        const projectId = req.body?.project_id || req.body?.projectId || req.query?.project_id || req.query?.projectId || null;
-        const assetIds = req.body?.asset_ids || req.body?.assetIds || null;
-        const workflowIds = req.body?.workflow_ids || req.body?.workflowIds || null;
+        const trashService = requireTrashService();
+        const params = validateSchema(assetIdParamSchema, req.params ?? {}, "params");
 
-        const trashService = getTrashService();
-        if (!trashService) {
-            controllerLogger.error({ event: "trash_controller.restoreAllWorkflows_uninitialized" }, "TrashService not initialized");
-            return res.status(500).json({ ok: false, errorCode: "INTERNAL_ERROR", message: "Internal server error" });
-        }
-
-        const result = await trashService.restoreAll({
+        const data = await trashService.restoreOne({
+            assetId: params.asset_id,
             userId: req.user?.id,
-            projectId,
-            assetIds,
-            workflowIds,
         });
 
-        const resolvedIds = result.asset_ids || result.workflow_ids || [];
-        return res.json({
-            ok: true,
-            restored: true,
-            count: result.count,
-            asset_ids: resolvedIds,
-            workflow_ids: resolvedIds,
-        });
+        return res.status(200).json({ data });
     } catch (err) {
-        controllerLogger.error({ projectId: req.body?.project_id, err }, `restoreAllWorkflows error: ${err.message}`);
-        const { statusCode, errorCode, publicMessage } = safePublicRouteError(err);
-        return res.status(statusCode).json({ ok: false, errorCode, message: publicMessage });
+        return next(err);
     }
 }
 
 /**
- * POST /api/workspace/bulk-delete
- * Unified explicit Move-to-Trash bulk delete for folders, assets (workflows), characters, and elements.
+ * POST /v1/trash/restore
+ * Bulk restores trashed assets (`{ asset_ids }` XOR `{ all: true, project_id? }`).
  */
-export async function bulkDeleteWorkspace(req, res) {
+export async function restoreTrashBulk(req, res, next) {
     try {
-        const trashService = getTrashService();
-        if (!trashService) {
-            controllerLogger.error({ event: "trash_controller.bulkDeleteWorkspace_uninitialized" }, "TrashService not initialized");
-            return res.status(500).json({ ok: false, errorCode: "INTERNAL_ERROR", message: "Internal server error" });
-        }
+        const trashService = requireTrashService();
+        const body = validateSchema(bulkTrashBodySchema, req.body ?? {}, "body");
 
-        const body = req.body && typeof req.body === "object" ? req.body : {};
-        const result = await trashService.bulkDeleteWorkspace({
+        const data = await trashService.restoreBulk({
             userId: req.user?.id,
-            folder_ids: body.folder_ids,
-            folderIds: body.folderIds,
-            asset_ids: body.asset_ids,
-            assetIds: body.assetIds,
-            workflow_ids: body.workflow_ids,
-            workflowIds: body.workflowIds,
-            character_ids: body.character_ids,
-            characterIds: body.characterIds,
-            element_ids: body.element_ids,
-            elementIds: body.elementIds,
-        });
-
-        return res.status(200).json(result);
-    } catch (err) {
-        controllerLogger.error({ userId: req.user?.id, err }, `bulkDeleteWorkspace error: ${err.message}`);
-        const { statusCode, errorCode, publicMessage } = safePublicRouteError(err);
-        return res.status(statusCode).json({ ok: false, errorCode, message: publicMessage });
-    }
-}
-
-/**
- * POST /api/trash/delete
- * Explicit permanent bulk delete for selected trashed assets (workflows) or Empty Trash ({ all: true, project_id? }).
- */
-export async function deleteTrashed(req, res) {
-    try {
-        const trashService = getTrashService();
-        if (!trashService) {
-            controllerLogger.error({ event: "trash_controller.deleteTrashed_uninitialized" }, "TrashService not initialized");
-            return res.status(500).json({ ok: false, errorCode: "INTERNAL_ERROR", message: "Internal server error" });
-        }
-
-        const body = req.body && typeof req.body === "object" ? req.body : {};
-        const result = await trashService.deleteTrashed({
-            userId: req.user?.id,
-            asset_ids: body.asset_ids,
-            assetIds: body.assetIds,
-            workflow_ids: body.workflow_ids,
-            workflowIds: body.workflowIds,
-            folder_ids: body.folder_ids,
-            folderIds: body.folderIds,
+            assetIds: body.asset_ids,
             all: body.all,
-            project_id: body.project_id,
-            projectId: body.projectId,
+            projectId: body.project_id ?? null,
         });
 
-        return res.status(200).json(result);
+        return res.status(200).json({ data });
     } catch (err) {
-        controllerLogger.error({ userId: req.user?.id, err }, `deleteTrashed error: ${err.message}`);
-        const { statusCode, errorCode, publicMessage } = safePublicRouteError(err);
-        return res.status(statusCode).json({ ok: false, errorCode, message: publicMessage });
+        return next(err);
+    }
+}
+
+/**
+ * DELETE /v1/trash/:asset_id
+ * Permanently deletes a single trashed asset owned by the authenticated user.
+ */
+export async function deleteTrashOne(req, res, next) {
+    try {
+        const trashService = requireTrashService();
+        const params = validateSchema(assetIdParamSchema, req.params ?? {}, "params");
+
+        const data = await trashService.deleteOne({
+            assetId: params.asset_id,
+            userId: req.user?.id,
+        });
+
+        return res.status(200).json({ data });
+    } catch (err) {
+        return next(err);
+    }
+}
+
+/**
+ * DELETE /v1/trash
+ * Permanently deletes selected trashed assets or empties trash (`{ asset_ids }` XOR `{ all: true, project_id? }`).
+ */
+export async function deleteTrashBulk(req, res, next) {
+    try {
+        const trashService = requireTrashService();
+        const body = validateSchema(bulkTrashBodySchema, req.body ?? {}, "body");
+
+        const data = await trashService.deleteBulk({
+            userId: req.user?.id,
+            assetIds: body.asset_ids,
+            all: body.all,
+            projectId: body.project_id ?? null,
+        });
+
+        return res.status(200).json({ data });
+    } catch (err) {
+        return next(err);
     }
 }

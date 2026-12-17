@@ -1,103 +1,117 @@
-import { createLogger, safePublicRouteError } from "#shared";
-import { getProjectService, getGenerationService } from "../services/serviceAccessor.js";
-
-const logger = createLogger("workspace:projects_controller");
-
-function handleError(res, error, operation) {
-    const { statusCode, errorCode, publicMessage } = safePublicRouteError(error);
-    if (statusCode >= 500) {
-        logger.error(
-            { event: `projects_controller.${operation}_error`, err: error?.message || String(error), statusCode },
-            `${operation} error`
-        );
-    }
-    return res.status(statusCode).json({
-        ok: false,
-        errorCode,
-        message: publicMessage,
-    });
-}
-
-/** GET all projects for the authenticated user */
-export const getAll = async (req, res) => {
-    try {
-        const userId = req.user?.id;
-        const projectService = getProjectService();
-        const projectsWithThumbnails = await projectService.listUserProjects(userId);
-        return res.json({ ok: true, data: projectsWithThumbnails });
-    } catch (error) {
-        return handleError(res, error, "fetchProjects");
-    }
-};
-
-/** POST — create project */
-export const create = async (req, res) => {
-    try {
-        const userId = req.user?.id;
-        const name = req.body?.name || req.body?.project_name;
-        const projectService = getProjectService();
-        const data = await projectService.createProject({ userId, name });
-        return res.json({ ok: true, data });
-    } catch (error) {
-        return handleError(res, error, "createProject");
-    }
-};
-
-/** PATCH /:id — rename project */
-export const update = async (req, res) => {
-    try {
-        const { id } = req.params;
-        const userId = req.user?.id;
-        const name = req.body?.name || req.body?.project_name;
-        const projectService = getProjectService();
-        const data = await projectService.updateProject({ id, userId, name });
-        return res.json({ ok: true, data });
-    } catch (error) {
-        return handleError(res, error, "updateProject");
-    }
-};
-
-/** DELETE /:id */
-export const remove = async (req, res) => {
-    try {
-        const { id } = req.params;
-        const userId = req.user?.id;
-        const projectService = getProjectService();
-        await projectService.deleteProject({ id, userId });
-        return res.json({ ok: true });
-    } catch (error) {
-        return handleError(res, error, "deleteProject");
-    }
-};
-
 /**
- * GET /api/projects/:projectId/assets
- * Lists assets for a project with optional folder filtering and cursor-based pagination.
- * Task F-T7 (Scenario 9).
+ * System 8: Workspace — /v1/projects Controller (Internal)
+ *
+ * Pure HTTP adapter: validates inbound params/body with Zod, delegates to ProjectService,
+ * emits canonical /v1 { data } / { data, meta } envelopes in 100% snake_case, and forwards
+ * all errors to Express error middleware via next(err).
  */
-export const listAssets = async (req, res) => {
+import { validateSchema, z } from "#shared";
+import { getProjectService } from "../services/serviceAccessor.js";
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const uuidSchema = z.string().regex(UUID_REGEX, "Must be a valid UUID.");
+const projectIdParamSchema = z.object({
+    id: z.union([z.literal("default"), uuidSchema]),
+});
+
+const createProjectBodySchema = z.object({
+    name: z
+        .string()
+        .trim()
+        .min(1, "Project name must be between 1 and 100 characters.")
+        .max(100, "Project name must be between 1 and 100 characters.")
+        .optional(),
+});
+
+const updateProjectBodySchema = z.object({
+    name: z
+        .string()
+        .trim()
+        .min(1, "Project name must be between 1 and 100 characters.")
+        .max(100, "Project name must be between 1 and 100 characters."),
+});
+
+/** GET /v1/projects */
+export const listProjects = async (req, res, next) => {
     try {
-        const { projectId } = req.params;
         const userId = req.user?.id;
-        const { folderId, includeDescendants, limit, cursor } = req.query;
-
-        const generationService = getGenerationService();
-        if (!generationService) {
-            logger.error({ event: "projects_controller.listAssets_uninitialized" }, "GenerationService not initialized");
-            return res.status(500).json({ ok: false, errorCode: "INTERNAL_ERROR", message: "Internal server error" });
-        }
-
-        const result = await generationService.listProjectAssets({
+        const projectService = getProjectService();
+        const result = await projectService.listProjects({
             userId,
-            projectId,
-            folderId,
-            includeDescendants,
-            limit,
-            cursor,
+            limit: req.query?.limit,
+            cursor: req.query?.cursor,
         });
-
-        return res.status(200).json(result);
+        return res.status(200).json({
+            data: result.data,
+            meta: result.meta,
+        });
     } catch (err) {
-        return handleError(res, err, "listAssets");
+        return next(err);
+    }
+};
+
+/** POST /v1/projects */
+export const createProject = async (req, res, next) => {
+    try {
+        const userId = req.user?.id;
+        const body = validateSchema(createProjectBodySchema, req.body ?? {}, "body");
+        const projectService = getProjectService();
+        const data = await projectService.createProject({
+            userId,
+            name: body.name,
+        });
+        return res.status(201).json({ data });
+    } catch (err) {
+        return next(err);
+    }
+};
+
+/** GET /v1/projects/:id */
+export const getProject = async (req, res, next) => {
+    try {
+        const userId = req.user?.id;
+        const params = validateSchema(projectIdParamSchema, req.params ?? {}, "params");
+        const projectService = getProjectService();
+        const data = await projectService.getProject({
+            id: params.id,
+            userId,
+        });
+        return res.status(200).json({ data });
+    } catch (err) {
+        return next(err);
+    }
+};
+
+/** PATCH /v1/projects/:id */
+export const updateProject = async (req, res, next) => {
+    try {
+        const userId = req.user?.id;
+        const params = validateSchema(projectIdParamSchema, req.params ?? {}, "params");
+        const body = validateSchema(updateProjectBodySchema, req.body ?? {}, "body");
+        const projectService = getProjectService();
+        const data = await projectService.updateProject({
+            id: params.id,
+            userId,
+            name: body.name,
+        });
+        return res.status(200).json({ data });
+    } catch (err) {
+        return next(err);
+    }
+};
+
+/** DELETE /v1/projects/:id */
+export const deleteProject = async (req, res, next) => {
+    try {
+        const userId = req.user?.id;
+        const params = validateSchema(projectIdParamSchema, req.params ?? {}, "params");
+        const projectService = getProjectService();
+        const data = await projectService.deleteProject({
+            projectId: params.id,
+            userId,
+        });
+        return res.status(200).json({ data });
+    } catch (err) {
+        return next(err);
     }
 };

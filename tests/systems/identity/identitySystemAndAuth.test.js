@@ -35,8 +35,9 @@ import { rateLimitRedisConnection, redisConnection, workerRedisConnection } from
 import { StorageService } from "../../../src/systems/media/internal/media/storage/StorageService.js";
 import http from "node:http";
 import express from "express";
-import { workflowsRouter as generationWorkflowsRouter } from "#generation/api";
-import { workflowsRouter as mediaWorkflowsRouter } from "#media/api";
+import { assetsRouter, mediaRouter } from "#media/api";
+import { projectsRouter } from "#workspace/api";
+import { v1NotFoundHandler, v1ErrorHandler } from "../../../src/api/v1/middleware/v1ErrorHandler.js";
 import { AssetAuthorizationService } from "#media/tools";
 import {
   assertSecurityConfiguredForEnvironment,
@@ -1011,8 +1012,41 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
 
       const app = express();
       app.use(express.json());
-      app.use("/api/workflows", mediaWorkflowsRouter);
-      app.use("/api/workflows", generationWorkflowsRouter);
+      // Mount real /v1 routers to verify internal secret is NEVER accepted on /v1/*
+      app.use("/v1/projects", projectsRouter);
+      app.use("/v1/assets", assetsRouter);
+      app.use("/v1", v1NotFoundHandler);
+      app.use("/v1", v1ErrorHandler);
+
+      // Mount allow-listed S2S route pairs guarded by real requireAuth & domain services
+      app.get("/api/assets/project-data/:projectId", requireAuth, async (req, res, next) => {
+        try {
+          const data = await projectReadService.getProjectData({
+            projectId: req.params.projectId,
+            userId: req.user.id,
+          });
+          res.json({ result: { data: { json: data } } });
+        } catch (err) {
+          next(err);
+        }
+      });
+      app.patch("/api/assets/:id", requireAuth, async (req, res, next) => {
+        try {
+          const result = await assetService.updateAssetMetadata({
+            assetId: req.params.id,
+            updates: req.body,
+            userId: req.user.id,
+            req,
+          });
+          res.json({ ok: true, ...result });
+        } catch (err) {
+          next(err);
+        }
+      });
+      app.post("/api/assets/:id", requireAuth, (_req, res) => {
+        res.json({ ok: true });
+      });
+
       app.use((err, req, res, next) => {
         const status = err.statusCode || 500;
         res.status(status).json({ ok: false, message: err.message });
@@ -1032,12 +1066,12 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
       }
     });
 
-    // Pair 1: GET /api/workflows/project-data/:projectId
-    describe("Pair 1: GET /api/workflows/project-data/:projectId", () => {
+    // Pair 1: GET /api/assets/project-data/:projectId
+    describe("Pair 1: GET /api/assets/project-data/:projectId", () => {
       it("a) internal secret + x-user-id = User A + foreign project of User B -> 404, reveals nothing", async () => {
         process.env.INTERNAL_AUTH_ENABLED = "true";
 
-        const res = await fetch(`${baseUrl}/api/workflows/project-data/proj-user-B`, {
+        const res = await fetch(`${baseUrl}/api/assets/project-data/proj-user-B`, {
           method: "GET",
           headers: {
             "x-internal-secret": VALID_TEST_SECRET,
@@ -1055,7 +1089,7 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
       it("b) internal secret + x-user-id = User A + own project of User A -> 200", async () => {
         process.env.INTERNAL_AUTH_ENABLED = "true";
 
-        const res = await fetch(`${baseUrl}/api/workflows/project-data/proj-user-A`, {
+        const res = await fetch(`${baseUrl}/api/assets/project-data/proj-user-A`, {
           method: "GET",
           headers: {
             "x-internal-secret": VALID_TEST_SECRET,
@@ -1071,7 +1105,7 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
       it("c) INTERNAL_AUTH_ENABLED unset + valid secret -> 401 rejected", async () => {
         delete process.env.INTERNAL_AUTH_ENABLED;
 
-        const res = await fetch(`${baseUrl}/api/workflows/project-data/proj-user-A`, {
+        const res = await fetch(`${baseUrl}/api/assets/project-data/proj-user-A`, {
           method: "GET",
           headers: {
             "x-internal-secret": VALID_TEST_SECRET,
@@ -1082,10 +1116,10 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
         assert.equal(res.status, 401, `Must reject when flag unset, got ${res.status}`);
       });
 
-      it("d) valid secret on non-allowed route -> 401 rejected", async () => {
+      it("d) valid secret on non-allowed /v1 route -> 401 rejected", async () => {
         process.env.INTERNAL_AUTH_ENABLED = "true";
 
-        const res = await fetch(`${baseUrl}/api/workflows/workflow-by-media/media-123`, {
+        const res = await fetch(`${baseUrl}/v1/projects/00000000-0000-4000-8000-000000000001`, {
           method: "GET",
           headers: {
             "x-internal-secret": VALID_TEST_SECRET,
@@ -1093,24 +1127,23 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
           },
         });
 
-        assert.equal(res.status, 401, `Non-allowed route must reject internal secret, got ${res.status}`);
+        assert.equal(res.status, 401, `Non-allowed /v1 route must reject internal secret, got ${res.status}`);
       });
     });
 
-    // Pair 2: PATCH /api/workflows/workflows/:id
-    describe("Pair 2: PATCH /api/workflows/workflows/:id", () => {
-      it("a) internal secret + x-user-id = User A + foreign workflow of User B -> 404, reveals nothing", async () => {
+    // Pair 2: PATCH /api/assets/:id
+    describe("Pair 2: PATCH /api/assets/:id", () => {
+      it("a) internal secret + x-user-id = User A + foreign asset of User B -> 404, reveals nothing", async () => {
         process.env.INTERNAL_AUTH_ENABLED = "true";
 
-        // Mock authService ownership check for foreign asset
         const origVerifyOwnership = assetService.authService.verifyAssetOwnership;
-        assetService.authService.verifyAssetOwnership = async (wfId, userId, req) => {
+        assetService.authService.verifyAssetOwnership = async (wfId, userId) => {
           if (wfId === "wf-user-B" && userId !== USER_B) return false;
           return true;
         };
 
         try {
-          const res = await fetch(`${baseUrl}/api/workflows/workflows/wf-user-B`, {
+          const res = await fetch(`${baseUrl}/api/assets/wf-user-B`, {
             method: "PATCH",
             headers: {
               "Content-Type": "application/json",
@@ -1120,7 +1153,7 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
             body: JSON.stringify({ display_name: "Hacked by User A" }),
           });
 
-          assert.equal(res.status, 404, `Foreign workflow patch must return 404, got ${res.status}`);
+          assert.equal(res.status, 404, `Foreign asset patch must return 404, got ${res.status}`);
           const body = await res.json();
           assert.equal(body.ok, false);
           assert.match(body.message, /not found/i);
@@ -1129,17 +1162,17 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
         }
       });
 
-      it("b) internal secret + x-user-id = User A + own workflow of User A -> 200", async () => {
+      it("b) internal secret + x-user-id = User A + own asset of User A -> 200", async () => {
         process.env.INTERNAL_AUTH_ENABLED = "true";
 
         const origVerifyOwnership = assetService.authService.verifyAssetOwnership;
-        assetService.authService.verifyAssetOwnership = async (wfId, userId, req) => {
+        assetService.authService.verifyAssetOwnership = async (wfId, userId) => {
           if (wfId === "wf-user-A" && userId === USER_A) return true;
           return false;
         };
 
         try {
-          const res = await fetch(`${baseUrl}/api/workflows/workflows/wf-user-A`, {
+          const res = await fetch(`${baseUrl}/api/assets/wf-user-A`, {
             method: "PATCH",
             headers: {
               "Content-Type": "application/json",
@@ -1149,7 +1182,7 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
             body: JSON.stringify({ display_name: "Updated by User A" }),
           });
 
-          assert.equal(res.status, 200, `Own workflow patch must return 200, got ${res.status}`);
+          assert.equal(res.status, 200, `Own asset patch must return 200, got ${res.status}`);
           const body = await res.json();
           assert.equal(body.ok, true);
         } finally {
@@ -1160,7 +1193,7 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
       it("c) INTERNAL_AUTH_ENABLED unset + valid secret -> 401 rejected", async () => {
         delete process.env.INTERNAL_AUTH_ENABLED;
 
-        const res = await fetch(`${baseUrl}/api/workflows/workflows/wf-user-A`, {
+        const res = await fetch(`${baseUrl}/api/assets/wf-user-A`, {
           method: "PATCH",
           headers: {
             "Content-Type": "application/json",
@@ -1173,10 +1206,10 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
         assert.equal(res.status, 401, `Must reject when flag unset, got ${res.status}`);
       });
 
-      it("d) valid secret on non-allowed method (POST) -> 401 rejected", async () => {
+      it("d) valid secret on non-allowed method (POST) or /v1/assets/:id -> 401 rejected", async () => {
         process.env.INTERNAL_AUTH_ENABLED = "true";
 
-        const res = await fetch(`${baseUrl}/api/workflows/workflows/wf-user-A`, {
+        const resPost = await fetch(`${baseUrl}/api/assets/wf-user-A`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -1185,8 +1218,18 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
           },
           body: JSON.stringify({ display_name: "Test" }),
         });
+        assert.equal(resPost.status, 401, `POST on /api/assets/:id must reject internal secret with 401, got ${resPost.status}`);
 
-        assert.equal(res.status, 401, `POST on workflows/:id must reject internal secret with 401, got ${res.status}`);
+        const resV1 = await fetch(`${baseUrl}/v1/assets/wf-user-A`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            "x-internal-secret": VALID_TEST_SECRET,
+            "x-user-id": USER_A,
+          },
+          body: JSON.stringify({ name: "Test" }),
+        });
+        assert.equal(resV1.status, 401, `PATCH on /v1/assets/:id must reject internal secret with 401, got ${resV1.status}`);
       });
     });
   });
@@ -1276,14 +1319,28 @@ describe("RC1.1-R1 — Internal Secret Security & Timing-Safe Enforcement", () =
     let server;
     let baseUrl;
     const testSecret = "configured-valid-test-secret-at-least-32-chars"; // gate:allow-secret
-    let originalGetWorkflowByMedia;
+    let originalFindMediaById;
+    let originalFindMediaOwnershipRecord;
+    let originalFindProjectsByUser;
     let originalGetUser;
 
     beforeEach(async () => {
       process.env.INTERNAL_SECRET = testSecret;
 
-      originalGetWorkflowByMedia = projectReadService.getWorkflowByMedia;
+      originalFindMediaById = db.media.findById;
+      originalFindMediaOwnershipRecord = db.media.findMediaOwnershipRecord;
+      originalFindProjectsByUser = db.projects.findByUser;
       originalGetUser = supabase.auth.getUser;
+
+      db.media.findById = async (id) =>
+        id === "media-foreign-123"
+          ? { id: "media-foreign-123", user_id: "user-victim", project_id: "proj-victim", url: "https://cdn.example/secret.png" }
+          : null;
+      db.media.findMediaOwnershipRecord = async (id) =>
+        id === "media-foreign-123"
+          ? { id: "media-foreign-123", project: { user_id: "user-victim" } }
+          : null;
+      db.projects.findByUser = async () => [];
 
       supabase.auth.getUser = async (token) => {
         if (token === "valid-user-token") {
@@ -1294,13 +1351,9 @@ describe("RC1.1-R1 — Internal Secret Security & Timing-Safe Enforcement", () =
 
       const app = express();
       app.use(express.json());
-      app.use("/api/workflows", mediaWorkflowsRouter);
-      app.use((err, req, res, next) => {
-        res.status(err.statusCode || 500).json({
-          ok: false,
-          message: err.message,
-        });
-      });
+      app.use("/v1/media", mediaRouter);
+      app.use(v1NotFoundHandler);
+      app.use(v1ErrorHandler);
 
       server = http.createServer(app);
       await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -1309,7 +1362,9 @@ describe("RC1.1-R1 — Internal Secret Security & Timing-Safe Enforcement", () =
     });
 
     afterEach(async () => {
-      projectReadService.getWorkflowByMedia = originalGetWorkflowByMedia;
+      db.media.findById = originalFindMediaById;
+      db.media.findMediaOwnershipRecord = originalFindMediaOwnershipRecord;
+      db.projects.findByUser = originalFindProjectsByUser;
       supabase.auth.getUser = originalGetUser;
       if (server) {
         await new Promise((resolve) => server.close(resolve));
@@ -1317,20 +1372,7 @@ describe("RC1.1-R1 — Internal Secret Security & Timing-Safe Enforcement", () =
     });
 
     it("TEST 5: Request with the old hardcoded value gets no bypass and foreign media yields 404", async () => {
-      // Mock getWorkflowByMedia checking ownership
-      projectReadService.getWorkflowByMedia = async ({ mediaId, userId, req }) => {
-        const secret = req?.headers?.["x-internal-secret"];
-        const isInternal = Boolean(secret && safeCompareSecret(secret, process.env.INTERNAL_SECRET));
-        if (isInternal) {
-          return { workflow: { id: "wf-1" }, items: [] };
-        }
-        // Foreign media => 404
-        const err = new Error("Media not found");
-        err.statusCode = 404;
-        throw err;
-      };
-
-      const res = await fetch(`${baseUrl}/api/workflows/workflow-by-media/media-foreign-123`, {
+      const res = await fetch(`${baseUrl}/v1/media/media-foreign-123`, {
         headers: {
           "Authorization": "Bearer valid-user-token",
           "x-internal-secret": "openart_internal_s2s_secret_2026", // OLD hardcoded value // gate:allow-secret
@@ -1339,21 +1381,22 @@ describe("RC1.1-R1 — Internal Secret Security & Timing-Safe Enforcement", () =
 
       const body = await res.json();
       assert.equal(res.status, 404, `Expected 404, got ${res.status}: ${JSON.stringify(body)}`);
-      assert.equal(body.ok, false);
-      assert.match(body.message, /not found/i);
+      assert.equal(body.error?.type, "not_found_error");
+      assert.match(body.error?.message, /not found/i);
     });
 
-    it("TEST 6: Request with secret on unauthorized route gets no bypass and is rejected with 401", async () => {
-      const res = await fetch(`${baseUrl}/api/workflows/workflow-by-media/media-foreign-123`, {
+    it("TEST 6: Request with secret on unauthorized /v1 route gets no bypass and is rejected with 401", async () => {
+      process.env.INTERNAL_AUTH_ENABLED = "true";
+      const res = await fetch(`${baseUrl}/v1/media/media-foreign-123`, {
         headers: {
           "x-internal-secret": testSecret,
-          "x-user-id": "service-worker",
+          "x-user-id": "11111111-1111-4111-8111-111111111111",
         },
       });
 
       const body = await res.json();
       assert.equal(res.status, 401, `Expected 401, got ${res.status}: ${JSON.stringify(body)}`);
-      assert.equal(body.ok, false);
+      assert.equal(body.error?.type, "authentication_error");
     });
   });
 });

@@ -1,3 +1,4 @@
+import { encodeCursor } from "#shared";
 import { supabase, supabaseAdmin } from "./mediaClient.js";
 import { MEDIA_IN_FLIGHT_STATUSES } from "../services/mediaStatus.js";
 
@@ -17,6 +18,7 @@ const METADATA_KEYS = new Set([
 const DB_MEDIA_COLUMNS = new Set([
     "id",
     "project_id",
+    "user_id",
     "step_id",
     "url",
     "media_type",
@@ -29,8 +31,26 @@ const DB_MEDIA_COLUMNS = new Set([
     "generation_config",
 ]);
 
+const SAFE_ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})$/i;
+const SAFE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function isPlainObject(val) {
     return Boolean(val && typeof val === "object" && !Array.isArray(val));
+}
+
+function assertValidTimestampCursor(decodedCursor) {
+    if (!decodedCursor) return;
+    if (
+        typeof decodedCursor !== "object" ||
+        Array.isArray(decodedCursor) ||
+        typeof decodedCursor.t !== "string" ||
+        !SAFE_ISO_TIMESTAMP_RE.test(decodedCursor.t) ||
+        Number.isNaN(Date.parse(decodedCursor.t)) ||
+        typeof decodedCursor.id !== "string" ||
+        !SAFE_UUID_RE.test(decodedCursor.id)
+    ) {
+        throw new Error("Invalid pagination cursor.");
+    }
 }
 
 function normalizeMediaRow(row) {
@@ -138,11 +158,11 @@ export class MediaRepository {
      * junction links via the `reap_media_if_orphan` SQL RPC.
      *
      * @param {string} mediaId
-     * @returns {Promise<{ deleted: boolean, remainingLinks: number, storageUrl: string|null }>}
+     * @returns {Promise<{ deleted: boolean, isOrphan: boolean, remainingLinks: number, storageUrl: string|null }>}
      */
     async reapIfOrphan(mediaId) {
         if (!mediaId) {
-            return { deleted: false, remainingLinks: 0, storageUrl: null };
+            return { deleted: false, isOrphan: false, remainingLinks: 0, storageUrl: null };
         }
 
         const client = this.client();
@@ -152,8 +172,10 @@ export class MediaRepository {
                 p_media_id: mediaId,
             });
             if (!error && data) {
+                const isOrphan = data.is_orphan === true;
                 return {
-                    deleted: data.is_orphan === true,
+                    deleted: isOrphan,
+                    isOrphan,
                     remainingLinks: Number(data.remaining_links || 0),
                     storageUrl: data.storage_url || null,
                 };
@@ -175,20 +197,93 @@ export class MediaRepository {
         await this.delete(mediaId);
         return {
             deleted: true,
+            isOrphan: true,
             remainingLinks: 0,
             storageUrl: null,
         };
     }
 
     /**
-     * Creates a media record storing universal columns (`media_type`, `mime_type`, `file_size`)
+     * Keyset-paginated list of media rows owned by `userId`.
+     * Ordered strictly `create_time DESC, id DESC LIMIT (limit + 1)`.
+     *
+     * @param {Object} params
+     * @param {string} params.userId
+     * @param {string|null} [params.projectId=null]
+     * @param {string|null} [params.mediaType=null]
+     * @param {string|null} [params.status=null]
+     * @param {number} [params.limit=20]
+     * @param {{ v: 1, t: string, id: string }|null} [params.decodedCursor=null]
+     * @returns {Promise<{ items: Object[], hasMore: boolean, nextCursor: string|null }>}
+     */
+    async listPaginated({
+        userId,
+        projectId = null,
+        mediaType = null,
+        status = null,
+        limit = 20,
+        decodedCursor = null,
+    } = {}) {
+        if (!userId) {
+            return { items: [], hasMore: false, nextCursor: null };
+        }
+
+        const safeLimit = Number.isInteger(Number(limit))
+            ? Math.max(1, Math.min(100, Number(limit)))
+            : 20;
+
+        let query = this.client()
+            .from(this.tableName)
+            .select("*")
+            .eq("user_id", userId);
+
+        if (projectId) {
+            query = query.eq("project_id", projectId);
+        }
+        if (mediaType) {
+            query = query.eq("media_type", mediaType);
+        }
+        if (status) {
+            query = query.eq("status", status);
+        }
+        if (decodedCursor) {
+            assertValidTimestampCursor(decodedCursor);
+            query = query.or(
+                `create_time.lt.${decodedCursor.t},and(create_time.eq.${decodedCursor.t},id.lt.${decodedCursor.id})`
+            );
+        }
+
+        query = query
+            .order("create_time", { ascending: false })
+            .order("id", { ascending: false })
+            .limit(safeLimit + 1);
+
+        const { data, error } = await query;
+        if (error) throw error;
+
+        const rows = (data || []).map(normalizeMediaRow);
+        const hasMore = rows.length > safeLimit;
+        const items = hasMore ? rows.slice(0, safeLimit) : rows;
+        const lastItem = items[items.length - 1] || null;
+        const nextCursor =
+            hasMore && lastItem?.create_time && lastItem?.id
+                ? encodeCursor({ v: 1, t: lastItem.create_time, id: lastItem.id })
+                : null;
+
+        return { items, hasMore, nextCursor };
+    }
+
+    /**
+     * Creates a media record storing universal columns (`user_id`, `media_type`, `mime_type`, `file_size`)
      * and modality-specific attributes (`width`, `height`, `duration_ms`, `fps`, `has_audio`,
      * `codec`, `thumbnail_url`, etc.) inside `metadata` jsonb.
      *
-     * @param {string} step_id - "CAE" for init/upload | "CAM", "CAU"... for edits
+     * @param {string} step_id - "UPLOAD" / "CAE" for init/upload | "CAM", "CAU"... for edits
      */
     async createMedia({
         project_id,
+        user_id,
+        userId,
         step_id,
         url,
         width,
@@ -204,6 +299,7 @@ export class MediaRepository {
         metadata,
         ...extra
     }) {
+        const resolvedUserId = user_id !== undefined ? user_id : userId;
         const isAudio =
             media_type === "audio" ||
             (typeof mime_type === "string" && mime_type.toLowerCase().startsWith("audio/"));
@@ -236,6 +332,7 @@ export class MediaRepository {
 
         const payload = {
             project_id,
+            ...(resolvedUserId !== undefined ? { user_id: resolvedUserId } : {}),
             step_id,
             url,
             ...(media_type !== undefined ? { media_type } : {}),

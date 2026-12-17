@@ -19,7 +19,7 @@ import {
     ElementsConflictError,
     ElementsUnauthorizedError,
 } from "#media/tools";
-import { elementRoutes } from "#media/api";
+import { elementsRouter } from "#media/api";
 import { elementRepository } from "../../../src/systems/media/internal/elements/db/ElementRepository.js";
 import promptBuilderProService, {
     extractElementTokens,
@@ -36,7 +36,19 @@ import {
     toggleElementLike,
     setElementCover,
     deleteElement,
+    v1ListElements,
+    v1CreateElement,
+    v1GetElement,
+    v1UpdateElement,
+    v1DeleteElement,
+    v1AddElementMedia,
+    v1RemoveElementMedia,
+    v1AnalyzeElement,
 } from "../../../src/systems/media/internal/elements/controllers/elementController.js";
+import { setElementServices } from "../../../src/systems/media/internal/elements/services/serviceAccessor.js";
+import { toV1ElementDto } from "../../../src/systems/media/internal/elements/services/elementMediaDto.js";
+import { encodeCursor, toV1ErrorResponse } from "#shared";
+import { randomUUID } from "node:crypto";
 
 // ─── Source: elementsSystem.test.js ───
 {
@@ -234,9 +246,9 @@ describe("Media Elements Module (#media/tools & #media/api)", () => {
             }
         });
 
-        it("exposes elementRoutes on #media/api and 15 canonical element exports on #media/tools with zero controller, singleton, prompt-builder, or default leaks", () => {
-            assert.equal(typeof mediaApiNamespace.elementRoutes, "function");
-            assert.equal(mediaApiNamespace.elementRoutes, elementRoutes);
+        it("exposes elementsRouter on #media/api and 15 canonical element exports on #media/tools with zero controller, singleton, prompt-builder, or default leaks", () => {
+            assert.equal(typeof mediaApiNamespace.elementsRouter, "function");
+            assert.equal(mediaApiNamespace.elementsRouter, elementsRouter);
 
             const expectedElementToolsExports = [
                 "ElementAnalysisService",
@@ -261,6 +273,7 @@ describe("Media Elements Module (#media/tools & #media/api)", () => {
             }
 
             for (const forbiddenApi of [
+                "elementRoutes",
                 "createElement",
                 "listProjectElements",
                 "getElementById",
@@ -328,30 +341,53 @@ describe("Media Elements Module (#media/tools & #media/api)", () => {
     });
 
     describe("3. HTTP API Gateway (#media/api)", () => {
-        it("exports an Express router with all element endpoints", () => {
-            assert.ok(elementRoutes);
-            assert.ok(Array.isArray(elementRoutes.stack));
+        it("exports an Express router with all /v1/elements endpoints and zero retired legacy routes", () => {
+            assert.ok(elementsRouter);
+            assert.ok(Array.isArray(elementsRouter.stack));
 
-            const routes = elementRoutes.stack
+            const routes = elementsRouter.stack
                 .filter((layer) => layer.route)
                 .map((layer) => ({
                     path: layer.route.path,
                     methods: Object.keys(layer.route.methods),
                 }));
 
+            const routePairs = routes.flatMap((r) =>
+                r.methods.map((m) => `${m.toUpperCase()} ${r.path}`)
+            );
+            for (const expected of [
+                "GET /",
+                "POST /",
+                "GET /:id",
+                "PATCH /:id",
+                "DELETE /:id",
+                "POST /:id/media",
+                "DELETE /:id/media/:media_id",
+                "POST /:id/analyze",
+            ]) {
+                assert.ok(
+                    routePairs.includes(expected),
+                    `elementsRouter must expose "${expected}", got: ${JSON.stringify(routePairs)}`
+                );
+            }
+
             const paths = routes.map((r) => r.path);
-            assert.ok(paths.includes("/"));
-            assert.ok(paths.includes("/analyze"));
-            assert.ok(paths.includes("/project/:projectId"));
-            assert.ok(paths.includes("/build-prompt"));
-            assert.ok(paths.includes("/:id/images"));
-            assert.ok(paths.includes("/:id/images/:mediaId"));
-            assert.ok(paths.includes("/:id/like"));
-            assert.ok(paths.includes("/:id/cover"));
-            assert.equal(paths.includes("/:id/primary-media"), false, "Legacy /:id/primary-media route must be removed");
-            assert.ok(paths.includes("/:id"));
-            assert.ok(routes.some((r) => r.path === "/:id/like" && r.methods.includes("patch")));
-            assert.ok(routes.some((r) => r.path === "/:id/cover" && r.methods.includes("patch")));
+            for (const retired of [
+                "/analyze",
+                "/project/:projectId",
+                "/build-prompt",
+                "/:id/images",
+                "/:id/images/:mediaId",
+                "/:id/like",
+                "/:id/cover",
+                "/:id/primary-media",
+            ]) {
+                assert.equal(
+                    paths.includes(retired),
+                    false,
+                    `Retired legacy element route "${retired}" must be removed`
+                );
+            }
         });
     });
 });
@@ -1265,6 +1301,692 @@ describe("T2: Decoupled ElementRepository, Native Endpoints & 3-Table Safe Direc
             assert.equal(reapCalls.length, 2);
         } finally {
             elementService.deleteElement = origDelete;
+        }
+    });
+});
+}
+
+// ─── T5 (/v1/elements): Opt-In Analysis, Consolidated Cover PATCH, 409 Guards & v1 Controllers ───
+{
+describe("T5 (/v1/elements): Opt-In Analysis, Consolidated Cover PATCH, 409 In-Flight Guards & v1 Controllers (#37)", () => {
+    const USER_ID = "55555555-5555-4555-8555-000000000001";
+    const OTHER_USER_ID = "55555555-5555-4555-8555-000000000002";
+    const DEFAULT_PROJECT_ID = "66666666-6666-4666-8666-000000000001";
+    const PROJECT_B_ID = "66666666-6666-4666-8666-000000000002";
+
+    function createV1ElemHarness() {
+        const elements = [];
+        const media = [];
+        const elementMedia = [];
+        const deletedStorageUrls = [];
+        const analysisCalls = [];
+        let elemSeq = 0;
+        let mediaSeq = 0;
+
+        const projects = new Map([
+            [DEFAULT_PROJECT_ID, { id: DEFAULT_PROJECT_ID, user_id: USER_ID, is_default: true }],
+            [PROJECT_B_ID, { id: PROJECT_B_ID, user_id: USER_ID, is_default: false }],
+            ["66666666-6666-4666-8666-000000000099", { id: "66666666-6666-4666-8666-000000000099", user_id: OTHER_USER_ID }],
+        ]);
+
+        const assertOwns = async (resourceType, id, uid) => {
+            if (!uid || uid === "anonymous") {
+                const err = new Error("Authentication required");
+                err.statusCode = 401;
+                err.code = "unauthorized";
+                throw err;
+            }
+            if (resourceType === "project") {
+                const p = projects.get(id);
+                if (p && p.user_id === uid) return p;
+            } else if (resourceType === "element") {
+                const el = elements.find((item) => item.id === id);
+                if (el && el.user_id === uid) return el;
+            } else if (resourceType === "media") {
+                const m = media.find((item) => item.id === id);
+                if (m && m.user_id === uid) return m;
+            }
+            const err = new Error(`${resourceType} not found`);
+            err.statusCode = 404;
+            err.code = "not_found";
+            throw err;
+        };
+
+        const resolveProjectId = async ({ userId, projectId }) => {
+            if (!projectId || projectId === "default") {
+                return DEFAULT_PROJECT_ID;
+            }
+            await assertOwns("project", projectId, userId);
+            return projectId;
+        };
+
+        const db = {
+            elements: {
+                create: async (payload) => {
+                    const id = payload.id || `77777777-7777-4777-8777-${String(++elemSeq).padStart(12, "0")}`;
+                    const row = {
+                        id,
+                        user_id: payload.user_id,
+                        project_id: payload.project_id,
+                        name: payload.name,
+                        description: payload.description ?? null,
+                        element_type: payload.element_type || "object",
+                        guidelines: payload.guidelines ?? "",
+                        is_favorited: Boolean(payload.is_favorited ?? false),
+                        create_time: payload.create_time || new Date().toISOString(),
+                    };
+                    elements.push(row);
+                    return { ...row };
+                },
+                resolveRecord: async (id) => {
+                    const found = elements.find((e) => e.id === id);
+                    return found ? { ...found } : null;
+                },
+                findById: async (id) => {
+                    const found = elements.find((e) => e.id === id);
+                    return found ? { ...found } : null;
+                },
+                update: async (id, patch) => {
+                    const idx = elements.findIndex((e) => e.id === id);
+                    if (idx === -1) return null;
+                    elements[idx] = { ...elements[idx], ...patch };
+                    return { ...elements[idx] };
+                },
+                deleteById: async (id) => {
+                    const idx = elements.findIndex((e) => e.id === id);
+                    if (idx >= 0) elements.splice(idx, 1);
+                    return true;
+                },
+                listPaginated: async ({
+                    userId,
+                    projectId = null,
+                    elementType = null,
+                    favorited = undefined,
+                    limit = 20,
+                    decodedCursor = null,
+                }) => {
+                    let filtered = elements.filter((e) => e.user_id === userId);
+                    if (projectId) filtered = filtered.filter((e) => e.project_id === projectId);
+                    if (elementType) filtered = filtered.filter((e) => e.element_type === elementType);
+                    if (favorited !== undefined && favorited !== null) {
+                        filtered = filtered.filter((e) => Boolean(e.is_favorited) === Boolean(favorited));
+                    }
+                    filtered.sort((a, b) => {
+                        if (a.create_time !== b.create_time) return b.create_time.localeCompare(a.create_time);
+                        return b.id.localeCompare(a.id);
+                    });
+                    if (decodedCursor) {
+                        filtered = filtered.filter(
+                            (e) =>
+                                e.create_time < decodedCursor.t ||
+                                (e.create_time === decodedCursor.t && e.id < decodedCursor.id)
+                        );
+                    }
+                    const hasMore = filtered.length > limit;
+                    const items = hasMore ? filtered.slice(0, limit) : filtered;
+                    const last = items[items.length - 1];
+                    const nextCursor =
+                        hasMore && last
+                            ? encodeCursor({ v: 1, t: last.create_time, id: last.id })
+                            : null;
+                    return { items, hasMore, nextCursor };
+                },
+            },
+            media: {
+                createMedia: async (payload) => {
+                    const id = payload.id || `88888888-8888-4888-8888-${String(++mediaSeq).padStart(12, "0")}`;
+                    const row = {
+                        id,
+                        user_id: payload.user_id || USER_ID,
+                        project_id: payload.project_id || DEFAULT_PROJECT_ID,
+                        url: payload.url ?? null,
+                        status: payload.status || "success",
+                        media_type: payload.media_type || "image",
+                        mime_type: payload.mime_type || null,
+                        width: payload.width ?? 1024,
+                        height: payload.height ?? 1024,
+                        create_time: new Date().toISOString(),
+                    };
+                    media.push(row);
+                    return { ...row };
+                },
+                findById: async (id) => media.find((m) => m.id === id) || null,
+                findByIds: async (ids) => media.filter((m) => ids.includes(m.id)),
+                updateMedia: async (id, patch) => {
+                    const idx = media.findIndex((m) => m.id === id);
+                    if (idx === -1) return null;
+                    media[idx] = { ...media[idx], ...patch };
+                    return { ...media[idx] };
+                },
+                deleteById: async (id) => {
+                    const idx = media.findIndex((m) => m.id === id);
+                    if (idx >= 0) media.splice(idx, 1);
+                    return true;
+                },
+            },
+            elementMedia: {
+                findByElement: async (eid) =>
+                    elementMedia
+                        .filter((em) => em.element_id === eid)
+                        .map((em) => {
+                            const m = media.find((item) => item.id === em.media_id);
+                            return { ...(m || {}), ...em, id: em.media_id };
+                        }),
+                findByElementIds: async (eids) =>
+                    elementMedia
+                        .filter((em) => eids.includes(em.element_id))
+                        .map((em) => {
+                            const m = media.find((item) => item.id === em.media_id);
+                            return { ...(m || {}), ...em, id: em.media_id };
+                        }),
+                getCoverMedia: async (eid) => {
+                    const link = elementMedia.find((em) => em.element_id === eid && em.is_cover === true);
+                    if (!link) return null;
+                    const m = media.find((item) => item.id === link.media_id);
+                    return { ...(m || {}), ...link, id: link.media_id };
+                },
+                attachMedia: async ({ elementId, mediaId, maxAllowed = 6, autoCover = true }) => {
+                    const existing = elementMedia.find(
+                        (em) => em.element_id === elementId && em.media_id === mediaId
+                    );
+                    const current = elementMedia.filter((em) => em.element_id === elementId);
+                    if (existing) {
+                        return { ...existing, is_existing: true, current_count: current.length };
+                    }
+                    if (maxAllowed !== null && current.length >= maxAllowed) {
+                        const err = new Error(`Maximum ${maxAllowed} reference images allowed per element`);
+                        err.code = "23514";
+                        err.hint = "element_media_quota_exceeded";
+                        throw err;
+                    }
+                    const hasCover = current.some((em) => em.is_cover === true);
+                    const isCover = Boolean(autoCover && !hasCover);
+                    const link = {
+                        element_id: elementId,
+                        media_id: mediaId,
+                        is_cover: isCover,
+                        created_at: new Date().toISOString(),
+                    };
+                    elementMedia.push(link);
+                    return { ...link, is_existing: false, current_count: current.length + 1 };
+                },
+                setCoverMedia: async (eid, mid) => {
+                    for (const em of elementMedia) {
+                        if (em.element_id === eid) {
+                            em.is_cover = em.media_id === mid;
+                        }
+                    }
+                    return { element_id: eid, media_id: mid, is_cover: true };
+                },
+                clearCoverMedia: async (eid) => {
+                    for (const em of elementMedia) {
+                        if (em.element_id === eid) {
+                            em.is_cover = false;
+                        }
+                    }
+                },
+                unlinkAndReapOrphan: async (eid, mid) => {
+                    const idx = elementMedia.findIndex(
+                        (em) => em.element_id === eid && em.media_id === mid
+                    );
+                    if (idx === -1) {
+                        return { unlinked: false, is_orphan: false, storage_url: null, remaining_links: 0, was_cover: false };
+                    }
+                    const [removed] = elementMedia.splice(idx, 1);
+                    const remaining = elementMedia.filter((em) => em.media_id === mid).length;
+                    let storageUrl = null;
+                    if (remaining === 0) {
+                        const mIdx = media.findIndex((m) => m.id === mid);
+                        if (mIdx >= 0) {
+                            storageUrl = media[mIdx].url || null;
+                            media.splice(mIdx, 1);
+                        }
+                    }
+                    return {
+                        unlinked: true,
+                        is_orphan: remaining === 0,
+                        storage_url: storageUrl,
+                        remaining_links: remaining,
+                        was_cover: Boolean(removed.is_cover),
+                    };
+                },
+            },
+        };
+
+        const storageService = {
+            deleteByUrl: async (url) => {
+                deletedStorageUrls.push(url);
+            },
+        };
+
+        const mediaUploadService = {
+            upload: async ({ files, policy, userId }) => ({
+                uploaded: files.map((_f, idx) => ({
+                    url: `https://cdn.example.com/${userId}/${policy.storageFolder}/elem-${mediaSeq + idx + 1}.webp`,
+                    storageKey: `${userId}/${policy.storageFolder}/elem-${mediaSeq + idx + 1}.webp`,
+                    media_type: "image",
+                    mime_type: "image/webp",
+                    width: 1024,
+                    height: 1024,
+                })),
+            }),
+            discard: async () => ({}),
+        };
+
+        const elemMediaSvc = new ElementMediaService({
+            db,
+            storageService,
+            mediaUploadService,
+            assertOwns,
+        });
+
+        const analysisService = {
+            analyzeElement: async (params) => {
+                analysisCalls.push(params);
+                const description = `Analyzed ${params.elementType} DNA profile`;
+                const keywords = ["titanium", "brushed", "chronograph"];
+                if (params.elementId) {
+                    await db.elements.update(params.elementId, { description });
+                }
+                return { success: true, description, keywords, elementId: params.elementId };
+            },
+        };
+
+        const elemSvc = new ElementService({
+            db,
+            storageService,
+            mediaService: elemMediaSvc,
+            analysisService,
+            assertOwns,
+            resolveProjectId,
+        });
+
+        return {
+            db,
+            elements,
+            media,
+            elementMedia,
+            deletedStorageUrls,
+            analysisCalls,
+            elemMediaSvc,
+            elemSvc,
+        };
+    }
+
+    function invokeV1(handler, reqOverrides = {}) {
+        return new Promise((resolve) => {
+            const res = {
+                statusCode: 200,
+                body: null,
+                status(code) {
+                    this.statusCode = code;
+                    return this;
+                },
+                json(payload) {
+                    this.body = payload;
+                    resolve({ statusCode: this.statusCode, body: this.body, error: null });
+                    return this;
+                },
+            };
+            const req = {
+                params: {},
+                query: {},
+                body: {},
+                user: { id: USER_ID },
+                file: null,
+                headers: {},
+                ...reqOverrides,
+            };
+            handler(req, res, (err) => {
+                const mapped = toV1ErrorResponse(err, { requestId: "req_test_elem" });
+                resolve({ statusCode: mapped.statusCode, body: mapped.body, error: err });
+            });
+        });
+    }
+
+    it("1. ElementRepository.listPaginated builds keyset query (ORDER BY create_time DESC, id DESC LIMIT limit+1) with project, element_type & favorited filters", async () => {
+        const repo = new ElementRepository();
+        const recorded = { eq: [], or: [], order: [], limit: null };
+
+        const rows = [
+            { id: "bbbbbbbb-bbbb-4bbb-8bbb-000000000003", user_id: USER_ID, project_id: PROJECT_B_ID, name: "E3", element_type: "style", is_favorited: true, create_time: "2026-12-17T12:03:00.000Z" },
+            { id: "bbbbbbbb-bbbb-4bbb-8bbb-000000000002", user_id: USER_ID, project_id: PROJECT_B_ID, name: "E2", element_type: "style", is_favorited: true, create_time: "2026-12-17T12:02:00.000Z" },
+            { id: "bbbbbbbb-bbbb-4bbb-8bbb-000000000001", user_id: USER_ID, project_id: PROJECT_B_ID, name: "E1", element_type: "style", is_favorited: true, create_time: "2026-12-17T12:01:00.000Z" },
+        ];
+
+        const chain = {
+            select: () => chain,
+            eq: (col, val) => {
+                recorded.eq.push([col, val]);
+                return chain;
+            },
+            or: (expr) => {
+                recorded.or.push(expr);
+                return chain;
+            },
+            order: (col, opts) => {
+                recorded.order.push([col, opts]);
+                return chain;
+            },
+            limit: async (n) => {
+                recorded.limit = n;
+                return { data: rows, error: null };
+            },
+        };
+        repo.client = () => ({ from: () => chain });
+
+        const incomingCursor = encodeCursor({
+            v: 1,
+            t: "2026-12-17T12:05:00.000Z",
+            id: "bbbbbbbb-bbbb-4bbb-8bbb-000000000009",
+        });
+
+        const page = await repo.listPaginated({
+            userId: USER_ID,
+            projectId: PROJECT_B_ID,
+            elementType: "style",
+            favorited: true,
+            limit: 2,
+            cursor: incomingCursor,
+        });
+
+        assert.deepEqual(recorded.eq, [
+            ["user_id", USER_ID],
+            ["project_id", PROJECT_B_ID],
+            ["element_type", "style"],
+            ["is_favorited", true],
+        ]);
+        assert.equal(recorded.or.length, 1);
+        assert.match(recorded.or[0], /create_time\.lt\.2026-12-17T12:05:00\.000Z/);
+        assert.deepEqual(recorded.order, [
+            ["create_time", { ascending: false }],
+            ["id", { ascending: false }],
+        ]);
+        assert.equal(recorded.limit, 3);
+        assert.equal(page.items.length, 2);
+        assert.equal(page.hasMore, true);
+        assert.ok(page.nextCursor);
+    });
+
+    it("2. toV1ElementDto emits pure 100% snake_case contract with is_cover, media_count, max_media and ZERO tags/role/reference_images/camelCase", () => {
+        const dto = toV1ElementDto(
+            {
+                id: "elem-v1-1",
+                project_id: DEFAULT_PROJECT_ID,
+                name: "Brushed Titanium Watch",
+                description: "Swiss chronograph",
+                element_type: "object",
+                guidelines: "Keep brushed bezel",
+                is_favorited: true,
+                tags: ["phantom-tag-must-be-dropped"],
+                role: "legacy-role",
+                is_primary: true,
+                create_time: "2026-12-17T09:00:00.000Z",
+            },
+            [
+                {
+                    media_id: "m-cov-1",
+                    is_cover: true,
+                    role: "legacy-role",
+                    is_primary: true,
+                    url: "https://cdn.example.com/watch-cover.webp",
+                    status: "success",
+                    media_type: "image",
+                    mime_type: "image/webp",
+                    width: 1024,
+                    height: 1024,
+                    created_at: "2026-12-17T09:01:00.000Z",
+                },
+            ]
+        );
+
+        assert.deepEqual(Object.keys(dto).sort(), [
+            "cover_media_id",
+            "cover_media_url",
+            "created_at",
+            "description",
+            "element_type",
+            "favorited",
+            "guidelines",
+            "id",
+            "max_media",
+            "media",
+            "media_count",
+            "name",
+            "project_id",
+        ]);
+        assert.equal(dto.media_count, 1);
+        assert.equal(dto.max_media, 6);
+        assert.equal(dto.cover_media_id, "m-cov-1");
+        assert.equal(dto.cover_media_url, "https://cdn.example.com/watch-cover.webp");
+        assert.deepEqual(Object.keys(dto.media[0]).sort(), [
+            "created_at",
+            "height",
+            "is_cover",
+            "media_id",
+            "media_type",
+            "mime_type",
+            "status",
+            "url",
+            "width",
+        ]);
+
+        for (const forbidden of [
+            "tags",
+            "role",
+            "is_primary",
+            "isPrimary",
+            "primary_media_id",
+            "reference_images",
+            "reference_images_count",
+            "source_images_count",
+            "coverMediaId",
+            "coverMediaUrl",
+            "is_favorited",
+        ]) {
+            assert.equal(forbidden in dto, false, `Element DTO must NOT expose ${forbidden}`);
+        }
+        assert.equal("role" in dto.media[0], false);
+        assert.equal("is_primary" in dto.media[0], false);
+        assert.equal("isCover" in dto.media[0], false);
+    });
+
+    it("3. createElementV1 defaults auto_analyze=false (opt-in only), resolves default project, enforces max 6 media_ids, and supports explicit POST /v1/elements/:id/analyze", async () => {
+        const h = createV1ElemHarness();
+        setElementServices({ elementService: h.elemSvc, elementMediaService: h.elemMediaSvc });
+
+        try {
+            const m1 = await h.db.media.createMedia({ url: "https://cdn.example.com/w1.png" });
+            const m2 = await h.db.media.createMedia({ url: "https://cdn.example.com/w2.png" });
+
+            // Default auto_analyze (false) -> zero analysis calls
+            const createRes = await invokeV1(v1CreateElement, {
+                body: {
+                    name: "Titanium Watch",
+                    media_ids: [m1.id, m2.id],
+                },
+            });
+            assert.equal(createRes.statusCode, 201);
+            assert.equal(h.analysisCalls.length, 0, "auto_analyze=false default must NOT call Vision LLM");
+            const elemId = createRes.body.data.id;
+            assert.equal(createRes.body.data.project_id, DEFAULT_PROJECT_ID);
+            assert.equal(createRes.body.data.cover_media_id, m1.id);
+            assert.equal(createRes.body.data.media_count, 2);
+            assert.equal("tags" in createRes.body.data, false);
+
+            // > 6 media_ids rejected with 400 limit_exceeded
+            const tooManyIds = [];
+            for (let i = 0; i < 7; i++) {
+                const m = await h.db.media.createMedia({ url: `https://cdn.example.com/extra-${i}.png` });
+                tooManyIds.push(m.id);
+            }
+            const overLimitRes = await invokeV1(v1CreateElement, {
+                body: { name: "Too Many", media_ids: tooManyIds },
+            });
+            assert.equal(overLimitRes.statusCode, 400);
+            assert.equal(overLimitRes.body.error.code, "limit_exceeded");
+
+            // Explicit POST /v1/elements/:id/analyze updates description and returns clean payload
+            const analyzeRes = await invokeV1(v1AnalyzeElement, {
+                params: { id: elemId },
+                body: { element_type: "object" },
+            });
+            assert.equal(analyzeRes.statusCode, 200);
+            assert.equal(h.analysisCalls.length, 1);
+            assert.equal(analyzeRes.body.data.element_id, elemId);
+            assert.equal(analyzeRes.body.data.description, "Analyzed object DNA profile");
+            assert.deepEqual(analyzeRes.body.data.keywords, ["titanium", "brushed", "chronograph"]);
+            assert.equal(analyzeRes.body.data.element.description, "Analyzed object DNA profile");
+        } finally {
+            setElementServices({ elementService: null, elementMediaService: null });
+        }
+    });
+
+    it("4. PATCH /v1/elements/:id consolidates metadata, favorited, AND cover_media_id switch/clear; listElements paginates with filters", async () => {
+        const h = createV1ElemHarness();
+        setElementServices({ elementService: h.elemSvc, elementMediaService: h.elemMediaSvc });
+
+        try {
+            const m1 = await h.db.media.createMedia({ project_id: PROJECT_B_ID, url: "https://cdn.example.com/c1.png" });
+            const m2 = await h.db.media.createMedia({ project_id: PROJECT_B_ID, url: "https://cdn.example.com/c2.png" });
+            const mOtherProj = await h.db.media.createMedia({ project_id: DEFAULT_PROJECT_ID, url: "https://cdn.example.com/default-proj.png" });
+
+            const created = await invokeV1(v1CreateElement, {
+                body: {
+                    name: "Chrono V1",
+                    project_id: PROJECT_B_ID,
+                    element_type: "object",
+                    media_ids: [m1.id, m2.id, mOtherProj.id],
+                },
+            });
+            assert.equal(created.statusCode, 201);
+            const elemId = created.body.data.id;
+            assert.equal(created.body.data.cover_media_id, m1.id);
+            assert.equal(created.body.data.media_count, 3);
+
+            // Consolidated PATCH: rename + favorited + switch cover to m2
+            const switched = await invokeV1(v1UpdateElement, {
+                params: { id: elemId },
+                body: {
+                    name: "Chrono V2",
+                    favorited: true,
+                    guidelines: "Matte titanium finish",
+                    cover_media_id: m2.id,
+                },
+            });
+            assert.equal(switched.statusCode, 200);
+            assert.equal(switched.body.data.name, "Chrono V2");
+            assert.equal(switched.body.data.favorited, true);
+            assert.equal(switched.body.data.guidelines, "Matte titanium finish");
+            assert.equal(switched.body.data.cover_media_id, m2.id);
+            assert.equal(switched.body.data.cover_media_url, "https://cdn.example.com/c2.png");
+
+            // Explicit cover_media_id: null clears cover without affecting metadata
+            const cleared = await invokeV1(v1UpdateElement, {
+                params: { id: elemId },
+                body: { cover_media_id: null },
+            });
+            assert.equal(cleared.statusCode, 200);
+            assert.equal(cleared.body.data.name, "Chrono V2");
+            assert.equal(cleared.body.data.cover_media_id, null);
+            assert.equal(cleared.body.data.cover_media_url, null);
+            assert.equal(cleared.body.data.media_count, 3);
+
+            // Create a second element for list pagination & filter test
+            await invokeV1(v1CreateElement, {
+                body: { name: "Style Board", element_type: "style", favorited: false },
+            });
+
+            const listFiltered = await invokeV1(v1ListElements, {
+                query: { project_id: PROJECT_B_ID, element_type: "object", favorited: "true" },
+            });
+            assert.equal(listFiltered.statusCode, 200);
+            assert.equal(listFiltered.body.data.length, 1);
+            assert.equal(listFiltered.body.data[0].id, elemId);
+        } finally {
+            setElementServices({ elementService: null, elementMediaService: null });
+        }
+    });
+
+    it("5. deleteElement & removeReferenceMedia enforce 409 media_processing on in-flight media and surface was_cover + media_reaped with ZERO auto-promote", async () => {
+        const h = createV1ElemHarness();
+        setElementServices({ elementService: h.elemSvc, elementMediaService: h.elemMediaSvc });
+
+        try {
+            const created = await invokeV1(v1CreateElement, {
+                body: { name: "Guarded Element" },
+            });
+            const elemId = created.body.data.id;
+
+            // Attach 1st image -> auto-claims is_cover = true
+            const add1 = await invokeV1(v1AddElementMedia, {
+                params: { id: elemId },
+                body: { source_url: "https://cdn.example.com/first-cover.png" },
+            });
+            assert.equal(add1.statusCode, 201);
+            assert.equal(add1.body.data.is_cover, true);
+            const coverMediaId = add1.body.data.media_id;
+
+            // Attach 2nd image -> is_cover = false
+            const add2 = await invokeV1(v1AddElementMedia, {
+                params: { id: elemId },
+                body: { source_url: "https://cdn.example.com/second-ref.png" },
+            });
+            assert.equal(add2.statusCode, 201);
+            assert.equal(add2.body.data.is_cover, false);
+            const secondMediaId = add2.body.data.media_id;
+
+            // Mark 2nd media as processing to simulate in-flight state
+            await h.db.media.updateMedia(secondMediaId, { status: "processing" });
+
+            // DELETE /v1/elements/:id MUST reject with 409 media_processing!
+            const blockedDeleteElem = await invokeV1(v1DeleteElement, { params: { id: elemId } });
+            assert.equal(blockedDeleteElem.statusCode, 409);
+            assert.equal(blockedDeleteElem.body.error.code, "media_processing");
+            assert.ok(await h.db.elements.resolveRecord(elemId), "Element must NOT be deleted while media is processing");
+
+            // DELETE /v1/elements/:id/media/:media_id on in-flight media MUST reject with 409 media_processing!
+            const blockedUnlink = await invokeV1(v1RemoveElementMedia, {
+                params: { id: elemId, media_id: secondMediaId },
+            });
+            assert.equal(blockedUnlink.statusCode, 409);
+            assert.equal(blockedUnlink.body.error.code, "media_processing");
+
+            // Transition 2nd media back to success
+            await h.db.media.updateMedia(secondMediaId, { status: "success" });
+
+            // Remove the COVER image -> surfaces was_cover=true, media_reaped=true, cover_media_id=null (ZERO auto-promote!)
+            const unlinkCover = await invokeV1(v1RemoveElementMedia, {
+                params: { id: elemId, media_id: coverMediaId },
+            });
+            assert.equal(unlinkCover.statusCode, 200);
+            assert.deepEqual(unlinkCover.body.data, {
+                element_id: elemId,
+                media_id: coverMediaId,
+                unlinked: true,
+                was_cover: true,
+                media_reaped: true,
+                cover_media_id: null,
+            });
+
+            // Confirm GET /v1/elements/:id shows cover_media_id: null and remaining media is_cover: false
+            const afterCoverRemoved = await invokeV1(v1GetElement, { params: { id: elemId } });
+            assert.equal(afterCoverRemoved.statusCode, 200);
+            assert.equal(afterCoverRemoved.body.data.cover_media_id, null);
+            assert.equal(afterCoverRemoved.body.data.media.length, 1);
+            assert.equal(afterCoverRemoved.body.data.media[0].is_cover, false);
+
+            // Now DELETE /v1/elements/:id succeeds and returns canonical receipt
+            const delElem = await invokeV1(v1DeleteElement, { params: { id: elemId } });
+            assert.equal(delElem.statusCode, 200);
+            assert.deepEqual(delElem.body.data, {
+                id: elemId,
+                deleted: true,
+                unlinked_media_count: 1,
+                reaped_media_count: 1,
+            });
+        } finally {
+            setElementServices({ elementService: null, elementMediaService: null });
         }
     });
 });

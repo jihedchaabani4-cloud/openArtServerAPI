@@ -8,10 +8,12 @@ import { authRouter } from "#identity/api";
 import { supabase, supabaseAdmin } from "#shared/db/supabase.js";
 import { walletService, characterService, elementService } from "../../../src/container.js";
 import { redisConnection, workerRedisConnection } from "#shared/redis";
-import { rateLimit, walletRateLimit } from "#identity/tools";
+import { requireAuth, rateLimit, walletRateLimit } from "#identity/tools";
 import { resetLimitersForTest, setLimiterForTest } from "../../../src/systems/identity/internal/middleware/rateLimit.js";
 import { paymentsRouter } from "#billing/api";
-import { charactersRouter as characterRouter, elementRoutes as elementRouter } from "#media/api";
+import { charactersRouter as characterRouter, elementsRouter as elementRouter } from "#media/api";
+import { v1Headers } from "../../../src/api/v1/middleware/v1Headers.js";
+import { v1NotFoundHandler, v1ErrorHandler } from "../../../src/api/v1/middleware/v1ErrorHandler.js";
 
 // ─── Source: rateLimitBoundary.test.js ───
 {
@@ -354,10 +356,14 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
       };
     }
 
+    resetLimitersForTest();
     app = express();
     app.use(express.json());
     app.use(cookieParser());
-    app.use("/api/auth", authRouter);
+    app.use("/v1", v1Headers);
+    app.use("/v1/auth", authRouter);
+    app.use("/v1", v1NotFoundHandler);
+    app.use("/v1", v1ErrorHandler);
 
     server = http.createServer(app);
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -366,6 +372,7 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
   });
 
   after(async () => {
+    resetLimitersForTest();
     if (supabase?.auth) {
       if (origSignInWithPassword) supabase.auth.signInWithPassword = origSignInWithPassword;
       if (origSignUp) supabase.auth.signUp = origSignUp;
@@ -383,10 +390,10 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
     }
   });
 
-  it("TEST D1-1: POST /api/auth/login limits to 10 requests per 5 min per IP, returning 429 on 11th", async () => {
+  it("TEST D1-1: POST /v1/auth/login limits to 10 requests per 5 min per IP, returning 429 on 11th", async () => {
     // 10 requests from same client IP with different emails should succeed
     for (let i = 1; i <= 10; i++) {
-      const res = await fetch(`${baseUrl}/api/auth/login`, {
+      const res = await fetch(`${baseUrl}/v1/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: `user-diff-${i}@example.com`, password: "password123" }),
@@ -395,15 +402,15 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
     }
 
     // 11th request from same IP must be rate limited with 429
-    const resBlocked = await fetch(`${baseUrl}/api/auth/login`, {
+    const resBlocked = await fetch(`${baseUrl}/v1/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email: "user-diff-11@example.com", password: "password123" }),
     });
     assert.equal(resBlocked.status, 429, "11th login request from same IP should return 429");
     const body = await resBlocked.json();
-    assert.equal(body.ok, false);
-    assert.equal(body.code, "RATE_LIMIT_EXCEEDED");
+    assert.equal(body.error?.type, "rate_limit_error");
+    assert.equal(body.error?.code, "rate_limit_exceeded");
     assert.ok(resBlocked.headers.has("retry-after"), "Must include Retry-After header");
   });
 
@@ -414,7 +421,10 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
     proxyApp.set("trust proxy", true);
     proxyApp.use(express.json());
     proxyApp.use(cookieParser());
-    proxyApp.use("/api/auth", authRouter);
+    proxyApp.use("/v1", v1Headers);
+    proxyApp.use("/v1/auth", authRouter);
+    proxyApp.use("/v1", v1NotFoundHandler);
+    proxyApp.use("/v1", v1ErrorHandler);
 
     const proxyServer = http.createServer(proxyApp);
     await new Promise((resolve) => proxyServer.listen(0, "127.0.0.1", resolve));
@@ -426,7 +436,7 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
 
       // Attacker sends 5 requests for targetEmail from attackerIp (consumes 5 points of email+IP limiter)
       for (let i = 1; i <= 5; i++) {
-        const res = await fetch(`${proxyUrl}/api/auth/login`, {
+        const res = await fetch(`${proxyUrl}/v1/auth/login`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -438,7 +448,7 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
       }
 
       // 6th attempt from attackerIp for targetEmail is blocked (429)
-      const resAttackerBlocked = await fetch(`${proxyUrl}/api/auth/login`, {
+      const resAttackerBlocked = await fetch(`${proxyUrl}/v1/auth/login`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -448,11 +458,11 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
       });
       assert.equal(resAttackerBlocked.status, 429, "6th attempt from attackerIp must return 429");
       const body = await resAttackerBlocked.json();
-      assert.equal(body.code, "RATE_LIMIT_EXCEEDED");
+      assert.equal(body.error?.code, "rate_limit_exceeded");
       assert.ok(resAttackerBlocked.headers.has("retry-after"));
 
       // Real user from victimIp MUST STILL BE ABLE TO LOG IN (not locked out by attacker's activity)
-      const resVictim = await fetch(`${proxyUrl}/api/auth/login`, {
+      const resVictim = await fetch(`${proxyUrl}/v1/auth/login`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -471,7 +481,10 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
     proxyApp.set("trust proxy", true);
     proxyApp.use(express.json());
     proxyApp.use(cookieParser());
-    proxyApp.use("/api/auth", authRouter);
+    proxyApp.use("/v1", v1Headers);
+    proxyApp.use("/v1/auth", authRouter);
+    proxyApp.use("/v1", v1NotFoundHandler);
+    proxyApp.use("/v1", v1ErrorHandler);
 
     const proxyServer = http.createServer(proxyApp);
     await new Promise((resolve) => proxyServer.listen(0, "127.0.0.1", resolve));
@@ -488,7 +501,7 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
       ];
 
       for (let i = 0; i < 5; i++) {
-        const res = await fetch(`${proxyUrl}/api/auth/login`, {
+        const res = await fetch(`${proxyUrl}/v1/auth/login`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -500,7 +513,7 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
       }
 
       // 6th attempt with another variant from the same IP should be blocked
-      const resBlocked = await fetch(`${proxyUrl}/api/auth/login`, {
+      const resBlocked = await fetch(`${proxyUrl}/v1/auth/login`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -519,7 +532,10 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
     proxyApp.set("trust proxy", true);
     proxyApp.use(express.json());
     proxyApp.use(cookieParser());
-    proxyApp.use("/api/auth", authRouter);
+    proxyApp.use("/v1", v1Headers);
+    proxyApp.use("/v1/auth", authRouter);
+    proxyApp.use("/v1", v1NotFoundHandler);
+    proxyApp.use("/v1", v1ErrorHandler);
 
     const proxyServer = http.createServer(proxyApp);
     await new Promise((resolve) => proxyServer.listen(0, "127.0.0.1", resolve));
@@ -530,7 +546,7 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
 
       // 1. Oversize email (> 254 characters)
       const longEmail = "a".repeat(245) + "@example.com"; // 257 chars
-      const resOversize = await fetch(`${proxyUrl}/api/auth/login`, {
+      const resOversize = await fetch(`${proxyUrl}/v1/auth/login`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -540,10 +556,11 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
       });
       assert.equal(resOversize.status, 400, "Email > 254 chars must return 400");
       const oversizeBody = await resOversize.json();
-      assert.ok(oversizeBody.error || oversizeBody.message, "Should include error message");
+      assert.equal(oversizeBody.error?.type, "validation_error");
+      assert.ok(oversizeBody.error?.message, "Should include error message");
 
       // 2. Non-string / missing email skips email limiter without sharing a bucket
-      const resNoEmail = await fetch(`${proxyUrl}/api/auth/login`, {
+      const resNoEmail = await fetch(`${proxyUrl}/v1/auth/login`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -561,12 +578,15 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
     }
   });
 
-  it("TEST D1-4: POST /api/auth/signup limits to 10 requests per hour per IP", async () => {
+  it("TEST D1-4: POST /v1/auth/signup limits to 10 requests per hour per IP", async () => {
     const signupApp = express();
     signupApp.set("trust proxy", true);
     signupApp.use(express.json());
     signupApp.use(cookieParser());
-    signupApp.use("/api/auth", authRouter);
+    signupApp.use("/v1", v1Headers);
+    signupApp.use("/v1/auth", authRouter);
+    signupApp.use("/v1", v1NotFoundHandler);
+    signupApp.use("/v1", v1ErrorHandler);
 
     const signupServer = http.createServer(signupApp);
     await new Promise((resolve) => signupServer.listen(0, "127.0.0.1", resolve));
@@ -575,7 +595,7 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
     try {
       const clientIp = "192.0.2.50";
       for (let i = 1; i <= 10; i++) {
-        const res = await fetch(`${signupUrl}/api/auth/signup`, {
+        const res = await fetch(`${signupUrl}/v1/auth/signup`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -587,7 +607,7 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
       }
 
       // 11th signup from same IP must return 429
-      const resBlocked = await fetch(`${signupUrl}/api/auth/signup`, {
+      const resBlocked = await fetch(`${signupUrl}/v1/auth/signup`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -597,8 +617,8 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
       });
       assert.equal(resBlocked.status, 429, "11th signup request from same IP should return 429");
       const body = await resBlocked.json();
-      assert.equal(body.ok, false);
-      assert.equal(body.code, "RATE_LIMIT_EXCEEDED");
+      assert.equal(body.error?.type, "rate_limit_error");
+      assert.equal(body.error?.code, "rate_limit_exceeded");
       assert.ok(resBlocked.headers.has("retry-after"));
     } finally {
       await new Promise((resolve) => signupServer.close(resolve));
@@ -611,7 +631,10 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
     directApp.set("trust proxy", false);
     directApp.use(express.json());
     directApp.use(cookieParser());
-    directApp.use("/api/auth", authRouter);
+    directApp.use("/v1", v1Headers);
+    directApp.use("/v1/auth", authRouter);
+    directApp.use("/v1", v1NotFoundHandler);
+    directApp.use("/v1", v1ErrorHandler);
 
     const directServer = http.createServer(directApp);
     await new Promise((resolve) => directServer.listen(0, "127.0.0.1", resolve));
@@ -620,7 +643,7 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
     try {
       // Attacker attempts to spoof X-Forwarded-For with different IPs on every request
       for (let i = 1; i <= 10; i++) {
-        const res = await fetch(`${directUrl}/api/auth/signup`, {
+        const res = await fetch(`${directUrl}/v1/auth/signup`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -632,7 +655,7 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
       }
 
       // 11th request from attacker socket (despite new spoofed header) must be blocked because trust proxy is false
-      const resBlocked = await fetch(`${directUrl}/api/auth/signup`, {
+      const resBlocked = await fetch(`${directUrl}/v1/auth/signup`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -856,10 +879,11 @@ describe("RC1.3-W4 — Free AI/Vision Rate Limiting Boundary Tests", () => {
   let server;
   let baseUrl;
   let origCharGenDesc;
-  let origElemAnalyze;
+  let origElemAnalyzeV1;
   let origGetUser;
 
   before(async () => {
+    resetLimitersForTest();
     origGetUser = supabase?.auth?.getUser;
     if (supabase?.auth) {
       supabase.auth.getUser = async (token) => {
@@ -872,9 +896,24 @@ describe("RC1.3-W4 — Free AI/Vision Rate Limiting Boundary Tests", () => {
 
     const app = express();
     app.use(express.json());
-
-    app.use("/api/characters", characterRouter);
-    app.use("/api/v2/elements", elementRouter);
+    app.use("/v1", v1Headers);
+    app.use("/v1/characters", characterRouter);
+    app.use("/v1/elements", elementRouter);
+    app.post(
+      "/v1/test/character-description",
+      requireAuth,
+      rateLimit("characterDescription"),
+      async (req, res, next) => {
+        try {
+          const result = await characterService.generateDescription(req.body || {});
+          res.status(200).json({ data: result });
+        } catch (err) {
+          next(err);
+        }
+      }
+    );
+    app.use("/v1", v1NotFoundHandler);
+    app.use("/v1", v1ErrorHandler);
 
     server = http.createServer(app);
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -883,6 +922,7 @@ describe("RC1.3-W4 — Free AI/Vision Rate Limiting Boundary Tests", () => {
   });
 
   after(async () => {
+    resetLimitersForTest();
     if (supabase?.auth && origGetUser) {
       supabase.auth.getUser = origGetUser;
     }
@@ -897,7 +937,7 @@ describe("RC1.3-W4 — Free AI/Vision Rate Limiting Boundary Tests", () => {
 
   beforeEach(() => {
     origCharGenDesc = characterService?.generateDescription;
-    origElemAnalyze = elementService?.analyzeElement;
+    origElemAnalyzeV1 = elementService?.analyzeElementV1;
 
     if (characterService) {
       characterService.generateDescription = async () => ({
@@ -907,9 +947,11 @@ describe("RC1.3-W4 — Free AI/Vision Rate Limiting Boundary Tests", () => {
     }
 
     if (elementService) {
-      elementService.analyzeElement = async () => ({
-        analysis: "Sample element analysis output",
-        suggestedPrompt: "Golden metallic wings",
+      elementService.analyzeElementV1 = async ({ elementId }) => ({
+        element_id: elementId,
+        description: "Sample element analysis output",
+        keywords: ["golden", "metallic"],
+        element: { id: elementId, name: "Silver Blade" },
       });
     }
   });
@@ -918,18 +960,26 @@ describe("RC1.3-W4 — Free AI/Vision Rate Limiting Boundary Tests", () => {
     if (characterService && origCharGenDesc) {
       characterService.generateDescription = origCharGenDesc;
     }
-    if (elementService && origElemAnalyze) {
-      elementService.analyzeElement = origElemAnalyze;
+    if (elementService && origElemAnalyzeV1) {
+      elementService.analyzeElementV1 = origElemAnalyzeV1;
     }
   });
 
-  it("TEST W4-1: POST /api/characters/generate-description returns 200 normal, 429 when >10/min, scoped per user", async () => {
+  it("TEST W4-1: characterDescription policy limits >10/min per user (and legacy /v1/characters/generate-description is retired 404)", async () => {
     const userA = "user-rl-char-a";
     const userB = "user-rl-char-b";
 
+    // Retired generate-description endpoint returns 404 on /v1/characters
+    const retiredRes = await fetch(`${baseUrl}/v1/characters/generate-description`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${userA}` },
+      body: JSON.stringify({ concept: "cyberpunk detective" }),
+    });
+    assert.equal(retiredRes.status, 404);
+
     // 10 requests should succeed (default 10/min)
     for (let i = 1; i <= 10; i++) {
-      const res = await fetch(`${baseUrl}/api/characters/generate-description`, {
+      const res = await fetch(`${baseUrl}/v1/test/character-description`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -939,11 +989,11 @@ describe("RC1.3-W4 — Free AI/Vision Rate Limiting Boundary Tests", () => {
       });
       assert.equal(res.status, 200, `Request ${i} for user A should succeed with 200`);
       const body = await res.json();
-      assert.equal(body.ok, true);
+      assert.ok(body.data?.description);
     }
 
     // 11th request for user A must be blocked with 429
-    const resBlocked = await fetch(`${baseUrl}/api/characters/generate-description`, {
+    const resBlocked = await fetch(`${baseUrl}/v1/test/character-description`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -953,12 +1003,12 @@ describe("RC1.3-W4 — Free AI/Vision Rate Limiting Boundary Tests", () => {
     });
     assert.equal(resBlocked.status, 429, "11th request for user A should return 429");
     const blockedBody = await resBlocked.json();
-    assert.equal(blockedBody.ok, false);
-    assert.equal(blockedBody.code, "RATE_LIMIT_EXCEEDED");
+    assert.equal(blockedBody.error?.type, "rate_limit_error");
+    assert.equal(blockedBody.error?.code, "rate_limit_exceeded");
     assert.ok(resBlocked.headers.has("retry-after"), "Must include Retry-After header");
 
     // User B should still be allowed (rate limit is per-user)
-    const resUserB = await fetch(`${baseUrl}/api/characters/generate-description`, {
+    const resUserB = await fetch(`${baseUrl}/v1/test/character-description`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -969,57 +1019,48 @@ describe("RC1.3-W4 — Free AI/Vision Rate Limiting Boundary Tests", () => {
     assert.equal(resUserB.status, 200, "User B should succeed with 200");
   });
 
-  it("TEST W4-2: POST /api/v2/elements/analyze returns 200 normal, 429 when >10/min, scoped per user", async () => {
+  it("TEST W4-2: POST /v1/elements/:id/analyze returns 200 normal, 429 when >10/min, scoped per user", async () => {
     const userX = "user-rl-elem-x";
     const userY = "user-rl-elem-y";
 
     // 10 requests should succeed (default 10/min)
     for (let i = 1; i <= 10; i++) {
-      const res = await fetch(`${baseUrl}/api/v2/elements/analyze`, {
+      const res = await fetch(`${baseUrl}/v1/elements/elem-rl-1/analyze`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${userX}`,
         },
-        body: JSON.stringify({
-          elementName: "Silver Blade",
-          imageUrls: ["https://example.com/blade.png"],
-        }),
+        body: JSON.stringify({ element_type: "object" }),
       });
       assert.equal(res.status, 200, `Request ${i} for user X should succeed with 200`);
       const body = await res.json();
-      assert.equal(body.status, "success");
+      assert.equal(body.data?.element_id, "elem-rl-1");
     }
 
     // 11th request for user X must be blocked with 429
-    const resBlocked = await fetch(`${baseUrl}/api/v2/elements/analyze`, {
+    const resBlocked = await fetch(`${baseUrl}/v1/elements/elem-rl-1/analyze`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${userX}`,
       },
-      body: JSON.stringify({
-        elementName: "Silver Blade",
-        imageUrls: ["https://example.com/blade.png"],
-      }),
+      body: JSON.stringify({ element_type: "object" }),
     });
     assert.equal(resBlocked.status, 429, "11th request for user X should return 429");
     const blockedBody = await resBlocked.json();
-    assert.equal(blockedBody.ok, false);
-    assert.equal(blockedBody.code, "RATE_LIMIT_EXCEEDED");
+    assert.equal(blockedBody.error?.type, "rate_limit_error");
+    assert.equal(blockedBody.error?.code, "rate_limit_exceeded");
     assert.ok(resBlocked.headers.has("retry-after"), "Must include Retry-After header");
 
     // User Y should still be allowed
-    const resUserY = await fetch(`${baseUrl}/api/v2/elements/analyze`, {
+    const resUserY = await fetch(`${baseUrl}/v1/elements/elem-rl-1/analyze`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${userY}`,
       },
-      body: JSON.stringify({
-        elementName: "Silver Blade",
-        imageUrls: ["https://example.com/blade.png"],
-      }),
+      body: JSON.stringify({ element_type: "object" }),
     });
     assert.equal(resUserY.status, 200, "User Y should succeed with 200");
   });

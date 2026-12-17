@@ -18,6 +18,7 @@ import {
     envConfig,
     clampBulkDeleteConcurrency,
     runWithConcurrency,
+    parsePaginationParams,
 } from "#shared";
 import { assertOwns } from "#identity/tools";
 import {
@@ -28,6 +29,7 @@ import {
     deleteCharacter,
     deleteElement,
 } from "#media/tools";
+import { projectRepository } from "../db/ProjectRepository.js";
 import { getMediaStatusesByWorkflowIds } from "./workflowMediaStatus.js";
 import { WorkspaceError } from "../errors.js";
 import {
@@ -141,7 +143,13 @@ export class TrashService {
         if (typeof this.authService?.verifyWorkflowOwnership === "function") {
             return this.authService.verifyWorkflowOwnership(assetId, userId, req);
         }
-        return false;
+        try {
+            const owned = await assertOwns("asset", assetId, userId);
+            return Boolean(owned);
+        } catch (err) {
+            if (err?.statusCode === 404 || err?.statusCode === 403) return false;
+            throw err;
+        }
     }
 
     async _verifyAssetOwnershipBulk(assetIds, userId, req = null) {
@@ -151,7 +159,72 @@ export class TrashService {
         if (typeof this.authService?.verifyWorkflowOwnershipBulk === "function") {
             return this.authService.verifyWorkflowOwnershipBulk(assetIds, userId, req);
         }
-        return null;
+        const owned = [];
+        for (const id of assetIds || []) {
+            const ok = await this._verifyAssetOwnership(id, userId, req);
+            if (!ok) return null;
+            owned.push(id);
+        }
+        return owned;
+    }
+
+    async _resolveOptionalProjectId(projectId, userId, { traceId, operation } = {}) {
+        if (projectId === undefined || projectId === null || projectId === "") {
+            return null;
+        }
+        if (typeof projectId !== "string" || !projectId.trim()) {
+            throw new CrudServiceError("project_id must be a non-empty string", {
+                statusCode: 400,
+                errorCode: "INVALID_PARAMETER",
+                param: "project_id",
+                traceId,
+                operation,
+            });
+        }
+        const clean = projectId.trim();
+        if (clean === "default") {
+            const repo =
+                typeof this.db?.projects?.ensureDefaultProject === "function"
+                    ? this.db.projects
+                    : projectRepository;
+            const defaultProject = await repo.ensureDefaultProject(userId);
+            if (!defaultProject?.id) {
+                throw new WorkspaceError(
+                    "DEFAULT_PROJECT_RESOLUTION_FAILED",
+                    "Failed to resolve default project.",
+                    { statusCode: 500 }
+                );
+            }
+            return defaultProject.id;
+        }
+
+        if (typeof this.db?.projects?.findOwnedProject === "function") {
+            const owned = await this.db.projects.findOwnedProject(clean, userId);
+            if (!owned) {
+                throw new CrudServiceError("Project not found", {
+                    statusCode: 404,
+                    errorCode: "PROJECT_NOT_FOUND",
+                    traceId,
+                    operation,
+                });
+            }
+            return clean;
+        }
+        if (typeof this.db?.projects?.findByUser === "function") {
+            const matches = await this.db.projects.findByUser(userId, clean);
+            if (!matches || matches.length === 0) {
+                throw new CrudServiceError("Project not found", {
+                    statusCode: 404,
+                    errorCode: "PROJECT_NOT_FOUND",
+                    traceId,
+                    operation,
+                });
+            }
+            return clean;
+        }
+
+        await assertOwns("project", clean, userId);
+        return clean;
     }
 
     async _deleteAssetDirectly({ assetId, userId, req = null }) {
@@ -1298,6 +1371,592 @@ export class TrashService {
             count: restoredIds.length,
             asset_ids: restoredIds,
             workflow_ids: restoredIds,
+        };
+    }
+
+    // ── Canonical /v1/trash Operations ───────────────────────────────────────
+
+    /**
+     * Lists trashed assets for userId with keyset cursor pagination.
+     * Resolves optional `projectId` (`"default"` -> default project; UUID -> owned check or 404; omitted -> user-wide)
+     * and delegates to `assetService.listTrashedAssets(...)` (shared contract with System 4 Media).
+     */
+    async listTrashed({ userId, projectId = null, limit = 20, cursor = null } = {}) {
+        const start = Date.now();
+        const traceId = randomUUID();
+        const operation = "trash.listTrashed";
+
+        if (!userId) {
+            throw new CrudServiceError("Authentication required", {
+                statusCode: 401,
+                errorCode: "UNAUTHORIZED",
+                traceId,
+                operation,
+            });
+        }
+
+        const { limit: parsedLimit, cursor: parsedCursor } = parsePaginationParams(
+            { limit, cursor },
+            { defaultLimit: 20, maxLimit: 100, mode: "timestamp" }
+        );
+
+        const resolvedProjectId = await this._resolveOptionalProjectId(projectId, userId, {
+            traceId,
+            operation,
+        });
+
+        if (typeof this.assetService?.listTrashedAssets !== "function") {
+            throw new WorkspaceError(
+                "WORKSPACE_CONFIGURATION_ERROR",
+                "AssetService.listTrashedAssets is unavailable.",
+                { statusCode: 500 }
+            );
+        }
+
+        const result = await this.assetService.listTrashedAssets({
+            userId,
+            projectId: resolvedProjectId,
+            limit: parsedLimit,
+            cursor: parsedCursor,
+        });
+
+        const items = Array.isArray(result?.items)
+            ? result.items
+            : (Array.isArray(result?.data) ? result.data : []);
+        const rawMeta = result?.meta && typeof result.meta === "object" ? result.meta : {};
+        const hasMore = Boolean(rawMeta.has_more);
+
+        crudOperationLog({
+            traceId,
+            operation,
+            status: "ok",
+            durationMs: Date.now() - start,
+            count: items.length,
+            projectId: resolvedProjectId || undefined,
+        });
+
+        return {
+            data: items,
+            meta: {
+                limit: Number.isInteger(rawMeta.limit) ? rawMeta.limit : parsedLimit,
+                has_more: hasMore,
+                next_cursor: hasMore ? (rawMeta.next_cursor ?? null) : null,
+            },
+        };
+    }
+
+    /**
+     * Restores a single trashed asset owned by userId.
+     * Throws 404 if missing/foreign, 400 `asset_not_in_trash` if the asset is active (not in trash).
+     * Returns the restored Asset DTO.
+     */
+    async restoreOne({ assetId, userId } = {}) {
+        const start = Date.now();
+        const traceId = randomUUID();
+        const operation = "trash.restoreOne";
+
+        if (!userId) {
+            throw new CrudServiceError("Authentication required", {
+                statusCode: 401,
+                errorCode: "UNAUTHORIZED",
+                traceId,
+                operation,
+            });
+        }
+
+        const cleanId = cleanWorkflowId(assetId);
+        if (!cleanId) {
+            throw new CrudServiceError("asset_id is required", {
+                statusCode: 400,
+                errorCode: "INVALID_PARAMETER",
+                param: "asset_id",
+                traceId,
+                operation,
+            });
+        }
+
+        const isOwned = await this._verifyAssetOwnership(cleanId, userId);
+        if (!isOwned) {
+            throw new CrudServiceError("Asset not found", {
+                statusCode: 404,
+                errorCode: "NOT_FOUND",
+                traceId,
+                operation,
+            });
+        }
+
+        const restoredRow = await this._restoreOne({
+            assetId: cleanId,
+            userId,
+        });
+
+        if (!restoredRow) {
+            throw new CrudServiceError("Asset is not in trash.", {
+                statusCode: 400,
+                errorCode: "ASSET_NOT_IN_TRASH",
+                code: "asset_not_in_trash",
+                traceId,
+                operation,
+            });
+        }
+
+        let restoredDto = null;
+        if (typeof this.assetService?.getAsset === "function") {
+            restoredDto = await this.assetService.getAsset({ assetId: cleanId, userId });
+        } else {
+            const assetRepo = this._getAssetRepo();
+            const fetched =
+                typeof assetRepo?.findById === "function"
+                    ? await assetRepo.findById(cleanId).catch(() => null)
+                    : null;
+            const row = fetched || restoredRow || {};
+            restoredDto = {
+                id: row.id || cleanId,
+                project_id: row.project_id ?? null,
+                folder_id: row.folder_id ?? null,
+                name: row.display_name ?? row.name ?? "Untitled Asset",
+                source_type: row.source_type ?? "generation",
+                source_asset_id: row.source_asset_id ?? null,
+                favorited: Boolean(row.favorited),
+                metadata:
+                    row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
+                        ? row.metadata
+                        : {},
+                deleted_at: null,
+                created_at: row.create_time ?? row.created_at ?? null,
+            };
+        }
+
+        crudOperationLog({
+            traceId,
+            operation,
+            status: "ok",
+            durationMs: Date.now() - start,
+            assetId: cleanId,
+        });
+
+        return restoredDto;
+    }
+
+    /**
+     * Bulk restores trashed assets for userId.
+     * Enforces strict XOR between `assetIds` (non-empty array <= 100) and `all: true` (with optional `projectId`).
+     * Returns `{ restored_count, asset_ids }`.
+     */
+    async restoreBulk({ userId, assetIds, all, projectId = null } = {}) {
+        const start = Date.now();
+        const traceId = randomUUID();
+        const operation = "trash.restoreBulk";
+
+        if (!userId) {
+            throw new CrudServiceError("Authentication required", {
+                statusCode: 401,
+                errorCode: "UNAUTHORIZED",
+                traceId,
+                operation,
+            });
+        }
+
+        if (all !== undefined && typeof all !== "boolean") {
+            throw new CrudServiceError("'all' must be a boolean", {
+                statusCode: 400,
+                errorCode: "INVALID_PARAMETER",
+                param: "all",
+                traceId,
+                operation,
+            });
+        }
+
+        const isAllMode = all === true;
+        const hasAssetIds = assetIds !== undefined;
+
+        if (isAllMode && hasAssetIds) {
+            throw new CrudServiceError("Cannot specify both 'all: true' and 'asset_ids'", {
+                statusCode: 400,
+                errorCode: "INVALID_PARAMETER",
+                param: "asset_ids",
+                traceId,
+                operation,
+            });
+        }
+
+        if (!isAllMode && !hasAssetIds) {
+            throw new CrudServiceError("Either 'all: true' or 'asset_ids' is required", {
+                statusCode: 400,
+                errorCode: "INVALID_PARAMETER",
+                param: "asset_ids",
+                traceId,
+                operation,
+            });
+        }
+
+        let targetIds = null;
+
+        if (isAllMode) {
+            const resolvedProjectId = await this._resolveOptionalProjectId(projectId, userId, {
+                traceId,
+                operation,
+            });
+
+            if (resolvedProjectId) {
+                const assetsRepo = this._getAssetRepo();
+                const assetsResult = await assetsRepo.findByProject(resolvedProjectId, {
+                    partitioned: true,
+                });
+                const trashedAssets = assetsResult?.trashed || [];
+                targetIds = [...new Set(trashedAssets.map((a) => a.id).filter(Boolean))];
+                if (targetIds.length === 0) {
+                    return { restored_count: 0, asset_ids: [] };
+                }
+            }
+        } else {
+            const parsed = parseStrictIdArray(assetIds, undefined, "asset_ids", {
+                stripWorkflowPrefix: true,
+                traceId,
+                operation,
+            });
+            if (parsed.rawCount === 0) {
+                throw new CrudServiceError("asset_ids must contain at least one asset ID", {
+                    statusCode: 400,
+                    errorCode: "INVALID_PARAMETER",
+                    param: "asset_ids",
+                    traceId,
+                    operation,
+                });
+            }
+            if (parsed.rawCount > BULK_DELETE_MAX_ITEMS) {
+                throw new CrudServiceError(
+                    `Cannot restore more than ${BULK_DELETE_MAX_ITEMS} assets per request`,
+                    {
+                        statusCode: 400,
+                        errorCode: "INVALID_PARAMETER",
+                        param: "asset_ids",
+                        details: { max: BULK_DELETE_MAX_ITEMS },
+                        traceId,
+                        operation,
+                    }
+                );
+            }
+
+            const ownedIds = await this._verifyAssetOwnershipBulk(parsed.uniqueIds, userId);
+            if (!ownedIds || ownedIds.length !== parsed.uniqueIds.length) {
+                throw new CrudServiceError("Asset not found", {
+                    statusCode: 404,
+                    errorCode: "NOT_FOUND",
+                    traceId,
+                    operation,
+                });
+            }
+            targetIds = ownedIds;
+        }
+
+        const restoredIds = await this._restoreMany({
+            userId,
+            assetIds: targetIds,
+        });
+
+        crudOperationLog({
+            traceId,
+            operation,
+            status: "ok",
+            durationMs: Date.now() - start,
+            mode: isAllMode ? "all" : "selected",
+            count: restoredIds.length,
+        });
+
+        return {
+            restored_count: restoredIds.length,
+            asset_ids: restoredIds,
+        };
+    }
+
+    /**
+     * Permanently deletes a single trashed asset owned by userId.
+     * Throws 404 if missing/foreign, 400 `asset_not_in_trash` if active, 409 `media_processing` if in-flight.
+     * Returns `{ id, deleted: true, reaped_media_count }`.
+     */
+    async deleteOne({ assetId, userId } = {}) {
+        const start = Date.now();
+        const traceId = randomUUID();
+        const operation = "trash.deleteOne";
+
+        if (!userId) {
+            throw new CrudServiceError("Authentication required", {
+                statusCode: 401,
+                errorCode: "UNAUTHORIZED",
+                traceId,
+                operation,
+            });
+        }
+
+        const cleanId = cleanWorkflowId(assetId);
+        if (!cleanId) {
+            throw new CrudServiceError("asset_id is required", {
+                statusCode: 400,
+                errorCode: "INVALID_PARAMETER",
+                param: "asset_id",
+                traceId,
+                operation,
+            });
+        }
+
+        const isOwned = await this._verifyAssetOwnership(cleanId, userId);
+        if (!isOwned) {
+            throw new CrudServiceError("Asset not found", {
+                statusCode: 404,
+                errorCode: "NOT_FOUND",
+                traceId,
+                operation,
+            });
+        }
+
+        const trashedIds = await this._findUserTrashedWorkflowIds({
+            userId,
+            workflowIds: [cleanId],
+        });
+        if (!Array.isArray(trashedIds) || !trashedIds.includes(cleanId)) {
+            throw new CrudServiceError(
+                "Asset is not in trash and cannot be permanently deleted.",
+                {
+                    statusCode: 400,
+                    errorCode: "ASSET_NOT_IN_TRASH",
+                    code: "asset_not_in_trash",
+                    traceId,
+                    operation,
+                }
+            );
+        }
+
+        const mediaStatusMap = await this._getMediaStatusesByWorkflowIds([cleanId]);
+        if (hasInFlightMedia(mediaStatusMap.get(cleanId))) {
+            throw new MediaConflictError("Cannot delete while media is still processing", {
+                context: { assetId: cleanId, operation },
+            });
+        }
+
+        const deleteRes = await this._deleteAssetDirectly({ assetId: cleanId, userId });
+        const reapedMediaCount = Number(
+            deleteRes?.reaped_media_count ??
+                deleteRes?.deletedOrphanCount ??
+                deleteRes?.deletedMediaCount ??
+                0
+        );
+
+        crudOperationLog({
+            traceId,
+            operation,
+            status: "ok",
+            durationMs: Date.now() - start,
+            assetId: cleanId,
+            reapedMediaCount,
+        });
+
+        return {
+            id: cleanId,
+            deleted: true,
+            reaped_media_count: reapedMediaCount,
+        };
+    }
+
+    /**
+     * Permanently deletes multiple trashed assets or empties trash (`all: true`, optional `projectId`).
+     * Enforces strict XOR between `assetIds` (1..100) and `all: true`.
+     * Returns `{ deleted_count, asset_ids, reaped_media_count }`.
+     */
+    async deleteBulk({ userId, assetIds, all, projectId = null, concurrency } = {}) {
+        const start = Date.now();
+        const traceId = randomUUID();
+        const operation = "trash.deleteBulk";
+
+        if (!userId) {
+            throw new CrudServiceError("Authentication required", {
+                statusCode: 401,
+                errorCode: "UNAUTHORIZED",
+                traceId,
+                operation,
+            });
+        }
+
+        if (all !== undefined && typeof all !== "boolean") {
+            throw new CrudServiceError("'all' must be a boolean", {
+                statusCode: 400,
+                errorCode: "INVALID_PARAMETER",
+                param: "all",
+                traceId,
+                operation,
+            });
+        }
+
+        const isAllMode = all === true;
+        const hasAssetIds = assetIds !== undefined;
+
+        if (isAllMode && hasAssetIds) {
+            throw new CrudServiceError("Cannot specify both 'all: true' and 'asset_ids'", {
+                statusCode: 400,
+                errorCode: "INVALID_PARAMETER",
+                param: "asset_ids",
+                traceId,
+                operation,
+            });
+        }
+
+        if (!isAllMode && !hasAssetIds) {
+            throw new CrudServiceError("Either 'all: true' or 'asset_ids' is required", {
+                statusCode: 400,
+                errorCode: "INVALID_PARAMETER",
+                param: "asset_ids",
+                traceId,
+                operation,
+            });
+        }
+
+        let targetAssetIds = [];
+
+        if (isAllMode) {
+            const resolvedProjectId = await this._resolveOptionalProjectId(projectId, userId, {
+                traceId,
+                operation,
+            });
+
+            if (resolvedProjectId) {
+                const assetsRepo = this._getAssetRepo();
+                const assetsResult = await assetsRepo.findByProject(resolvedProjectId, {
+                    partitioned: true,
+                });
+                const trashedAssets = assetsResult?.trashed || [];
+                const projectTrashedIds = [...new Set(trashedAssets.map((a) => a.id).filter(Boolean))];
+                if (projectTrashedIds.length > 0) {
+                    const verifiedUserTrashedIds = await this._findUserTrashedWorkflowIds({
+                        userId,
+                        workflowIds: projectTrashedIds,
+                    });
+                    const verifiedSet = new Set(verifiedUserTrashedIds || []);
+                    targetAssetIds = projectTrashedIds.filter((id) => verifiedSet.has(id));
+                }
+            } else {
+                const userTrashedIds = await this._findUserTrashedWorkflowIds({ userId });
+                targetAssetIds = [...new Set((userTrashedIds || []).filter(Boolean))];
+            }
+
+            if (targetAssetIds.length === 0) {
+                return {
+                    deleted_count: 0,
+                    asset_ids: [],
+                    reaped_media_count: 0,
+                };
+            }
+        } else {
+            const parsed = parseStrictIdArray(assetIds, undefined, "asset_ids", {
+                stripWorkflowPrefix: true,
+                traceId,
+                operation,
+            });
+
+            if (parsed.rawCount === 0) {
+                throw new CrudServiceError("asset_ids must contain at least one asset ID", {
+                    statusCode: 400,
+                    errorCode: "INVALID_PARAMETER",
+                    param: "asset_ids",
+                    traceId,
+                    operation,
+                });
+            }
+
+            if (parsed.rawCount > BULK_DELETE_MAX_ITEMS) {
+                throw new CrudServiceError(
+                    `Cannot permanently delete more than ${BULK_DELETE_MAX_ITEMS} assets per request`,
+                    {
+                        statusCode: 400,
+                        errorCode: "INVALID_PARAMETER",
+                        param: "asset_ids",
+                        details: { max: BULK_DELETE_MAX_ITEMS },
+                        traceId,
+                        operation,
+                    }
+                );
+            }
+
+            const ownedIds = await this._verifyAssetOwnershipBulk(parsed.uniqueIds, userId);
+            if (!ownedIds || ownedIds.length !== parsed.uniqueIds.length) {
+                throw new CrudServiceError("Asset not found", {
+                    statusCode: 404,
+                    errorCode: "NOT_FOUND",
+                    traceId,
+                    operation,
+                });
+            }
+
+            const trashedIds = await this._findUserTrashedWorkflowIds({
+                userId,
+                workflowIds: ownedIds,
+            });
+            const trashedSet = new Set(trashedIds || []);
+            const nonTrashedIds = ownedIds.filter((id) => !trashedSet.has(id));
+            if (nonTrashedIds.length > 0) {
+                throw new CrudServiceError(
+                    "One or more assets are not in trash and cannot be permanently deleted.",
+                    {
+                        statusCode: 400,
+                        errorCode: "ASSET_NOT_IN_TRASH",
+                        code: "asset_not_in_trash",
+                        traceId,
+                        operation,
+                    }
+                );
+            }
+
+            targetAssetIds = ownedIds;
+        }
+
+        const mediaStatusMap = await this._getMediaStatusesByWorkflowIds(targetAssetIds);
+        const inFlightAssetIds = targetAssetIds.filter((id) =>
+            hasInFlightMedia(mediaStatusMap.get(id))
+        );
+        if (inFlightAssetIds.length > 0) {
+            throw new MediaConflictError("Cannot delete while media is still processing", {
+                context: { assetIds: inFlightAssetIds, operation },
+            });
+        }
+
+        const effectiveConcurrency = clampBulkDeleteConcurrency(
+            concurrency === undefined ? envConfig.bulkDeleteConcurrency : concurrency
+        );
+
+        const perAssetResults = await runWithConcurrency(
+            targetAssetIds,
+            (id) => this._deleteAssetDirectly({ assetId: id, userId }),
+            { concurrency: effectiveConcurrency }
+        );
+
+        const deletedIds = [];
+        let reapedMediaCount = 0;
+
+        for (let i = 0; i < targetAssetIds.length; i += 1) {
+            const res = perAssetResults[i] || {};
+            deletedIds.push(res.assetId || res.workflowId || targetAssetIds[i]);
+            reapedMediaCount += Number(
+                res.reaped_media_count ??
+                    res.deletedOrphanCount ??
+                    res.deletedMediaCount ??
+                    0
+            );
+        }
+
+        crudOperationLog({
+            traceId,
+            operation,
+            status: "ok",
+            durationMs: Date.now() - start,
+            mode: isAllMode ? "all" : "selected",
+            count: deletedIds.length,
+            reapedMediaCount,
+            concurrency: effectiveConcurrency,
+        });
+
+        return {
+            deleted_count: deletedIds.length,
+            asset_ids: deletedIds,
+            reaped_media_count: reapedMediaCount,
         };
     }
 }

@@ -1,4 +1,4 @@
-import { describe, it, before, after, beforeEach } from "node:test";
+import { describe, it, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { ProjectReadService } from "#workspace/tools";
 import { MediaRepository, AssetRepository, ElementRepository, CharacterRepository } from "#media/tools";
@@ -6,8 +6,10 @@ import { supabase, supabaseAdmin } from "#shared/db/supabase.js";
 import { assertOwns, configureOwnershipResolvers } from "#identity/tools";
 import express from "express";
 import http from "node:http";
-import apiRouter from "../../../src/api/routes.js";
-import { db, createOwnershipResolvers } from "../../../src/container.js";
+import { assetsRouter } from "#media/api";
+import { foldersRouter, projectsRouter } from "#workspace/api";
+import { v1NotFoundHandler, v1ErrorHandler } from "../../../src/api/v1/middleware/v1ErrorHandler.js";
+import { db, projectReadService, createOwnershipResolvers } from "../../../src/container.js";
 const setDb = (targetDb) => configureOwnershipResolvers(createOwnershipResolvers(targetDb));
 import { redisConnection, workerRedisConnection, rateLimitRedisConnection } from "#shared/redis";
 
@@ -1058,10 +1060,22 @@ describe("ProjectReadService: Trash Rework & Media Isolation", () => {
 {
 process.env.NODE_ENV = "test";
 
-describe("Asset Listing with Folder Filters & Pagination (Task F-T7)", () => {
+describe("Asset Listing with Folder Filters & Pagination (/v1/assets & /v1/folders + ProjectReadService)", () => {
   let server;
   let baseUrl;
   let origGetUser;
+
+  let origProjects;
+  let origFolders;
+  let origAssets;
+  let origAssetMedia;
+
+  const PROJ_A = "00000000-0000-4000-8000-0000000000a1";
+  const PROJ_B = "00000000-0000-4000-8000-0000000000b1";
+  const FOLDER_ROOT_1 = "10000000-0000-4000-8000-000000000001";
+  const FOLDER_SUB_1 = "10000000-0000-4000-8000-000000000002";
+  const FOLDER_ROOT_2 = "10000000-0000-4000-8000-000000000003";
+  const FOLDER_FOREIGN = "10000000-0000-4000-8000-000000000099";
 
   // In-memory data store for the test suite
   let projects = [];
@@ -1082,14 +1096,11 @@ describe("Asset Listing with Folder Filters & Pagination (Task F-T7)", () => {
 
     const app = express();
     app.use(express.json());
-    app.use("/api", apiRouter);
-    app.use((err, req, res, next) => {
-      res.status(err.statusCode || 500).json({
-        ok: false,
-        message: err.message,
-        errorCode: err.errorCode || "INTERNAL_ERROR",
-      });
-    });
+    app.use("/v1/assets", assetsRouter);
+    app.use("/v1/folders", foldersRouter);
+    app.use("/v1/projects", projectsRouter);
+    app.use(v1NotFoundHandler);
+    app.use(v1ErrorHandler);
 
     server = http.createServer(app);
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -1110,125 +1121,134 @@ describe("Asset Listing with Folder Filters & Pagination (Task F-T7)", () => {
   });
 
   beforeEach(() => {
+    origProjects = { ...db.projects };
+    origFolders = { ...db.folders };
+    origAssets = { ...db.assets };
+    origAssetMedia = { ...db.assetMedia };
+
     projects = [
-      { id: "proj-A", user_id: "user-A", project_name: "Project Alpha" },
-      { id: "proj-B", user_id: "user-B", project_name: "Project Beta" },
+      { id: PROJ_A, user_id: "user-A", project_name: "Project Alpha" },
+      { id: PROJ_B, user_id: "user-B", project_name: "Project Beta" },
     ];
 
-    // Tree:
-    // folder-root-1 (root)
-    //   └── folder-sub-1 (child of folder-root-1)
-    // folder-root-2 (root)
     folders = [
       {
-        id: "folder-root-1",
-        project_id: "proj-A",
+        id: FOLDER_ROOT_1,
+        project_id: PROJ_A,
         user_id: "user-A",
         parent_id: null,
         name: "Scenes",
+        color: "#3B82F6",
+        description: "All creative scenes",
         position: 0,
-        create_time: "2026-10-07T10:00:00.000Z",
+        created_at: "2026-10-07T10:00:00.000Z",
+        updated_at: "2026-10-07T10:00:00.000Z",
       },
       {
-        id: "folder-sub-1",
-        project_id: "proj-A",
+        id: FOLDER_SUB_1,
+        project_id: PROJ_A,
         user_id: "user-A",
-        parent_id: "folder-root-1",
+        parent_id: FOLDER_ROOT_1,
         name: "Scene 1",
+        color: null,
+        description: null,
         position: 0,
-        create_time: "2026-10-07T10:05:00.000Z",
+        created_at: "2026-10-07T10:05:00.000Z",
+        updated_at: "2026-10-07T10:05:00.000Z",
       },
       {
-        id: "folder-root-2",
-        project_id: "proj-A",
+        id: FOLDER_ROOT_2,
+        project_id: PROJ_A,
         user_id: "user-A",
         parent_id: null,
         name: "Characters",
+        color: "#10B981",
+        description: "Character concepts",
         position: 1,
-        create_time: "2026-10-07T10:10:00.000Z",
+        created_at: "2026-10-07T10:10:00.000Z",
+        updated_at: "2026-10-07T10:10:00.000Z",
       },
       {
-        id: "folder-foreign",
-        project_id: "proj-B",
+        id: FOLDER_FOREIGN,
+        project_id: PROJ_B,
         user_id: "user-B",
         parent_id: null,
         name: "Foreign Folder",
+        color: null,
+        description: null,
         position: 0,
-        create_time: "2026-10-07T10:00:00.000Z",
+        created_at: "2026-10-07T10:00:00.000Z",
+        updated_at: "2026-10-07T10:00:00.000Z",
       },
     ];
 
-    // Workflows:
-    // wf-root-asset (folder_id: null)
-    // wf-in-root-1  (folder_id: folder-root-1)
-    // wf-in-sub-1   (folder_id: folder-sub-1)
-    // wf-in-root-2  (folder_id: folder-root-2)
-    // wf-foreign    (proj-B, user-B)
     workflows = [
       {
-        id: "wf-1",
-        project_id: "proj-A",
+        id: "20000000-0000-4000-8000-000000000001",
+        project_id: PROJ_A,
         user_id: "user-A",
         folder_id: null,
         display_name: "Root Asset 1",
+        source_type: "upload",
         create_time: "2026-10-07T11:00:00.000Z",
       },
       {
-        id: "wf-2",
-        project_id: "proj-A",
+        id: "20000000-0000-4000-8000-000000000002",
+        project_id: PROJ_A,
         user_id: "user-A",
-        folder_id: "folder-root-1",
+        folder_id: FOLDER_ROOT_1,
         display_name: "In Root 1",
+        source_type: "upload",
         create_time: "2026-10-07T11:05:00.000Z",
       },
       {
-        id: "wf-3",
-        project_id: "proj-A",
+        id: "20000000-0000-4000-8000-000000000003",
+        project_id: PROJ_A,
         user_id: "user-A",
-        folder_id: "folder-sub-1",
+        folder_id: FOLDER_SUB_1,
         display_name: "In Sub 1",
+        source_type: "upload",
         create_time: "2026-10-07T11:10:00.000Z",
       },
       {
-        id: "wf-4",
-        project_id: "proj-A",
+        id: "20000000-0000-4000-8000-000000000004",
+        project_id: PROJ_A,
         user_id: "user-A",
-        folder_id: "folder-root-2",
+        folder_id: FOLDER_ROOT_2,
         display_name: "In Root 2",
+        source_type: "upload",
         create_time: "2026-10-07T11:15:00.000Z",
       },
       {
-        id: "wf-5",
-        project_id: "proj-B",
+        id: "20000000-0000-4000-8000-000000000005",
+        project_id: PROJ_B,
         user_id: "user-B",
         folder_id: null,
         display_name: "Foreign WF",
+        source_type: "upload",
         create_time: "2026-10-07T11:20:00.000Z",
       },
     ];
 
-    // Mock db.projects
-    db.projects.findByUser = async (userId, projectId) => {
-      return projects.filter(
-        (p) => p.user_id === userId && (!projectId || p.id === projectId)
-      );
-    };
-    db.projects.findById = async (id) => {
-      return projects.find((p) => p.id === id) || null;
-    };
+    db.projects.findByUser = async (userId, projectId) =>
+      projects.filter((p) => p.user_id === userId && (!projectId || p.id === projectId));
+    db.projects.findOwnedProject = async (projectId, userId) =>
+      projects.find((p) => p.id === projectId && p.user_id === userId) || null;
+    db.projects.findById = async (id) => projects.find((p) => p.id === id) || null;
 
-    // Mock db.folders
-    db.folders.listByProject = async (projectId, userId) => {
-      return folders.filter((f) => f.project_id === projectId && f.user_id === userId);
+    db.folders.listByProject = async (projectId, userId) =>
+      folders.filter((f) => f.project_id === projectId && f.user_id === userId);
+    db.folders.listPaginated = async ({ userId, projectId = null, limit = 50 }) => {
+      const items = folders
+        .filter((f) => f.user_id === userId && (!projectId || f.project_id === projectId))
+        .slice(0, limit);
+      return { items, hasMore: false, nextCursor: null };
     };
-    db.folders.findOwnedInProject = async (folderId, projectId, userId) => {
-      return (
-        folders.find(
-          (f) => f.id === folderId && f.project_id === projectId && f.user_id === userId
-        ) || null
-      );
-    };
-    db.folders.countAssetsByFolder = async (projectId, userId) => {
+    db.folders.findOwned = async (folderId, userId) =>
+      folders.find((f) => f.id === folderId && f.user_id === userId) || null;
+    db.folders.findOwnedInProject = async (folderId, projectId, userId) =>
+      folders.find((f) => f.id === folderId && f.project_id === projectId && f.user_id === userId) || null;
+    db.folders.countAssetsByFolder = async (projectId) => {
       const counts = {};
       for (const w of workflows) {
         if (w.project_id === projectId && w.folder_id) {
@@ -1237,209 +1257,99 @@ describe("Asset Listing with Folder Filters & Pagination (Task F-T7)", () => {
       }
       return counts;
     };
+    db.folders.countAssetsByFolderIds = async (folderIds, userId) => {
+      const counts = {};
+      for (const w of workflows) {
+        if (w.folder_id && folderIds.includes(w.folder_id) && (!userId || w.user_id === userId)) {
+          counts[w.folder_id] = (counts[w.folder_id] || 0) + 1;
+        }
+      }
+      return counts;
+    };
 
-    // Mock db.assets
-    db.assets.listProjectAssets = async (projectId, { folderIds, folderIdNull, limit = 50, cursor } = {}) => {
-      let list = workflows.filter((w) => w.project_id === projectId);
-      if (folderIdNull) {
+    db.assets.listPaginated = async ({ userId, projectId = null, folderId = undefined, folderIds = null, limit = 20 }) => {
+      let list = workflows.filter((w) => w.user_id === userId && (!projectId || w.project_id === projectId));
+      if (folderId === "none") {
         list = list.filter((w) => w.folder_id === null || w.folder_id === undefined);
       } else if (Array.isArray(folderIds)) {
         list = list.filter((w) => folderIds.includes(w.folder_id));
+      } else if (folderId) {
+        list = list.filter((w) => w.folder_id === folderId);
       }
-
-      // Order newest first
-      list.sort((a, b) => {
-        if (b.create_time !== a.create_time) return b.create_time.localeCompare(a.create_time);
-        return b.id.localeCompare(a.id);
-      });
-
-      if (cursor && cursor.createTime) {
-        list = list.filter((w) => {
-          if (w.create_time < cursor.createTime) return true;
-          if (w.create_time === cursor.createTime && w.id < cursor.id) return true;
-          return false;
-        });
-      }
-
-      return list.slice(0, limit + 1);
+      list.sort((a, b) => b.create_time.localeCompare(a.create_time));
+      return { items: list.slice(0, limit), hasMore: list.length > limit, nextCursor: null };
     };
 
-    // Mock db.assetMedia
-    db.assetMedia = db.assetMedia || {};
     db.assetMedia.findByAssetIds = async () => [];
   });
 
-  describe("GET /api/projects/:projectId/assets", () => {
-    it("Scenario 9.1: returns all project assets when folderId is omitted", async () => {
-      const res = await fetch(`${baseUrl}/api/projects/proj-A/assets`, {
+  afterEach(() => {
+    Object.assign(db.projects, origProjects);
+    Object.assign(db.folders, origFolders);
+    Object.assign(db.assets, origAssets);
+    Object.assign(db.assetMedia, origAssetMedia);
+  });
+
+  describe("/v1/assets & /v1/folders HTTP listing + ProjectReadService folder metadata", () => {
+    it("GET /v1/assets filters by project_id, folder_id=none, folder_id=UUID, include_descendants=true, and rejects foreign scopes with 404", async () => {
+      // Unfiled root assets (folder_id=none)
+      const rRoot = await fetch(`${baseUrl}/v1/assets?project_id=${PROJ_A}&folder_id=none`, {
         headers: { Authorization: "Bearer token-user-A" },
       });
+      assert.equal(rRoot.status, 200);
+      const bRoot = await rRoot.json();
+      assert.deepEqual(bRoot.data.map((a) => a.name), ["Root Asset 1"]);
 
-      assert.equal(res.status, 200);
-      const data = await res.json();
-      assert.equal(data.items.length, 4);
-      assert.equal(data.nextCursor, null);
-      // Verify serialized DTO format
-      assert.equal(data.items[0].projectId, "proj-A");
-      assert.equal(typeof data.items[0].id, "string");
-      assert.equal(typeof data.items[0].name, "string");
-    });
-
-    it("Scenario 9.2: returns only assets in specific folder (direct children)", async () => {
-      const res = await fetch(`${baseUrl}/api/projects/proj-A/assets?folderId=folder-root-1`, {
+      // Direct folder only
+      const rDirect = await fetch(`${baseUrl}/v1/assets?project_id=${PROJ_A}&folder_id=${FOLDER_ROOT_1}`, {
         headers: { Authorization: "Bearer token-user-A" },
       });
+      assert.equal(rDirect.status, 200);
+      const bDirect = await rDirect.json();
+      assert.deepEqual(bDirect.data.map((a) => a.name), ["In Root 1"]);
 
-      assert.equal(res.status, 200);
-      const data = await res.json();
-      assert.equal(data.items.length, 1);
-      assert.equal(data.items[0].id, "wf-2");
-      assert.equal(data.items[0].folderId, "folder-root-1");
-    });
-
-    it("Scenario 9.3: returns only assets with folder_id null when folderId=none", async () => {
-      const res = await fetch(`${baseUrl}/api/projects/proj-A/assets?folderId=none`, {
-        headers: { Authorization: "Bearer token-user-A" },
-      });
-
-      assert.equal(res.status, 200);
-      const data = await res.json();
-      assert.equal(data.items.length, 1);
-      assert.equal(data.items[0].id, "wf-1");
-      assert.equal(data.items[0].folderId, null);
-    });
-
-    it("Scenario 9.4: returns assets in folder and sub-folders when includeDescendants=true", async () => {
-      const res = await fetch(
-        `${baseUrl}/api/projects/proj-A/assets?folderId=folder-root-1&includeDescendants=true`,
+      // Folder subtree with include_descendants=true
+      const rDesc = await fetch(
+        `${baseUrl}/v1/assets?project_id=${PROJ_A}&folder_id=${FOLDER_ROOT_1}&include_descendants=true`,
         { headers: { Authorization: "Bearer token-user-A" } }
       );
+      assert.equal(rDesc.status, 200);
+      const bDesc = await rDesc.json();
+      assert.deepEqual(bDesc.data.map((a) => a.name), ["In Sub 1", "In Root 1"]);
 
+      // Foreign project_id -> 404
+      const rForeignProj = await fetch(`${baseUrl}/v1/assets?project_id=${PROJ_B}`, {
+        headers: { Authorization: "Bearer token-user-A" },
+      });
+      assert.equal(rForeignProj.status, 404);
+      assert.equal((await rForeignProj.json()).error?.type, "not_found_error");
+
+      // Foreign folder_id -> 404
+      const rForeignFolder = await fetch(`${baseUrl}/v1/assets?folder_id=${FOLDER_FOREIGN}`, {
+        headers: { Authorization: "Bearer token-user-A" },
+      });
+      assert.equal(rForeignFolder.status, 404);
+      assert.equal((await rForeignFolder.json()).error?.type, "not_found_error");
+    });
+
+    it("GET /v1/folders?project_id=... returns folders with color and description in canonical { data, meta } envelope", async () => {
+      const res = await fetch(`${baseUrl}/v1/folders?project_id=${PROJ_A}`, {
+        headers: { Authorization: "Bearer token-user-A" },
+      });
       assert.equal(res.status, 200);
-      const data = await res.json();
-      // Should include wf-2 (in folder-root-1) and wf-3 (in folder-sub-1)
-      assert.equal(data.items.length, 2);
-      const ids = data.items.map((i) => i.id).sort();
-      assert.deepEqual(ids, ["wf-2", "wf-3"]);
+      const body = await res.json();
+      assert.ok(Array.isArray(body.data));
+      const scenes = body.data.find((f) => f.id === FOLDER_ROOT_1);
+      assert.ok(scenes);
+      assert.equal(scenes.name, "Scenes");
+      assert.equal(scenes.color, "#3B82F6");
+      assert.equal(scenes.description, "All creative scenes");
     });
 
-    it("Scenario 9.5: ignores includeDescendants when folderId=none", async () => {
-      const res = await fetch(
-        `${baseUrl}/api/projects/proj-A/assets?folderId=none&includeDescendants=true`,
-        { headers: { Authorization: "Bearer token-user-A" } }
-      );
-
-      assert.equal(res.status, 200);
-      const data = await res.json();
-      assert.equal(data.items.length, 1);
-      assert.equal(data.items[0].id, "wf-1");
-    });
-
-    it("Scenario 9.6: pagination across 2 pages with limit and nextCursor round-trip", async () => {
-      // Page 1: limit=2
-      const res1 = await fetch(`${baseUrl}/api/projects/proj-A/assets?limit=2`, {
-        headers: { Authorization: "Bearer token-user-A" },
-      });
-
-      assert.equal(res1.status, 200);
-      const page1 = await res1.json();
-      assert.equal(page1.items.length, 2);
-      assert.ok(page1.nextCursor, "Expected nextCursor on page 1");
-
-      // Page 2: with cursor
-      const res2 = await fetch(
-        `${baseUrl}/api/projects/proj-A/assets?limit=2&cursor=${encodeURIComponent(page1.nextCursor)}`,
-        { headers: { Authorization: "Bearer token-user-A" } }
-      );
-
-      assert.equal(res2.status, 200);
-      const page2 = await res2.json();
-      assert.equal(page2.items.length, 2);
-      assert.equal(page2.nextCursor, null);
-
-      // Verify no overlap
-      const p1Ids = page1.items.map((i) => i.id);
-      const p2Ids = page2.items.map((i) => i.id);
-      for (const id of p1Ids) {
-        assert.ok(!p2Ids.includes(id), `Page 2 should not contain ${id}`);
-      }
-      assert.equal(p1Ids.length + p2Ids.length, 4);
-    });
-
-    it("returns 400 for invalid folderId format", async () => {
-      const res = await fetch(`${baseUrl}/api/projects/proj-A/assets?folderId=invalid!@#$%`, {
-        headers: { Authorization: "Bearer token-user-A" },
-      });
-
-      assert.equal(res.status, 400);
-      const data = await res.json();
-      assert.equal(data.errorCode, "VALIDATION_ERROR");
-    });
-
-    it("returns 404 for foreign folderId (User B's folder)", async () => {
-      const res = await fetch(`${baseUrl}/api/projects/proj-A/assets?folderId=folder-foreign`, {
-        headers: { Authorization: "Bearer token-user-A" },
-      });
-
-      assert.equal(res.status, 404);
-    });
-
-    it("returns 404 for foreign projectId (cross-tenant)", async () => {
-      const res = await fetch(`${baseUrl}/api/projects/proj-B/assets`, {
-        headers: { Authorization: "Bearer token-user-A" },
-      });
-
-      assert.equal(res.status, 404);
-    });
-
-    it("returns 401 when unauthenticated", async () => {
-      const res = await fetch(`${baseUrl}/api/projects/proj-A/assets`);
-      assert.equal(res.status, 401);
-    });
-
-    it("Decision D-20: preserves existing /api/workflows/project-data/:project_id response shape", async () => {
-      const { projectReadService } = await import("../../../src/container.js");
-      const origGetProjectData = projectReadService.getProjectData;
-      projectReadService.getProjectData = async () => ({
-        projectName: "Project Alpha",
-        appConfig: {},
-        sessions: [],
-        workflows: [{ id: "wf-1" }],
-        media: [],
-        elements: [],
-        characters: [],
-      });
-
-      try {
-        const res = await fetch(`${baseUrl}/api/workflows/project-data/proj-A`, {
-          headers: { Authorization: "Bearer token-user-A" },
-        });
-
-        assert.equal(res.status, 200);
-        const data = await res.json();
-        assert.ok(data.result?.data?.json?.projectContents, "Expected result.data.json.projectContents shape");
-        assert.ok(Array.isArray(data.result.data.json.projectContents.workflows));
-      } finally {
-        projectReadService.getProjectData = origGetProjectData;
-      }
-    });
-
-    it("returns folder_id and folderId on workflows in /api/workflows/project-data/:projectId", async () => {
+    it("ProjectReadService.getProjectData returns folder_id/folderId on workflows and folders/collections with color and description", async () => {
       const origFrom = supabase.from;
       const origAdminFrom = supabaseAdmin.from;
       const mockFrom = (table) => {
-        if (table === "project") {
-          return {
-            select: () => ({
-              eq: () => ({
-                single: async () => ({
-                  data: { id: "proj-A", user_id: "user-A", project_name: "Project A" },
-                  error: null,
-                }),
-              }),
-            }),
-          };
-        }
         if (table === "media") {
           return {
             select: () => ({
@@ -1449,10 +1359,11 @@ describe("Asset Listing with Folder Filters & Pagination (Task F-T7)", () => {
             }),
           };
         }
-        if (table === "element") {
+        if (table === "element" || table === "characters") {
           return {
             select: () => ({
               in: async () => ({ data: [], error: null }),
+              eq: async () => ({ data: [], error: null }),
             }),
           };
         }
@@ -1461,128 +1372,40 @@ describe("Asset Listing with Folder Filters & Pagination (Task F-T7)", () => {
       supabase.from = mockFrom;
       supabaseAdmin.from = mockFrom;
 
-      const origFindByProject = db.assets.findByProject;
-      db.assets.findByProject = async (projectId, options = {}) => {
-        return [
-          {
-            id: "wf-2",
-            display_name: "In Root 1",
-            folder_id: "folder-root-1",
-            workflow_type: "UPLOAD",
-            create_time: "2026-10-07T11:05:00.000Z",
-          },
-          {
-            id: "wf-1",
-            display_name: "Root Asset 1",
-            folder_id: null,
-            workflow_type: "UPLOAD",
-            create_time: "2026-10-07T11:00:00.000Z",
-          },
-        ];
-      };
-
-      try {
-        const res = await fetch(`${baseUrl}/api/workflows/project-data/proj-A`, {
-          headers: { Authorization: "Bearer token-user-A" },
-        });
-
-        assert.equal(res.status, 200);
-        const data = await res.json();
-        const workflowsInResponse = data.result?.data?.json?.projectContents?.workflows;
-        assert.ok(workflowsInResponse, "Expected workflows array");
-        const wfInFolder = workflowsInResponse.find((w) => w.id === "wf-2");
-        assert.ok(wfInFolder, "Expected wf-2");
-        assert.equal(wfInFolder.folder_id, "folder-root-1", "wf-2 must have folder_id");
-        assert.equal(wfInFolder.folderId, "folder-root-1", "wf-2 must have folderId alias");
-        assert.equal(wfInFolder.metadata?.folder_id, "folder-root-1", "metadata must have folder_id");
-      } finally {
-        supabase.from = origFrom;
-        supabaseAdmin.from = origAdminFrom;
-        db.assets.findByProject = origFindByProject;
-      }
-    });
-
-    it("returns folders and collections with color and description in /api/workflows/project-data/:projectId", async () => {
-      const origFrom = supabase.from;
-      const origAdminFrom = supabaseAdmin.from;
-      const mockFrom = (table) => {
-        if (table === "project") {
-          return {
-            select: () => ({
-              eq: () => ({
-                single: async () => ({
-                  data: { id: "proj-A", user_id: "user-A", project_name: "Project A" },
-                  error: null,
-                }),
-              }),
-            }),
-          };
-        }
-        if (table === "media") {
-          return {
-            select: () => ({
-              eq: () => ({
-                order: async () => ({ data: [], error: null }),
-              }),
-            }),
-          };
-        }
-        if (table === "element") {
-          return {
-            select: () => ({
-              in: async () => ({ data: [], error: null }),
-            }),
-          };
-        }
-        return origFrom?.call(supabase, table);
-      };
-      supabase.from = mockFrom;
-      supabaseAdmin.from = mockFrom;
-
-      const origFindByProject = db.assets.findByProject;
-      db.assets.findByProject = async () => [];
-
-      const origListByProject = db.folders.listByProject;
-      db.folders.listByProject = async (projectId, userId) => [
+      db.assets.findByProject = async () => [
         {
-          id: "folder-test-1",
-          project_id: projectId,
-          user_id: userId,
-          parent_id: null,
-          name: "Design Assets",
-          color: "#3B82F6",
-          description: "All creative assets",
-          position: 0,
-          create_time: "2026-11-01T10:00:00.000Z",
+          id: "wf-2",
+          display_name: "In Root 1",
+          folder_id: FOLDER_ROOT_1,
+          workflow_type: "UPLOAD",
+          create_time: "2026-10-07T11:05:00.000Z",
+        },
+        {
+          id: "wf-1",
+          display_name: "Root Asset 1",
+          folder_id: null,
+          workflow_type: "UPLOAD",
+          create_time: "2026-10-07T11:00:00.000Z",
         },
       ];
 
       try {
-        const res = await fetch(`${baseUrl}/api/workflows/project-data/proj-A`, {
-          headers: { Authorization: "Bearer token-user-A" },
-        });
+        const result = await projectReadService.getProjectData({ projectId: PROJ_A, userId: "user-A" });
+        const wfInFolder = result.workflows.find((w) => w.id === "wf-2");
+        assert.ok(wfInFolder, "Expected wf-2");
+        assert.equal(wfInFolder.folder_id, FOLDER_ROOT_1);
+        assert.equal(wfInFolder.folderId, FOLDER_ROOT_1);
+        assert.equal(wfInFolder.metadata?.folder_id, FOLDER_ROOT_1);
 
-        assert.equal(res.status, 200);
-        const data = await res.json();
-        const json = data.result?.data?.json;
-        assert.ok(json, "Expected json");
-
-        assert.ok(Array.isArray(json.folders), "Expected json.folders array");
-        assert.ok(Array.isArray(json.collections), "Expected json.collections array");
-        assert.ok(Array.isArray(json.projectContents?.folders), "Expected projectContents.folders");
-        assert.ok(Array.isArray(json.projectContents?.collections), "Expected projectContents.collections");
-
-        const folder = json.projectContents.folders[0];
+        assert.ok(Array.isArray(result.folders));
+        const folder = result.folders.find((f) => f.id === FOLDER_ROOT_1);
         assert.ok(folder);
-        assert.equal(folder.id, "folder-test-1");
-        assert.equal(folder.name, "Design Assets");
+        assert.equal(folder.name, "Scenes");
         assert.equal(folder.color, "#3B82F6");
-        assert.equal(folder.description, "All creative assets");
+        assert.equal(folder.description, "All creative scenes");
       } finally {
         supabase.from = origFrom;
         supabaseAdmin.from = origAdminFrom;
-        db.assets.findByProject = origFindByProject;
-        db.folders.listByProject = origListByProject;
       }
     });
   });

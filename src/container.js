@@ -11,7 +11,17 @@ import { redisConnection } from "#shared/redis";
 const systemLogger = createLogger("system");
 
 // ─── Repositories ───────────────────────────────────────────────────────────
-import { ProjectRepository, FolderRepository, ProjectService, ProjectReadService, FolderService, TrashService, configureWorkspace } from "#workspace/tools";
+import {
+    ProjectRepository,
+    FolderRepository,
+    ProjectService,
+    ProjectReadService,
+    FolderService,
+    TrashService,
+    configureWorkspace,
+    ensureDefaultProject,
+    resolveProjectId,
+} from "#workspace/tools";
 import {
     GenerationService,
     GenerationRequestService,
@@ -425,9 +435,12 @@ export function createOwnershipResolvers(targetDb) {
     };
 }
 
+const resolveProjectIdHook = (params) => resolveProjectId(params);
+
 configureOwnershipResolvers(createOwnershipResolvers(db));
 configureIdentityHooks({
     ensureWallet: (userId) => walletService?.ensureWallet?.(userId),
+    ensureDefaultProject: (userId) => ensureDefaultProject(userId),
     getCreditBalance,
 });
 
@@ -461,10 +474,21 @@ export const folderService = new FolderService({
     mediaRepo: db.media,
     assetMediaRepo: db.assetMedia,
 });
-export const assetService = new AssetService({ db, storageService, folderService, mediaUploadService });
+export const assetService = new AssetService({
+    db,
+    storageService,
+    folderService,
+    mediaUploadService,
+    resolveProjectId: resolveProjectIdHook,
+});
 folderService.setAssetService(assetService);
 export const assetMediaService = assetService.mediaService;
-export const mediaService = new MediaService({ db });
+export const mediaService = new MediaService({
+    db,
+    storageService,
+    mediaUploadService,
+    resolveProjectId: resolveProjectIdHook,
+});
 
 export const assetUploadService = new AssetUploadService({
     db,
@@ -473,6 +497,7 @@ export const assetUploadService = new AssetUploadService({
     authService: assetService.authService,
     mediaService,
     folderService,
+    resolveProjectId: resolveProjectIdHook,
 });
 
 export const characterMediaService = new CharacterMediaService({
@@ -486,6 +511,7 @@ export const characterService = new CharacterService({
     storageService,
     workflowDispatcher,
     mediaService: characterMediaService,
+    resolveProjectId: resolveProjectIdHook,
 });
 
 export const elementMediaService = new ElementMediaService({
@@ -498,6 +524,7 @@ export const elementService = new ElementService({
     db,
     storageService,
     mediaService: elementMediaService,
+    resolveProjectId: resolveProjectIdHook,
     analysisService: new ElementAnalysisService({
         elementRepo: db.elements,
         elementMediaRepo: db.elementMedia,
@@ -517,7 +544,11 @@ folderService.setPermanentDeleteWorkflow(({ assetId, workflowId, userId, req = n
 );
 
 export const projectReadService = new ProjectReadService({ db, folderService });
-export const projectService = new ProjectService({ projectRepo: db.projects, mediaRepo: db.media });
+export const projectService = new ProjectService({
+    projectRepo: db.projects,
+    mediaRepo: db.media,
+    folderRepo: db.folders,
+});
 export const generationService = new GenerationService({ db });
 export const generationRequestService = new GenerationRequestService({ db, workflowDispatcher, folderService });
 configureCharacters({ characterService, characterMediaService });
@@ -527,6 +558,7 @@ configureAssets({
     assetService,
     trashService,
     projectReadService,
+    resolveProjectId: resolveProjectIdHook,
 });
 configureMedia({
     db,
@@ -537,8 +569,9 @@ configureMedia({
     storageService,
     mediaUploadService,
     mediaService,
+    resolveProjectId: resolveProjectIdHook,
 });
-configureWorkspace({ trashService, projectService, folderService, projectReadService, generationService });
+configureWorkspace({ trashService, projectService, folderService, projectReadService });
 configureGeneration({
     generationService,
     generationRequestService,

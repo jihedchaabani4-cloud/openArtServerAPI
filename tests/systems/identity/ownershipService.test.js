@@ -2,7 +2,8 @@ import { describe, it, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
 import http from "node:http";
-import { charactersRouter, elementRoutes } from "#media/api";
+import { charactersRouter, elementsRouter } from "#media/api";
+import { v1NotFoundHandler, v1ErrorHandler } from "../../../src/api/v1/middleware/v1ErrorHandler.js";
 import { db, characterService, elementService, workflowDispatcher, createOwnershipResolvers } from "../../../src/container.js";
 import { AppError } from "#shared";
 import { rateLimitRedisConnection, redisConnection, workerRedisConnection } from "#shared/redis";
@@ -12,13 +13,13 @@ import { assertOwns, assertOwnsAny, configureOwnershipResolvers } from "#identit
 
 // ─── Source: characterAndElementOwnershipBoundary.test.js ───
 {
-// @covers POST /api/characters/:characterId/generate-sheet
-// @covers PATCH /api/characters/:characterId
-// @covers DELETE /api/characters/:characterId
-// @covers GET /api/v2/elements/:id
-// @covers PATCH /api/v2/elements/:id
-// @covers DELETE /api/v2/elements/:id
-// @covers GET /api/v2/elements/project/:projectId
+// @covers POST /v1/characters/:id/generate-sheet
+// @covers PATCH /v1/characters/:id
+// @covers DELETE /v1/characters/:id
+// @covers GET /v1/elements/:id
+// @covers PATCH /v1/elements/:id
+// @covers DELETE /v1/elements/:id
+// @covers GET /v1/elements?project_id=...
 
 describe("Character and Element Ownership Security & Boundary Tests (Task T2b)", () => {
   let server;
@@ -33,7 +34,9 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
   let mockMedia;
 
   let originalDbCharacters;
+  let originalDbCharacterMedia;
   let originalDbElements;
+  let originalDbElementMedia;
   let originalDbWorkflows;
   let originalDbProjects;
   let originalDbMedia;
@@ -53,14 +56,10 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
 
     const app = express();
     app.use(express.json());
-    app.use("/api/characters", charactersRouter);
-    app.use("/api/v2/elements", elementRoutes);
-    app.use((err, req, res, next) => {
-      res.status(err.statusCode || 500).json({
-        ok: false,
-        message: err.message,
-      });
-    });
+    app.use("/v1/characters", charactersRouter);
+    app.use("/v1/elements", elementsRouter);
+    app.use(v1NotFoundHandler);
+    app.use(v1ErrorHandler);
 
     server = http.createServer(app);
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -106,6 +105,13 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
         name: "Hero A",
         description: "User A's character",
       },
+      {
+        id: "char-user-B",
+        project_id: "proj-user-B",
+        user_id: "user-B",
+        name: "Hero B",
+        description: "User B's character",
+      },
     ];
 
     mockElements = [
@@ -149,7 +155,9 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
     // Back up original repo methods
     originalDbProjects = { ...db.projects };
     originalDbCharacters = { ...db.characters };
+    originalDbCharacterMedia = { ...db.characterMedia };
     originalDbElements = { ...db.elements };
+    originalDbElementMedia = { ...db.elementMedia };
     originalDbWorkflows = { ...db.assets };
     originalDbMedia = { ...db.media };
 
@@ -195,6 +203,8 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
       if (idx !== -1) mockCharacters.splice(idx, 1);
       return true;
     };
+    db.characterMedia.findByCharacter = async () => [];
+    db.characterMedia.unlinkAndReapOrphan = async () => ({ unlinked: false, is_orphan: false });
 
     db.elements.resolveRecord = async (id) =>
       mockElements.find((e) => e.id === id || e.workflow_id === id) || null;
@@ -213,6 +223,8 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
       const wfs = mockWorkflows.filter((w) => w.project_id === projectId).map((w) => w.id);
       return mockElements.filter((e) => wfs.includes(e.workflow_id));
     };
+    db.elementMedia.findByElement = async () => [];
+    db.elementMedia.unlinkAndReapOrphan = async () => ({ unlinked: false, is_orphan: false });
 
     if (db.media) {
       db.media.createMedia = async (data) => {
@@ -233,6 +245,7 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
         enqueueCalls.push(params);
         return {
           taskId: "mock-task-id",
+          executionId: "mock-exec-id",
           status: "processing",
           needsCredits: false,
           message: "Initiated",
@@ -245,7 +258,9 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
   afterEach(() => {
     Object.assign(db.projects, originalDbProjects);
     Object.assign(db.characters, originalDbCharacters);
+    Object.assign(db.characterMedia, originalDbCharacterMedia);
     Object.assign(db.elements, originalDbElements);
+    Object.assign(db.elementMedia, originalDbElementMedia);
     Object.assign(db.assets, originalDbWorkflows);
     if (originalDbMedia) Object.assign(db.media, originalDbMedia);
   });
@@ -253,7 +268,7 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
   // ── CHARACTER TESTS ─────────────────────────────────────────────────────────
 
   it("TEST 1: Character Sheet: User B on User A's character returns 404 and prevents sheet generation", async () => {
-    const res = await fetch(`${baseUrl}/api/characters/char-user-A/generate-sheet`, {
+    const res = await fetch(`${baseUrl}/v1/characters/char-user-A/generate-sheet`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -264,13 +279,13 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
 
     assert.strictEqual(res.status, 404, `Expected HTTP 404 for unowned character but got ${res.status}`);
     const body = await res.json();
-    assert.strictEqual(body.ok, false);
-    assert.match(body.message, /not found/i);
+    assert.strictEqual(body.error?.type, "not_found_error");
+    assert.match(body.error?.message, /not found/i);
     assert.strictEqual(mockCharacters[0].description, "User A's character", "Character must not be mutated");
   });
 
   it("TEST 2: Character Update: User B on User A's character returns 404 and prevents mutation", async () => {
-    const res = await fetch(`${baseUrl}/api/characters/char-user-A`, {
+    const res = await fetch(`${baseUrl}/v1/characters/char-user-A`, {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
@@ -280,12 +295,14 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
     });
 
     assert.strictEqual(res.status, 404, `Expected HTTP 404 for unowned character update but got ${res.status}`);
+    const body = await res.json();
+    assert.strictEqual(body.error?.type, "not_found_error");
     assert.strictEqual(mockCharacters[0].name, "Hero A", "Character name must not be changed");
     assert.strictEqual(mockCharacters[0].description, "User A's character", "Character desc must not be changed");
   });
 
   it("TEST 3: Character Delete: User B on User A's character returns 404 and prevents deletion", async () => {
-    const res = await fetch(`${baseUrl}/api/characters/char-user-A`, {
+    const res = await fetch(`${baseUrl}/v1/characters/char-user-A`, {
       method: "DELETE",
       headers: {
         "Authorization": "Bearer token-user-B",
@@ -293,13 +310,15 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
     });
 
     assert.strictEqual(res.status, 404, `Expected HTTP 404 for unowned character delete but got ${res.status}`);
-    assert.strictEqual(mockCharacters.length, 1, "Character must not be deleted");
+    const body = await res.json();
+    assert.strictEqual(body.error?.type, "not_found_error");
+    assert.strictEqual(mockCharacters.some((c) => c.id === "char-user-A"), true, "Character must not be deleted");
   });
 
   // ── ELEMENT TESTS ───────────────────────────────────────────────────────────
 
   it("TEST 4: Element Read: User B on User A's element returns 404", async () => {
-    const res = await fetch(`${baseUrl}/api/v2/elements/elem-user-A`, {
+    const res = await fetch(`${baseUrl}/v1/elements/elem-user-A`, {
       method: "GET",
       headers: {
         "Authorization": "Bearer token-user-B",
@@ -307,10 +326,12 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
     });
 
     assert.strictEqual(res.status, 404, `Expected HTTP 404 for unowned element read but got ${res.status}`);
+    const body = await res.json();
+    assert.strictEqual(body.error?.type, "not_found_error");
   });
 
   it("TEST 5: Element Update: User B on User A's element returns 404 and prevents mutation", async () => {
-    const res = await fetch(`${baseUrl}/api/v2/elements/elem-user-A`, {
+    const res = await fetch(`${baseUrl}/v1/elements/elem-user-A`, {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
@@ -320,12 +341,14 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
     });
 
     assert.strictEqual(res.status, 404, `Expected HTTP 404 for unowned element update but got ${res.status}`);
+    const body = await res.json();
+    assert.strictEqual(body.error?.type, "not_found_error");
     assert.strictEqual(mockElements[0].name, "Sword A", "Element name must not be mutated");
     assert.strictEqual(mockElements[0].description, "User A's magical sword", "Element desc must not be mutated");
   });
 
   it("TEST 6: Element Delete: User B on User A's element returns 404 and prevents deletion", async () => {
-    const res = await fetch(`${baseUrl}/api/v2/elements/elem-user-A`, {
+    const res = await fetch(`${baseUrl}/v1/elements/elem-user-A`, {
       method: "DELETE",
       headers: {
         "Authorization": "Bearer token-user-B",
@@ -333,11 +356,13 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
     });
 
     assert.strictEqual(res.status, 404, `Expected HTTP 404 for unowned element delete but got ${res.status}`);
+    const body = await res.json();
+    assert.strictEqual(body.error?.type, "not_found_error");
     assert.strictEqual(mockElements.some((e) => e.id === "elem-user-A"), true, "Element must not be deleted");
   });
 
   it("TEST 7: Element List: User B on User A's project returns 404", async () => {
-    const res = await fetch(`${baseUrl}/api/v2/elements/project/proj-user-A`, {
+    const res = await fetch(`${baseUrl}/v1/elements?project_id=proj-user-A`, {
       method: "GET",
       headers: {
         "Authorization": "Bearer token-user-B",
@@ -345,13 +370,15 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
     });
 
     assert.strictEqual(res.status, 404, `Expected HTTP 404 for unowned project element list but got ${res.status}`);
+    const body = await res.json();
+    assert.strictEqual(body.error?.type, "not_found_error");
   });
 
   // ── LEGITIMATE OWNER TESTS ──────────────────────────────────────────────────
 
   it("TEST 8: Character & Element: Legitimate owner User A operations succeed", async () => {
     // 1. Owner updates character
-    const updateRes = await fetch(`${baseUrl}/api/characters/char-user-A`, {
+    const updateRes = await fetch(`${baseUrl}/v1/characters/char-user-A`, {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
@@ -360,26 +387,31 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
       body: JSON.stringify({ name: "Hero A Updated" }),
     });
     assert.strictEqual(updateRes.status, 200);
+    const updateBody = await updateRes.json();
+    assert.strictEqual(updateBody.data?.name, "Hero A Updated");
     assert.strictEqual(mockCharacters[0].name, "Hero A Updated");
 
     // 2. Owner reads element
-    const elemRes = await fetch(`${baseUrl}/api/v2/elements/elem-user-A`, {
+    const elemRes = await fetch(`${baseUrl}/v1/elements/elem-user-A`, {
       method: "GET",
       headers: {
         "Authorization": "Bearer token-user-A",
       },
     });
     assert.strictEqual(elemRes.status, 200);
+    const elemBody = await elemRes.json();
+    assert.strictEqual(elemBody.data?.id, "elem-user-A");
   });
 
   // ── NEW CHARACTER BOUNDARY OWNERSHIP TESTS (OWN-CHAR-1) ──────────────────────
 
-  it("TEST 9 (OWN-CHAR-1): Character Create: User B using User A's character in references returns 404 and creates 0 records", async () => {
+  it("TEST 9 (OWN-CHAR-1): Character Create & Sheet Gen: User B using User A's media or character reference returns 404 with 0 side-effects", async () => {
     workflowCreationCalls = [];
     characterUpsertCalls = [];
     enqueueCalls = [];
 
-    const res = await fetch(`${baseUrl}/api/characters/create`, {
+    // Foreign sheet_media_id on POST /v1/characters
+    const resCreate = await fetch(`${baseUrl}/v1/characters`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -388,66 +420,79 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
       body: JSON.stringify({
         project_id: "proj-user-B",
         name: "Malicious Hero",
+        sheet_media_id: "media-user-A",
+      }),
+    });
+
+    assert.strictEqual(resCreate.status, 404, `Expected HTTP 404 for unowned sheet_media_id but got ${resCreate.status}`);
+    const createBody = await resCreate.json();
+    assert.strictEqual(createBody.error?.type, "not_found_error");
+    assert.strictEqual(workflowCreationCalls.length, 0, "No workflow container must be created on foreign media");
+    assert.strictEqual(characterUpsertCalls.length, 0, "No character record must be created on foreign media");
+
+    // Foreign character in references on POST /v1/characters/:id/generate-sheet
+    const resSheet = await fetch(`${baseUrl}/v1/characters/char-user-B/generate-sheet`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer token-user-B",
+      },
+      body: JSON.stringify({
         prompt: "Stealing User A's character",
         references: ["char-user-A"],
       }),
     });
 
-    assert.strictEqual(res.status, 404, `Expected HTTP 404 for unowned reference character but got ${res.status}`);
-    const body = await res.json();
-    assert.strictEqual(body.ok, false);
-    assert.strictEqual(workflowCreationCalls.length, 0, "No workflow container must be created on foreign reference");
-    assert.strictEqual(characterUpsertCalls.length, 0, "No character record must be created on foreign reference");
+    assert.strictEqual(resSheet.status, 404, `Expected HTTP 404 for unowned reference character but got ${resSheet.status}`);
+    const sheetBody = await resSheet.json();
+    assert.strictEqual(sheetBody.error?.type, "not_found_error");
     assert.strictEqual(enqueueCalls.length, 0, "No generation job must be enqueued on foreign reference");
   });
 
-  it("TEST 10 (OWN-CHAR-1): Character Create: User B using User A's media or element in references returns 404", async () => {
+  it("TEST 10 (OWN-CHAR-1): Character Sheet Gen: User B using User A's element or media in references returns 404", async () => {
     workflowCreationCalls = [];
     characterUpsertCalls = [];
     enqueueCalls = [];
 
     // Reference User A's element
-    const resElem = await fetch(`${baseUrl}/api/characters/create`, {
+    const resElem = await fetch(`${baseUrl}/v1/characters/char-user-B/generate-sheet`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "Authorization": "Bearer token-user-B",
       },
       body: JSON.stringify({
-        project_id: "proj-user-B",
-        name: "Malicious Hero 2",
+        prompt: "Stealing element",
         references: ["elem-user-A"],
       }),
     });
 
     assert.strictEqual(resElem.status, 404, `Expected HTTP 404 for unowned reference element but got ${resElem.status}`);
-    assert.strictEqual(workflowCreationCalls.length, 0, "No workflow created");
-    assert.strictEqual(characterUpsertCalls.length, 0, "No character created");
+    assert.strictEqual(enqueueCalls.length, 0, "No sheet generation enqueued");
 
-    // Reference User A's media (sent as string instead of array)
-    const resMedia = await fetch(`${baseUrl}/api/characters/create`, {
+    // Reference User A's media
+    const resMedia = await fetch(`${baseUrl}/v1/characters/char-user-B/generate-sheet`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "Authorization": "Bearer token-user-B",
       },
       body: JSON.stringify({
-        project_id: "proj-user-B",
-        name: "Malicious Hero 3",
-        references: "media-user-A",
+        prompt: "Stealing media",
+        references: ["media-user-A"],
       }),
     });
 
-    assert.strictEqual(resMedia.status, 404, `Expected HTTP 404 for unowned reference media string but got ${resMedia.status}`);
-    assert.strictEqual(workflowCreationCalls.length, 0, "No workflow created");
+    assert.strictEqual(resMedia.status, 404, `Expected HTTP 404 for unowned reference media but got ${resMedia.status}`);
+    assert.strictEqual(enqueueCalls.length, 0, "No sheet generation enqueued");
   });
 
-  it("TEST 11 (OWN-CHAR-1): Character Create: User B using User A's projectId returns 404", async () => {
+  it("TEST 11 (OWN-CHAR-1): Character Create: User B using User A's project_id returns 404", async () => {
     workflowCreationCalls = [];
     characterUpsertCalls = [];
     enqueueCalls = [];
 
-    const res = await fetch(`${baseUrl}/api/characters/create`, {
+    const res = await fetch(`${baseUrl}/v1/characters`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -456,11 +501,13 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
       body: JSON.stringify({
         project_id: "proj-user-A",
         name: "Hijack Project",
-        prompt: "Hijacking User A's project",
+        description: "Hijacking User A's project",
       }),
     });
 
     assert.strictEqual(res.status, 404, `Expected HTTP 404 for foreign project but got ${res.status}`);
+    const body = await res.json();
+    assert.strictEqual(body.error?.type, "not_found_error");
     assert.strictEqual(workflowCreationCalls.length, 0);
     assert.strictEqual(characterUpsertCalls.length, 0);
   });
@@ -468,7 +515,7 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
   it("TEST 12 (OWN-CHAR-1): Character Sheet Regen: Legitimate owner User A regenerating with foreign reference returns 404", async () => {
     enqueueCalls = [];
 
-    const res = await fetch(`${baseUrl}/api/characters/char-user-A/generate-sheet`, {
+    const res = await fetch(`${baseUrl}/v1/characters/char-user-A/generate-sheet`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -483,13 +530,13 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
     assert.strictEqual(enqueueCalls.length, 0, "No sheet generation job must be enqueued with unowned references");
   });
 
-  it("TEST 13 (OWN-CHAR-1): Legitimate Owner: User A creating character with owned references succeeds and normalizes string to array", async () => {
+  it("TEST 13 (OWN-CHAR-1): Legitimate Owner: User A creates standalone character (201 sync) and triggers generate-sheet with owned references (202 async)", async () => {
     workflowCreationCalls = [];
     characterUpsertCalls = [];
     enqueueCalls = [];
 
-    // Create with string reference "char-user-A"
-    const res = await fetch(`${baseUrl}/api/characters/create`, {
+    // 1. Pure sync CRUD creation via POST /v1/characters
+    const resCreate = await fetch(`${baseUrl}/v1/characters`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -498,19 +545,36 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
       body: JSON.stringify({
         project_id: "proj-user-A",
         name: "Legit Hero A",
-        prompt: "A legitimate character",
-        references: "char-user-A",
+        description: "A legitimate character",
       }),
     });
 
-    assert.strictEqual(res.status, 200, `Expected HTTP 200 for legitimate owner but got ${res.status}`);
-    const body = await res.json();
-    assert.strictEqual(body.ok, true);
+    assert.strictEqual(resCreate.status, 201, `Expected HTTP 201 for legitimate owner but got ${resCreate.status}`);
+    const createBody = await resCreate.json();
+    assert.strictEqual(createBody.data?.name, "Legit Hero A");
     assert.strictEqual(workflowCreationCalls.length, 0, "Standalone character creation must NOT create any workflow row");
     assert.strictEqual(characterUpsertCalls.length, 1);
     assert.strictEqual(characterUpsertCalls[0].workflow_id, undefined, "Dropped workflow_id column must not be sent");
+    assert.strictEqual(enqueueCalls.length, 0, "POST /v1/characters must NOT auto-enqueue AI generation");
+
+    // 2. Explicit async sheet generation with owned reference
+    const resGen = await fetch(`${baseUrl}/v1/characters/char-user-A/generate-sheet`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer token-user-A",
+      },
+      body: JSON.stringify({
+        prompt: "Turnaround sheet",
+        references: ["char-user-A"],
+      }),
+    });
+
+    assert.strictEqual(resGen.status, 202, `Expected HTTP 202 for sheet generation but got ${resGen.status}`);
+    const genBody = await resGen.json();
+    assert.strictEqual(genBody.data?.status, "queued");
     assert.strictEqual(enqueueCalls.length, 1);
-    assert.deepStrictEqual(enqueueCalls[0].references, ["char-user-A"], "String reference must be normalized to array");
+    assert.deepStrictEqual(enqueueCalls[0].references, ["char-user-A"]);
   });
 });
 }

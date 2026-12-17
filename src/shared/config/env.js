@@ -57,6 +57,7 @@ export const envConfig = {
   get isTest() { return (process.env.NODE_ENV || "development") === "test"; },
   get isDevelopment() { return !this.isProduction && !this.isTest; },
   get appName() { return process.env.APP_NAME || "Labveil"; },
+  get apiVersion() { return process.env.API_VERSION || "2026-12-01"; },
   get level() { return process.env.LOG_LEVEL || (this.isProduction ? "info" : "debug"); },
   get prettyPrint() { return this.isDevelopment || process.env.LOG_PRETTY === "true"; },
   get frontendUrl() { return process.env.FRONTEND_URL || ""; },

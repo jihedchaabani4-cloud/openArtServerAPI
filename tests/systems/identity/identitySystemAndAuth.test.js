@@ -8,6 +8,7 @@ import {
   assertOwnsAny,
   toMediaIdList,
   configureOwnershipResolvers,
+  configureIdentityHooks,
   IdentityError,
   IdentityAuthenticationError,
   IdentityForbiddenError,
@@ -17,6 +18,9 @@ import {
   rateLimit,
 } from "#identity/tools";
 import { authRouter } from "#identity/api";
+import * as authControllerNamespace from "../../../src/systems/identity/internal/controllers/authController.js";
+import { AuthService } from "../../../src/systems/identity/internal/services/AuthService.js";
+import cookieParser from "cookie-parser";
 import { signup, login } from "../../../src/systems/identity/internal/controllers/authController.js";
 import { resetLimitersForTest } from "../../../src/systems/identity/internal/middleware/rateLimit.js";
 import { safeCompareSecret } from "../../../src/systems/identity/internal/services/secretComparison.js";
@@ -1759,6 +1763,426 @@ describe("P1-1 — Local JWT / JWKS Verification in requireAuth (zero hot-path a
     assert.equal(getUserCalls, 1, "Fallback to authClient.getUser should run once when local config is missing");
     assert.equal(req.user.id, "remote-fallback-user");
     assert.equal(req.user.email, "fallback@example.com");
+  });
+});
+}
+
+// ─── T2: Identity Auth Precedence, ?api_key= Rejection, Hooks & /v1/auth Cutover ───
+{
+describe("T2 — Identity Auth Security Fixes, ensureDefaultProject Hook & /v1/auth Cutover", () => {
+  const TEST_SUPABASE_URL = "https://t2-identity-test.supabase.co";
+  const TEST_ISSUER = `${TEST_SUPABASE_URL}/auth/v1`;
+  const TEST_HS256_SECRET = "t2-identity-hs256-secret-key-at-least-32-chars!!"; // gate:allow-secret
+
+  function signJwt(payload, secret = TEST_HS256_SECRET) {
+    const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" }), "utf8").toString("base64url");
+    const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+    const sig = crypto.createHmac("sha256", secret).update(`${header}.${body}`, "utf8").digest("base64url");
+    return `${header}.${body}.${sig}`;
+  }
+
+  function makeClaims(sub, overrides = {}) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    return {
+      sub,
+      email: `${sub}@example.com`,
+      role: "authenticated",
+      aud: "authenticated",
+      iss: TEST_ISSUER,
+      iat: nowSec - 10,
+      exp: nowSec + 3600,
+      user_metadata: { full_name: `User ${sub}`, avatar_url: `https://cdn.example.com/${sub}.png` },
+      ...overrides,
+    };
+  }
+
+  describe("1. requireAuth: ?api_key= rejection, Bearer precedence, no cookie fallback, req.auth", () => {
+    let origEnv;
+    let origRefreshSession;
+    let origGetUser;
+    let refreshCalls;
+
+    beforeEach(() => {
+      origEnv = { ...process.env };
+      origRefreshSession = supabase.auth.refreshSession;
+      origGetUser = supabase.auth.getUser;
+      refreshCalls = 0;
+
+      supabase.auth.refreshSession = async () => {
+        refreshCalls++;
+        return {
+          data: {
+            user: { id: "refreshed-cookie-user", email: "cookie@example.com" },
+            session: { access_token: "new-access", refresh_token: "new-refresh" }, // gate:allow-secret
+          },
+          error: null,
+        };
+      };
+
+      resetJwtVerifierForTest();
+      process.env.SUPABASE_URL = TEST_SUPABASE_URL;
+      process.env.SUPABASE_JWT_SECRET = TEST_HS256_SECRET;
+    });
+
+    afterEach(() => {
+      resetJwtVerifierForTest();
+      supabase.auth.refreshSession = origRefreshSession;
+      supabase.auth.getUser = origGetUser;
+      process.env = origEnv;
+    });
+
+    it("immediately rejects ?api_key= query param with 401 api_key_in_query_forbidden even with valid Bearer/cookie", async () => {
+      const validJwt = signJwt(makeClaims("valid-user"));
+
+      for (const req of [
+        {
+          method: "GET",
+          path: "/v1/projects",
+          originalUrl: "/v1/projects?api_key=sk_test_123",
+          query: { api_key: "sk_test_123" },
+          headers: { authorization: `Bearer ${validJwt}` },
+          cookies: { access_token: validJwt },
+        },
+        {
+          method: "GET",
+          path: "/v1/projects",
+          originalUrl: "/v1/projects?API_KEY=sk_upper",
+          headers: {},
+          cookies: { access_token: validJwt },
+        },
+        {
+          method: "GET",
+          path: "/v1/projects",
+          originalUrl: "/v1/projects?api_key=",
+          query: { api_key: "" },
+          headers: {},
+          cookies: {},
+        },
+      ]) {
+        let nextErr = null;
+        await requireAuth(req, {}, (err) => { nextErr = err || null; });
+        assert.ok(nextErr, "Must reject request with ?api_key=");
+        assert.equal(nextErr.statusCode, 401);
+        assert.equal(nextErr.code, "api_key_in_query_forbidden");
+        assert.equal(req.user, undefined);
+      }
+    });
+
+    it("prioritizes Authorization: Bearer over ambient access_token cookie and attaches req.auth", async () => {
+      const bearerJwt = signJwt(makeClaims("bearer-user-1"));
+      const cookieJwt = signJwt(makeClaims("cookie-user-2"));
+
+      const req = {
+        method: "GET",
+        path: "/v1/projects",
+        originalUrl: "/v1/projects",
+        headers: { authorization: `Bearer ${bearerJwt}` },
+        cookies: { access_token: cookieJwt },
+      };
+
+      let nextErr = null;
+      await requireAuth(req, {}, (err) => { nextErr = err || null; });
+      assert.equal(nextErr, null);
+      assert.equal(req.user?.id, "bearer-user-1", "Bearer header MUST win over ambient cookie");
+      assert.deepEqual(req.auth, {
+        type: "session",
+        keyId: null,
+        keyPrefix: null,
+        scopes: ["*"],
+      });
+    });
+
+    it("fails 401 immediately on invalid explicit Authorization: Bearer with ZERO fallback to valid cookies or cookie refresh", async () => {
+      const validCookieJwt = signJwt(makeClaims("ambient-cookie-user"));
+      const invalidBearerJwt = signJwt(makeClaims("attacker"), "wrong-secret-at-least-32-chars-long!!"); // gate:allow-secret
+
+      for (const badAuthHeader of [
+        `Bearer ${invalidBearerJwt}`,
+        "Bearer ",
+        "Basic dXNlcjpwYXNz",
+        "",
+      ]) {
+        const req = {
+          method: "GET",
+          path: "/v1/projects",
+          originalUrl: "/v1/projects",
+          headers: { authorization: badAuthHeader },
+          cookies: {
+            access_token: validCookieJwt,
+            refresh_token: "valid-refresh-cookie", // gate:allow-secret
+          },
+        };
+
+        let nextErr = null;
+        await requireAuth(req, { clearCookie() {}, cookie() {} }, (err) => { nextErr = err || null; });
+        assert.ok(nextErr, `Invalid Authorization header "${badAuthHeader}" must fail 401`);
+        assert.equal(nextErr.statusCode, 401);
+        assert.equal(req.user, undefined, "Must NEVER authenticate as cookie user when explicit Authorization fails");
+      }
+
+      assert.equal(refreshCalls, 0, "Must NEVER invoke cookie refreshSession when explicit Authorization header fails");
+    });
+
+    it("uses cookies and attaches req.auth when NO Authorization header is present", async () => {
+      const cookieJwt = signJwt(makeClaims("cookie-only-user"));
+      const req = {
+        method: "GET",
+        path: "/v1/projects",
+        originalUrl: "/v1/projects",
+        headers: {},
+        cookies: { access_token: cookieJwt },
+      };
+
+      let nextErr = null;
+      await requireAuth(req, {}, (err) => { nextErr = err || null; });
+      assert.equal(nextErr, null);
+      assert.equal(req.user?.id, "cookie-only-user");
+      assert.deepEqual(req.auth, {
+        type: "session",
+        keyId: null,
+        keyPrefix: null,
+        scopes: ["*"],
+      });
+    });
+  });
+
+  describe("2. configureIdentityHooks & ensureDefaultProject eager provisioning", () => {
+    it("invokes both ensureWallet and ensureDefaultProject eagerly and stays non-fatal when either throws", async () => {
+      const calls = [];
+      configureIdentityHooks({
+        ensureWallet: async (uid) => { calls.push(`wallet:${uid}`); },
+        ensureDefaultProject: async (uid) => { calls.push(`project:${uid}`); },
+      });
+
+      try {
+        await AuthService.ensureUserAccount("user-hook-1");
+        assert.deepEqual(calls, ["wallet:user-hook-1", "project:user-hook-1"]);
+
+        // Wallet hook throws -> default project hook still executes, no throw
+        const calls2 = [];
+        configureIdentityHooks({
+          ensureWallet: async () => { throw new Error("wallet boom"); },
+          ensureDefaultProject: async (uid) => { calls2.push(`project:${uid}`); },
+        });
+        await assert.doesNotReject(() => AuthService.ensureUserAccount("user-hook-2"));
+        assert.deepEqual(calls2, ["project:user-hook-2"]);
+
+        // Default project hook throws -> resolves cleanly (non-fatal)
+        configureIdentityHooks({
+          ensureWallet: async () => {},
+          ensureDefaultProject: async () => { throw new Error("project boom"); },
+        });
+        await assert.doesNotReject(() => AuthService.ensureUserAccount("user-hook-3"));
+      } finally {
+        configureIdentityHooks({ ensureWallet: null, ensureDefaultProject: null });
+      }
+    });
+  });
+
+  describe("3. /v1/auth router cutover (envelopes, Cache-Control: no-store, /wallet/balance removed)", () => {
+    let server;
+    let baseUrl;
+    let origEnv;
+    let origSignUp;
+    let origSignIn;
+    let origGetUser;
+
+    before(async () => {
+      origEnv = { ...process.env };
+      origSignUp = supabase.auth.signUp;
+      origSignIn = supabase.auth.signInWithPassword;
+      origGetUser = supabase.auth.getUser;
+
+      resetLimitersForTest();
+      resetJwtVerifierForTest();
+      process.env.SUPABASE_URL = TEST_SUPABASE_URL;
+      process.env.SUPABASE_JWT_SECRET = TEST_HS256_SECRET;
+
+      supabase.auth.signUp = async ({ email }) => {
+        if (email === "confirm@example.com") {
+          return { data: { user: { id: "u-confirm", email }, session: null }, error: null };
+        }
+        return {
+          data: {
+            user: { id: "u-signup", email },
+            session: { access_token: "tok-s", refresh_token: "ref-s" }, // gate:allow-secret
+          },
+          error: null,
+        };
+      };
+
+      supabase.auth.signInWithPassword = async ({ email, password }) => {
+        if (password === "badpass") {
+          return { data: { user: null, session: null }, error: { message: "Invalid login credentials" } };
+        }
+        return {
+          data: {
+            user: { id: "u-login", email },
+            session: { access_token: "tok-l", refresh_token: "ref-l" }, // gate:allow-secret
+          },
+          error: null,
+        };
+      };
+
+      supabase.auth.getUser = async (token) => {
+        if (token === "cookie-tok-valid") {
+          return {
+            data: {
+              user: {
+                id: "u-cookie-me",
+                email: "cookie@example.com",
+                user_metadata: { full_name: "Cookie User", avatar_url: "https://cdn.example.com/c.png" },
+              },
+            },
+            error: null,
+          };
+        }
+        return { data: { user: null }, error: new Error("invalid") };
+      };
+
+      const app = express();
+      app.use(express.json());
+      app.use(cookieParser());
+      app.use("/v1/auth", authRouter);
+
+      server = http.createServer(app);
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+      baseUrl = `http://127.0.0.1:${server.address().port}`;
+    });
+
+    after(async () => {
+      resetLimitersForTest();
+      resetJwtVerifierForTest();
+      supabase.auth.signUp = origSignUp;
+      supabase.auth.signInWithPassword = origSignIn;
+      supabase.auth.getUser = origGetUser;
+      process.env = origEnv;
+      configureIdentityHooks({ ensureWallet: null, ensureDefaultProject: null });
+      if (server) await new Promise((resolve) => server.close(resolve));
+    });
+
+    it("removes GET /wallet/balance from authRouter and getWalletBalance from authController", async () => {
+      assert.equal(authControllerNamespace.getWalletBalance, undefined, "getWalletBalance must be removed");
+      const res = await fetch(`${baseUrl}/v1/auth/wallet/balance`);
+      assert.equal(res.status, 404, "GET /v1/auth/wallet/balance must not exist");
+    });
+
+    it("returns canonical /v1 { data } envelopes and Cache-Control: no-store on signup, login, logout, and me", async () => {
+      const provisioned = [];
+      configureIdentityHooks({
+        ensureWallet: async (uid) => provisioned.push(`w:${uid}`),
+        ensureDefaultProject: async (uid) => provisioned.push(`p:${uid}`),
+      });
+
+      // Signup with session
+      const resSignup = await fetch(`${baseUrl}/v1/auth/signup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "alice@example.com", password: "password123" }),
+      });
+      assert.equal(resSignup.status, 201);
+      assert.equal(resSignup.headers.get("cache-control"), "no-store");
+      assert.deepEqual(await resSignup.json(), {
+        data: {
+          user: { id: "u-signup", email: "alice@example.com" },
+          requires_email_confirmation: false,
+        },
+      });
+      assert.deepEqual(provisioned, ["w:u-signup", "p:u-signup"]);
+
+      // Signup requiring email confirmation
+      const resConfirm = await fetch(`${baseUrl}/v1/auth/signup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "confirm@example.com", password: "password123" }),
+      });
+      assert.equal(resConfirm.status, 201);
+      assert.equal((await resConfirm.json()).data.requires_email_confirmation, true);
+
+      // Login success
+      const resLogin = await fetch(`${baseUrl}/v1/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "alice@example.com", password: "password123" }),
+      });
+      assert.equal(resLogin.status, 200);
+      assert.equal(resLogin.headers.get("cache-control"), "no-store");
+      assert.deepEqual(await resLogin.json(), {
+        data: { user: { id: "u-login", email: "alice@example.com" } },
+      });
+
+      // Login failure -> canonical { error } envelope
+      const resBadLogin = await fetch(`${baseUrl}/v1/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "alice@example.com", password: "badpass" }), // gate:allow-secret
+      });
+      assert.equal(resBadLogin.status, 401);
+      const badLoginBody = await resBadLogin.json();
+      assert.equal(badLoginBody.error.type, "authentication_error");
+      assert.equal(badLoginBody.error.code, "unauthorized");
+
+      // Logout
+      const resLogout = await fetch(`${baseUrl}/v1/auth/logout`, { method: "POST" });
+      assert.equal(resLogout.status, 200);
+      assert.equal(resLogout.headers.get("cache-control"), "no-store");
+      assert.deepEqual(await resLogout.json(), { data: { logged_out: true } });
+
+      // GET /v1/auth/me via Bearer
+      const bearerJwt = signJwt(makeClaims("u-bearer-me"));
+      const resMeBearer = await fetch(`${baseUrl}/v1/auth/me`, {
+        headers: { Authorization: `Bearer ${bearerJwt}` },
+      });
+      assert.equal(resMeBearer.status, 200);
+      assert.equal(resMeBearer.headers.get("cache-control"), "no-store");
+      assert.deepEqual(await resMeBearer.json(), {
+        data: {
+          user: {
+            id: "u-bearer-me",
+            name: "User u-bearer-me",
+            email: "u-bearer-me@example.com",
+            avatar_url: "https://cdn.example.com/u-bearer-me.png",
+          },
+        },
+      });
+
+      // GET /v1/auth/me with invalid Bearer + valid cookie -> 401 (no cookie fallback)
+      const resMeInvalidBearer = await fetch(`${baseUrl}/v1/auth/me`, {
+        headers: {
+          Authorization: "Bearer invalid-jwt",
+          Cookie: "access_token=cookie-tok-valid",
+        },
+      });
+      assert.equal(resMeInvalidBearer.status, 401);
+      const invalidMeBody = await resMeInvalidBearer.json();
+      assert.equal(invalidMeBody.error.type, "authentication_error");
+
+      // GET /v1/auth/me via cookie when no Authorization header
+      const resMeCookie = await fetch(`${baseUrl}/v1/auth/me`, {
+        headers: { Cookie: "access_token=cookie-tok-valid" },
+      });
+      assert.equal(resMeCookie.status, 200);
+      assert.deepEqual(await resMeCookie.json(), {
+        data: {
+          user: {
+            id: "u-cookie-me",
+            name: "Cookie User",
+            email: "cookie@example.com",
+            avatar_url: "https://cdn.example.com/c.png",
+          },
+        },
+      });
+
+      // GET /v1/auth/me unauthenticated -> { data: { user: null } }
+      const resMeAnon = await fetch(`${baseUrl}/v1/auth/me`);
+      assert.equal(resMeAnon.status, 200);
+      assert.deepEqual(await resMeAnon.json(), { data: { user: null } });
+
+      // GET /v1/auth/me?api_key=leak -> 401 api_key_in_query_forbidden
+      const resMeApiKey = await fetch(`${baseUrl}/v1/auth/me?api_key=leak`);
+      assert.equal(resMeApiKey.status, 401);
+      assert.equal((await resMeApiKey.json()).error.code, "api_key_in_query_forbidden");
+    });
   });
 });
 }

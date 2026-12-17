@@ -1,12 +1,25 @@
 /**
- * System 5: Identity & Auth — Auth Controller
+ * System 5: Identity & Auth — /v1/auth Controller
  */
-import { AuthService, mapSessionUser, fetchUserCreditBalance } from "../services/AuthService.js";
+import { AuthService, mapSessionUser } from "../services/AuthService.js";
 import { OAuthService } from "../services/OAuthService.js";
 import { clearAuthCookies } from "../services/cookies.js";
-import { createLogger } from "#shared";
+import { hasApiKeyQueryParam } from "../middleware/auth.js";
+import { IdentityValidationError } from "../errors.js";
+import { AppError, createLogger, getContext, toV1ErrorResponse } from "#shared";
 
 const authLogger = createLogger("auth_api");
+
+function sendV1AuthError(err, req, res, logEvent, logLabel) {
+  const mapped = toV1ErrorResponse(err, { requestId: req?.id ?? getContext()?.requestId ?? null });
+  if (mapped.statusCode >= 500) {
+    authLogger.error({ event: logEvent, err: err?.message || String(err) }, logLabel);
+  }
+  for (const [headerName, headerValue] of Object.entries(mapped.headers || {})) {
+    res.setHeader(headerName, headerValue);
+  }
+  return res.status(mapped.statusCode).json(mapped.body);
+}
 
 export async function signup(req, res) {
   try {
@@ -16,20 +29,14 @@ export async function signup(req, res) {
       res,
     });
 
-    if (result.requiresEmailConfirmation) {
-      return res.status(201).json({
-        message: "Check your email for confirmation",
+    return res.status(201).json({
+      data: {
         user: result.user,
-      });
-    }
-
-    return res.status(201).json({ user: result.user });
+        requires_email_confirmation: Boolean(result.requiresEmailConfirmation),
+      },
+    });
   } catch (err) {
-    if (err.statusCode && err.statusCode < 500) {
-      return res.status(err.statusCode).json({ error: err.message });
-    }
-    authLogger.error({ event: "auth.signup_error", err: err?.message || String(err) }, "Signup error");
-    return res.status(500).json({ error: "Internal server error." });
+    return sendV1AuthError(err, req, res, "auth.signup_error", "Signup error");
   }
 }
 
@@ -41,13 +48,13 @@ export async function login(req, res) {
       res,
     });
 
-    return res.status(200).json({ user: result.user });
+    return res.status(200).json({
+      data: {
+        user: result.user,
+      },
+    });
   } catch (err) {
-    if (err.statusCode && err.statusCode < 500) {
-      return res.status(err.statusCode).json({ error: err.message });
-    }
-    authLogger.error({ event: "auth.login_error", err: err?.message || String(err) }, "Login error");
-    return res.status(500).json({ error: "Internal server error." });
+    return sendV1AuthError(err, req, res, "auth.login_error", "Login error");
   }
 }
 
@@ -56,8 +63,7 @@ export async function googleRedirect(req, res) {
     const url = await OAuthService.getGoogleOAuthUrl(req, res);
     return res.redirect(url);
   } catch (err) {
-    authLogger.error({ event: "auth.google_redirect_error", err: err?.message || String(err) }, "Google redirect error");
-    return res.status(500).json({ error: "Internal server error." });
+    return sendV1AuthError(err, req, res, "auth.google_redirect_error", "Google redirect error");
   }
 }
 
@@ -66,67 +72,104 @@ export async function microsoftRedirect(req, res) {
     const url = await OAuthService.getMicrosoftOAuthUrl(req, res);
     return res.redirect(url);
   } catch (err) {
-    authLogger.error({ event: "auth.microsoft_redirect_error", err: err?.message || String(err) }, "Microsoft redirect error");
-    return res.status(500).json({ error: "Internal server error." });
+    return sendV1AuthError(err, req, res, "auth.microsoft_redirect_error", "Microsoft redirect error");
   }
 }
 
 export async function googleCallback(req, res) {
-  const { code } = req.query;
+  const { code } = req.query || {};
   if (!code) {
-    return res.status(400).json({ error: "Missing authorization code." });
+    return sendV1AuthError(
+      new IdentityValidationError("Missing authorization code."),
+      req,
+      res,
+      "auth.callback_error",
+      "OAuth callback error"
+    );
   }
 
   try {
     const result = await OAuthService.handleCallback(code, req, res);
     return res.redirect(result.frontendUrl);
   } catch (err) {
-    authLogger.error({ event: "auth.callback_error", err: err?.message || String(err) }, "OAuth callback error");
-    return res.status(500).json({ error: "Internal server error." });
+    return sendV1AuthError(err, req, res, "auth.callback_error", "OAuth callback error");
   }
 }
 
 export async function getMe(req, res) {
   res.setHeader("Cache-Control", "no-store");
+
+  if (hasApiKeyQueryParam(req)) {
+    return sendV1AuthError(
+      new AppError(
+        "api_key_in_query_forbidden",
+        "API keys must not be passed in query parameters. Use the Authorization header.",
+        { statusCode: 401, category: "USER_FAULT" }
+      ),
+      req,
+      res,
+      "auth.getMe_error",
+      "getMe error"
+    );
+  }
+
   try {
-    const user = await AuthService.resolveUserFromCookies(req, res);
-    if (!user) {
-      return res.status(200).json({ user: null });
+    let user = null;
+    const rawAuthHeader = req.headers?.authorization ?? req.headers?.Authorization;
+
+    if (typeof rawAuthHeader === "string") {
+      const trimmed = rawAuthHeader.trim();
+      const token = trimmed.toLowerCase().startsWith("bearer ") ? trimmed.slice(7).trim() : "";
+      if (!token) {
+        return sendV1AuthError(
+          new AppError("invalid_token", "Invalid or expired authentication token.", {
+            statusCode: 401,
+            category: "USER_FAULT",
+          }),
+          req,
+          res,
+          "auth.getMe_error",
+          "getMe error"
+        );
+      }
+
+      user = await AuthService.resolveUserFromBearerToken(token);
+      if (!user) {
+        return sendV1AuthError(
+          new AppError("invalid_token", "Invalid or expired authentication token.", {
+            statusCode: 401,
+            category: "USER_FAULT",
+          }),
+          req,
+          res,
+          "auth.getMe_error",
+          "getMe error"
+        );
+      }
+    } else {
+      user = await AuthService.resolveUserFromCookies(req, res);
+      if (!user) {
+        return res.status(200).json({ data: { user: null } });
+      }
     }
 
-    await AuthService.ensureUserAccount(user.id, { email: user.email });
+    await AuthService.ensureUserAccount(user.id);
 
     return res.status(200).json({
-      user: mapSessionUser(user),
+      data: {
+        user: mapSessionUser(user),
+      },
     });
   } catch (err) {
-    authLogger.error({ event: "auth.getMe_error", err: err?.message || String(err) }, "getMe error");
-    return res.status(500).json({ error: "Internal server error." });
+    return sendV1AuthError(err, req, res, "auth.getMe_error", "getMe error");
   }
 }
 
 export async function logout(req, res) {
   clearAuthCookies(res);
-  return res.status(200).json({ message: "Logged out successfully." });
-}
-
-export async function getWalletBalance(req, res) {
-  try {
-    const user = await AuthService.resolveUserFromCookies(req, res);
-    if (!user) {
-      return res.status(401).json({ error: "Unauthorized" });
-    }
-
-    let balance = 0;
-    try {
-      balance = await fetchUserCreditBalance(user.id);
-    } catch {
-      // Fallback if wallet service is not configured
-    }
-
-    return res.status(200).json({ balance });
-  } catch (err) {
-    authLogger.error({ event: "auth.getWalletBalance_error", err: err?.message || String(err) }, "getWalletBalance error");
-    return res.status(500).json({ error: "Internal server error." });
-  }
+  return res.status(200).json({
+    data: {
+      logged_out: true,
+    },
+  });
 }

@@ -554,7 +554,8 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
       // Handled by validateAuthInput => 400 "Valid email is required."
       assert.equal(resNoEmail.status, 400);
       const noEmailBody = await resNoEmail.json();
-      assert.equal(noEmailBody.error, "Valid email is required.");
+      assert.equal(noEmailBody.error?.type, "validation_error");
+      assert.equal(noEmailBody.error?.message, "Valid email is required.");
     } finally {
       await new Promise((resolve) => proxyServer.close(resolve));
     }
@@ -1021,6 +1022,130 @@ describe("RC1.3-W4 — Free AI/Vision Rate Limiting Boundary Tests", () => {
       }),
     });
     assert.equal(resUserY.status, 200, "User Y should succeed with 200");
+  });
+});
+}
+
+// ─── T2: Standard RateLimit-* Headers on 2xx & 429 + Tightest Bucket Precedence ───
+{
+describe("T2 — RateLimit-* Headers (2xx & 429) & Multi-Limiter Tightest Bucket Retention", () => {
+  beforeEach(() => {
+    resetLimitersForTest();
+  });
+
+  afterEach(() => {
+    resetLimitersForTest();
+  });
+
+  it("emits RateLimit-Limit, RateLimit-Remaining, and integer delta RateLimit-Reset on both 2xx and 429 (plus Retry-After on 429)", async () => {
+    const testApp = express();
+    testApp.use(express.json());
+    testApp.post(
+      "/v1/test-rl",
+      (req, res, next) => {
+        req.user = { id: "rl-headers-user-1" };
+        next();
+      },
+      rateLimit("videoGeneration"), // 5 points / 60s
+      (req, res) => res.status(200).json({ data: { ok: true } })
+    );
+
+    const server = http.createServer(testApp);
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+    try {
+      for (let i = 1; i <= 5; i++) {
+        const res = await fetch(`${baseUrl}/v1/test-rl`, { method: "POST" });
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get("ratelimit-limit"), "5");
+        assert.equal(res.headers.get("ratelimit-remaining"), String(5 - i));
+        const resetSec = Number(res.headers.get("ratelimit-reset"));
+        assert.ok(Number.isInteger(resetSec) && resetSec >= 1 && resetSec <= 60, `Expected integer delta-seconds in [1,60], got ${resetSec}`);
+        assert.equal(res.headers.get("retry-after"), null, "2xx response must not include Retry-After");
+      }
+
+      // 6th request -> 429 with RateLimit-* headers, Retry-After, and canonical /v1 { error } envelope
+      const resBlocked = await fetch(`${baseUrl}/v1/test-rl`, { method: "POST" });
+      assert.equal(resBlocked.status, 429);
+      assert.equal(resBlocked.headers.get("ratelimit-limit"), "5");
+      assert.equal(resBlocked.headers.get("ratelimit-remaining"), "0");
+      const resetSec = Number(resBlocked.headers.get("ratelimit-reset"));
+      const retryAfter = Number(resBlocked.headers.get("retry-after"));
+      assert.ok(Number.isInteger(resetSec) && resetSec >= 1);
+      assert.equal(retryAfter, resetSec);
+
+      const body = await resBlocked.json();
+      assert.equal(body.error.type, "rate_limit_error");
+      assert.equal(body.error.code, "rate_limit_exceeded");
+      assert.equal(body.error.retryable, true);
+      assert.equal(body.error.details.retry_after, retryAfter);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it("retains the tightest remaining bucket header when multiple limiters execute on one request", async () => {
+    const origSignIn = supabase?.auth?.signInWithPassword;
+    if (supabase?.auth) {
+      supabase.auth.signInWithPassword = async ({ email }) => ({
+        data: {
+          user: { id: "u-tightest", email },
+          session: { access_token: "a", refresh_token: "r" }, // gate:allow-secret
+        },
+        error: null,
+      });
+    }
+
+    const testApp = express();
+    testApp.set("trust proxy", true);
+    testApp.use(express.json());
+    testApp.use(cookieParser());
+    testApp.use("/v1/auth", authRouter); // loginIp (10/300s) THEN loginEmail (5/900s)
+
+    const server = http.createServer(testApp);
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+    try {
+      const ip = "203.0.113.42";
+
+      // 1st attempt: loginIp remaining=9 (limit 10), loginEmail remaining=4 (limit 5) -> tighter is loginEmail (4)
+      const res1 = await fetch(`${baseUrl}/v1/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": ip },
+        body: JSON.stringify({ email: "first@example.com", password: "password123" }),
+      });
+      assert.equal(res1.status, 200);
+      assert.equal(res1.headers.get("ratelimit-limit"), "5");
+      assert.equal(res1.headers.get("ratelimit-remaining"), "4");
+
+      // Burn 7 more IP attempts with distinct emails so loginIp remaining drops to 2 (10 - 8 = 2)
+      for (let i = 2; i <= 8; i++) {
+        const res = await fetch(`${baseUrl}/v1/auth/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Forwarded-For": ip },
+          body: JSON.stringify({ email: `other-${i}@example.com`, password: "password123" }),
+        });
+        assert.equal(res.status, 200);
+      }
+
+      // 9th attempt with a fresh email: loginIp remaining=1 (limit 10), loginEmail remaining=4 (limit 5)
+      // MUST retain loginIp (remaining=1, limit=10) as the tightest bucket!
+      const res9 = await fetch(`${baseUrl}/v1/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": ip },
+        body: JSON.stringify({ email: "fresh-email@example.com", password: "password123" }),
+      });
+      assert.equal(res9.status, 200);
+      assert.equal(res9.headers.get("ratelimit-limit"), "10");
+      assert.equal(res9.headers.get("ratelimit-remaining"), "1");
+    } finally {
+      if (supabase?.auth && origSignIn) {
+        supabase.auth.signInWithPassword = origSignIn;
+      }
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });
 }

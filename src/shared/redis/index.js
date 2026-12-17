@@ -1,6 +1,17 @@
 import Redis from "ioredis";
 import { createLogger } from "../logger/index.js";
 import { redisConfig } from "../config/index.js";
+import {
+  IDEMPOTENCY_KEY_REGEX,
+  IDEMPOTENCY_IN_FLIGHT_TTL_SEC,
+  IDEMPOTENCY_COMPLETED_TTL_SEC,
+  canonicalizeJson,
+  computeRequestFingerprint,
+  buildIdempotencyRedisKey,
+  createIdempotencyStore,
+  idempotencyStore,
+  _bindDefaultIdempotencyRedis,
+} from "./idempotencyStore.js";
 
 const redisLogger = createLogger("redis");
 
@@ -169,10 +180,31 @@ export async function waitForRateLimitRedis(timeoutMs = 5000, connection = rateL
   return waitForRedisConnection(connection, "RateLimit Redis", timeoutMs);
 }
 
+_bindDefaultIdempotencyRedis(redisConnection);
+
+export {
+  IDEMPOTENCY_KEY_REGEX,
+  IDEMPOTENCY_IN_FLIGHT_TTL_SEC,
+  IDEMPOTENCY_COMPLETED_TTL_SEC,
+  canonicalizeJson,
+  computeRequestFingerprint,
+  buildIdempotencyRedisKey,
+  createIdempotencyStore,
+  idempotencyStore,
+};
+
 export default {
   redisConnection,
   workerRedisConnection,
   rateLimitRedisConnection,
   waitForRedis,
   waitForRateLimitRedis,
+  IDEMPOTENCY_KEY_REGEX,
+  IDEMPOTENCY_IN_FLIGHT_TTL_SEC,
+  IDEMPOTENCY_COMPLETED_TTL_SEC,
+  canonicalizeJson,
+  computeRequestFingerprint,
+  buildIdempotencyRedisKey,
+  createIdempotencyStore,
+  idempotencyStore,
 };

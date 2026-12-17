@@ -40,7 +40,22 @@ import {
 import express from "express";
 import { v1Headers } from "../../src/api/v1/middleware/v1Headers.js";
 import { v1NotFoundHandler, v1ErrorHandler } from "../../src/api/v1/middleware/v1ErrorHandler.js";
-import { redisConnection, workerRedisConnection, rateLimitRedisConnection, waitForRedis, waitForRateLimitRedis } from "#shared/redis";
+import { createIdempotencyMiddleware, idempotencyMiddleware } from "../../src/api/v1/middleware/idempotency.js";
+import {
+  redisConnection,
+  workerRedisConnection,
+  rateLimitRedisConnection,
+  waitForRedis,
+  waitForRateLimitRedis,
+  IDEMPOTENCY_KEY_REGEX,
+  IDEMPOTENCY_IN_FLIGHT_TTL_SEC,
+  IDEMPOTENCY_COMPLETED_TTL_SEC,
+  canonicalizeJson,
+  computeRequestFingerprint,
+  buildIdempotencyRedisKey,
+  createIdempotencyStore,
+  idempotencyStore,
+} from "#shared/redis";
 import { isProductionEnvironment, assertSecurityConfiguredForEnvironment, assertWalletConfiguredForEnvironment, assertRateLimitConfiguredForEnvironment, assetService } from "../../src/container.js";
 import http from "node:http";
 import app from "../../index.js";
@@ -1417,6 +1432,793 @@ describe("T2 — Shared v1 Kernel (apiVersion, X-Request-Id, v1ErrorMapper, curs
           request_id: "boom-500",
         },
       });
+    });
+  });
+});
+}
+
+// ─── P2-T2: 24h Stripe-Grade Redis Idempotency Store & /v1 Middleware Tests ───
+{
+describe("P2-T2 — 24h Redis Idempotency Store (#shared/redis) & /v1 Idempotency Middleware", () => {
+  describe("1. Constants, canonicalizeJson, computeRequestFingerprint & buildIdempotencyRedisKey", () => {
+    it("exports canonical constants and key format regex", () => {
+      assert.equal(IDEMPOTENCY_IN_FLIGHT_TTL_SEC, 60);
+      assert.equal(IDEMPOTENCY_COMPLETED_TTL_SEC, 86400);
+      assert.match("req_123:abc-XYZ.01", IDEMPOTENCY_KEY_REGEX);
+      assert.match("a".repeat(255), IDEMPOTENCY_KEY_REGEX);
+      assert.doesNotMatch("", IDEMPOTENCY_KEY_REGEX);
+      assert.doesNotMatch("a".repeat(256), IDEMPOTENCY_KEY_REGEX);
+      assert.doesNotMatch("bad key with spaces", IDEMPOTENCY_KEY_REGEX);
+      assert.doesNotMatch("bad/key", IDEMPOTENCY_KEY_REGEX);
+      assert.doesNotMatch("bad@key", IDEMPOTENCY_KEY_REGEX);
+      assert.equal(typeof idempotencyStore.acquire, "function");
+      assert.equal(typeof idempotencyStore.complete, "function");
+      assert.equal(typeof idempotencyStore.release, "function");
+      assert.equal(typeof idempotencyStore.resetForTest, "function");
+      assert.equal(typeof idempotencyMiddleware, "function");
+    });
+
+    it("canonicalizeJson serializes objects deterministically, preserves array order, and ignores undefined object keys", () => {
+      assert.equal(canonicalizeJson(null), "null");
+      assert.equal(canonicalizeJson(undefined), "null");
+      assert.equal(canonicalizeJson(true), "true");
+      assert.equal(canonicalizeJson(false), "false");
+      assert.equal(canonicalizeJson(42), "42");
+      assert.equal(canonicalizeJson(NaN), "null");
+      assert.equal(canonicalizeJson(Infinity), "null");
+      assert.equal(canonicalizeJson("hello"), '"hello"');
+
+      const a = {
+        z: 1,
+        a: { d: 4, b: undefined, c: [3, { y: 2, x: 1 }, undefined] },
+        ignored: undefined,
+      };
+      const b = {
+        a: { c: [3, { x: 1, y: 2 }, undefined], d: 4 },
+        z: 1,
+      };
+      assert.equal(
+        canonicalizeJson(a),
+        '{"a":{"c":[3,{"x":1,"y":2},null],"d":4},"z":1}'
+      );
+      assert.equal(canonicalizeJson(a), canonicalizeJson(b));
+
+      // Array order matters
+      assert.notEqual(canonicalizeJson([1, 2]), canonicalizeJson([2, 1]));
+
+      // Date via toJSON
+      const dt = new Date("2026-12-01T00:00:00.000Z");
+      assert.equal(canonicalizeJson({ created: dt }), '{"created":"2026-12-01T00:00:00.000Z"}');
+    });
+
+    it("computeRequestFingerprint produces key-order-independent SHA-256 hex digests", () => {
+      const fp1 = computeRequestFingerprint({
+        method: "post",
+        path: "/v1/generations/",
+        body: { prompt: "cat", model: "flux", params: { width: 1024, height: 768, extra: undefined } },
+      });
+      const fp2 = computeRequestFingerprint({
+        method: "POST",
+        path: "/v1/generations",
+        body: { params: { height: 768, width: 1024 }, model: "flux", prompt: "cat" },
+      });
+      assert.match(fp1, /^[0-9a-f]{64}$/);
+      assert.equal(fp1, fp2);
+
+      // Different payload -> different fingerprint
+      const fpDiffBody = computeRequestFingerprint({
+        method: "POST",
+        path: "/v1/generations",
+        body: { model: "flux", prompt: "dog", params: { width: 1024, height: 768 } },
+      });
+      assert.notEqual(fp1, fpDiffBody);
+
+      // Different method or path -> different fingerprint
+      const fpDiffPath = computeRequestFingerprint({
+        method: "POST",
+        path: "/v1/assets",
+        body: { model: "flux", prompt: "cat", params: { width: 1024, height: 768 } },
+      });
+      assert.notEqual(fp1, fpDiffPath);
+
+      // Missing body normalized to null
+      assert.equal(
+        computeRequestFingerprint({ method: "POST", path: "/v1/test" }),
+        computeRequestFingerprint({ method: "POST", path: "/v1/test", body: null })
+      );
+    });
+
+    it("buildIdempotencyRedisKey namespaces keys by user, method, normalized path, and key", () => {
+      assert.equal(
+        buildIdempotencyRedisKey({
+          userId: "user-42",
+          method: "post",
+          path: "/v1/generations/",
+          idempotencyKey: "idem_001",
+        }),
+        "idem:v1:user-42:POST:/v1/generations:idem_001"
+      );
+      assert.equal(
+        buildIdempotencyRedisKey({
+          userId: null,
+          method: "POST",
+          path: "v1//assets/",
+          idempotencyKey: "k-2",
+        }),
+        "idem:v1:anon:POST:/v1/assets:k-2"
+      );
+    });
+  });
+
+  describe("2. createIdempotencyStore (In-Memory Fallback Mode)", () => {
+    it("enforces atomic acquire -> in_flight -> complete -> replay, payload_mismatch, release, and TTL expiry", async () => {
+      let currentMs = 1_700_000_000_000;
+      const store = createIdempotencyStore({
+        redis: null,
+        useMemoryFallback: true,
+        now: () => currentMs,
+      });
+
+      const fpA = computeRequestFingerprint({ method: "POST", path: "/v1/generations", body: { prompt: "a" } });
+      const fpB = computeRequestFingerprint({ method: "POST", path: "/v1/generations", body: { prompt: "b" } });
+
+      // 1. First acquire -> acquired
+      const acq1 = await store.acquire({
+        userId: "user-1",
+        method: "POST",
+        path: "/v1/generations",
+        idempotencyKey: "key-1",
+        fingerprint: fpA,
+        inFlightTtlSec: 60,
+      });
+      assert.equal(acq1.outcome, "acquired");
+      assert.equal(acq1.key, "idem:v1:user-1:POST:/v1/generations:key-1");
+
+      // 2. Concurrent acquire with same fingerprint -> in_flight
+      const acqInFlight = await store.acquire({
+        userId: "user-1",
+        method: "POST",
+        path: "/v1/generations",
+        idempotencyKey: "key-1",
+        fingerprint: fpA,
+      });
+      assert.equal(acqInFlight.outcome, "in_flight");
+      assert.equal(acqInFlight.entry.state, "in_flight");
+
+      // 3. Concurrent acquire with different fingerprint -> payload_mismatch
+      const acqMismatchInFlight = await store.acquire({
+        userId: "user-1",
+        method: "POST",
+        path: "/v1/generations",
+        idempotencyKey: "key-1",
+        fingerprint: fpB,
+      });
+      assert.equal(acqMismatchInFlight.outcome, "payload_mismatch");
+
+      // 4. Different user with same idempotencyKey -> isolated (acquired)
+      const acqOtherUser = await store.acquire({
+        userId: "user-2",
+        method: "POST",
+        path: "/v1/generations",
+        idempotencyKey: "key-1",
+        fingerprint: fpB,
+      });
+      assert.equal(acqOtherUser.outcome, "acquired");
+
+      // 5. Complete -> subsequent acquire replays exact cached response
+      await store.complete({
+        key: acq1.key,
+        fingerprint: fpA,
+        statusCode: 201,
+        body: { data: { id: "gen_123" } },
+        ttlSec: 86400,
+      });
+
+      const replay = await store.acquire({
+        userId: "user-1",
+        method: "POST",
+        path: "/v1/generations",
+        idempotencyKey: "key-1",
+        fingerprint: fpA,
+      });
+      assert.equal(replay.outcome, "replay");
+      assert.equal(replay.entry.status_code, 201);
+      assert.deepEqual(replay.entry.body, { data: { id: "gen_123" } });
+
+      // 6. Different fingerprint against completed entry -> payload_mismatch
+      const mismatchCompleted = await store.acquire({
+        userId: "user-1",
+        method: "POST",
+        path: "/v1/generations",
+        idempotencyKey: "key-1",
+        fingerprint: fpB,
+      });
+      assert.equal(mismatchCompleted.outcome, "payload_mismatch");
+
+      // 7. After 24h TTL expiry -> re-acquired cleanly
+      currentMs += 86400 * 1000 + 1;
+      const afterExpiry = await store.acquire({
+        userId: "user-1",
+        method: "POST",
+        path: "/v1/generations",
+        idempotencyKey: "key-1",
+        fingerprint: fpB,
+      });
+      assert.equal(afterExpiry.outcome, "acquired");
+
+      // 8. Release deletes key immediately and is idempotent on missing key
+      await store.release({ key: afterExpiry.key });
+      await store.release({ key: "idem:v1:does-not-exist" });
+      const afterRelease = await store.acquire({
+        userId: "user-1",
+        method: "POST",
+        path: "/v1/generations",
+        idempotencyKey: "key-1",
+        fingerprint: fpA,
+      });
+      assert.equal(afterRelease.outcome, "acquired");
+
+      // 9. resetForTest clears all entries
+      store.resetForTest();
+      const afterReset = await store.acquire({
+        userId: "user-1",
+        method: "POST",
+        path: "/v1/generations",
+        idempotencyKey: "key-1",
+        fingerprint: fpB,
+      });
+      assert.equal(afterReset.outcome, "acquired");
+    });
+  });
+
+  describe("3. createIdempotencyStore (Mock-Redis set/get/del & Fail-Open Resilience)", () => {
+    function createMockRedis() {
+      const data = new Map();
+      const calls = [];
+      return {
+        data,
+        calls,
+        async set(key, value, ...args) {
+          calls.push({ op: "set", key, value, args });
+          const hasNx = args.includes("NX");
+          if (hasNx && data.has(key)) {
+            return null;
+          }
+          data.set(key, value);
+          return "OK";
+        },
+        async get(key) {
+          calls.push({ op: "get", key });
+          return data.has(key) ? data.get(key) : null;
+        },
+        async del(key) {
+          calls.push({ op: "del", key });
+          return data.delete(key) ? 1 : 0;
+        },
+      };
+    }
+
+    it("executes atomic SET EX NX -> GET -> SET EX -> DEL protocol on Redis", async () => {
+      const mockRedis = createMockRedis();
+      const store = createIdempotencyStore({ redis: mockRedis, useMemoryFallback: false });
+      const fp1 = computeRequestFingerprint({ method: "POST", path: "/v1/generations", body: { a: 1 } });
+      const fp2 = computeRequestFingerprint({ method: "POST", path: "/v1/generations", body: { a: 2 } });
+
+      // Acquire sets NX with 60s TTL
+      const acq = await store.acquire({
+        userId: "u1",
+        method: "POST",
+        path: "/v1/generations",
+        idempotencyKey: "k-redis-1",
+        fingerprint: fp1,
+        inFlightTtlSec: 60,
+      });
+      assert.equal(acq.outcome, "acquired");
+      assert.equal(mockRedis.calls[0].op, "set");
+      assert.deepEqual(mockRedis.calls[0].args, ["EX", 60, "NX"]);
+
+      // Concurrent acquire -> SET NX returns null -> GET returns in_flight
+      const inflight = await store.acquire({
+        userId: "u1",
+        method: "POST",
+        path: "/v1/generations",
+        idempotencyKey: "k-redis-1",
+        fingerprint: fp1,
+      });
+      assert.equal(inflight.outcome, "in_flight");
+
+      // Complete sets 24h TTL without NX
+      await store.complete({
+        key: acq.key,
+        fingerprint: fp1,
+        statusCode: 201,
+        body: { data: { ok: true } },
+        ttlSec: 86400,
+      });
+      const completeCall = mockRedis.calls.at(-1);
+      assert.equal(completeCall.op, "set");
+      assert.deepEqual(completeCall.args, ["EX", 86400]);
+
+      // Replay returns cached completed entry
+      const replay = await store.acquire({
+        userId: "u1",
+        method: "POST",
+        path: "/v1/generations",
+        idempotencyKey: "k-redis-1",
+        fingerprint: fp1,
+      });
+      assert.equal(replay.outcome, "replay");
+      assert.equal(replay.entry.status_code, 201);
+      assert.deepEqual(replay.entry.body, { data: { ok: true } });
+
+      // Payload mismatch detected
+      const mismatch = await store.acquire({
+        userId: "u1",
+        method: "POST",
+        path: "/v1/generations",
+        idempotencyKey: "k-redis-1",
+        fingerprint: fp2,
+      });
+      assert.equal(mismatch.outcome, "payload_mismatch");
+
+      // Release calls DEL and never throws when key already gone
+      await store.release({ key: acq.key });
+      assert.equal(mockRedis.calls.at(-1).op, "del");
+      assert.equal(mockRedis.data.has(acq.key), false);
+      await store.release({ key: acq.key });
+    });
+
+    it("retries SET NX once on raced expiration (SET NX null -> GET null -> retry SET NX)", async () => {
+      let setAttempts = 0;
+      const raceWinRedis = {
+        async set() {
+          setAttempts += 1;
+          return setAttempts === 2 ? "OK" : null;
+        },
+        async get() {
+          return null;
+        },
+        async del() {
+          return 0;
+        },
+      };
+      const storeWin = createIdempotencyStore({ redis: raceWinRedis, useMemoryFallback: false });
+      const resWin = await storeWin.acquire({
+        userId: "u1",
+        method: "POST",
+        path: "/v1/generations",
+        idempotencyKey: "k-race-win",
+        fingerprint: "fp-race",
+      });
+      assert.equal(resWin.outcome, "acquired");
+      assert.equal(setAttempts, 2);
+
+      // If retry SET NX also returns null and GET is still null -> returns in_flight
+      const raceLoseRedis = {
+        async set() { return null; },
+        async get() { return null; },
+        async del() { return 0; },
+      };
+      const storeLose = createIdempotencyStore({ redis: raceLoseRedis, useMemoryFallback: false });
+      const resLose = await storeLose.acquire({
+        userId: "u1",
+        method: "POST",
+        path: "/v1/generations",
+        idempotencyKey: "k-race-lose",
+        fingerprint: "fp-race",
+      });
+      assert.equal(resLose.outcome, "in_flight");
+    });
+
+    it("fails open cleanly (bypassed: true) on runtime Redis errors or unavailable connection when useMemoryFallback=false", async () => {
+      const brokenRedis = {
+        async set() { throw new Error("ECONNREFUSED 127.0.0.1:6379"); },
+        async get() { throw new Error("ECONNREFUSED 127.0.0.1:6379"); },
+        async del() { throw new Error("ECONNREFUSED 127.0.0.1:6379"); },
+      };
+      const brokenStore = createIdempotencyStore({ redis: brokenRedis, useMemoryFallback: false });
+      const acqRes = await brokenStore.acquire({
+        userId: "u1",
+        method: "POST",
+        path: "/v1/generations",
+        idempotencyKey: "k-outage",
+        fingerprint: "fp-outage",
+      });
+      assert.equal(acqRes.outcome, "acquired");
+      assert.equal(acqRes.bypassed, true);
+
+      const compRes = await brokenStore.complete({
+        key: acqRes.key,
+        fingerprint: "fp-outage",
+        statusCode: 201,
+        body: { ok: true },
+      });
+      assert.equal(compRes.ok, false);
+      assert.equal(compRes.bypassed, true);
+
+      const relRes = await brokenStore.release({ key: acqRes.key });
+      assert.equal(relRes.ok, false);
+      assert.equal(relRes.bypassed, true);
+
+      // Disconnected ioredis client (status === "close") with useMemoryFallback=false
+      const disconnectedRedis = {
+        status: "close",
+        async set() { throw new Error("should not call set when disconnected"); },
+        async get() { throw new Error("should not call get when disconnected"); },
+        async del() { throw new Error("should not call del when disconnected"); },
+      };
+      const disconnStore = createIdempotencyStore({ redis: disconnectedRedis, useMemoryFallback: false });
+      const disconnAcq = await disconnStore.acquire({
+        userId: "u1",
+        method: "POST",
+        path: "/v1/generations",
+        idempotencyKey: "k-disconn",
+        fingerprint: "fp-disconn",
+      });
+      assert.equal(disconnAcq.outcome, "acquired");
+      assert.equal(disconnAcq.bypassed, true);
+    });
+  });
+
+  describe("4. Express HTTP Integration Tests (createIdempotencyMiddleware + v1Headers + v1ErrorHandler)", () => {
+    let server;
+    let baseUrl;
+    let store;
+    let handlerCalls;
+    let failMode;
+    let slowGate;
+    let slowStarted;
+
+    before(async () => {
+      store = createIdempotencyStore({ redis: null, useMemoryFallback: true });
+
+      const testApp = express();
+      testApp.use(requestLogger());
+      testApp.use("/v1", v1Headers);
+      testApp.use("/v1", express.json());
+      // Simulated auth middleware attaching req.user
+      testApp.use("/v1", (req, res, next) => {
+        req.user = { id: req.get("X-Test-User") || "user-idem-1" };
+        next();
+      });
+
+      const optionalIdem = createIdempotencyMiddleware({ store, required: false });
+      const requiredIdem = createIdempotencyMiddleware({ store, required: true });
+
+      testApp.post("/v1/generations", optionalIdem, async (req, res, next) => {
+        handlerCalls += 1;
+
+        if (failMode === "402") {
+          return next(new InsufficientCreditsError(50, 10));
+        }
+        if (failMode === "500") {
+          return next(new Error("Simulated DB crash secret=leak"));
+        }
+        if (failMode === "plain-500") {
+          return res.status(500).send("plain failure");
+        }
+        if (slowGate) {
+          if (slowStarted) slowStarted();
+          await slowGate;
+        }
+
+        return res.status(201).json({
+          data: {
+            id: `gen_${handlerCalls}`,
+            prompt: req.body?.prompt,
+            idempotency_key: req.idempotencyKey ?? null,
+            fingerprint: req.idempotencyFingerprint ?? null,
+          },
+        });
+      });
+
+      testApp.post("/v1/required-idem", requiredIdem, (req, res) => {
+        handlerCalls += 1;
+        return res.status(201).json({ data: { call: handlerCalls, key: req.idempotencyKey } });
+      });
+
+      testApp.use("/v1", v1NotFoundHandler);
+      testApp.use("/v1", v1ErrorHandler);
+
+      server = http.createServer(testApp);
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+      baseUrl = `http://127.0.0.1:${server.address().port}`;
+    });
+
+    beforeEach(() => {
+      store.resetForTest();
+      handlerCalls = 0;
+      failMode = null;
+      slowGate = null;
+      slowStarted = null;
+    });
+
+    after(async () => {
+      if (server) await new Promise((resolve) => server.close(resolve));
+    });
+
+    it("rejects invalid Idempotency-Key with 400 invalid_idempotency_key and missing required key with 400 missing_idempotency_key", async () => {
+      // Invalid header characters
+      const resBad = await fetch(`${baseUrl}/v1/generations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "invalid key with spaces!",
+          "X-Request-Id": "idem_bad_1",
+        },
+        body: JSON.stringify({ prompt: "sunset" }),
+      });
+      assert.equal(resBad.status, 400);
+      assert.equal(resBad.headers.get("x-api-version"), envConfig.apiVersion);
+      const badBody = await resBad.json();
+      assert.equal(badBody.error.type, "validation_error");
+      assert.equal(badBody.error.code, "invalid_idempotency_key");
+      assert.equal(badBody.error.param, "Idempotency-Key");
+      assert.equal(badBody.error.request_id, "idem_bad_1");
+      assert.equal(handlerCalls, 0);
+
+      // Overlong header (> 255 chars)
+      const resTooLong = await fetch(`${baseUrl}/v1/generations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "k".repeat(256),
+        },
+        body: JSON.stringify({ prompt: "sunset" }),
+      });
+      assert.equal(resTooLong.status, 400);
+      assert.equal((await resTooLong.json()).error.code, "invalid_idempotency_key");
+
+      // Required mode with absent header -> 400 missing_idempotency_key
+      const resMissing = await fetch(`${baseUrl}/v1/required-idem`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "sunset" }),
+      });
+      assert.equal(resMissing.status, 400);
+      const missingBody = await resMissing.json();
+      assert.equal(missingBody.error.type, "validation_error");
+      assert.equal(missingBody.error.code, "missing_idempotency_key");
+      assert.equal(missingBody.error.param, "Idempotency-Key");
+      assert.equal(handlerCalls, 0);
+
+      // Optional mode with absent header -> passes through normally
+      const resOpt = await fetch(`${baseUrl}/v1/generations`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "no-key" }),
+      });
+      assert.equal(resOpt.status, 201);
+      assert.equal(resOpt.headers.get("idempotency-key"), null);
+      assert.equal(resOpt.headers.get("idempotency-replayed"), null);
+      assert.equal(handlerCalls, 1);
+    });
+
+    it("executes first POST -> 201 + Idempotency-Key (no Idempotency-Replayed) and replays duplicate POST even with different JSON key order", async () => {
+      const firstRes = await fetch(`${baseUrl}/v1/generations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "idempotency-key": "  gen-order-test:001  ",
+        },
+        body: JSON.stringify({
+          prompt: "cyberpunk skyline",
+          model: "flux-pro",
+          options: { steps: 30, cfg: 7.5 },
+        }),
+      });
+      assert.equal(firstRes.status, 201);
+      assert.equal(firstRes.headers.get("idempotency-key"), "gen-order-test:001");
+      assert.equal(firstRes.headers.get("idempotency-replayed"), null);
+      const firstBody = await firstRes.json();
+      assert.equal(firstBody.data.id, "gen_1");
+      assert.equal(firstBody.data.idempotency_key, "gen-order-test:001");
+      assert.match(firstBody.data.fingerprint, /^[0-9a-f]{64}$/);
+      assert.equal(handlerCalls, 1);
+
+      // Duplicate POST with identical logical payload serialized in a different key order
+      const replayRes = await fetch(`${baseUrl}/v1/generations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "gen-order-test:001",
+        },
+        body: JSON.stringify({
+          options: { cfg: 7.5, steps: 30 },
+          model: "flux-pro",
+          prompt: "cyberpunk skyline",
+        }),
+      });
+      assert.equal(replayRes.status, 201);
+      assert.equal(replayRes.headers.get("idempotency-key"), "gen-order-test:001");
+      assert.equal(replayRes.headers.get("idempotency-replayed"), "true");
+      const replayBody = await replayRes.json();
+      assert.deepEqual(replayBody, firstBody);
+      assert.equal(handlerCalls, 1, "Handler must be invoked ONCE across original + replayed requests");
+    });
+
+    it("rejects duplicate POST with different payload as 422 idempotency_key_reused_with_different_payload", async () => {
+      const res1 = await fetch(`${baseUrl}/v1/generations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "gen-mismatch-001",
+        },
+        body: JSON.stringify({ prompt: "mountain lake", aspect_ratio: "16:9" }),
+      });
+      assert.equal(res1.status, 201);
+      assert.equal(handlerCalls, 1);
+
+      const res2 = await fetch(`${baseUrl}/v1/generations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "gen-mismatch-001",
+        },
+        body: JSON.stringify({ prompt: "desert dunes", aspect_ratio: "16:9" }),
+      });
+      assert.equal(res2.status, 422);
+      const body2 = await res2.json();
+      assert.equal(body2.error.type, "validation_error");
+      assert.equal(body2.error.code, "idempotency_key_reused_with_different_payload");
+      assert.equal(body2.error.param, "Idempotency-Key");
+      assert.equal(body2.error.retryable, false);
+      assert.equal(handlerCalls, 1);
+    });
+
+    it("rejects concurrent in-flight POST with 409 idempotency_request_in_progress + Retry-After: 1, then replays after completion", async () => {
+      let releaseFirst;
+      slowGate = new Promise((resolve) => {
+        releaseFirst = resolve;
+      });
+      const firstEnteredHandler = new Promise((resolve) => {
+        slowStarted = resolve;
+      });
+
+      const payload = JSON.stringify({ prompt: "slow-render", seed: 42 });
+      const firstPromise = fetch(`${baseUrl}/v1/generations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "gen-inflight-001",
+        },
+        body: payload,
+      });
+
+      // Wait until the first request has acquired the lock and entered the route handler
+      await firstEnteredHandler;
+
+      // Second concurrent request arrives while first is still in flight
+      const concurrentRes = await fetch(`${baseUrl}/v1/generations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "gen-inflight-001",
+        },
+        body: payload,
+      });
+      assert.equal(concurrentRes.status, 409);
+      assert.equal(concurrentRes.headers.get("retry-after"), "1");
+      const concurrentBody = await concurrentRes.json();
+      assert.equal(concurrentBody.error.type, "conflict_error");
+      assert.equal(concurrentBody.error.code, "idempotency_request_in_progress");
+      assert.equal(concurrentBody.error.retryable, true);
+      assert.equal(handlerCalls, 1);
+
+      // Allow first request to complete
+      releaseFirst();
+      const firstRes = await firstPromise;
+      assert.equal(firstRes.status, 201);
+      assert.equal(firstRes.headers.get("idempotency-key"), "gen-inflight-001");
+      assert.equal(firstRes.headers.get("idempotency-replayed"), null);
+      const firstBody = await firstRes.json();
+
+      // Subsequent retry now replays cached 201
+      const replayRes = await fetch(`${baseUrl}/v1/generations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "gen-inflight-001",
+        },
+        body: payload,
+      });
+      assert.equal(replayRes.status, 201);
+      assert.equal(replayRes.headers.get("idempotency-replayed"), "true");
+      assert.deepEqual(await replayRes.json(), firstBody);
+      assert.equal(handlerCalls, 1);
+    });
+
+    it("releases Idempotency-Key immediately on 402 insufficient_credits and 500 errors so immediate retry succeeds with 201", async () => {
+      const payload = JSON.stringify({ prompt: "expensive-video" });
+
+      // 1. 402 InsufficientCreditsError -> releases key before response
+      failMode = "402";
+      const res402 = await fetch(`${baseUrl}/v1/generations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "gen-retry-after-402",
+        },
+        body: payload,
+      });
+      assert.equal(res402.status, 402);
+      const body402 = await res402.json();
+      assert.equal(body402.error.type, "billing_error");
+      assert.equal(body402.error.code, "insufficient_credits");
+      assert.equal(handlerCalls, 1);
+
+      // Immediate retry after topping up credits -> succeeds fresh with 201
+      failMode = null;
+      const retry402 = await fetch(`${baseUrl}/v1/generations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "gen-retry-after-402",
+        },
+        body: payload,
+      });
+      assert.equal(retry402.status, 201);
+      assert.equal(retry402.headers.get("idempotency-key"), "gen-retry-after-402");
+      assert.equal(retry402.headers.get("idempotency-replayed"), null);
+      const retry402Body = await retry402.json();
+      assert.equal(retry402Body.data.id, "gen_2");
+      assert.equal(handlerCalls, 2);
+
+      // 2. 500 internal error -> releases key before response
+      failMode = "500";
+      const res500 = await fetch(`${baseUrl}/v1/generations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "gen-retry-after-500",
+        },
+        body: payload,
+      });
+      assert.equal(res500.status, 500);
+      const body500 = await res500.json();
+      assert.equal(body500.error.code, "internal_server_error");
+      assert.equal(handlerCalls, 3);
+
+      // Immediate retry -> succeeds fresh with 201
+      failMode = null;
+      const retry500 = await fetch(`${baseUrl}/v1/generations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "gen-retry-after-500",
+        },
+        body: payload,
+      });
+      assert.equal(retry500.status, 201);
+      assert.equal(retry500.headers.get("idempotency-key"), "gen-retry-after-500");
+      assert.equal(retry500.headers.get("idempotency-replayed"), null);
+      assert.equal(handlerCalls, 4);
+
+      // 3. Non-JSON 500 response -> releases key via close/finish cleanup
+      failMode = "plain-500";
+      const resPlain = await fetch(`${baseUrl}/v1/generations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "gen-retry-after-plain",
+        },
+        body: payload,
+      });
+      assert.equal(resPlain.status, 500);
+      await resPlain.text();
+
+      failMode = null;
+      const retryPlain = await fetch(`${baseUrl}/v1/generations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "gen-retry-after-plain",
+        },
+        body: payload,
+      });
+      assert.equal(retryPlain.status, 201);
+      assert.equal(retryPlain.headers.get("idempotency-key"), "gen-retry-after-plain");
+      assert.equal(handlerCalls, 6);
     });
   });
 });

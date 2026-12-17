@@ -12,10 +12,14 @@ import {
   googleCallback,
   getMe,
   logout,
-  getWalletBalance,
 } from "../internal/controllers/authController.js";
 
 export const authRouter = Router();
+
+authRouter.use((req, res, next) => {
+  res.setHeader("Cache-Control", "no-store");
+  next();
+});
 
 authRouter.post("/signup", rateLimit("signupIp"), signup);
 authRouter.post("/login", rateLimit("loginIp"), rateLimit("loginEmail"), login);
@@ -24,4 +28,3 @@ authRouter.get("/microsoft", microsoftRedirect);
 authRouter.get("/callback", googleCallback);
 authRouter.get("/me", getMe);
 authRouter.post("/logout", logout);
-authRouter.get("/wallet/balance", getWalletBalance);

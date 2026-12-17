@@ -26,7 +26,20 @@ import {
   normalizeAllowedMediaTypes,
   scrubSensitiveText,
   sanitizePublicError,
+  V1_ERROR_TYPES,
+  toV1ErrorResponse,
+  encodeCursor,
+  decodeCursor,
+  parsePaginationParams,
+  validateSchema,
+  z,
+  requestLogger,
+  resolveRequestId,
+  REQUEST_ID_REGEX,
 } from "#shared";
+import express from "express";
+import { v1Headers } from "../../src/api/v1/middleware/v1Headers.js";
+import { v1NotFoundHandler, v1ErrorHandler } from "../../src/api/v1/middleware/v1ErrorHandler.js";
 import { redisConnection, workerRedisConnection, rateLimitRedisConnection, waitForRedis, waitForRateLimitRedis } from "#shared/redis";
 import { isProductionEnvironment, assertSecurityConfiguredForEnvironment, assertWalletConfiguredForEnvironment, assertRateLimitConfiguredForEnvironment, assetService } from "../../src/container.js";
 import http from "node:http";
@@ -910,5 +923,497 @@ describe("P2-1 — /ready Probe (RATE_LIMIT_STORE modes) & waitForRedis startup 
         assert.equal(slowConn.listenerCount("ready"), 0, "Must clean up ready listener on timeout");
         assert.equal(slowConn.listenerCount("error"), 0, "Must clean up error listener on timeout");
     });
+});
+}
+
+// ─── T2: Shared v1 Kernel & Edge /v1 Middleware Tests ───
+{
+describe("T2 — Shared v1 Kernel (apiVersion, X-Request-Id, v1ErrorMapper, cursor, validateSchema) & Edge /v1 Middleware", () => {
+  describe("1. envConfig.apiVersion", () => {
+    it("defaults to 2026-12-01 and honors API_VERSION override", () => {
+      const orig = process.env.API_VERSION;
+      try {
+        delete process.env.API_VERSION;
+        assert.equal(envConfig.apiVersion, "2026-12-01");
+
+        process.env.API_VERSION = "2027-01-15";
+        assert.equal(envConfig.apiVersion, "2027-01-15");
+      } finally {
+        if (orig === undefined) delete process.env.API_VERSION;
+        else process.env.API_VERSION = orig;
+      }
+    });
+  });
+
+  describe("2. X-Request-Id validation in requestLogger", () => {
+    it("accepts valid X-Request-Id matching /^[A-Za-z0-9._-]{1,128}$/ and echoes it", () => {
+      const max128 = "a".repeat(128);
+      for (const validId of ["a", "req_123-abc.XYZ", max128]) {
+        assert.equal(resolveRequestId(validId), validId);
+        assert.match(validId, REQUEST_ID_REGEX);
+      }
+
+      const headers = {};
+      const req = {
+        method: "GET",
+        url: "/v1/projects",
+        originalUrl: "/v1/projects",
+        headers: { "x-request-id": "client_trace-01.abc" },
+      };
+      const res = Object.assign(new EventEmitter(), {
+        statusCode: 200,
+        setHeader(k, v) { headers[k.toLowerCase()] = v; },
+      });
+
+      let observedCtxId = null;
+      requestLogger()(req, res, () => {
+        observedCtxId = getContext()?.requestId;
+      });
+
+      assert.equal(req.id, "client_trace-01.abc");
+      assert.equal(observedCtxId, "client_trace-01.abc");
+      assert.equal(headers["x-request-id"], "client_trace-01.abc");
+    });
+
+    it("generates a fresh UUID-backed request ID when X-Request-Id is absent or invalid", () => {
+      const invalidCases = [
+        undefined,
+        null,
+        "",
+        "   ",
+        "bad id with space",
+        "bad\r\ninjected",
+        "<script>alert(1)</script>",
+        "a".repeat(129),
+        ["arr-1", "arr-2"],
+      ];
+
+      for (const bad of invalidCases) {
+        const generated = resolveRequestId(bad);
+        assert.notEqual(generated, bad);
+        assert.match(generated, REQUEST_ID_REGEX);
+        assert.match(generated, /^req_[0-9a-f-]{36}$/i);
+      }
+
+      // Middleware rejects invalid x-request-id even if x-correlation-id is also set
+      const headers = {};
+      const req = {
+        method: "GET",
+        url: "/v1/media",
+        originalUrl: "/v1/media",
+        headers: {
+          "x-request-id": "bad\nheader",
+          "x-correlation-id": "should-not-override-explicit-bad-id",
+        },
+      };
+      const res = Object.assign(new EventEmitter(), {
+        statusCode: 200,
+        setHeader(k, v) { headers[k.toLowerCase()] = v; },
+      });
+
+      requestLogger()(req, res, () => {});
+      assert.match(req.id, /^req_[0-9a-f-]{36}$/i);
+      assert.equal(headers["x-request-id"], req.id);
+    });
+  });
+
+  describe("3. V1_ERROR_TYPES & toV1ErrorResponse", () => {
+    it("exports all 9 canonical coarse error types", () => {
+      assert.deepEqual(Object.values(V1_ERROR_TYPES).sort(), [
+        "authentication_error",
+        "authorization_error",
+        "billing_error",
+        "conflict_error",
+        "internal_error",
+        "not_found_error",
+        "rate_limit_error",
+        "upstream_error",
+        "validation_error",
+      ]);
+    });
+
+    it("maps every HTTP status code to the exact coarse error type and lowercase snake_case code", () => {
+      const cases = [
+        { err: new AppError("AUTH_FAILED", "Bad token", { statusCode: 401 }), status: 401, type: "authentication_error", code: "auth_failed" },
+        { err: new AppError("INSUFFICIENT_SCOPE", "Forbidden", { statusCode: 403 }), status: 403, type: "authorization_error", code: "insufficient_scope" },
+        { err: new AppError("PROJECT_NOT_FOUND", "Project not found", { statusCode: 404 }), status: 404, type: "not_found_error", code: "project_not_found" },
+        { err: new ValidationError("INVALID_FIELD", "Missing name"), status: 400, type: "validation_error", code: "invalid_field" },
+        { err: new AppError("CONTENT_SAFETY_VIOLATION", "Blocked", { statusCode: 422 }), status: 422, type: "validation_error", code: "content_safety_violation" },
+        { err: new InsufficientCreditsError(50, 12), status: 402, type: "billing_error", code: "insufficient_credits" },
+        { err: new AppError("DEFAULT_PROJECT_PROTECTED", "Cannot delete default project", { statusCode: 409 }), status: 409, type: "conflict_error", code: "default_project_protected" },
+        { err: Object.assign(new Error("Too big"), { statusCode: 413, type: "entity.too.large" }), status: 413, type: "validation_error", code: "payload_too_large" },
+        { err: Object.assign(new AppError("RATE_LIMIT_EXCEEDED", "Slow down", { statusCode: 429 }), { retryAfter: 30 }), status: 429, type: "rate_limit_error", code: "rate_limit_exceeded" },
+        { err: Object.assign(new Error("Upstream busy"), { statusCode: 503, code: "SERVICE_UNAVAILABLE", retryAfter: 10 }), status: 503, type: "upstream_error", code: "service_unavailable" },
+        { err: Object.assign(new Error("Bad gateway leak"), { statusCode: 502 }), status: 502, type: "upstream_error", code: "internal_server_error" },
+        { err: new Error("Raw crash"), status: 500, type: "internal_error", code: "internal_server_error" },
+      ];
+
+      for (const tc of cases) {
+        const res = toV1ErrorResponse(tc.err, { requestId: "req_test_1" });
+        assert.equal(res.statusCode, tc.status);
+        assert.equal(res.body.error.type, tc.type);
+        assert.equal(res.body.error.code, tc.code);
+        assert.equal(res.body.error.request_id, "req_test_1");
+      }
+    });
+
+    it("masks unexpected 5xx messages, sets code internal_server_error, retryable false, and strips details/param", () => {
+      const unexpected5xx = [
+        Object.assign(new Error("connect ECONNREFUSED 10.0.0.1:5432 secret=sk-leak"), {
+          statusCode: 500,
+          code: "DB_CRASH",
+          param: "secret_col",
+          details: { limit: 10, sql: "SELECT * FROM secret" },
+          retryable: true,
+        }),
+        Object.assign(new Error("wavespeed upstream crash https://secret.internal/x"), {
+          statusCode: 502,
+          code: "UPSTREAM_BOOM",
+          details: { max: 5 },
+          retryable: true,
+        }),
+        Object.assign(new Error("unplanned 503 without retryAfter or SERVICE_UNAVAILABLE"), {
+          statusCode: 503,
+          code: "INTERNAL_OVERLOAD",
+          details: { current: 99 },
+          retryable: true,
+        }),
+      ];
+
+      for (const err of unexpected5xx) {
+        const res = toV1ErrorResponse(err, { requestId: "req_mask" });
+        assert.equal(res.body.error.message, "Internal server error");
+        assert.equal(res.body.error.code, "internal_server_error");
+        assert.equal(res.body.error.retryable, false);
+        assert.equal("details" in res.body.error, false, "Unexpected 5xx must strip details");
+        assert.equal("param" in res.body.error, false, "Unexpected 5xx must strip param");
+        assert.deepEqual(res.headers, {});
+      }
+    });
+
+    it("preserves intentional retryable 503 with Retry-After and retryable: true", () => {
+      const err = Object.assign(new Error("Capacity exceeded. Retry shortly."), {
+        statusCode: 503,
+        code: "SERVICE_UNAVAILABLE",
+        retryAfter: 15,
+      });
+      const res = toV1ErrorResponse(err, { requestId: "req_503" });
+      assert.equal(res.statusCode, 503);
+      assert.equal(res.headers["Retry-After"], "15");
+      assert.equal(res.body.error.type, "upstream_error");
+      assert.equal(res.body.error.code, "service_unavailable");
+      assert.equal(res.body.error.retryable, true);
+      assert.equal(res.body.error.details.retry_after, 15);
+    });
+
+    it("scrubs sensitive vendor names, URLs, and SQL fragments from 4xx messages", () => {
+      const vendorErr = new ValidationError(
+        "INVALID_MEDIA",
+        "wavespeed rejected input from https://internal.service.local/bucket"
+      );
+      const mapped = toV1ErrorResponse(vendorErr, { requestId: "req_scrub" });
+      assert.equal(mapped.statusCode, 400);
+      assert.ok(!/wavespeed|https:\/\/internal/i.test(mapped.body.error.message));
+
+      const sqlErr = new ValidationError("BAD_QUERY", "SELECT * FROM media WHERE id = 1");
+      const mappedSql = toV1ErrorResponse(sqlErr, { requestId: "req_sql" });
+      assert.ok(!/SELECT\s+\*/i.test(mappedSql.body.error.message));
+    });
+
+    it("populates details ONLY from explicit safe allowlist and never dumps arbitrary err.context", () => {
+      const err = new AppError("MEDIA_IN_USE", "Media is still referenced", {
+        statusCode: 409,
+        context: {
+          remaining_links: 3,
+          required_scopes: ["media:delete"],
+          limit: 100,
+          max: 100,
+          current: 101,
+          currency: "credits",
+          // Forbidden arbitrary context keys that MUST be stripped:
+          userId: "user-secret-1",
+          internalSql: "DELETE FROM media",
+          apiKey: "sk_live_secret", // gate:allow-secret
+          stackHint: "at foo.js:1",
+        },
+      });
+      const res = toV1ErrorResponse(err, { requestId: "req_allowlist" });
+      assert.deepEqual(res.body.error.details, {
+        remaining_links: 3,
+        required_scopes: ["media:delete"],
+        limit: 100,
+        max: 100,
+        current: 101,
+        currency: "credits",
+      });
+
+      // InsufficientCreditsError maps required/available into allowlisted credit fields
+      const creditRes = toV1ErrorResponse(new InsufficientCreditsError(50, 12), { requestId: "req_cred" });
+      assert.deepEqual(creditRes.body.error.details, {
+        required_credits: 50,
+        available_credits: 12,
+        shortfall_credits: 38,
+      });
+
+      // Error with only non-allowlisted context omits details completely
+      const noisyErr = new ValidationError("BAD_ARG", "Bad argument", {
+        context: { secretToken: "abc", internalRowId: 42 },
+      });
+      const noisyRes = toV1ErrorResponse(noisyErr, { requestId: "req_clean" });
+      assert.equal("details" in noisyRes.body.error, false);
+    });
+  });
+
+  describe("4. encodeCursor, decodeCursor & parsePaginationParams", () => {
+    const VALID_UUID = "550e8400-e29b-41d4-a716-446655440000";
+
+    it("round-trips valid timestamp cursors (Z, ms, microseconds, +00:00)", () => {
+      for (const ts of [
+        "2026-12-01T10:20:30Z",
+        "2026-12-01T10:20:30.123Z",
+        "2026-12-01T10:20:30.123456+00:00",
+      ]) {
+        const raw = encodeCursor({ v: 1, t: ts, id: VALID_UUID });
+        const decoded = decodeCursor(raw, { mode: "timestamp" });
+        assert.deepEqual(decoded, { v: 1, t: ts, id: VALID_UUID });
+      }
+    });
+
+    it("round-trips valid folder cursors", () => {
+      const payload = { v: 1, p: 0, n: "Campaign Shots", id: VALID_UUID };
+      const raw = encodeCursor(payload);
+      const decoded = decodeCursor(raw, { mode: "folder" });
+      assert.deepEqual(decoded, payload);
+    });
+
+    it("rejects tampered, malformed, wrong-mode, or invalid-field cursors with 400 invalid_cursor", () => {
+      const badTimestampCursors = [
+        "",
+        null,
+        123,
+        "not+valid/base64==",
+        "!!!invalid!!!",
+        Buffer.from("not-json", "utf8").toString("base64url"),
+        Buffer.from("[]", "utf8").toString("base64url"),
+        encodeCursor({ v: 2, t: "2026-12-01T10:20:30Z", id: VALID_UUID }),
+        encodeCursor({ t: "2026-12-01T10:20:30Z", id: VALID_UUID }),
+        encodeCursor({ v: 1, t: "2026-02-30T10:20:30Z", id: VALID_UUID }),
+        encodeCursor({ v: 1, t: "2026-12-01T10:20:30+02:00", id: VALID_UUID }),
+        encodeCursor({ v: 1, t: "2026-12-01", id: VALID_UUID }),
+        encodeCursor({ v: 1, t: "2026-12-01T10:20:30Z", id: "not-a-uuid" }),
+        encodeCursor({ v: 1, t: "2026-12-01T10:20:30Z", id: VALID_UUID, extra: "tamper" }),
+        // Folder cursor decoded in timestamp mode
+        encodeCursor({ v: 1, p: 0, n: "Root", id: VALID_UUID }),
+      ];
+
+      for (const bad of badTimestampCursors) {
+        assert.throws(
+          () => decodeCursor(bad, { mode: "timestamp" }),
+          (err) =>
+            err instanceof ValidationError &&
+            err.statusCode === 400 &&
+            err.code === "invalid_cursor" &&
+            err.param === "cursor"
+        );
+      }
+
+      const badFolderCursors = [
+        encodeCursor({ v: 1, p: -1, n: "Folder", id: VALID_UUID }),
+        encodeCursor({ v: 1, p: 1.5, n: "Folder", id: VALID_UUID }),
+        encodeCursor({ v: 1, p: "0", n: "Folder", id: VALID_UUID }),
+        encodeCursor({ v: 1, p: 0, n: "", id: VALID_UUID }),
+        encodeCursor({ v: 1, p: 0, n: "x".repeat(101), id: VALID_UUID }),
+        encodeCursor({ v: 1, p: 0, n: "Folder", id: "bad-uuid" }),
+        // Timestamp cursor decoded in folder mode
+        encodeCursor({ v: 1, t: "2026-12-01T10:20:30Z", id: VALID_UUID }),
+      ];
+
+      for (const bad of badFolderCursors) {
+        assert.throws(
+          () => decodeCursor(bad, { mode: "folder" }),
+          (err) =>
+            err instanceof ValidationError &&
+            err.statusCode === 400 &&
+            err.code === "invalid_cursor" &&
+            err.param === "cursor"
+        );
+      }
+    });
+
+    it("parsePaginationParams parses defaults, valid limit/cursor, and rejects invalid limits", () => {
+      assert.deepEqual(parsePaginationParams({}), { limit: 20, cursor: null, decodedCursor: null });
+
+      const cursor = encodeCursor({ v: 1, t: "2026-12-01T00:00:00.000Z", id: VALID_UUID });
+      const parsed = parsePaginationParams({ limit: "50", cursor }, { defaultLimit: 20, maxLimit: 100 });
+      assert.equal(parsed.limit, 50);
+      assert.equal(parsed.cursor, cursor);
+      assert.deepEqual(parsed.decodedCursor, { v: 1, t: "2026-12-01T00:00:00.000Z", id: VALID_UUID });
+
+      for (const badLimit of ["0", "-5", "101", "abc", "12.5"]) {
+        assert.throws(
+          () => parsePaginationParams({ limit: badLimit }, { defaultLimit: 20, maxLimit: 100 }),
+          (err) =>
+            err instanceof ValidationError &&
+            err.statusCode === 400 &&
+            err.code === "invalid_parameter" &&
+            err.param === "limit" &&
+            err.details?.max === 100
+        );
+      }
+    });
+  });
+
+  describe("5. validateSchema (Zod v4)", () => {
+    it("returns parsed data for valid payloads and throws structured ValidationError on failure", () => {
+      const schema = z.object({
+        name: z.string().trim().min(1),
+        nested: z.object({
+          count: z.number().int().min(1),
+        }),
+      });
+
+      const ok = validateSchema(schema, { name: "  Hero  ", nested: { count: 3 } });
+      assert.deepEqual(ok, { name: "Hero", nested: { count: 3 } });
+
+      let caught = null;
+      try {
+        validateSchema(schema, { name: "", nested: { count: 0 } }, "body");
+      } catch (err) {
+        caught = err;
+      }
+
+      assert.ok(caught instanceof ValidationError);
+      assert.equal(caught.statusCode, 400);
+      assert.equal(caught.code, "invalid_parameter");
+      assert.equal(caught.param, "name");
+      assert.ok(Array.isArray(caught.details?.issues));
+      assert.equal(caught.details.issues.length, 2);
+      assert.equal(caught.details.issues[0].path, "name");
+      assert.equal(caught.details.issues[1].path, "nested.count");
+
+      // Maps cleanly through toV1ErrorResponse
+      const mapped = toV1ErrorResponse(caught, { requestId: "req_zod" });
+      assert.equal(mapped.statusCode, 400);
+      assert.equal(mapped.body.error.type, "validation_error");
+      assert.equal(mapped.body.error.code, "invalid_parameter");
+      assert.equal(mapped.body.error.param, "name");
+      assert.equal(mapped.body.error.details.issues.length, 2);
+    });
+  });
+
+  describe("6. Edge /v1 Middleware (v1Headers, v1NotFoundHandler, v1ErrorHandler)", () => {
+    let server;
+    let baseUrl;
+
+    before(async () => {
+      const testApp = express();
+      testApp.use(requestLogger());
+      testApp.use("/v1", v1Headers);
+      testApp.use("/v1", express.json({ limit: "256b" }));
+      testApp.get("/v1/ok", (req, res) => res.json({ data: { ok: true } }));
+      testApp.post("/v1/echo", (req, res) => res.json({ data: req.body }));
+      testApp.get("/v1/boom", (req, res, next) => next(new Error("database password=super-secret")));
+      testApp.get("/v1/retry", (req, res, next) =>
+        next(Object.assign(new Error("Temporarily overloaded"), { statusCode: 503, code: "SERVICE_UNAVAILABLE", retryAfter: 7 }))
+      );
+      testApp.get("/v1/multer-limit", (req, res, next) =>
+        next(Object.assign(new Error("File too large"), { code: "LIMIT_FILE_SIZE" }))
+      );
+      testApp.use("/v1", v1NotFoundHandler);
+      testApp.use("/v1", v1ErrorHandler);
+
+      server = http.createServer(testApp);
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+      baseUrl = `http://127.0.0.1:${server.address().port}`;
+    });
+
+    after(async () => {
+      if (server) await new Promise((resolve) => server.close(resolve));
+    });
+
+    it("sets X-API-Version, X-Content-Type-Options, and echoes validated X-Request-Id on 200", async () => {
+      const res = await fetch(`${baseUrl}/v1/ok`, {
+        headers: { "X-Request-Id": "edge_req-001" },
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("x-api-version"), envConfig.apiVersion);
+      assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(res.headers.get("x-request-id"), "edge_req-001");
+    });
+
+    it("v1NotFoundHandler returns canonical 404 route_not_found envelope", async () => {
+      const res = await fetch(`${baseUrl}/v1/does-not-exist`, {
+        headers: { "X-Request-Id": "nf_req-404" },
+      });
+      assert.equal(res.status, 404);
+      assert.equal(res.headers.get("x-api-version"), envConfig.apiVersion);
+      const body = await res.json();
+      assert.deepEqual(body, {
+        error: {
+          type: "not_found_error",
+          code: "route_not_found",
+          message: "Route not found",
+          retryable: false,
+          request_id: "nf_req-404",
+        },
+      });
+    });
+
+    it("v1ErrorHandler maps malformed JSON (400), oversized payloads (413), LIMIT_FILE_SIZE (413), 503 Retry-After, and masks 500", async () => {
+      // 1. Malformed JSON -> 400
+      const resBadJson = await fetch(`${baseUrl}/v1/echo`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Request-Id": "bad_json-1" },
+        body: "{invalid-json",
+      });
+      assert.equal(resBadJson.status, 400);
+      assert.equal(resBadJson.headers.get("x-api-version"), envConfig.apiVersion);
+      const badJsonBody = await resBadJson.json();
+      assert.equal(badJsonBody.error.type, "validation_error");
+      assert.equal(badJsonBody.error.code, "invalid_json");
+      assert.equal(badJsonBody.error.request_id, "bad_json-1");
+
+      // 2. Oversized JSON -> 413 payload_too_large
+      const resTooLarge = await fetch(`${baseUrl}/v1/echo`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Request-Id": "big_body-1" },
+        body: JSON.stringify({ data: "x".repeat(1024) }),
+      });
+      assert.equal(resTooLarge.status, 413);
+      const tooLargeBody = await resTooLarge.json();
+      assert.equal(tooLargeBody.error.type, "validation_error");
+      assert.equal(tooLargeBody.error.code, "payload_too_large");
+
+      // 3. Multer LIMIT_FILE_SIZE -> 413 payload_too_large
+      const resMulter = await fetch(`${baseUrl}/v1/multer-limit`);
+      assert.equal(resMulter.status, 413);
+      const multerBody = await resMulter.json();
+      assert.equal(multerBody.error.type, "validation_error");
+      assert.equal(multerBody.error.code, "payload_too_large");
+
+      // 4. Intentional 503 -> Retry-After + upstream_error
+      const res503 = await fetch(`${baseUrl}/v1/retry`, { headers: { "X-Request-Id": "retry-503" } });
+      assert.equal(res503.status, 503);
+      assert.equal(res503.headers.get("retry-after"), "7");
+      const body503 = await res503.json();
+      assert.equal(body503.error.type, "upstream_error");
+      assert.equal(body503.error.code, "service_unavailable");
+      assert.equal(body503.error.retryable, true);
+
+      // 5. Unexpected 500 -> masked internal_server_error
+      const res500 = await fetch(`${baseUrl}/v1/boom`, { headers: { "X-Request-Id": "boom-500" } });
+      assert.equal(res500.status, 500);
+      const body500 = await res500.json();
+      assert.deepEqual(body500, {
+        error: {
+          type: "internal_error",
+          code: "internal_server_error",
+          message: "Internal server error",
+          retryable: false,
+          request_id: "boom-500",
+        },
+      });
+    });
+  });
 });
 }

@@ -7,14 +7,21 @@ import { authClient } from "../db/authClient.js";
 import { setAuthCookies, clearAuthCookies } from "./cookies.js";
 import { createLogger } from "#shared";
 import { IdentityError, IdentityValidationError, IdentityAuthenticationError } from "../errors.js";
+import {
+  shouldVerifyTokenLocally,
+  verifySupabaseJwt,
+  warnUnconfiguredFallbackOnce,
+} from "./jwtVerifier.js";
 
 const authLogger = createLogger("auth_service");
 
 let _ensureWalletHook = null;
+let _ensureDefaultProjectHook = null;
 let _getCreditBalanceHook = null;
 
-export function configureIdentityHooks({ ensureWallet, getCreditBalance } = {}) {
+export function configureIdentityHooks({ ensureWallet, ensureDefaultProject, getCreditBalance } = {}) {
   if (ensureWallet !== undefined) _ensureWalletHook = ensureWallet;
+  if (ensureDefaultProject !== undefined) _ensureDefaultProjectHook = ensureDefaultProject;
   if (getCreditBalance !== undefined) _getCreditBalanceHook = getCreditBalance;
 }
 
@@ -48,13 +55,33 @@ export function mapSessionUser(user) {
   const meta = user.user_metadata || {};
 
   return {
+    id: user.id || null,
     name: meta.full_name || meta.name || meta.user_name || user.email?.split("@")[0] || null,
     email: user.email || null,
-    image: meta.avatar_url || meta.picture || null,
+    avatar_url: meta.avatar_url || meta.picture || null,
   };
 }
 
 export const AuthService = {
+  /**
+   * Resolves authenticated user from an explicit Bearer token (never falls back to cookies).
+   */
+  async resolveUserFromBearerToken(token) {
+    if (!token || typeof token !== "string") return null;
+
+    if (shouldVerifyTokenLocally(token)) {
+      const verification = await verifySupabaseJwt(token);
+      return verification.valid ? verification.user : null;
+    }
+
+    warnUnconfiguredFallbackOnce();
+    const { data, error } = await authClient.getUser(token);
+    if (!error && data?.user) {
+      return data.user;
+    }
+    return null;
+  },
+
   /**
    * Resolves authenticated user from request cookies, refreshing the session if necessary.
    */
@@ -86,14 +113,30 @@ export const AuthService = {
   },
 
   /**
-   * Initializes user wallet (auth metadata lives exclusively on auth.users).
+   * Initializes user wallet and default project eagerly (both hooks are non-fatal).
    */
   async ensureUserAccount(userId) {
+    if (!userId) return;
+
     if (typeof _ensureWalletHook === "function") {
       try {
-        await Promise.resolve(_ensureWalletHook(userId)).catch(() => null);
-      } catch {
-        // Non-fatal fallback if billing hook is unconfigured
+        await Promise.resolve(_ensureWalletHook(userId));
+      } catch (err) {
+        authLogger.warn(
+          { event: "auth.ensure_wallet_failed", userId, err: err?.message || String(err) },
+          "Non-fatal error ensuring user wallet"
+        );
+      }
+    }
+
+    if (typeof _ensureDefaultProjectHook === "function") {
+      try {
+        await Promise.resolve(_ensureDefaultProjectHook(userId));
+      } catch (err) {
+        authLogger.warn(
+          { event: "auth.ensure_default_project_failed", userId, err: err?.message || String(err) },
+          "Non-fatal error ensuring default project"
+        );
       }
     }
   },
@@ -120,10 +163,15 @@ export const AuthService = {
 
     await this.ensureUserAccount(data.user.id);
 
+    const userDto = {
+      id: data.user.id,
+      email: data.user.email ?? cleanEmail,
+    };
+
     if (!data.session) {
       return {
         requiresEmailConfirmation: true,
-        user: { id: data.user.id },
+        user: userDto,
       };
     }
 
@@ -133,7 +181,7 @@ export const AuthService = {
 
     return {
       requiresEmailConfirmation: false,
-      user: { id: data.user.id },
+      user: userDto,
     };
   },
 
@@ -165,7 +213,10 @@ export const AuthService = {
     }
 
     return {
-      user: { id: data.user.id },
+      user: {
+        id: data.user.id,
+        email: data.user.email ?? cleanEmail,
+      },
     };
   },
 };

@@ -16,7 +16,7 @@ export const OAuthService = {
   async getGoogleOAuthUrl(req, res) {
     const { data, error } = await authClient.signInWithOAuth({
       provider: "google",
-      redirectTo: `${envConfig.baseUrl}/api/auth/callback`,
+      redirectTo: `${envConfig.baseUrl}/v1/auth/callback`,
       req,
       res,
     });
@@ -30,7 +30,7 @@ export const OAuthService = {
   async getMicrosoftOAuthUrl(req, res) {
     const { data, error } = await authClient.signInWithOAuth({
       provider: "azure",
-      redirectTo: `${envConfig.baseUrl}/api/auth/callback`,
+      redirectTo: `${envConfig.baseUrl}/v1/auth/callback`,
       scopes: "openid profile email",
       req,
       res,

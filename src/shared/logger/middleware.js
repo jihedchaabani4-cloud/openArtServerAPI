@@ -10,6 +10,22 @@ import { LogErrorCodes } from "./errors.js";
 const httpLogger = createLogger("http");
 const workerLogger = createLogger("worker");
 
+export const REQUEST_ID_REGEX = /^[A-Za-z0-9._-]{1,128}$/;
+
+/**
+ * Validates an inbound X-Request-Id header against /^[A-Za-z0-9._-]{1,128}$/.
+ * Returns the validated ID or generates a fresh UUID-backed request ID if invalid or absent.
+ *
+ * @param {unknown} rawHeader
+ * @returns {string}
+ */
+export function resolveRequestId(rawHeader) {
+  if (typeof rawHeader === "string" && REQUEST_ID_REGEX.test(rawHeader)) {
+    return rawHeader;
+  }
+  return `req_${randomUUID()}`;
+}
+
 export function requestLogger(options = {}) {
   const ignorePaths = new Set(options.ignorePaths || ["/favicon.ico"]);
 
@@ -19,10 +35,8 @@ export function requestLogger(options = {}) {
       return next();
     }
 
-    const incomingId = req.headers["x-request-id"] || req.headers["x-correlation-id"];
-    const requestId = (typeof incomingId === "string" && incomingId.trim())
-      ? incomingId.trim()
-      : `req_${randomUUID()}`;
+    const incomingId = req.headers?.["x-request-id"] ?? req.headers?.["x-correlation-id"];
+    const requestId = resolveRequestId(incomingId);
 
     req.id = requestId;
     res.setHeader("X-Request-Id", requestId);

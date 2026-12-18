@@ -1,10 +1,11 @@
+/**
+ * System 4: Media & Storage — Assets `/v1/assets` Controller
+ */
 import { getAssetsServices } from "../services/serviceAccessor.js";
-import { createLogger, safePublicRouteError, validateSchema, z } from "#shared";
+import { validateSchema, z } from "#shared";
 import { MediaError, MediaValidationError } from "../../errors.js";
 
-const controllerLogger = createLogger("controller");
-
-function requireV1AssetService() {
+function requireAssetService() {
     const { assetService } = getAssetsServices();
     if (!assetService) {
         throw new MediaError(
@@ -119,9 +120,7 @@ const detachVersionBodySchema = z
     })
     .strict();
 
-// ── /v1/assets CONTROLLERS ────────────────────────────────────────────────────
-
-export async function v1ListAssets(req, res, next) {
+export async function listAssets(req, res, next) {
     try {
         const userId = req.user?.id;
         const query = req.query || {};
@@ -141,7 +140,7 @@ export async function v1ListAssets(req, res, next) {
             expandVersions = tokens.includes("versions");
         }
 
-        const result = await requireV1AssetService().listAssets({
+        const result = await requireAssetService().listAssets({
             userId,
             projectId: query.project_id ?? null,
             folderId: query.folder_id !== undefined ? query.folder_id : undefined,
@@ -163,7 +162,7 @@ export async function v1ListAssets(req, res, next) {
     }
 }
 
-export async function v1CreateAsset(req, res, next) {
+export async function createAsset(req, res, next) {
     try {
         const userId = req.user?.id;
         const rawBody = req.body && typeof req.body === "object" ? { ...req.body } : {};
@@ -180,7 +179,7 @@ export async function v1CreateAsset(req, res, next) {
             );
         }
 
-        const asset = await requireV1AssetService().createAssetWithOptionalMedia({
+        const asset = await requireAssetService().createAssetWithOptionalMedia({
             userId,
             name: body.name ?? null,
             projectId: body.project_id ?? null,
@@ -196,24 +195,24 @@ export async function v1CreateAsset(req, res, next) {
     }
 }
 
-export async function v1GetAsset(req, res, next) {
+export async function getAsset(req, res, next) {
     try {
         const { id } = req.params || {};
         const userId = req.user?.id;
-        const asset = await requireV1AssetService().getAsset({ assetId: id, userId });
+        const asset = await requireAssetService().getAsset({ assetId: id, userId });
         return res.status(200).json({ data: asset });
     } catch (err) {
         return next(err);
     }
 }
 
-export async function v1UpdateAsset(req, res, next) {
+export async function updateAsset(req, res, next) {
     try {
         const { id } = req.params || {};
         const userId = req.user?.id;
         const body = validateSchema(updateAssetBodySchema, req.body || {}, "body");
 
-        const asset = await requireV1AssetService().updateAssetV1({
+        const asset = await requireAssetService().updateAssetV1({
             assetId: id,
             userId,
             name: body.name,
@@ -229,13 +228,13 @@ export async function v1UpdateAsset(req, res, next) {
     }
 }
 
-export async function v1DeleteAsset(req, res, next) {
+export async function deleteAsset(req, res, next) {
     try {
         const { id } = req.params || {};
         const userId = req.user?.id;
         const permanent = parseOptionalBooleanInput(req.query?.permanent, "permanent") ?? false;
 
-        const result = await requireV1AssetService().deleteAssetV1({
+        const result = await requireAssetService().deleteAssetV1({
             assetId: id,
             userId,
             permanent,
@@ -247,18 +246,18 @@ export async function v1DeleteAsset(req, res, next) {
     }
 }
 
-export async function v1ListAssetVersions(req, res, next) {
+export async function listAssetVersions(req, res, next) {
     try {
         const { id } = req.params || {};
         const userId = req.user?.id;
-        const versions = await requireV1AssetService().listVersions({ assetId: id, userId });
+        const versions = await requireAssetService().listVersions({ assetId: id, userId });
         return res.status(200).json({ data: versions });
     } catch (err) {
         return next(err);
     }
 }
 
-export async function v1AttachAssetVersion(req, res, next) {
+export async function attachAssetVersion(req, res, next) {
     try {
         const { id } = req.params || {};
         const userId = req.user?.id;
@@ -289,7 +288,7 @@ export async function v1AttachAssetVersion(req, res, next) {
             throw createInvalidParamError("Provide either media_id or a file/source upload, not both.", "media_id");
         }
 
-        const version = await requireV1AssetService().attachVersion({
+        const version = await requireAssetService().attachVersion({
             assetId: id,
             userId,
             mediaId: body.media_id ?? null,
@@ -306,13 +305,13 @@ export async function v1AttachAssetVersion(req, res, next) {
     }
 }
 
-export async function v1DeleteAssetVersion(req, res, next) {
+export async function deleteAssetVersion(req, res, next) {
     try {
         const { id } = req.params || {};
         const mediaId = req.params?.media_id ?? req.params?.mediaId;
         const userId = req.user?.id;
 
-        const result = await requireV1AssetService().deleteVersion({
+        const result = await requireAssetService().deleteVersion({
             assetId: id,
             mediaId,
             userId,
@@ -324,14 +323,14 @@ export async function v1DeleteAssetVersion(req, res, next) {
     }
 }
 
-export async function v1DetachAssetVersion(req, res, next) {
+export async function detachAssetVersion(req, res, next) {
     try {
         const { id } = req.params || {};
         const mediaId = req.params?.media_id ?? req.params?.mediaId;
         const userId = req.user?.id;
         const body = validateSchema(detachVersionBodySchema, req.body || {}, "body");
 
-        const newAsset = await requireV1AssetService().detachVersion({
+        const newAsset = await requireAssetService().detachVersion({
             assetId: id,
             mediaId,
             userId,
@@ -345,267 +344,3 @@ export async function v1DetachAssetVersion(req, res, next) {
         return next(err);
     }
 }
-
-// Clean v1 named aliases (legacy `deleteAsset` remains untouched below until T6 gateway cutover)
-export {
-    v1ListAssets as listAssets,
-    v1CreateAsset as createAsset,
-    v1GetAsset as getAsset,
-    v1UpdateAsset as updateAsset,
-    v1ListAssetVersions as listAssetVersions,
-    v1AttachAssetVersion as attachAssetVersion,
-    v1DeleteAssetVersion as deleteAssetVersion,
-    v1DetachAssetVersion as detachAssetVersion,
-};
-
-// ── LEGACY EXPRESS CONTROLLERS (preserved until T6 public/api.js cutover) ─────
-// All mutable CRUD actions delegate to AssetService / TrashService.
-// Controllers handle only: auth, request validation, response shaping.
-
-// ── PATCH /api/workflows/:id ──────────────────────────────────────────────────
-export const patchAsset = async (req, res) => {
-    const { id } = req.params;
-    const cleanId = String(id || "").replace(/^(?:workflows|assets)\//, "").trim();
-    const userId = req.user?.id;
-    controllerLogger.debug({ assetId: cleanId, userId }, `PATCH /api/workflows/${cleanId}`);
-
-    try {
-        const { assetService } = getAssetsServices();
-        const result = await assetService.patchAsset({
-            id: cleanId,
-            userId,
-            body: req.body || {},
-            req,
-        });
-
-        const asset = result.asset || result.workflow;
-        controllerLogger.info({ assetId: cleanId }, `patchAsset ${cleanId} success`);
-        return res.json({ ok: true, asset, workflow: asset, display_name: result.displayName });
-    } catch (err) {
-        controllerLogger.error({ assetId: cleanId, err }, `patchAsset ${cleanId} failed: ${err.message}`);
-        const { statusCode, errorCode, publicMessage } = safePublicRouteError(err);
-        return res.status(statusCode).json({
-            ok: false,
-            code: statusCode >= 500 ? "INTERNAL_ERROR" : (err.code || err.errorCode || errorCode),
-            message: publicMessage,
-        });
-    }
-};
-
-// ── DELETE /api/workflows/:id ─────────────────────────────────────────────────
-export const deleteAsset = async (req, res) => {
-    const { id } = req.params;
-    const userId = req.user.id;
-    const trash = req.query?.trash ?? req.body?.trash;
-
-    try {
-        const { trashService } = getAssetsServices();
-        const result = await trashService.requestDelete({ kind: "workflow", id, userId, trash, req });
-
-        return res.json({
-            ok: true,
-            deleted_asset_id:    result.assetId || result.workflowId,
-            deleted_workflow_id: result.workflowId || result.assetId,
-            deleted_media_count: result.deletedMediaCount || 0,
-            storage_failures:    result.storageFailures?.length || 0,
-            ...(result.trashed ? { trashed: true } : {}),
-        });
-    } catch (err) {
-        const { statusCode, errorCode, publicMessage } = safePublicRouteError(err);
-        const resolvedCode = statusCode >= 500 ? "INTERNAL_ERROR" : (err.errorCode || err.code || errorCode);
-        return res.status(statusCode).json({
-            ok: false,
-            ...(resolvedCode ? { errorCode: resolvedCode } : {}),
-            message: publicMessage,
-        });
-    }
-};
-
-// ── DELETE /api/workflows (bulk) ──────────────────────────────────────────────
-export const bulkDeleteAssets = async (req, res) => {
-    const userId = req.user.id;
-    const targetIds = req.body?.asset_ids ?? req.body?.assetIds ?? req.body?.workflow_ids ?? req.body?.workflowIds;
-    const trash = req.query?.trash ?? req.body?.trash;
-
-    try {
-        const { trashService } = getAssetsServices();
-        const result = await trashService.requestDeleteMany({
-            ids: targetIds,
-            userId,
-            trash,
-            req,
-        });
-
-        return res.json({
-            ok: true,
-            asset_ids:    result.asset_ids || result.workflow_ids,
-            workflow_ids: result.workflow_ids || result.asset_ids,
-            count:        result.count,
-            results:      result.results,
-            ...(result.trashed ? { trashed: true } : {}),
-        });
-    } catch (err) {
-        const { statusCode, errorCode, publicMessage } = safePublicRouteError(err);
-        const resolvedCode = statusCode >= 500 ? "INTERNAL_ERROR" : (err.errorCode || err.code || errorCode);
-        return res.status(statusCode).json({
-            ok: false,
-            ...(resolvedCode ? { errorCode: resolvedCode } : {}),
-            message: publicMessage,
-        });
-    }
-};
-
-// ── PATCH /api/workflows/:id/like ─────────────────────────────────────────────
-export const toggleLike = async (req, res) => {
-    try {
-        const { id } = req.params;
-        const userId = req.user.id;
-
-        const { assetService } = getAssetsServices();
-        const result = await assetService.toggleLike({ assetId: id, userId, req });
-        return res.json({ ok: true, favorited: result.favorited });
-    } catch (err) {
-        controllerLogger.error({ assetId: req.params.id, err }, `Error toggling like for asset ${req.params.id}: ${err.message}`);
-        const { statusCode, publicMessage } = safePublicRouteError(err);
-        return res.status(statusCode).json({ ok: false, message: publicMessage });
-    }
-};
-
-// ── PATCH /api/workflows/like (bulk) ─────────────────────────────────────────
-export const bulkToggleLike = async (req, res) => {
-    try {
-        const userId = req.user.id;
-        const rawIds = req.body?.asset_ids ?? req.body?.assetIds ?? req.body?.workflow_ids ?? req.body?.workflowIds;
-
-        const { assetService } = getAssetsServices();
-        const result = await assetService.bulkToggleLike({
-            assetIds:  rawIds,
-            favorited: req.body?.favorited,
-            userId,
-            req,
-        });
-
-        return res.json({
-            ok:           true,
-            asset_ids:    result.asset_ids || result.workflow_ids,
-            workflow_ids: result.workflow_ids || result.asset_ids,
-            count:        result.count,
-            favorited:    result.favorited,
-            assets:       result.assets || result.workflows,
-            workflows:    result.workflows || result.assets,
-        });
-    } catch (err) {
-        controllerLogger.error({ err }, `Bulk like error: ${err.message}`);
-        const { statusCode, publicMessage } = safePublicRouteError(err);
-        return res.status(statusCode).json({ ok: false, message: publicMessage });
-    }
-};
-
-// ── PATCH /api/workflows/:id/primary-media ────────────────────────────────────
-export const setPrimaryMedia = async (req, res) => {
-    try {
-        const { id } = req.params;
-        const targetMediaId = req.body?.primaryMediaId !== undefined
-            ? req.body.primaryMediaId
-            : (req.body?.media_id ?? req.body?.mediaId);
-        const userId = req.user.id;
-
-        const { assetService } = getAssetsServices();
-        const result = await assetService.setPrimaryMedia({
-            assetId: id,
-            mediaId: targetMediaId,
-            userId,
-            req,
-        });
-
-        const resolvedId = result?.primaryMediaId ?? result?.primary_media_id ?? targetMediaId;
-        return res.json({
-            ok: true,
-            primaryMediaId: resolvedId,
-            primary_media_id: resolvedId,
-        });
-    } catch (err) {
-        controllerLogger.error({ assetId: req.params.id, err }, `Error setting primary media for asset ${req.params.id}: ${err.message}`);
-        const { statusCode, publicMessage } = safePublicRouteError(err);
-        return res.status(statusCode).json({ ok: false, message: publicMessage });
-    }
-};
-
-// ── GET /api/workflows/workflow-by-media/:media_id ───────────────────────────
-export const getAssetByMedia = async (req, res) => {
-    try {
-        const { media_id } = req.params;
-        const userId = req.user.id;
-
-        const { projectReadService } = getAssetsServices();
-        const result = await projectReadService.getWorkflowByMedia({ mediaId: media_id, userId, req });
-        return res.json({ ok: true, workflow: result.workflow, items: result.items });
-    } catch (err) {
-        controllerLogger.error({ mediaId: req.params.media_id, err }, `Error fetching asset by media: ${err.message}`);
-        const { statusCode, publicMessage } = safePublicRouteError(err);
-        return res.status(statusCode).json({ ok: false, message: publicMessage });
-    }
-};
-
-// ── POST /api/workflows/detach-media ─────────────────────────────────────────
-export const detachMediaToNewAsset = async (req, res) => {
-    try {
-        const { media_id, project_id, display_name } = req.body || {};
-        const userId = req.user.id;
-
-        const { assetService } = getAssetsServices();
-        const result = await assetService.detachMedia({
-            mediaId:     media_id,
-            projectId:   project_id,
-            displayName: display_name,
-            userId,
-            req,
-        });
-
-        const asset = result.asset || result.workflow;
-        return res.json({ ok: true, asset, workflow: asset });
-    } catch (err) {
-        controllerLogger.error({ mediaId: req.body?.media_id, err }, `Error detaching media to new asset: ${err.message}`);
-        const { statusCode, publicMessage } = safePublicRouteError(err);
-        return res.status(statusCode).json({ ok: false, message: publicMessage });
-    }
-};
-
-// ── DELETE /api/workflows/media/:media_id ─────────────────────────────────────
-export const deleteMedia = async (req, res) => {
-    try {
-        const { media_id } = req.params;
-        const assetId =
-            req.params?.asset_id ||
-            req.params?.workflow_id ||
-            req.query?.asset_id ||
-            req.query?.assetId ||
-            req.query?.workflow_id ||
-            req.query?.workflowId ||
-            req.body?.asset_id ||
-            req.body?.assetId ||
-            req.body?.workflow_id ||
-            req.body?.workflowId ||
-            null;
-        const userId = req.user.id;
-
-        const { assetService } = getAssetsServices();
-        const result = await assetService.deleteMedia({ mediaId: media_id, assetId, userId, req });
-
-        return res.json({
-            ok:                    true,
-            deleted:               result.deleted,
-            workflow_deleted:      result.workflow_deleted,
-            next_primary_media_id: result.next_primary_media_id,
-        });
-    } catch (err) {
-        controllerLogger.error({ mediaId: req.params.media_id, err }, `Error deleting media ${req.params.media_id}: ${err.message}`);
-        const { statusCode, errorCode, publicMessage } = safePublicRouteError(err);
-        const resolvedCode = statusCode >= 500 ? "INTERNAL_ERROR" : (err.errorCode || err.code || errorCode);
-        return res.status(statusCode).json({
-            ok: false,
-            ...(resolvedCode ? { errorCode: resolvedCode } : {}),
-            message: publicMessage,
-        });
-    }
-};

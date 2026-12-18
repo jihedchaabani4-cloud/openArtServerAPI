@@ -28,7 +28,6 @@ import {
     createAssetPlaceholderAtomic,
     appendMediaToAsset,
 } from "./db/assetMediaOps.js";
-import { AssetUploadService } from "./services/AssetUploadService.js";
 import { AssetService } from "./services/AssetService.js";
 import { AssetMediaService } from "./services/AssetMediaService.js";
 import { AssetAuthorizationService } from "./services/AssetAuthorizationService.js";
@@ -723,7 +722,6 @@ export {
     // Repositories & Services
     AssetRepository,
     AssetMediaRepository,
-    AssetUploadService,
     AssetService,
     AssetMediaService,
     AssetAuthorizationService,

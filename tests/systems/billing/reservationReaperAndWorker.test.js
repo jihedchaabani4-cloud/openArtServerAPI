@@ -198,15 +198,14 @@ describe("Reservation Reaper & Media Reconciliation Boundary Tests", () => {
     assert.equal(await wallet.getBalance("user-2"), 100);
   });
 
-  it("TEST 3: MediaWorkflowLifecycleService.failForExpiredHold marks media placeholder as failed", async () => {
-    // Mock db with media repository
+  it("TEST 3: MediaWorkflowLifecycleService.sweepStalePlaceholders marks stale processing media as failed", async () => {
     let updatedMediaId = null;
     let updatedFields = null;
 
     const mockDb = {
       media: {
-        findByWorkflow: async (wfId) => [
-          { id: "media-999", workflow_id: wfId, status: "processing" },
+        findStalePlaceholders: async () => [
+          { id: "media-999", status: "processing" },
         ],
         updateFields: async (id, fields) => {
           updatedMediaId = id;
@@ -217,70 +216,51 @@ describe("Reservation Reaper & Media Reconciliation Boundary Tests", () => {
     };
 
     const lifecycle = new MediaWorkflowLifecycleService({ db: mockDb });
-
-    // 3a. Fail with explicit mediaId
-    const ok1 = await lifecycle.failForExpiredHold({
-      holdId: "hold-1",
-      workflowId: "wf-999",
-      mediaId: "media-999",
-      reason: "Expired test",
+    const swept = await lifecycle.sweepStalePlaceholders({
+      maxAgeMinutes: 30,
+      reason: "Stale timeout test",
     });
 
-    assert.equal(ok1, true);
+    assert.equal(swept, 1);
     assert.equal(updatedMediaId, "media-999");
     assert.equal(updatedFields.status, "failed");
-    assert.equal(updatedFields.error_message, "Expired test");
-
-    // 3b. Fail with workflowId only (reconciliation lookup)
-    updatedMediaId = null;
-    updatedFields = null;
-
-    const ok2 = await lifecycle.failForExpiredHold({
-      holdId: "hold-2",
-      workflowId: "wf-999",
-      reason: "Reconciliation lookup test",
-    });
-
-    assert.equal(ok2, true);
-    assert.equal(updatedMediaId, "media-999");
-    assert.equal(updatedFields.status, "failed");
-    assert.equal(updatedFields.error_message, "Reconciliation lookup test");
+    assert.equal(updatedFields.error_message, "Stale timeout test");
   });
 
-  it("TEST 4: runReservationReaper reconciles orphaned holds and marks media as failed", async () => {
+  it("TEST 4: runReservationReaper reconciles orphaned holds via injected lifecycleService", async () => {
     // Set up a mock in-memory hold that is expired
     const inMemoryWallet = (await import("../../helpers/inMemoryWalletService.js")).walletService;
     await inMemoryWallet.setBalance("user-reaper-test", 100);
 
     let failedHoldParam = null;
-    const originalFail = mediaWorkflowLifecycleService.failForExpiredHold;
-    mediaWorkflowLifecycleService.failForExpiredHold = async (params) => {
-      failedHoldParam = params;
-      return true;
+    const mockLifecycle = {
+      failForExpiredHold: async (params) => {
+        failedHoldParam = params;
+        return true;
+      },
     };
 
-    try {
-      const res = await inMemoryWallet.reserve({
-        userId: "user-reaper-test",
-        amount: 25,
-        metadata: {
-          workflowId: "wf-reaper-1",
-          mediaId: "media-reaper-1",
-        },
-      });
+    const res = await inMemoryWallet.reserve({
+      userId: "user-reaper-test",
+      amount: 25,
+      metadata: {
+        workflowId: "wf-reaper-1",
+        mediaId: "media-reaper-1",
+      },
+    });
 
-      // Expire the hold
-      inMemoryWallet.reservations.get(res.reservationId).expiresAtMs = Date.now() - 5000;
+    // Expire the hold
+    inMemoryWallet.reservations.get(res.reservationId).expiresAtMs = Date.now() - 5000;
 
-      const count = await runReservationReaper({ walletService: inMemoryWallet });
-      assert.ok(count >= 1);
-      assert.ok(failedHoldParam !== null);
-      assert.equal(failedHoldParam.workflowId, "wf-reaper-1");
-      assert.equal(failedHoldParam.mediaId, "media-reaper-1");
-      assert.ok(failedHoldParam.reason.includes("timed out"));
-    } finally {
-      mediaWorkflowLifecycleService.failForExpiredHold = originalFail;
-    }
+    const count = await runReservationReaper({
+      walletService: inMemoryWallet,
+      lifecycleService: mockLifecycle,
+    });
+    assert.ok(count >= 1);
+    assert.ok(failedHoldParam !== null);
+    assert.equal(failedHoldParam.workflowId, "wf-reaper-1");
+    assert.equal(failedHoldParam.mediaId, "media-reaper-1");
+    assert.ok(failedHoldParam.reason.includes("timed out"));
   });
 
   it("TEST 5: WalletService.reapExpiredHolds and reconcileExpiredHolds handle both assetId and legacy workflowId metadata", async () => {

@@ -202,7 +202,7 @@ export async function failWorkflowPendingMedia(db, workflowId, error) {
 }
 
 /**
- * Media placeholder recovery service for expired billing holds and stale in-flight placeholders.
+ * Media placeholder recovery service for stale in-flight placeholders.
  */
 export class MediaWorkflowLifecycleService {
   constructor({ db = null } = {}) {
@@ -243,60 +243,6 @@ export class MediaWorkflowLifecycleService {
       lifecycleLogger.error(
         { event: "media_lifecycle.fail_placeholder_failed", mediaId, err: err?.message },
         "failMedia failed"
-      );
-      return false;
-    }
-  }
-
-  /**
-   * Domain recovery: reconcile and mark media associated with an expired billing hold as failed.
-   * Centralizes media status transition for worker crashes / unhandled execution drops.
-   *
-   * @param {Object} params
-   * @param {string} params.holdId
-   * @param {string} [params.assetId]
-   * @param {string} [params.workflowId]
-   * @param {string} [params.mediaId]
-   * @param {string} [params.reason]
-   * @returns {Promise<boolean>}
-   */
-  async failForExpiredHold({
-    holdId,
-    assetId = null,
-    workflowId = null,
-    mediaId = null,
-    reason = "Generation execution timed out. Your credits have been refunded.",
-  } = {}) {
-    if (!this.db?.media) return false;
-    const resolvedAssetId = assetId || workflowId || null;
-
-    try {
-      if (mediaId) {
-        return await this._failMedia(mediaId, reason);
-      }
-
-      if (resolvedAssetId) {
-        const assetMediaRepo = this.db.assetMedia || this.db.workflowMedia || null;
-        let list = [];
-        if (typeof assetMediaRepo?.findByAsset === "function") {
-          list = await assetMediaRepo.findByAsset(resolvedAssetId).catch(() => []);
-        } else if (typeof assetMediaRepo?.findByWorkflow === "function") {
-          list = await assetMediaRepo.findByWorkflow(resolvedAssetId).catch(() => []);
-        } else if (typeof this.db.media.findByWorkflow === "function") {
-          list = await this.db.media.findByWorkflow(resolvedAssetId).catch(() => []);
-        }
-        const pending = list?.find((m) => m.status === "processing" || m.status === "pending");
-        const pendingId = pending?.media_id || pending?.id;
-        if (pendingId) {
-          return await this._failMedia(pendingId, reason);
-        }
-      }
-
-      return false;
-    } catch (err) {
-      lifecycleLogger.error(
-        { event: "media_lifecycle.fail_expired_hold_failed", holdId, assetId: resolvedAssetId, workflowId: resolvedAssetId, mediaId, err: err?.message },
-        "failForExpiredHold failed"
       );
       return false;
     }

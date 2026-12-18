@@ -1,21 +1,13 @@
 import "dotenv/config";
-import {
-    configureBilling,
-    createWalletService,
-    createFailedOpsService,
-    getCreditBalance,
-} from "#billing/tools";
 import { createLogger, envConfig } from "#shared";
-import { redisConnection } from "#shared/redis";
 
 const systemLogger = createLogger("system");
 
-// ─── Repositories ───────────────────────────────────────────────────────────
+// ─── System Public Gateways (Rules R10, R15; ADR-0018: System 3 billing is dormant) ──
 import {
     ProjectRepository,
     FolderRepository,
     ProjectService,
-    ProjectReadService,
     FolderService,
     TrashService,
     configureWorkspace,
@@ -24,8 +16,6 @@ import {
 } from "#workspace/tools";
 import {
     GenerationRepository,
-    GenerationService,
-    GenerationRequestService,
     GenerationV1Service,
     WorkflowDispatchService,
     configureGeneration,
@@ -39,7 +29,6 @@ const {
     MediaService,
     MediaWorkflowLifecycleService,
     MediaUploadService,
-    AssetUploadService,
     AssetService,
     CharacterRepository,
     CharacterMediaRepository,
@@ -73,7 +62,6 @@ import {
 
 // ─── Services ────────────────────────────────────────────────────────────────
 export const storageService = getStorageService();
-const walletServiceKey = envConfig.supabaseServiceRoleKey || null;
 
 /**
  * Evaluates whether current runtime is in production mode.
@@ -83,25 +71,6 @@ export function isProductionEnvironment() {
     const rawEnv = envConfig.getEnvVar("NODE_ENV") || "";
     const env = rawEnv.trim().toLowerCase();
     return env !== "development" && env !== "test";
-}
-
-/**
- * Enforce that production environments must never boot without wallet configuration.
- */
-export function assertWalletConfiguredForEnvironment() {
-    const isProd = isProductionEnvironment();
-    const hasUrl = Boolean(envConfig.rawSupabaseUrl);
-    const key = envConfig.supabaseServiceRoleKey;
-    const hasKey = Boolean(key);
-
-    if (isProd && (!hasUrl || !hasKey)) {
-        const missing = [!hasUrl ? "SUPABASE_URL" : null, !hasKey ? "SUPABASE_SERVICE_ROLE_KEY/SUPABASE_KEY" : null]
-            .filter(Boolean)
-            .join(", ");
-        throw new Error(
-            `Fatal: WalletService is required in production mode (NODE_ENV=${envConfig.getEnvVar("NODE_ENV") || "unset"}). Missing: ${missing}`
-        );
-    }
 }
 
 /**
@@ -148,34 +117,8 @@ export function assertRateLimitConfiguredForEnvironment(logger = systemLogger) {
     );
 }
 
-assertWalletConfiguredForEnvironment();
 assertSecurityConfiguredForEnvironment();
 assertRateLimitConfiguredForEnvironment();
-
-const _hasBillingConfig = Boolean(envConfig.rawSupabaseUrl && walletServiceKey);
-export const walletService = _hasBillingConfig
-    ? createWalletService()
-    : null;
-
-if (walletService) {
-    configureBilling({ walletService });
-    systemLogger.debug("WalletService initialized");
-} else {
-    systemLogger.warn("WalletService disabled: missing SUPABASE_URL or service key");
-}
-
-configureBilling({ redisConnection });
-
-// ─── Failed Operations Service ────────────────────────────────────────────────
-export const failedOpsService = _hasBillingConfig
-    ? createFailedOpsService()
-    : null;
-
-if (failedOpsService) {
-    systemLogger.debug("FailedOpsService initialized");
-} else {
-    systemLogger.warn("FailedOpsService disabled: missing Supabase config");
-}
 
 // ─── DB (decoupled entity & media repository map) ───────────────────────────
 export const db = {
@@ -190,6 +133,7 @@ export const db = {
     folders:        new FolderRepository(),
     generations:    new GenerationRepository(),
 };
+
 /**
  * Builds the inverted per-resource-type ownership resolvers wired at the composition root.
  * Keeps System 5 (Identity) completely decoupled from foreign repositories and table schemas.
@@ -386,40 +330,6 @@ export function createOwnershipResolvers(targetDb) {
             return null;
         },
 
-        async collection_item(id, userId, { assertOwns }) {
-            const d = getDb();
-            let item = null;
-            if (d.collection_items?.findById) {
-                item = await d.collection_items.findById(id).catch(() => null);
-            } else if (d.collection_items?.findByIdAndUser) {
-                item = await d.collection_items.findByIdAndUser(id, userId).catch(() => null);
-            }
-
-            if (item) {
-                if (item.user_id && item.user_id === userId) return item;
-
-                const projectId = item.project_id;
-                if (projectId && d.projects?.findByUser) {
-                    const matches = await d.projects.findByUser(userId, projectId).catch(() => []);
-                    if (matches?.length) return item;
-                }
-
-                if (item.media?.project?.user_id && item.media.project.user_id === userId) {
-                    return item;
-                }
-
-                if (item.media_id) {
-                    try {
-                        const ownedMedia = await assertOwns("media", item.media_id, userId);
-                        if (ownedMedia) return item;
-                    } catch {
-                        // Fail closed
-                    }
-                }
-            }
-            return null;
-        },
-
         async folder(id, userId) {
             const d = getDb();
             if (d.folders?.findOwned) {
@@ -454,13 +364,10 @@ const resolveProjectIdHook = (params) => resolveProjectId(params);
 
 configureOwnershipResolvers(createOwnershipResolvers(db));
 configureIdentityHooks({
-    ensureWallet: (userId) => walletService?.ensureWallet?.(userId),
     ensureDefaultProject: (userId) => ensureDefaultProject(userId),
-    getCreditBalance,
 });
 
 export const mediaWorkflowLifecycleService = new MediaWorkflowLifecycleService({ db });
-configureBilling({ lifecycleService: mediaWorkflowLifecycleService });
 
 // ─── Standalone Workflow Engine Adapters & Generation Dispatcher ─────────────
 export const workflowAdapters = Object.freeze({
@@ -477,7 +384,6 @@ export const workflowAdapters = Object.freeze({
 configureWorkflowAdapters(workflowAdapters);
 
 export const workflowDispatcher = new WorkflowDispatchService();
-
 
 // ─── Domain & Platform Services ──────────────────────────────────────────────
 export const mediaUploadService = new MediaUploadService({ storageService });
@@ -505,16 +411,6 @@ export const mediaService = new MediaService({
     resolveProjectId: resolveProjectIdHook,
 });
 
-export const assetUploadService = new AssetUploadService({
-    db,
-    mediaUploadService,
-    assetMediaService,
-    authService: assetService.authService,
-    mediaService,
-    folderService,
-    resolveProjectId: resolveProjectIdHook,
-});
-
 export const characterMediaService = new CharacterMediaService({
     db,
     storageService,
@@ -524,7 +420,6 @@ export const characterMediaService = new CharacterMediaService({
 export const characterService = new CharacterService({
     db,
     storageService,
-    workflowDispatcher,
     mediaService: characterMediaService,
     resolveProjectId: resolveProjectIdHook,
 });
@@ -551,64 +446,47 @@ configureElements({ elementService, elementMediaService });
 export const trashService = new TrashService({
     db,
     assetService,
-    elementService,
-    characterService,
 });
 folderService.setPermanentDeleteWorkflow(({ assetId, workflowId, userId, req = null }) =>
     trashService.permanentlyDeleteByWorkflowOwner({ workflowId: assetId || workflowId, userId, req })
 );
 
-export const projectReadService = new ProjectReadService({ db, folderService });
 export const projectService = new ProjectService({
     projectRepo: db.projects,
     mediaRepo: db.media,
     folderRepo: db.folders,
 });
-export const generationService = new GenerationService({ db });
-export const generationRequestService = new GenerationRequestService({ db, workflowDispatcher, folderService });
 export const generationV1Service = new GenerationV1Service({
     db,
     generationRepo: db.generations,
     workflowDispatcher,
     folderService,
     resolveProjectId: resolveProjectIdHook,
-    failedOpsService,
 });
 configureCharacters({ characterService, characterMediaService });
 configureAssets({
     db,
-    assetUploadService,
     assetService,
     trashService,
-    projectReadService,
     resolveProjectId: resolveProjectIdHook,
 });
 configureMedia({
     db,
-    assetUploadService,
     assetService,
     trashService,
-    projectReadService,
     storageService,
     mediaUploadService,
     mediaService,
     resolveProjectId: resolveProjectIdHook,
 });
-configureWorkspace({ trashService, projectService, folderService, projectReadService });
+configureWorkspace({ trashService, projectService, folderService });
 configureGeneration({
-    generationService,
-    generationRequestService,
     generationV1Service,
     generationRepo: db.generations,
-    assetService,
-    projectReadService,
-    characterService,
-    elementService,
-    trashService,
     workflowDispatcher,
-    failedOpsService,
     resolveProjectId: resolveProjectIdHook,
     markMediaFailed,
+    sweepStalePlaceholders: () => mediaWorkflowLifecycleService.sweepStalePlaceholders(),
     workflowAdapters,
     db,
 });

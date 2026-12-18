@@ -11,8 +11,8 @@ Creating new top-level code directories (such as `controllers/`, `routes/`, `lib
 
 ```text
 apiOpenArt/
-├── index.js                          # Process 0: HTTP API Server bootstrap (Express + Socket.IO)
-├── worker.js                         # Process 1: Generation & Billing Worker bootstrap
+├── index.js                          # Process 0: HTTP API Server bootstrap (Express, /health, /ready, /v1/*)
+├── worker.js                         # Process 1: Generation Worker bootstrap (billing worker dormant per ADR-0018)
 ├── package.json                      # Subpath imports (#shared, #shared/redis, #<system>/api, #<system>/tools)
 ├── arch-baseline.json                # Must ALWAYS remain {} (0 violations)
 ├── CLAUDE.md / AGENTS.md             # This file — Master Agent Instructions
@@ -26,7 +26,7 @@ apiOpenArt/
 └── src/
     ├── container.js                  # Dependency wiring across system public gateways ONLY
     ├── api/
-    │   ├── routes.js                 # Main Router mounting #<system>/api gateways
+    │   ├── v1/routes.js              # Main /v1/* Router mounting active #<system>/api gateways
     │   └── probes/                   # Health (/health) and Readiness (/ready) probes
     ├── shared/                       # Pure technical kernel (#shared) — ZERO domain/DB/Redis eager coupling
     │   ├── config/                   # Validated envConfig & rateLimitPolicies
@@ -38,7 +38,7 @@ apiOpenArt/
     └── systems/                      # The 7 Isolated Black-Box Business Systems
         ├── generation/               # System 1: Generation Intake, Queue Dispatch & BullMQ Worker
         ├── models/                   # System 2: Models Management (pure stateless provider/pricing kernel)
-        ├── billing/                  # System 3: Billing & Wallet
+        ├── billing/                  # System 3: Billing & Wallet (dormant/unwired per ADR-0018)
         ├── media/                    # System 4: Media, Storage & Media-Bearing Entities (media, assets, characters, elements)
         ├── identity/                 # System 5: Identity & Security
         ├── workspace/                # System 6: Workspace (Projects, Folders, Trash)
@@ -54,7 +54,7 @@ Every Business System inside `src/systems/<system>/` follows the exact same inte
 ```text
 src/systems/<system>/
 ├── public/
-│   ├── api.js            # Express Router mounted by src/api/routes.js (HTTP-facing systems ONLY)
+│   ├── api.js            # Express Router mounted by src/api/v1/routes.js (HTTP-facing systems ONLY)
 │   └── tools.js          # Pure async DTO functions called by other systems & workers
 └── internal/             # STRICTLY PRIVATE — Never imported outside src/systems/<system>/
     ├── controllers/      # Express request/response handlers wired into public/api.js
@@ -85,8 +85,8 @@ src/systems/<system>/
    All code inside `src/systems/**` and `src/shared/**` is self-contained. Never create files or folders outside `src/{api,shared,systems}`.
 8. **Environment Variables & Logging (`Rule R2` & `Rule R3`):**
    Never use `console.log`/`console.warn`/`console.error` (use `createLogger` from `#shared`). Never read `process.env` directly in services or controllers (use `envConfig` from `#shared`).
-9. **Two-Phase Credit Hold & Media Zombie Protection:**
-   Generation intake (`GenerationRequestService` / `CharacterGenerationService`) creates pending media via `#media/tools`, dispatches via `WorkflowDispatchService`, and compensates immediately if dispatch fails; `useCaseWorker` executes via `#workflow-engine/tools` with `createGenerationFailureHandler` marking only `serverContext.mediaIds` `failed` on execution failure or crash.
+9. **Dormant Billing (`ADR-0018`) & Media Zombie Protection:**
+   System 3 (`billing`) stays intact in the repo but unwired from runtime until re-enabled. Unified generation intake (`GenerationV1Service`) creates pending media via `#media/tools`, inserts `public.generations`, dispatches via `WorkflowDispatchService`, and compensates immediately if persistence or dispatch fails; `useCaseWorker` executes via `#workflow-engine/tools` with `createGenerationFailureHandler` marking only `serverContext.mediaIds` `failed` on execution failure or crash, backed by `sweepStalePlaceholders` in `generation` worker.
 10. **Zero Ratchet Tolerance (`arch-baseline.json` = `{}`):**
     `arch-baseline.json` and `arch-exceptions.json` must remain completely empty (`0` violations). Never add exceptions to silence a rule violation.
 

@@ -1,14 +1,9 @@
 /**
  * TrashService
- * @owns System 8: Workspace — Workflow trash lifecycle (move to trash, permanent delete dispatch, bulk delete, and restore)
+ * @owns System 6: Workspace — Asset trash lifecycle (soft-delete to Trash, restore, and permanent delete)
  *
- * Public methods:
- *   - requestDelete({ kind, id, userId, req })
- *   - requestDeleteMany({ ids, userId, req })
- *   - bulkDeleteWorkspace({ userId, folder_ids, workflow_ids, character_ids, element_ids, ... })
- *   - deleteTrashed({ userId, workflow_ids, all, project_id, ... })
- *   - restore({ workflowId, userId })
- *   - restoreAll({ userId, projectId, workflowIds })
+ * Scoped strictly to `Asset` (`assets.deleted_at`) per ADR-0018.
+ * Characters, Elements, Folders, and raw Media delete permanently and never enter Trash.
  */
 
 import { randomUUID } from "node:crypto";
@@ -26,18 +21,10 @@ import {
     areAllWorkflowMediaFailed,
     MediaConflictError,
     deleteAsset,
-    deleteCharacter,
-    deleteElement,
 } from "#media/tools";
 import { projectRepository } from "../db/ProjectRepository.js";
 import { getMediaStatusesByWorkflowIds } from "./workflowMediaStatus.js";
 import { WorkspaceError } from "../errors.js";
-import {
-    indexById,
-    indexChildren,
-    collectDescendantIds,
-    getDepth,
-} from "./folderTree.js";
 
 const BULK_DELETE_MAX_ITEMS = 100;
 
@@ -107,11 +94,7 @@ export class TrashService {
         db,
         assetService = null,
         workflowService = null,
-        elementService,
-        characterService,
         authService = null,
-        deleteCharacter: deleteCharacterHandler = null,
-        deleteElement: deleteElementHandler = null,
     } = {}) {
         const resolvedAssetService = assetService || workflowService;
         if (!db?.assets && !db?.workflows && !db?.trash) {
@@ -120,20 +103,10 @@ export class TrashService {
         if (!resolvedAssetService) {
             throw new WorkspaceError("WORKSPACE_CONFIGURATION_ERROR", "TrashService requires assetService", { statusCode: 500 });
         }
-        if (!elementService) {
-            throw new WorkspaceError("WORKSPACE_CONFIGURATION_ERROR", "TrashService requires elementService", { statusCode: 500 });
-        }
-        if (!characterService) {
-            throw new WorkspaceError("WORKSPACE_CONFIGURATION_ERROR", "TrashService requires characterService", { statusCode: 500 });
-        }
 
         this.db = db;
         this.assetService = resolvedAssetService;
-        this.elementService = elementService;
-        this.characterService = characterService;
         this.authService = authService || resolvedAssetService.authService;
-        this.deleteCharacterHandler = typeof deleteCharacterHandler === "function" ? deleteCharacterHandler : null;
-        this.deleteElementHandler = typeof deleteElementHandler === "function" ? deleteElementHandler : null;
     }
 
     async _verifyAssetOwnership(assetId, userId, req = null) {
@@ -234,25 +207,11 @@ export class TrashService {
         return this.assetService.deleteWorkflow({ assetId, workflowId: assetId, userId, req });
     }
 
-    async _deleteCharacterDirectly({ characterId, userId, req = null }) {
-        if (this.deleteCharacterHandler) {
-            return this.deleteCharacterHandler({ characterId, userId, req });
-        }
-        return deleteCharacter({ characterId, userId, characterService: this.characterService });
-    }
-
-    async _deleteElementDirectly({ elementId, userId }) {
-        if (this.deleteElementHandler) {
-            return this.deleteElementHandler({ elementId, userId });
-        }
-        return deleteElement({ elementId, userId, elementService: this.elementService });
-    }
-
-    async _resolveOwnedWorkflowTarget({ kind, id, userId, req, traceId }) {
-        if (kind === "workflow" || kind === "asset") {
+    async _resolveOwnedAssetTarget({ kind, id, userId, req, traceId }) {
+        if (kind === "asset" || kind === "workflow") {
             const cleanId = cleanWorkflowId(id);
             if (!cleanId) {
-                throw new CrudServiceError("assetId/workflowId is required", {
+                throw new CrudServiceError("assetId is required", {
                     statusCode: 400,
                     errorCode: "VALIDATION_ERROR",
                     traceId,
@@ -261,45 +220,17 @@ export class TrashService {
             }
             const isOwned = await this._verifyAssetOwnership(cleanId, userId, req);
             if (!isOwned) {
-                throw new CrudServiceError("Workflow not found", {
+                throw new CrudServiceError("Asset not found", {
                     statusCode: 404,
                     errorCode: "NOT_FOUND",
                     traceId,
                     operation: "requestDelete",
                 });
             }
-            return { workflowId: cleanId, entityKind: null, entityId: null };
+            return { assetId: cleanId };
         }
 
-        if (kind === "element") {
-            if (!id) {
-                throw new CrudServiceError("elementId is required", {
-                    statusCode: 400,
-                    errorCode: "VALIDATION_ERROR",
-                    traceId,
-                    operation: "requestDelete",
-                });
-            }
-            const owned = await assertOwns("element", id, userId);
-            const targetId = (owned && typeof owned === "object" && owned.id) ? owned.id : id;
-            return { workflowId: null, entityKind: "element", entityId: targetId };
-        }
-
-        if (kind === "character") {
-            if (!id) {
-                throw new CrudServiceError("characterId is required", {
-                    statusCode: 400,
-                    errorCode: "VALIDATION_ERROR",
-                    traceId,
-                    operation: "requestDelete",
-                });
-            }
-            const owned = await assertOwns("character", id, userId);
-            const targetId = (owned && typeof owned === "object" && owned.id) ? owned.id : id;
-            return { workflowId: null, entityKind: "character", entityId: targetId };
-        }
-
-        throw new CrudServiceError(`Unsupported delete kind: ${kind}`, {
+        throw new CrudServiceError(`Trash only supports assets; unsupported delete kind: ${kind}`, {
             statusCode: 400,
             errorCode: "VALIDATION_ERROR",
             traceId,
@@ -403,414 +334,8 @@ export class TrashService {
     }
 
     /**
-     * Explicit-intent unified Workspace Bulk Delete (Move-to-Trash).
-     * Never permanently deletes active or already-trashed workflows.
-     * Permanently deletes selected folder subtrees deepest-first (after moving contained workflows to Trash
-     * and clearing folder_id = NULL) and directly deletes orphan Characters/Elements (workflow_id == null).
-     */
-    async bulkDeleteWorkspace({
-        userId,
-        folder_ids,
-        folderIds,
-        asset_ids,
-        assetIds,
-        workflow_ids,
-        workflowIds,
-        character_ids,
-        characterIds,
-        element_ids,
-        elementIds,
-        concurrency,
-        req = null,
-    } = {}) {
-        const traceId = randomUUID();
-        const start = Date.now();
-        const operation = "workspace.bulkDelete";
-
-        try {
-            if (!userId) {
-                throw new CrudServiceError("Authentication required", {
-                    statusCode: 401,
-                    errorCode: "UNAUTHORIZED",
-                    traceId,
-                    operation,
-                });
-            }
-
-            const foldersParsed = parseStrictIdArray(folder_ids, folderIds, "folder_ids", { traceId, operation });
-            const assetsParsed = parseStrictIdArray(asset_ids, assetIds, "asset_ids", {
-                stripWorkflowPrefix: true,
-                traceId,
-                operation,
-            });
-            const legacyWorkflowsParsed = parseStrictIdArray(workflow_ids, workflowIds, "workflow_ids", {
-                stripWorkflowPrefix: true,
-                traceId,
-                operation,
-            });
-            const workflowsParsed = {
-                rawCount: assetsParsed.rawCount + legacyWorkflowsParsed.rawCount,
-                uniqueIds: [...new Set([...assetsParsed.uniqueIds, ...legacyWorkflowsParsed.uniqueIds])],
-            };
-            const charactersParsed = parseStrictIdArray(character_ids, characterIds, "character_ids", { traceId, operation });
-            const elementsParsed = parseStrictIdArray(element_ids, elementIds, "element_ids", { traceId, operation });
-
-            const totalInputCount =
-                foldersParsed.rawCount +
-                workflowsParsed.rawCount +
-                charactersParsed.rawCount +
-                elementsParsed.rawCount;
-
-            if (totalInputCount === 0) {
-                throw new CrudServiceError(
-                    "At least one ID in folder_ids, asset_ids, workflow_ids, character_ids, or element_ids is required",
-                    {
-                        statusCode: 400,
-                        errorCode: "VALIDATION_ERROR",
-                        traceId,
-                        operation,
-                    }
-                );
-            }
-
-            if (totalInputCount > BULK_DELETE_MAX_ITEMS) {
-                throw new CrudServiceError(
-                    `Bulk delete cannot exceed ${BULK_DELETE_MAX_ITEMS} total input IDs per request`,
-                    {
-                        statusCode: 400,
-                        errorCode: "VALIDATION_ERROR",
-                        traceId,
-                        operation,
-                    }
-                );
-            }
-
-            // ── Phase 1: All-or-nothing upfront ownership & existence validation (ZERO mutations) ──
-
-            const allWorkflowIdsSet = new Set();
-            const standaloneCharacterIdsSet = new Set();
-            const standaloneElementIdsSet = new Set();
-            const projectFolderPlans = [];
-
-            // 1a. Folders: verify ownership, group by project_id, load project folders once, expand subtrees
-            if (foldersParsed.uniqueIds.length > 0) {
-                if (!this.db.folders?.findOwned || !this.db.folders?.listByProject) {
-                    throw new CrudServiceError("Folder repository is unavailable", {
-                        statusCode: 500,
-                        errorCode: "FOLDER_REPO_UNAVAILABLE",
-                        traceId,
-                        operation,
-                    });
-                }
-
-                const foldersByProject = new Map();
-                for (const folderId of foldersParsed.uniqueIds) {
-                    const folder = await this.db.folders.findOwned(folderId, userId);
-                    if (!folder) {
-                        throw new CrudServiceError("Folder not found", {
-                            statusCode: 404,
-                            errorCode: "NOT_FOUND",
-                            traceId,
-                            operation,
-                        });
-                    }
-                    const projectId = folder.project_id;
-                    if (!foldersByProject.has(projectId)) {
-                        foldersByProject.set(projectId, []);
-                    }
-                    foldersByProject.get(projectId).push(folder);
-                }
-
-                for (const [projectId, ownedFolders] of foldersByProject.entries()) {
-                    const projectFolders = await this.db.folders.listByProject(projectId, userId);
-                    const byId = indexById(projectFolders);
-                    const children = indexChildren(projectFolders);
-                    const uniqueTreeIdsSet = new Set();
-
-                    for (const folder of ownedFolders) {
-                        for (const descId of collectDescendantIds(children, folder.id)) {
-                            uniqueTreeIdsSet.add(descId);
-                        }
-                    }
-
-                    const uniqueTreeIds = [...uniqueTreeIdsSet];
-                    let ownedFolderWorkflowIds = [];
-
-                    const listOwnedAssetsInFolders =
-                        typeof this.assetService?.listOwnedAssetIdsInFolders === "function"
-                            ? (params) => this.assetService.listOwnedAssetIdsInFolders(params)
-                            : typeof this.assetService?.listOwnedWorkflowIdsInFolders === "function"
-                                ? (params) => this.assetService.listOwnedWorkflowIdsInFolders(params)
-                                : null;
-
-                    if (listOwnedAssetsInFolders) {
-                        ownedFolderWorkflowIds = await listOwnedAssetsInFolders({
-                            folderIds: uniqueTreeIds,
-                            userId,
-                            projectId,
-                            req,
-                        });
-                        for (const wfId of ownedFolderWorkflowIds) {
-                            allWorkflowIdsSet.add(wfId);
-                        }
-                    }
-
-                    projectFolderPlans.push({
-                        projectId,
-                        byId,
-                        uniqueTreeIds,
-                        workflowIds: ownedFolderWorkflowIds,
-                    });
-                }
-            }
-
-            // 1b. Explicit workflow_ids: verify bulk ownership upfront
-            if (workflowsParsed.uniqueIds.length > 0) {
-                const ownedWorkflowIds = await this._verifyAssetOwnershipBulk(
-                    workflowsParsed.uniqueIds,
-                    userId,
-                    req
-                );
-                if (!ownedWorkflowIds || ownedWorkflowIds.length !== workflowsParsed.uniqueIds.length) {
-                    throw new CrudServiceError("Workflow not found", {
-                        statusCode: 404,
-                        errorCode: "NOT_FOUND",
-                        traceId,
-                        operation,
-                    });
-                }
-                for (const wfId of ownedWorkflowIds) {
-                    allWorkflowIdsSet.add(wfId);
-                }
-            }
-
-            // 1c. Explicit character_ids: verify ownership (standalone decoupled entities — never enter public.trash)
-            for (const charId of charactersParsed.uniqueIds) {
-                const ownedChar = await assertOwns("character", charId, userId);
-                const targetId = (ownedChar && typeof ownedChar === "object" && ownedChar.id) ? ownedChar.id : charId;
-                standaloneCharacterIdsSet.add(targetId);
-            }
-
-            // 1d. Explicit element_ids: verify ownership (standalone decoupled entities — never enter public.trash)
-            for (const elemId of elementsParsed.uniqueIds) {
-                const ownedElem = await assertOwns("element", elemId, userId);
-                const targetId = (ownedElem && typeof ownedElem === "object" && ownedElem.id) ? ownedElem.id : elemId;
-                standaloneElementIdsSet.add(targetId);
-            }
-
-            // 1e. Inspect media statuses for all targeted workflows & entities upfront (ZERO mutations if any is in-flight)
-            const uniqueWorkflowIds = [...allWorkflowIdsSet];
-            const mediaStatusMap = await this._getMediaStatusesByWorkflowIds(uniqueWorkflowIds);
-            const inFlightWorkflowIds = uniqueWorkflowIds.filter((wfId) =>
-                hasInFlightMedia(mediaStatusMap.get(wfId))
-            );
-            if (inFlightWorkflowIds.length > 0) {
-                throw new MediaConflictError("Cannot delete while media is still processing", {
-                    context: { workflowIds: inFlightWorkflowIds, operation },
-                });
-            }
-
-            const normalizeEntityMediaStatuses = (rows = []) =>
-                (Array.isArray(rows) ? rows : []).map((row) => {
-                    if (row && row.status === undefined && row.media) {
-                        return Array.isArray(row.media) ? row.media[0] : row.media;
-                    }
-                    return row;
-                });
-
-            const standaloneCharIds = [...standaloneCharacterIdsSet];
-            if (standaloneCharIds.length > 0 && typeof this.db?.characterMedia?.findByCharacterIds === "function") {
-                const charMediaRows = await this.db.characterMedia.findByCharacterIds(standaloneCharIds);
-                if (hasInFlightMedia(normalizeEntityMediaStatuses(charMediaRows))) {
-                    throw new MediaConflictError("Cannot delete while media is still processing", {
-                        context: { characterIds: standaloneCharIds, operation },
-                    });
-                }
-            }
-
-            const standaloneElemIds = [...standaloneElementIdsSet];
-            if (standaloneElemIds.length > 0 && typeof this.db?.elementMedia?.findByElementIds === "function") {
-                const elemMediaRows = await this.db.elementMedia.findByElementIds(standaloneElemIds);
-                if (hasInFlightMedia(normalizeEntityMediaStatuses(elemMediaRows))) {
-                    throw new MediaConflictError("Cannot delete while media is still processing", {
-                        context: { elementIds: standaloneElemIds, operation },
-                    });
-                }
-            }
-
-            const failedOnlyWorkflowIds = uniqueWorkflowIds.filter((wfId) =>
-                areAllWorkflowMediaFailed(mediaStatusMap.get(wfId))
-            );
-            const failedOnlySet = new Set(failedOnlyWorkflowIds);
-            const trashableWorkflowIds = uniqueWorkflowIds.filter((wfId) => !failedOnlySet.has(wfId));
-
-            // ── Phase 2: Safe mutation sequence ──
-
-            let trashedWorkflowIds = [];
-            let alreadyTrashedWorkflowIds = [];
-
-            // 2. Idempotently soft-delete trashable assets (sets deleted_at WHERE deleted_at IS NULL)
-            if (trashableWorkflowIds.length > 0) {
-                const insertedRows = await this._softDeleteMany({
-                    assetIds: trashableWorkflowIds,
-                    userId,
-                });
-
-                const newlyTrashedSet = new Set(
-                    (insertedRows || []).map((row) => row?.asset_id || row?.workflow_id || row?.id).filter(Boolean)
-                );
-                trashedWorkflowIds = trashableWorkflowIds.filter((id) => newlyTrashedSet.has(id));
-                alreadyTrashedWorkflowIds = trashableWorkflowIds.filter((id) => !newlyTrashedSet.has(id));
-            }
-
-            // 3. Unlink assets in deleted folder subtrees (folder_id = NULL) before folder deletion
-            const unlinkAssetsFromFolders =
-                typeof this.assetService?.unlinkAssetsFromFolders === "function"
-                    ? (params) => this.assetService.unlinkAssetsFromFolders(params)
-                    : typeof this.assetService?.unlinkWorkflowsFromFolders === "function"
-                        ? (params) => this.assetService.unlinkWorkflowsFromFolders(params)
-                        : null;
-
-            for (const plan of projectFolderPlans) {
-                if (plan.workflowIds.length > 0) {
-                    if (!unlinkAssetsFromFolders) {
-                        throw new CrudServiceError("Workflow unlinking service is unavailable", {
-                            statusCode: 500,
-                            errorCode: "WORKFLOW_UNLINK_UNAVAILABLE",
-                            traceId,
-                            operation,
-                        });
-                    }
-                    await unlinkAssetsFromFolders({
-                        assetIds: plan.workflowIds,
-                        workflowIds: plan.workflowIds,
-                        folderIds: plan.uniqueTreeIds,
-                        userId,
-                        projectId: plan.projectId,
-                        req,
-                    });
-                }
-            }
-
-            // 4. Permanently delete all unique folders per project deepest-first
-            const deletedFolderIds = [];
-            for (const plan of projectFolderPlans) {
-                const deepestFirst = plan.uniqueTreeIds
-                    .slice()
-                    .sort((a, b) => getDepth(plan.byId, b) - getDepth(plan.byId, a));
-
-                try {
-                    for (const id of deepestFirst) {
-                        const deleted = await this.db.folders.deleteOwned(id, userId);
-                        if (deleted) {
-                            deletedFolderIds.push(id);
-                        }
-                    }
-                } catch (err) {
-                    if (err?.code === "23503") {
-                        throw new CrudServiceError("Cannot delete folder that still has dependent rows", {
-                            statusCode: 409,
-                            errorCode: "FOLDER_NOT_EMPTY",
-                            traceId,
-                            operation,
-                        });
-                    }
-                    throw err;
-                }
-            }
-
-            // 5. Permanently delete failed-only workflows directly (bypassing trash) & standalone characters/elements
-            const effectiveConcurrency = clampBulkDeleteConcurrency(
-                concurrency === undefined ? envConfig.bulkDeleteConcurrency : concurrency
-            );
-
-            const deletedFailedWorkflowIds = [];
-            if (failedOnlyWorkflowIds.length > 0) {
-                await runWithConcurrency(
-                    failedOnlyWorkflowIds,
-                    async (wfId) => {
-                        await this._deleteAssetDirectly({
-                            assetId: wfId,
-                            userId,
-                            req,
-                        });
-                        deletedFailedWorkflowIds.push(wfId);
-                    },
-                    { concurrency: effectiveConcurrency }
-                );
-            }
-
-            const entityTasks = [
-                ...standaloneCharIds.map((id) => ({ kind: "character", id })),
-                ...standaloneElemIds.map((id) => ({ kind: "element", id })),
-            ];
-
-            if (entityTasks.length > 0) {
-                await runWithConcurrency(
-                    entityTasks,
-                    async (task) => {
-                        if (task.kind === "character") {
-                            await this._deleteCharacterDirectly({
-                                characterId: task.id,
-                                userId,
-                                req,
-                            });
-                        } else {
-                            await this._deleteElementDirectly({
-                                elementId: task.id,
-                                userId,
-                            });
-                        }
-                    },
-                    { concurrency: effectiveConcurrency }
-                );
-            }
-
-            const result = {
-                ok: true,
-                deleted_folder_ids: deletedFolderIds,
-                trashed_asset_ids: trashedWorkflowIds,
-                trashed_workflow_ids: trashedWorkflowIds,
-                already_trashed_asset_ids: alreadyTrashedWorkflowIds,
-                already_trashed_workflow_ids: alreadyTrashedWorkflowIds,
-                deleted_asset_ids: deletedFailedWorkflowIds,
-                deleted_workflow_ids: deletedFailedWorkflowIds,
-                deleted_character_ids: standaloneCharIds,
-                deleted_element_ids: standaloneElemIds,
-                deleted_orphan_character_ids: standaloneCharIds,
-                deleted_orphan_element_ids: standaloneElemIds,
-            };
-
-            crudOperationLog({
-                traceId,
-                operation,
-                status: "ok",
-                durationMs: Date.now() - start,
-                deletedFolders: deletedFolderIds.length,
-                trashedWorkflows: trashedWorkflowIds.length,
-                alreadyTrashedWorkflows: alreadyTrashedWorkflowIds.length,
-                deletedFailedWorkflows: deletedFailedWorkflowIds.length,
-                deletedCharacters: standaloneCharIds.length,
-                deletedElements: standaloneElemIds.length,
-            });
-
-            return result;
-        } catch (err) {
-            crudOperationLog({
-                traceId,
-                operation,
-                status: "error",
-                durationMs: Date.now() - start,
-                errorCode: err.errorCode || err.statusCode || 500,
-                message: err.message,
-            });
-            throw err;
-        }
-    }
-
-    /**
      * Explicit-intent Trash Permanent Bulk Delete & Empty Trash.
-     * Permanently destroys ONLY workflows currently in public.trash for userId,
+     * Permanently destroys ONLY assets currently in Trash (`deleted_at IS NOT NULL`) for userId,
      * executing cleanup through the configurable bounded-concurrency worker pool.
      */
     async deleteTrashed({
@@ -1088,44 +613,19 @@ export class TrashService {
         }
     }
 
-    async requestDelete({ kind = "workflow", id, userId, trash = true, req = null } = {}) {
+    async requestDelete({ kind = "asset", id, userId, trash = true, req = null } = {}) {
         const traceId = randomUUID();
         const start = Date.now();
         const shouldMoveToTrash = !(trash === false || String(trash).toLowerCase() === "false");
 
         try {
-            const { workflowId, entityKind, entityId } = await this._resolveOwnedWorkflowTarget({
+            const { assetId: workflowId } = await this._resolveOwnedAssetTarget({
                 kind,
                 id,
                 userId,
                 req,
                 traceId,
             });
-
-            if (entityKind === "element") {
-                const res = await this._deleteElementDirectly({ elementId: entityId, userId });
-                crudOperationLog({
-                    traceId,
-                    operation: "requestDelete:elementDirect",
-                    status: "ok",
-                    durationMs: Date.now() - start,
-                    elementId: entityId,
-                    kind,
-                });
-                return res;
-            }
-            if (entityKind === "character") {
-                const res = await this._deleteCharacterDirectly({ characterId: entityId, userId, req });
-                crudOperationLog({
-                    traceId,
-                    operation: "requestDelete:characterDirect",
-                    status: "ok",
-                    durationMs: Date.now() - start,
-                    characterId: entityId,
-                    kind,
-                });
-                return res;
-            }
 
             const mediaStatusMap = await this._getMediaStatusesByWorkflowIds([workflowId]);
             const workflowMedia = mediaStatusMap.get(workflowId) || [];

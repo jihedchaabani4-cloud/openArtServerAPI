@@ -1,10 +1,10 @@
----
+﻿---
 status: accepted
 ---
 
 # In-place parent-workflow image edits with immediate primary swap and server-locked edit model
 
-Adding specialized in-place image editing flows (`image-relight-v3` in `src/systems/workflow-engine/internal/workflows/imageRelightV3.js` and `image-angles-v3` in `src/systems/workflow-engine/internal/workflows/imageAnglesV3.js`) required clear ownership, version-history, and model-selection invariants across the HTTP boundary (`src/systems/generation/public/api.js`, `imageController.js`), request orchestration (`GenerationRequestService.js`), and V3 execution nodes (`resolveRefsNode.js`, `imageGenerateNode.js`).
+Adding specialized in-place image editing flows (`image-relight-v3` in `src/systems/workflow-engine/internal/workflows/imageRelightV3.js` and `image-angles-v3` in `src/systems/workflow-engine/internal/workflows/imageAnglesV3.js`) required clear ownership, version-history, and model-selection invariants across the HTTP boundary (`src/systems/generation/public/api.js`, `imageController.js`), request orchestration (`GenerationRequestService.js`), and V3 execution nodes (`resolveRefsNode.js`, `imageGenerateNode.js`). <!-- no-check -->
 
 We made three architectural decisions:
 

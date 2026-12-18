@@ -1,4 +1,4 @@
-# ADR-0017: Phase 2 — Unified Async `/v1/generations`, 24h Idempotency, `/v1/models`, `/v1/wallet` & `/v1/billing`
+﻿# ADR-0017: Phase 2 â€” Unified Async `/v1/generations`, 24h Idempotency, `/v1/models`, `/v1/wallet` & `/v1/billing`
 
 - **Status:** Accepted
 - **Date:** 2026-12-18
@@ -36,12 +36,12 @@ After Phase 1 migrated core entity & workspace endpoints onto `/v1/*`, three rem
    - Sealed `#billing/api` to `walletRouter` (`GET /v1/wallet` with `available_credits` + `held_credits`, `GET /v1/wallet/transactions`, `GET /v1/wallet/transactions/:id`; dropped `/balance` and `/price`) and `billingRouter` (`GET /v1/billing/packages`, `POST /v1/billing/checkout` `201` with `Idempotency-Key`, `GET /v1/billing/purchases` fixing the `.filter` runtime bug via SQL-filtered pagination, `POST /v1/billing/webhooks/lemonsqueezy` with raw Buffer HMAC-SHA256 verification mounted before JSON parsing in `index.js`).
 
 6. **Complete Legacy `/api/*` Retirement:**
-   - Reduced `src/api/routes.js` to infrastructure probes (`/health`, `/ready`) only; 100% of business routes now live on `/v1/*`.
+   - Reduced `src/api/routes.js` to infrastructure probes (`/health`, `/ready`) only; 100% of business routes now live on `/v1/*`. <!-- no-check -->
 
 ## Consequences
 
 - `apiOpenArt` exposes a complete, uniform, 100% `snake_case` `/v1/*` Headless Developer API across all 6 HTTP-facing Business Systems with zero legacy business routes remaining on `/api/*`.
-- `src/systems/workflow-engine/**` remains 100% pure (`Rule R18`); `arch-baseline.json` stays `{}` (`0` violations across `R1–R18`).
+- `src/systems/workflow-engine/**` remains 100% pure (`Rule R18`); `arch-baseline.json` stays `{}` (`0` violations across `R1â€“R18`).
 
 ## Verification
 

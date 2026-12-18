@@ -10,7 +10,6 @@ import {
 } from "#shared";
 import { waitForRedis, waitForRateLimitRedis } from "#shared/redis";
 import { requireAuth, rateLimit } from "#identity/tools";
-import apiRouter from "./src/api/routes.js";
 import v1Router from "./src/api/v1/routes.js";
 import { v1NotFoundHandler, v1ErrorHandler } from "./src/api/v1/middleware/v1ErrorHandler.js";
 import healthRouter from "./src/api/probes/health.js";
@@ -85,9 +84,6 @@ app.use(
         credentials: true,
     })
 );
-// Billing webhook raw body parser MUST be mounted before any JSON parser
-app.use("/v1/billing/webhooks/lemonsqueezy", express.raw({ type: "application/json", limit: "1mb" }));
-
 // Cookie parser (lightweight header parsing only, zero body buffering, needed for JWT auth)
 app.use(cookieParser());
 app.use(requestLogger());
@@ -149,10 +145,6 @@ export function isScopedLargeBodyRoute(path) {
 
 app.use((req, res, next) => {
     const rawPath = req.originalUrl?.split("?")[0] || req.path;
-    const normalized = normalizeRoutePath(rawPath);
-    if (normalized === "/v1/billing/webhooks/lemonsqueezy") {
-        return next();
-    }
     if (isScopedLargeBodyRoute(rawPath)) {
         // Enforce IP rate limiting and authentication BEFORE buffering/parsing 30MB payload
         return scopedLargeBodyLimiter(req, res, (limiterErr) => {
@@ -178,7 +170,6 @@ app.use((req, res, next) => {
 app.use("/health", healthRouter);
 app.use("/ready", readyRouter);
 app.use("/v1", v1Router);
-app.use("/api", apiRouter);
 
 function isV1Path(req) {
     const raw = req?.originalUrl || req?.url || req?.path || "";

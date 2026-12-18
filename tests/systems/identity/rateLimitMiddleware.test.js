@@ -6,7 +6,7 @@ import express from "express";
 import cookieParser from "cookie-parser";
 import { authRouter } from "#identity/api";
 import { supabase, supabaseAdmin } from "#shared/db/supabase.js";
-import { walletService, characterService, elementService } from "../../../src/container.js";
+import { characterService, elementService } from "../../../src/container.js";
 import { redisConnection, workerRedisConnection } from "#shared/redis";
 import { requireAuth, rateLimit, walletRateLimit } from "#identity/tools";
 import { resetLimitersForTest, setLimiterForTest } from "../../../src/systems/identity/internal/middleware/rateLimit.js";
@@ -320,19 +320,10 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
   let app;
   let origSignInWithPassword;
   let origSignUp;
-  let origEnsureWallet;
-  let origCreateWallet;
 
   before(async () => {
     origSignInWithPassword = supabase?.auth?.signInWithPassword;
     origSignUp = supabase?.auth?.signUp;
-    origEnsureWallet = walletService?.ensureWallet;
-    origCreateWallet = walletService?.createWallet;
-
-    if (walletService) {
-      walletService.ensureWallet = async () => ({ id: "mock-wallet" });
-      walletService.createWallet = async () => ({ id: "mock-wallet" });
-    }
 
     if (supabase?.auth) {
       supabase.auth.signInWithPassword = async ({ email, password }) => {
@@ -376,10 +367,6 @@ describe("RC1.4-D1 — Auth Rate Limiting Boundary Tests", () => {
     if (supabase?.auth) {
       if (origSignInWithPassword) supabase.auth.signInWithPassword = origSignInWithPassword;
       if (origSignUp) supabase.auth.signUp = origSignUp;
-    }
-    if (walletService) {
-      if (origEnsureWallet) walletService.ensureWallet = origEnsureWallet;
-      if (origCreateWallet) walletService.createWallet = origCreateWallet;
     }
     try {
       await redisConnection?.quit().catch(() => redisConnection?.disconnect());

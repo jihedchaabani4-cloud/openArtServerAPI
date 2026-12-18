@@ -1,4 +1,4 @@
----
+﻿---
 status: superseded
 superseded_by: docs/adr/0006-standalone-queue-free-workflow-engine.md
 ---
@@ -11,7 +11,7 @@ superseded_by: docs/adr/0006-standalone-queue-free-workflow-engine.md
 
 In `docs/adr/0004-four-layer-composable-v3-architecture.md`, Layer 2 (`ExecutionEngine` and `WorkflowExecutor`) was decoupled from media persistence (`base.save_media`), yet still carried responsibility for billing holds, heartbeats, settlement, and media-failure cleanup. As `apiOpenArt` expands to support deterministic zero-LLM edit pipelines (`image-relight-v3`, `image-angles-v3`, `image-remove-background-v3`), non-media/generic DAG workflows (`base.text_template` -> `base.extract`), and future user-composed workflows, embedding billing, ownership, or media concerns inside the execution core makes the engine harder to reuse, test in isolation, and reason about.
 
-At the same time, keeping the 8-system modular-monolith topology tight (`Rule R10`–`Rule R17`) means we should not introduce unnecessary cross-system surface area or premature system proliferation.
+At the same time, keeping the 8-system modular-monolith topology tight (`Rule R10`â€“`Rule R17`) means we should not introduce unnecessary cross-system surface area or premature system proliferation.
 
 ## Decision
 
@@ -19,9 +19,9 @@ We lock `src/systems/generation/internal/v3/core/` as a **100% domain-agnostic, 
 
 1. **Strictly internal to System 1 (`generation`):** The 5 core files (`ExecutionEngine.js`, `GraphCompiler.js`, `WorkflowExecutor.js`, `NodeRegistry.js`, `JobExecutionContext.js`) remain inside `src/systems/generation/internal/v3/core/`. They are NOT extracted into a 9th Business System and their methods are NOT exported as 3 standalone functions on `src/systems/generation/public/tools.js` (`#generation/tools`).
 2. **Minimal 3-tool internal API on `ExecutionEngine`:**
-   - `verifyInput(workflowOrId, input)` — 100% pure read-only dry-run (zero DB/Redis side effects) that **never throws**; resolves the workflow, validates `requiredInputs`, compiles the DAG, and returns `{ valid, workflowId, missing, errors }`.
-   - `calculateCost(workflowOrId, input)` — 100% pure read-only dry-run that resolves and compiles the workflow, resolves planned inputs (`INPUT_TYPES` defaults + static literals + `{ fromInput }` bindings), and sums each active node's `estimateCost(plannedInputs)` fail-closed into `{ totalCredits, breakdown }`.
-   - `runWorkflow(workflowOrId, input, opts)` — unified execution entrypoint supporting both modes:
+   - `verifyInput(workflowOrId, input)` â€” 100% pure read-only dry-run (zero DB/Redis side effects) that **never throws**; resolves the workflow, validates `requiredInputs`, compiles the DAG, and returns `{ valid, workflowId, missing, errors }`.
+   - `calculateCost(workflowOrId, input)` â€” 100% pure read-only dry-run that resolves and compiles the workflow, resolves planned inputs (`INPUT_TYPES` defaults + static literals + `{ fromInput }` bindings), and sums each active node's `estimateCost(plannedInputs)` fail-closed into `{ totalCredits, breakdown }`.
+   - `runWorkflow(workflowOrId, input, opts)` â€” unified execution entrypoint supporting both modes:
      - `async: true` (default): merges `serverContext`, validates via `verifyInput`, enqueues 1 job to BullMQ (`workflow-jobs`) via `jobQueueService.js`, and returns `{ status: "queued", workflowId, executionId, runId, workflowRunId, jobId }`. <!-- no-check -->
      - `async: false`: executes the compiled DAG synchronously via `WorkflowExecutor` inside an isolated `JobExecutionContext`, classifies and sanitizes errors (`ErrorSystem` + `sanitizeClientError`), invokes external lifecycle hooks (`onSuccess` / `onFailure`), disposes the context in `finally`, and returns execution outputs. `useCaseWorker.js` delegates directly to `engine.runWorkflow(..., { async: false, ... })`.
    - `launch(params)` and `execute(params)` remain on `ExecutionEngine` strictly as thin backward-compatible aliases delegating to `runWorkflow(..., { async: true / false, ... })`.
@@ -39,4 +39,4 @@ We lock `src/systems/generation/internal/v3/core/` as a **100% domain-agnostic, 
 - **True black-box testability & reuse:** `verifyInput`, `calculateCost`, and `runWorkflow({ async: false })` run completely hermetically on any declarative DAG (including zero-credit generic pipelines) with zero database, Redis, or billing dependencies.
 - **Strict domain separation:** `ExecutionEngine.js` and `useCaseWorker.js` stay minimal and domain-agnostic; media failure compensation is wired once in `src/container.js` via `executionEngine.onFailure(...)`, and billing holds remain owned by `#billing/tools`.
 - **Single-surface maintenance:** Consolidating launch and execution behind `runWorkflow(workflowOrId, input, { async })` eliminates drift between queue-dispatch validation and direct execution while preserving backward compatibility via thin `launch`/`execute` aliases.
-- **Explicit boundary discipline:** Because `v3/core/` never enforces ownership or billing itself, callers handling untrusted user requests must still pass through Layer 1 guards (`GenerationRequestService.js` / `#billing/tools`), and `base.resolve_references` retains `verify_ownership: true` as its fail-closed default when called directly.
+- **Explicit boundary discipline:** Because `v3/core/` never enforces ownership or billing itself, callers handling untrusted user requests must still pass through Layer 1 guards (`GenerationRequestService.js` / `#billing/tools`), and `base.resolve_references` retains `verify_ownership: true` as its fail-closed default when called directly. <!-- no-check -->

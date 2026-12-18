@@ -64,9 +64,6 @@ function extractConstraintName(error) {
   if (/idx_generations_user_idem/i.test(combined) || /idempotency_key/i.test(combined)) {
     return "idx_generations_user_idem";
   }
-  if (/billing_reference_id/i.test(combined)) {
-    return "generations_billing_reference_id_key";
-  }
   return null;
 }
 
@@ -77,8 +74,6 @@ function normalizeGenerationRow(row) {
     media_ids: Array.isArray(row.media_ids) ? row.media_ids : [],
     input: row.input && typeof row.input === "object" && !Array.isArray(row.input) ? row.input : {},
     metadata: row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata) ? row.metadata : {},
-    credits_held: Number(row.credits_held ?? 0),
-    credits_charged: Number(row.credits_charged ?? 0),
     webhook_events: Array.isArray(row.webhook_events)
       ? row.webhook_events
       : ["generation.completed", "generation.failed"],
@@ -306,16 +301,15 @@ export class GenerationRepository {
    * Marks an active generation (`queued` or `processing`) as `succeeded`.
    *
    * @param {string} id
-   * @param {{ creditsCharged?: number, completedAt?: string }} [options]
+   * @param {{ completedAt?: string }} [options]
    * @returns {Promise<Object|null>}
    */
-  async markSucceeded(id, { creditsCharged = 0, completedAt = new Date().toISOString() } = {}) {
+  async markSucceeded(id, { completedAt = new Date().toISOString() } = {}) {
     if (!id) return null;
     const { data, error } = await this.client()
       .from(this.tableName)
       .update({
         status: "succeeded",
-        credits_charged: Number(creditsCharged ?? 0),
         error_code: null,
         error_message: null,
         completed_at: completedAt,
@@ -330,7 +324,7 @@ export class GenerationRepository {
   }
 
   /**
-   * Marks an active generation (`queued` or `processing`) as `failed` with zero credits charged.
+   * Marks an active generation (`queued` or `processing`) as `failed`.
    *
    * @param {string} id
    * @param {{ errorCode?: string, errorMessage?: string, completedAt?: string }} [options]
@@ -351,7 +345,6 @@ export class GenerationRepository {
         status: "failed",
         error_code: errorCode || "generation_failed",
         error_message: errorMessage || "Generation failed.",
-        credits_charged: 0,
         completed_at: completedAt,
       })
       .eq("id", id)
@@ -377,7 +370,6 @@ export class GenerationRepository {
       .from(this.tableName)
       .update({
         status: "canceled",
-        credits_charged: 0,
         completed_at: completedAt,
       })
       .eq("id", id)

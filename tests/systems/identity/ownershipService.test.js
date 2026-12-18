@@ -530,7 +530,7 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
     assert.strictEqual(enqueueCalls.length, 0, "No sheet generation job must be enqueued with unowned references");
   });
 
-  it("TEST 13 (OWN-CHAR-1): Legitimate Owner: User A creates standalone character (201 sync) and triggers generate-sheet with owned references (202 async)", async () => {
+  it("TEST 13 (OWN-CHAR-1): Legitimate Owner: User A creates standalone character (201 sync) and retired /v1/characters/:id/generate-sheet returns 404 (sheet generation runs exclusively via POST /v1/generations)", async () => {
     workflowCreationCalls = [];
     characterUpsertCalls = [];
     enqueueCalls = [];
@@ -557,7 +557,7 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
     assert.strictEqual(characterUpsertCalls[0].workflow_id, undefined, "Dropped workflow_id column must not be sent");
     assert.strictEqual(enqueueCalls.length, 0, "POST /v1/characters must NOT auto-enqueue AI generation");
 
-    // 2. Explicit async sheet generation with owned reference
+    // 2. Duplicate /v1/characters/:id/generate-sheet route is retired (404)
     const resGen = await fetch(`${baseUrl}/v1/characters/char-user-A/generate-sheet`, {
       method: "POST",
       headers: {
@@ -570,11 +570,7 @@ describe("Character and Element Ownership Security & Boundary Tests (Task T2b)",
       }),
     });
 
-    assert.strictEqual(resGen.status, 202, `Expected HTTP 202 for sheet generation but got ${resGen.status}`);
-    const genBody = await resGen.json();
-    assert.strictEqual(genBody.data?.status, "queued");
-    assert.strictEqual(enqueueCalls.length, 1);
-    assert.deepStrictEqual(enqueueCalls[0].references, ["char-user-A"]);
+    assert.strictEqual(resGen.status, 404, `Retired /v1/characters/:id/generate-sheet must return 404, got ${resGen.status}`);
   });
 });
 }

@@ -36,14 +36,12 @@ import { StorageValidationError } from "../../../src/systems/media/internal/erro
 import { getMediaService } from "../../../src/systems/media/internal/media/services/serviceAccessor.js";
 import { MEDIA_IN_FLIGHT_STATUSES, isMediaFailed } from "../../../src/systems/media/internal/media/services/MediaLifecycleService.js";
 import {
-    handleGetMedia,
     listMedia as v1ListMedia,
     createMedia as v1CreateMedia,
     getMedia as v1GetMedia,
     deleteMedia as v1DeleteMedia,
 } from "../../../src/systems/media/internal/media/controllers/mediaController.js";
 import { toV1MediaDto } from "../../../src/systems/media/internal/media/tools.js";
-import { handleDeleteMedia } from "../../../src/systems/media/internal/assets/controllers/assetMediaController.js";
 import { assertOwns, IdentityForbiddenError, configureOwnershipResolvers } from "#identity/tools";
 import { createOwnershipResolvers } from "../../../src/container.js";
 const setIdentityDb = (targetDb) => configureOwnershipResolvers(createOwnershipResolvers(targetDb));
@@ -246,7 +244,6 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "AssetMediaService",
                 "AssetRepository",
                 "AssetService",
-                "AssetUploadService",
                 "CHARACTER_DETAIL_UPLOAD_POLICY",
                 "CHARACTER_SHEET_UPLOAD_POLICY",
                 "CharacterMediaRepository",
@@ -756,117 +753,6 @@ describe("MediaService — Canonical public.media Ownership & Error Propagation"
             setIdentityDb(null);
         }
     });
-
-    it("handleGetMedia routes through MediaService: returns 200 DTO for owned, 403/404 for foreign, 404 for missing", async () => {
-        const previousMediaService = getMediaService();
-        const mediaRepo = makeInMemoryMediaRepo();
-        const created = await mediaRepo.createMedia({
-            project_id: "proj-owner",
-            step_id: "upload",
-            url: "https://cdn.example.com/owner/pic.png",
-            width: 512,
-            height: 512,
-            status: "success",
-            error_message: null,
-            create_time: "2026-02-01T00:00:00.000Z",
-        });
-
-        const ownershipCalls = [];
-        const testService = new MediaService({
-            mediaRepo,
-            assertOwnsFn: async (resourceType, mediaId, userId) => {
-                ownershipCalls.push({ resourceType, mediaId, userId });
-                if (userId === "user-forbidden") {
-                    throw new IdentityForbiddenError("Forbidden");
-                }
-                if (userId !== "user-owner" || mediaId !== created.id) {
-                    throw new AppError("Media not found", 404);
-                }
-                return created;
-            },
-        });
-
-        configureMedia({ mediaService: testService });
-
-        const invoke = async (req) => {
-            let statusCode = 200;
-            let body = null;
-            const res = {
-                status(code) {
-                    statusCode = code;
-                    return this;
-                },
-                json(payload) {
-                    body = payload;
-                    return this;
-                },
-            };
-            await handleGetMedia(req, res);
-            return { statusCode, body };
-        };
-
-        try {
-            // 1. Owned media -> 200 DTO
-            const owned = await invoke({ params: { id: created.id }, user: { id: "user-owner" } });
-            assert.equal(owned.statusCode, 200);
-            assert.equal(owned.body.ok, true);
-            assert.deepEqual(owned.body.media, {
-                id: created.id,
-                project_id: "proj-owner",
-                url: "https://cdn.example.com/owner/pic.png",
-                status: "success",
-                media_type: "image",
-                mime_type: null,
-                file_size: null,
-                width: 512,
-                height: 512,
-                aspect_ratio: "1:1",
-                error_message: null,
-                metadata: {
-                    duration_ms: null,
-                    fps: null,
-                    has_audio: null,
-                    codec: null,
-                    thumbnail_url: null,
-                },
-                created_at: "2026-02-01T00:00:00.000Z",
-            });
-
-            // 2. Foreign/unowned media -> 404 fail-closed
-            const foreign = await invoke({ params: { id: created.id }, user: { id: "user-intruder" } });
-            assert.equal(foreign.statusCode, 404);
-            assert.equal(foreign.body.ok, false);
-            assert.equal(foreign.body.errorCode, "NOT_FOUND");
-            assert.equal(foreign.body.media, undefined);
-
-            // 3. Explicit 403 forbidden error -> 403 fail-closed
-            const forbidden = await invoke({ params: { id: created.id }, user: { id: "user-forbidden" } });
-            assert.equal(forbidden.statusCode, 403);
-            assert.equal(forbidden.body.ok, false);
-            assert.equal(forbidden.body.media, undefined);
-
-            // 4. Missing media -> 404
-            const missing = await invoke({ params: { id: "non-existent" }, user: { id: "user-owner" } });
-            assert.equal(missing.statusCode, 404);
-            assert.equal(missing.body.ok, false);
-            assert.equal(missing.body.errorCode, "NOT_FOUND");
-
-            // 5. Missing id param -> 404
-            const noId = await invoke({ params: {}, user: { id: "user-owner" } });
-            assert.equal(noId.statusCode, 404);
-            assert.equal(noId.body.ok, false);
-            assert.equal(noId.body.errorCode, "NOT_FOUND");
-
-            assert.equal(ownershipCalls.length, 4);
-            assert.deepEqual(ownershipCalls[0], {
-                resourceType: "media",
-                mediaId: created.id,
-                userId: "user-owner",
-            });
-        } finally {
-            configureMedia({ mediaService: previousMediaService });
-        }
-    });
 });
 
 describe("MediaRepository — Ownership, Listing, and Stale Placeholder Queries", () => {
@@ -1234,7 +1120,7 @@ describe("Media Deletion Status Predicates, MediaConflictError & deleteMedia Gua
         assert.equal(areAllWorkflowMediaFailed([{ status: "failed" }, {}]), false);
     });
 
-    it("MediaConflictError provides 409 MEDIA_PROCESSING defaults and maps cleanly through handleDeleteMedia", async () => {
+    it("MediaConflictError provides 409 MEDIA_PROCESSING defaults and forwards cleanly through deleteMedia controller", async () => {
         const defaultErr = new MediaConflictError();
         assert.ok(defaultErr instanceof MediaConflictError);
         assert.ok(defaultErr instanceof MediaError);
@@ -1251,34 +1137,27 @@ describe("Media Deletion Status Predicates, MediaConflictError & deleteMedia Gua
         assert.equal(customErr.message, "Custom busy message");
         assert.deepEqual(customErr.context, { mediaId: "m-1" });
 
-        // Verify HTTP controller response mapping via #media/api handleDeleteMedia
+        // Verify HTTP controller error forwarding via v1DeleteMedia
+        const previousMediaService = getMediaService();
         configureMedia({
-            assetService: {
-                deleteMedia: async () => {
+            mediaService: {
+                deleteOrphanMedia: async () => {
                     throw new MediaConflictError();
                 },
             },
         });
 
-        let statusOut = null;
-        let jsonOut = null;
-        const mockReq = { params: { id: "m-proc" }, user: { id: "user-1" } };
-        const mockRes = {
-            status(code) {
-                statusOut = code;
-                return this;
-            },
-            json(payload) {
-                jsonOut = payload;
-                return this;
-            },
-        };
-
-        await handleDeleteMedia(mockReq, mockRes);
-        assert.equal(statusOut, 409);
-        assert.equal(jsonOut.ok, false);
-        assert.equal(jsonOut.errorCode, "MEDIA_PROCESSING");
-        assert.equal(jsonOut.error, "Cannot delete media while it is still processing");
+        try {
+            let forwardedErr = null;
+            await v1DeleteMedia({ params: { id: "m-proc" }, user: { id: "user-1" } }, {}, (err) => {
+                forwardedErr = err;
+            });
+            assert.ok(forwardedErr instanceof MediaConflictError);
+            assert.equal(forwardedErr.statusCode, 409);
+            assert.equal(forwardedErr.errorCode, "MEDIA_PROCESSING");
+        } finally {
+            configureMedia({ mediaService: previousMediaService });
+        }
     });
 
     it("deleteMedia tool rejects in-flight media with MediaConflictError and allows failed/terminal/untyped media", async () => {

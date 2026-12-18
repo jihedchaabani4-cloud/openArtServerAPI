@@ -24,7 +24,7 @@ import * as mediaController from "../internal/media/controllers/mediaController.
 import * as assetsController from "../internal/assets/controllers/assetsController.js";
 import * as characterController from "../internal/characters/controllers/characterController.js";
 import * as elementController from "../internal/elements/controllers/elementController.js";
-import { v1PreUploadElementCapacityGuard } from "../internal/elements/middleware/elementUploadGuard.js";
+import { preUploadElementCapacityGuard } from "../internal/elements/middleware/elementUploadGuard.js";
 
 export { createUploadMiddleware };
 
@@ -47,43 +47,42 @@ mediaRouter.delete("/:id", mediaController.deleteMedia);
 
 // ── /v1/assets (Versioned Creative Asset Containers) ──────────────────────────
 assetsRouter.use(requireAuth);
-assetsRouter.get("/", assetsController.v1ListAssets);
-assetsRouter.post("/", upload, assetsController.v1CreateAsset);
-assetsRouter.get("/:id", assetsController.v1GetAsset);
-assetsRouter.patch("/:id", assetsController.v1UpdateAsset);
-assetsRouter.delete("/:id", assetsController.v1DeleteAsset);
-assetsRouter.get("/:id/versions", assetsController.v1ListAssetVersions);
-assetsRouter.post("/:id/versions", upload, assetsController.v1AttachAssetVersion);
-assetsRouter.delete("/:id/versions/:media_id", assetsController.v1DeleteAssetVersion);
-assetsRouter.post("/:id/versions/:media_id/detach", assetsController.v1DetachAssetVersion);
+assetsRouter.get("/", assetsController.listAssets);
+assetsRouter.post("/", upload, assetsController.createAsset);
+assetsRouter.get("/:id", assetsController.getAsset);
+assetsRouter.patch("/:id", assetsController.updateAsset);
+assetsRouter.delete("/:id", assetsController.deleteAsset);
+assetsRouter.get("/:id/versions", assetsController.listAssetVersions);
+assetsRouter.post("/:id/versions", upload, assetsController.attachAssetVersion);
+assetsRouter.delete("/:id/versions/:media_id", assetsController.deleteAssetVersion);
+assetsRouter.post("/:id/versions/:media_id/detach", assetsController.detachAssetVersion);
 
 // ── /v1/characters (Standalone Characters — Pure Role: sheet | detail) ────────
 charactersRouter.use(requireAuth);
-charactersRouter.get("/", characterController.v1ListCharacters);
-charactersRouter.post("/", uploadCharacterSheet, characterController.v1CreateCharacter);
-charactersRouter.get("/:id", characterController.v1GetCharacter);
-charactersRouter.patch("/:id", characterController.v1UpdateCharacter);
-charactersRouter.delete("/:id", characterController.v1DeleteCharacter);
-charactersRouter.post("/:id/media", uploadCharacterDetail, characterController.v1AddCharacterMedia);
-charactersRouter.delete("/:id/media/:media_id", characterController.v1RemoveCharacterMedia);
-charactersRouter.post("/:id/generate-sheet", characterController.v1GenerateCharacterSheet);
+charactersRouter.get("/", characterController.listCharacters);
+charactersRouter.post("/", uploadCharacterSheet, characterController.createCharacter);
+charactersRouter.get("/:id", characterController.getCharacter);
+charactersRouter.patch("/:id", characterController.updateCharacter);
+charactersRouter.delete("/:id", characterController.deleteCharacter);
+charactersRouter.post("/:id/media", uploadCharacterDetail, characterController.addCharacterMedia);
+charactersRouter.delete("/:id/media/:media_id", characterController.removeCharacterMedia);
 
 // ── /v1/elements (Standalone Elements — Pure is_cover, Flat Max 6) ────────────
 elementsRouter.use(requireAuth);
-elementsRouter.get("/", elementController.v1ListElements);
-elementsRouter.post("/", elementController.v1CreateElement);
-elementsRouter.get("/:id", elementController.v1GetElement);
-elementsRouter.patch("/:id", elementController.v1UpdateElement);
-elementsRouter.delete("/:id", elementController.v1DeleteElement);
+elementsRouter.get("/", elementController.listElements);
+elementsRouter.post("/", elementController.createElement);
+elementsRouter.get("/:id", elementController.getElement);
+elementsRouter.patch("/:id", elementController.updateElement);
+elementsRouter.delete("/:id", elementController.deleteElement);
 elementsRouter.post(
     "/:id/media",
-    v1PreUploadElementCapacityGuard,
+    preUploadElementCapacityGuard,
     elementUpload,
-    elementController.v1AddElementMedia
+    elementController.addElementMedia
 );
-elementsRouter.delete("/:id/media/:media_id", elementController.v1RemoveElementMedia);
+elementsRouter.delete("/:id/media/:media_id", elementController.removeElementMedia);
 elementsRouter.post(
     "/:id/analyze",
     rateLimit("elementAnalysis"),
-    elementController.v1AnalyzeElement
+    elementController.analyzeElement
 );

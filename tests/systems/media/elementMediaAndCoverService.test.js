@@ -1093,7 +1093,7 @@ describe("Element Maximum 6 Reference Media Boundary & Enforcement (element_medi
         assert.equal(nextCalled, true, "next() must be called when slots are available");
     });
 
-    it("10. preUploadElementCapacityGuard middleware rejects with 400 and halts pipeline before multer when full", async () => {
+    it("10. preUploadElementCapacityGuard middleware forwards 400 LIMIT_EXCEEDED via next(err) and halts pipeline before multer when full", async () => {
         for (let i = 1; i <= 6; i++) {
             await mediaService.addReferenceMedia({
                 elementId: ELEMENT_ID,
@@ -1103,91 +1103,59 @@ describe("Element Maximum 6 Reference Media Boundary & Enforcement (element_medi
         }
 
         const guard = createPreUploadElementCapacityGuard(mediaService);
-        let nextCalled = false;
-        let responseStatus = null;
-        let responseJson = null;
+        let forwardedErr = null;
 
         const mockReq = {
             params: { id: ELEMENT_ID },
             user: { id: "user-limit" },
         };
-        const mockRes = {
-            status: (code) => {
-                responseStatus = code;
-                return mockRes;
-            },
-            json: (body) => {
-                responseJson = body;
-                return mockRes;
-            },
-        };
 
-        await guard(mockReq, mockRes, () => {
-            nextCalled = true;
+        await guard(mockReq, {}, (err) => {
+            forwardedErr = err;
         });
 
-        assert.equal(nextCalled, false, "next() MUST NOT be called when limit is exceeded (protecting Multer)");
-        assert.equal(responseStatus, 400, "Response status must be 400");
-        assert.equal(responseJson.code, "LIMIT_EXCEEDED");
-        assert.match(responseJson.message, /Maximum 6 reference images allowed/i);
+        assert.ok(forwardedErr, "Must forward error via next(err) when limit is exceeded (protecting Multer)");
+        assert.equal(forwardedErr.statusCode, 400, "Error statusCode must be 400");
+        assert.equal(forwardedErr.errorCode || forwardedErr.code, "LIMIT_EXCEEDED");
+        assert.match(forwardedErr.message, /Maximum 6 reference images allowed/i);
     });
 
-    it("11. preUploadElementCapacityGuard middleware returns 404 for cross-tenant access without calling next()", async () => {
+    it("11. preUploadElementCapacityGuard middleware forwards 404 via next(err) for cross-tenant access", async () => {
         elementsStore[0].user_id = "user-limit";
 
         const guard = createPreUploadElementCapacityGuard(mediaService);
-        let nextCalled = false;
-        let responseStatus = null;
+        let forwardedErr = null;
 
         const mockReq = {
             params: { id: ELEMENT_ID },
             user: { id: "attacker-user" },
         };
-        const mockRes = {
-            status: (code) => {
-                responseStatus = code;
-                return mockRes;
-            },
-            json: () => mockRes,
-        };
 
-        await guard(mockReq, mockRes, () => {
-            nextCalled = true;
+        await guard(mockReq, {}, (err) => {
+            forwardedErr = err;
         });
 
-        assert.equal(nextCalled, false, "next() must not be called on unauthorized upload");
-        assert.equal(responseStatus, 404, "Cross-tenant access must return 404 before file stream");
+        assert.ok(forwardedErr, "Must forward error via next(err) on unauthorized upload");
+        assert.equal(forwardedErr.statusCode, 404, "Cross-tenant access must fail with 404 before file stream");
     });
 
-    it("12. preUploadElementCapacityGuard ignores req.body.userId and rejects unauthenticated request with 401", async () => {
+    it("12. preUploadElementCapacityGuard ignores req.body.userId and forwards 401 for unauthenticated request", async () => {
         const guard = createPreUploadElementCapacityGuard(mediaService);
-        let nextCalled = false;
-        let responseStatus = null;
-        let responseJson = null;
+        let forwardedErr = null;
 
         const mockReq = {
             params: { id: ELEMENT_ID },
             body: { userId: "user-limit" },
             user: null,
         };
-        const mockRes = {
-            status: (code) => {
-                responseStatus = code;
-                return mockRes;
-            },
-            json: (body) => {
-                responseJson = body;
-                return mockRes;
-            },
-        };
 
-        await guard(mockReq, mockRes, () => {
-            nextCalled = true;
+        await guard(mockReq, {}, (err) => {
+            forwardedErr = err;
         });
 
-        assert.equal(nextCalled, false, "next() must not be called when unauthenticated");
-        assert.equal(responseStatus, 401, "Must reject with 401 UNAUTHORIZED");
-        assert.equal(responseJson.code, "UNAUTHORIZED");
+        assert.ok(forwardedErr, "Must forward error via next(err) when unauthenticated");
+        assert.equal(forwardedErr.statusCode, 401, "Must reject with 401 UNAUTHORIZED");
+        assert.equal(forwardedErr.errorCode || forwardedErr.code, "UNAUTHORIZED");
     });
 });
 }

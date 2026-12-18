@@ -1,20 +1,15 @@
 /**
- * System 1: Generation & Workflows — Internal Service Accessor
+ * System 1: Generation — Internal Service Accessor
  *
  * Configured by src/container.js at bootstrap via configureGeneration().
  */
 const _services = {
-  generationService: null,
-  generationRequestService: null,
   generationV1Service: null,
   generationRepo: null,
-  failedOpsService: null,
   resolveProjectId: null,
-  assetService: null,
-  projectReadService: null,
-  trashService: null,
   workflowDispatcher: null,
   markMediaFailed: null,
+  sweepStalePlaceholders: null,
   workflowAdapters: null,
   db: null,
 };
@@ -39,10 +34,6 @@ export function getGenerationRepo() {
   return _services.generationRepo;
 }
 
-export function getFailedOpsService() {
-  return _services.failedOpsService;
-}
-
 export function getResolveProjectId() {
   return _services.resolveProjectId;
 }
@@ -53,6 +44,10 @@ export function getWorkflowDispatcher() {
 
 export function getMarkMediaFailed() {
   return _services.markMediaFailed;
+}
+
+export function getSweepStalePlaceholders() {
+  return _services.sweepStalePlaceholders;
 }
 
 export function getWorkflowAdapters() {

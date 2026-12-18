@@ -1,5 +1,5 @@
 /**
- * System 8: Workspace — Public Tools Gateway (#workspace/tools)
+ * System 6: Workspace — Public Tools Gateway (#workspace/tools)
  *
  * Sealed surface exposing inter-system programmatic tools with pure DTO contracts (Rule 8),
  * composition-root wiring classes, and canonical Workspace typed errors.
@@ -9,7 +9,6 @@
 import { ProjectRepository, projectRepository } from "../internal/db/ProjectRepository.js";
 import { FolderRepository } from "../internal/db/FolderRepository.js";
 import { ProjectService } from "../internal/services/ProjectService.js";
-import { ProjectReadService } from "../internal/services/ProjectReadService.js";
 import { FolderService } from "../internal/services/FolderService.js";
 import { TrashService } from "../internal/services/TrashService.js";
 
@@ -110,16 +109,16 @@ export async function assertProjectAccess({ userId, projectId }) {
 }
 
 /**
- * Programmatically moves an item (workflow, element, character) to the workspace trash.
+ * Programmatically moves an Asset to Trash (`assets.deleted_at`).
  *
  * @param {Object} params
  * @param {string} params.userId
- * @param {string} [params.itemType='workflow'] - 'workflow' | 'element' | 'character'
+ * @param {string} [params.itemType='asset'] - 'asset'
  * @param {string} params.itemId
  * @param {boolean} [params.trash=true]
  * @returns {Promise<Object>}
  */
-export async function moveItemToTrash({ userId, itemType = "workflow", itemId, trash = true }) {
+export async function moveItemToTrash({ userId, itemType = "asset", itemId, trash = true }) {
     if (!userId) {
         throw new WorkspaceValidationError("User ID is required to move item to trash");
     }
@@ -144,7 +143,6 @@ export async function moveItemToTrash({ userId, itemType = "workflow", itemId, t
 // ── Sealed Public Surface Exports ──────────────────────────────────
 export {
     ProjectService,
-    ProjectReadService,
     FolderService,
     TrashService,
     ProjectRepository,

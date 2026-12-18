@@ -11,7 +11,7 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 
 ### Standard Internal Layers Inside Every System
 1. **`public/api.js` (Web Gateway — HTTP-facing systems only):**
-   - Exports the Express `Router` mounted by `src/api/routes.js`.
+   - Exports the Express `Router` mounted by `src/api/v1/routes.js`.
    - Wires route paths and middlewares (`requireAuth`, rate limiters, upload guards) to handlers in `internal/controllers/`.
 2. **`public/tools.js` (System Tools Interface):**
    - Exports pure async functions / DTO factories that accept and return plain JSON-serializable DTOs.
@@ -32,21 +32,21 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 
 ## 2. Detailed Specification of the 7 Business Systems
 
-### System 1: Generation & Workflows (`src/systems/generation/`)
+### System 1: Generation (`src/systems/generation/`)
 - **Import Aliases:** `#generation/api`, `#generation/tools`
-- **Role:** Generation API, 1x fail-fast domain intake guards, BullMQ queue dispatching (`workflow-jobs`), and background worker execution delegating DAG runs to System 7 (`#workflow-engine/tools`) as a pure black box. Asset CRUD, repositories, and storage live in System 4 (`#media/api`, `#media/tools`).
+- **Role:** Unified headless `/v1/generations` API, 1x fail-fast domain intake guards, BullMQ queue dispatching (`workflow-jobs`), and background worker execution delegating DAG runs to System 7 (`#workflow-engine/tools`) as a pure black box. Asset CRUD, repositories, and storage live in System 4 (`#media/api`, `#media/tools`). Per `docs/adr/0018-v1-domain-consolidation-and-dormant-billing.md`, System 1 runs completely free of billing/credit coupling while System 3 (`billing`) is dormant.
 - **Directory Structure & Internal Services:**
-  - `public/api.js`: Sealed gateway exporting ONLY the 4 mounted routers: `imagesRouter` (`/api/images/*`), `videoRouter` (`/api/video/*`), `workflowsRouter` (`/api/workflows/{library,library/:workflow_id,assets/:project_id,project-data/:project_id,items/:id,items/:id/like}`), and `v2WorkflowsRouter` (`/api/v2/workflows/*`).
-  - `public/tools.js`: Sealed 5-export surface exposing `configureGeneration`, `startGenerationWorker`, `WorkflowDispatchService`, `GenerationService`, and `GenerationRequestService`.
-  - `internal/controllers/`: `imageController.js`, `videoController.js`, `generationControllerHelpers.js`, `generationsQueryController.js`, `generationsMutationController.js`, `projectController.js`.
+  - `public/api.js`: Sealed gateway exporting ONLY `generationsRouter` (`/v1/generations`).
+  - `public/tools.js`: Sealed 5-export surface exposing `configureGeneration`, `startGenerationWorker`, `GenerationRepository`, `WorkflowDispatchService`, and `GenerationV1Service`.
+  - `internal/controllers/`: `generationsV1Controller.js`.
   - `internal/services/`:
-    - `GenerationService.js` & `GenerationRequestService.js`: 1x fail-fast intake gate, ownership checks, edit locks, placeholder persistence via `#media/tools`, and dispatch compensation.
+    - `GenerationV1Service.js`: Unified `/v1/generations` intake (including `character_sheet`, image/video generation, and in-place edits), 1x fail-fast ownership gate, edit locks, placeholder persistence via `#media/tools`, DB idempotency defense-in-depth, and dispatch compensation.
     - `imageEditContract.js`: In-place image edit validation, raw-URL ban, inline entity extraction, and single-source relight/angles prompt templates.
     - `WorkflowDispatchService.js`: Consolidated BullMQ queue producer (`workflow-jobs`) with upfront `#workflow-engine/tools` `verifyInput()` validation and 3-attempt enqueue backoff.
     - `serviceAccessor.js`: DI wiring configured by `src/container.js`.
-  - `internal/workers/`: `useCaseWorker.js` (BullMQ consumer spawning one fresh `createWorkflowEngine({ adapters, onFailure })` per job + `createGenerationFailureHandler`) and `worker.js` (starts `useCaseWorker` + 5m Reservation Reaper).
-  - `internal/db/`: `generationClient.js`.
-- **Owned Database Tables:** None directly (persists placeholders and assets exclusively via System 4 `#media/tools`).
+  - `internal/workers/`: `useCaseWorker.js` (BullMQ consumer spawning one fresh `createWorkflowEngine({ adapters, onFailure })` per job + `createGenerationFailureHandler`) and `worker.js` (starts `useCaseWorker` + 5m stale-placeholder sweeper).
+  - `internal/db/`: `generationClient.js`, `GenerationRepository.js`.
+- **Owned Database Tables:** `generations` (persists placeholders and assets via System 4 `#media/tools`).
 
 ---
 
@@ -67,11 +67,11 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 
 ---
 
-### System 3: Billing & Wallet (`src/systems/billing/`)
+### System 3: Billing & Wallet (`src/systems/billing/`) — Dormant (`ADR-0018`)
 - **Import Aliases:** `#billing/api`, `#billing/tools`
-- **Role:** Financial ledger managing user credit balances, credit packages, two-phase credit holds (`reserve`, `capture`, `release`), stale hold expiration reaper, and failed operations retry.
+- **Role:** Standalone financial ledger (wallets, credit packages, two-phase credit holds, checkout, webhooks). Intentionally kept intact and tested in isolation, but completely unwired from HTTP routes, `worker.js`, `src/container.js`, `identity`, `media`, and `generation` per `docs/adr/0018-v1-domain-consolidation-and-dormant-billing.md`.
 - **Directory Structure & Internal Services:**
-  - `public/api.js`: Mounts `/api/wallet/*` (`walletRouter`) and `/api/payments/*` (`paymentsRouter`).
+  - `public/api.js`: Sealed `/v1/wallet` (`walletRouter`) and `/v1/billing` (`billingRouter`) gateways (not mounted while dormant).
   - `public/tools.js`: Sealed surface exposing `getCreditBalance`, `reserveCredits`, `settleCredits`, `rollbackCredits`, `extendHold`, `addCredits`, `listTransactions`, `listCreditPackages`, `configureBilling`, `createWalletService`, `createFailedOpsService`, `runReservationReaper`, `startWalletWorker`, `stopWalletWorker`, and canonical `Billing*Error` / `WalletError` classes.
   - `internal/controllers/`: `walletController.js`, `paymentsController.js`, `payments/`.
   - `internal/services/`: `WalletService.js`, `ReservationReaperService.js`, `FailedOpsService.js`, `serviceAccessor.js`.
@@ -87,34 +87,34 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 - **Role:** Exclusive owner of raw media files, cloud storage, ingestion/quota policies, and the three isolated media-bearing domain entity modules (`assets`, `characters`, `elements`), organized as **4 equal peer modules** (`media`, `assets`, `characters`, `elements`) under `docs/adr/0012-consolidate-media-bearing-entities-into-media-system.md`, `docs/adr/0013-domain-true-media-relations-and-black-box-delegation.md`, `docs/adr/0014-media-peer-modules-and-media-tools-boundary.md`, and `docs/adr/0015-assets-module-cleanup-and-canonical-asset-naming.md`.
 - **Peer-Module Black-Box Isolation (`Rule R10`):** Inside `src/systems/media/internal/`, `assets`, `characters`, and `elements` may import ONLY `src/systems/media/internal/media/tools.js`, `src/systems/media/internal/errors.js`, and their own files — never deep `src/systems/media/internal/media/*` subpaths and never each other; `src/systems/media/internal/media/**` is strictly forbidden from importing any peer module.
 - **Directory Structure & Internal Peer Modules:**
-  - `public/api.js`: Thin sealed HTTP gateway (~109 lines, exact 6 exports) mounting `mediaIngestRouter` (`/api/media/*`), `assetsRouter` (`/api/assets/*`), `workflowsRouter` (`/api/workflows/*` Assets CRUD), `charactersRouter` (`/api/characters/*`), `elementRoutes` (`/api/v2/elements/*`, including canonical `PATCH /api/v2/elements/:id/cover`), and re-exporting `createUploadMiddleware` from `src/systems/media/internal/media/middleware/uploadMiddleware.js`.
-  - `public/tools.js`: Thin sealed composition barrel (~243 lines, exact 101 exports) composing the 4 peer module `tools.js` entrypoints (`src/systems/media/internal/media/tools.js`, `src/systems/media/internal/assets/tools.js`, `src/systems/media/internal/characters/tools.js`, `src/systems/media/internal/elements/tools.js`) and `src/systems/media/internal/errors.js` — exposing DTO media tools (`createPendingMedia`, `persistExternalMedia`, `completeMedia`, `markMediaFailed`, `linkMediaToEntity`, `getMediaUrls`, `getMediaById`, `getAssetVisualMedia`, `getAssetPrimaryMedia`, `deleteMedia`), the 22 symmetrical peer CRUD & media-relation DTO tools across `assets` (6: `createAsset`, `getAssetById`, `listProjectAssets`, `updateAsset`, `deleteAsset`, `setAssetPrimaryMedia`), `characters` (8: `createCharacter`, `getCharacterById`, `listProjectCharacters`, `updateCharacter`, `deleteCharacter`, `addCharacterMedia`, `removeCharacterMedia`, `setCharacterSheetMedia`), and `elements` (8: `createElement`, `getElementById`, `listProjectElements`, `updateElement`, `deleteElement`, `addElementMedia`, `removeElementMedia`, `setElementCover`), Assets composition exports (`AssetService`, `AssetMediaService`, `AssetAuthorizationService`, `AssetRepository`, `AssetMediaRepository`, `AssetUploadService`, `getAssetMediaRepository`, `createMediaInAsset`, `createAssetPlaceholderAtomic`, `appendMediaToAsset`, `toAssetDto`, `assertMediaUsable`, `assertAllowedMediaType`, `configureAssets`), Characters exports (`CharacterService`, `CharacterMediaService`, `CharacterRepository`, `CharacterMediaRepository`, `configureCharacters`, `getCharacterPromptContext`, `validateCharacterExists`, `CHARACTER_SHEET_UPLOAD_POLICY`, `CHARACTER_DETAIL_UPLOAD_POLICY`, `formatCharacterMediaItem`, `resolveCharacterSheetMedia`, `Characters*Error`), Elements exports (`ElementService`, `ElementMediaService`, `ElementAnalysisService`, `ElementRepository`, `ElementMediaRepository`, `configureElements`, `getElementPromptContext`, `validateElementsExist`, `ELEMENT_REFERENCE_UPLOAD_POLICY`, `formatElementMediaItem`, `resolveElementCoverMedia`, `Elements*Error`), and unified `Media*Error` classes.
+  - `public/api.js`: Sealed `/v1` HTTP gateway exposing ONLY `mediaRouter` (`/v1/media`), `assetsRouter` (`/v1/assets`), `charactersRouter` (`/v1/characters`), `elementsRouter` (`/v1/elements`), and `createUploadMiddleware`.
+  - `public/tools.js`: Sealed composition barrel composing the 4 peer module `tools.js` entrypoints (`src/systems/media/internal/media/tools.js`, `src/systems/media/internal/assets/tools.js`, `src/systems/media/internal/characters/tools.js`, `src/systems/media/internal/elements/tools.js`) and `src/systems/media/internal/errors.js`.
   - `internal/media/`: Pure entity-agnostic media peer module (owns `public.media`, storage, and ingestion; zero junction-table queries and zero peer-module imports):
     - `tools.js`: Single internal black-box entrypoint consumed by `assets`, `characters`, `elements`, and `public/tools.js`.
-    - `controllers/`: `mediaController.js` (pure owned-media lookup).
+    - `controllers/`: `mediaController.js` (`/v1/media`).
     - `middleware/`: `uploadMiddleware.js` (`createUploadMiddleware`, isolated under `Rule R13`).
-    - `services/`: `MediaService.js`, `MediaLifecycleService.js`, `MediaUploadService.js`, `mediaMetadataResolver.js`, `mediaStatus.js`, `saveTypes.js`, `serviceAccessor.js`.
+    - `services/`: `MediaService.js`, `MediaLifecycleService.js` (`sweepStalePlaceholders`), `MediaUploadService.js`, `mediaMetadataResolver.js`, `mediaStatus.js`, `saveTypes.js`, `serviceAccessor.js`.
     - `ingestion/`: `MediaInspector.js` (`sharp`), `MediaMetadataExtractor.js`, `SourcePolicy.js` (SSRF protection), `SourceReader.js`, `SourceResolver.js`, `UploadPolicy.js` (generic presets + `createUploadPolicy` factory), `sizeLimitedStorage.js`.
     - `storage/`: `StorageService.js`, `StoragePathResolver.js`, `storageFactory.js`, `IStorageProvider.js`, `streamUtils.js`, `providers/SupabaseStorageProvider.js`, `providers/InMemoryStorageProvider.js`.
     - `db/`: `mediaClient.js`, `MediaRepository.js` (`public.media` only — pure row CRUD, `reapIfOrphan`, and `failPendingMediaByIds`).
   - `internal/assets/`: Versioned asset containers & asset-media CRUD (`asset_media` preserves `version_number`, `parent_media_id`, `role`, and `is_primary` for version pinning):
     - `tools.js`: Peer-module black-box entrypoint composed by `public/tools.js`.
-    - `controllers/`: `assetMediaController.js`, `assetsController.js`.
-    - `services/`: `AssetService.js`, `AssetMediaService.js`, `AssetMediaAttachmentService.js`, `AssetMediaDeletionService.js`, `AssetAuthorizationService.js`, `AssetUploadService.js`, `assetDto.js`, `mediaGuards.js`, `serviceAccessor.js`.
+    - `controllers/`: `assetsController.js` (`/v1/assets`).
+    - `services/`: `AssetService.js`, `AssetMediaService.js`, `AssetMediaAttachmentService.js`, `AssetMediaDeletionService.js`, `AssetAuthorizationService.js`, `assetDto.js`, `mediaGuards.js`, `serviceAccessor.js`.
     - `db/`: `assetClient.js`, `AssetRepository.js`, `AssetMediaRepository.js`, `assetMediaRowNormalizers.js`, `assetMediaMemoryStore.js`, `assetMediaLinker.js`, `assetMediaOps.js`, `assetMediaRole.js`.
-  - `internal/characters/`: Persistent AI character personas, traits, and pure typed-relation media (`character_media.role IN ('sheet', 'detail')` ONLY, zero `is_primary`; dispatches character sheet generation via `WorkflowDispatchService` from `#generation/tools`):
+  - `internal/characters/`: Persistent AI character personas, traits, and pure typed-relation media (`character_media.role IN ('sheet', 'detail')` ONLY, zero `is_primary`, zero queue-dispatch coupling; sheet generation runs exclusively via `POST /v1/generations`):
     - `tools.js`: Peer-module black-box entrypoint composed by `public/tools.js`.
     - `policies.js`: Entity-owned `CHARACTER_SHEET_UPLOAD_POLICY` and `CHARACTER_DETAIL_UPLOAD_POLICY` built via `createUploadPolicy` from `src/systems/media/internal/media/tools.js`.
-    - `controllers/`: `characterController.js`.
-    - `services/`: `CharacterService.js`, `CharacterMediaService.js`, `CharacterGenerationService.js`, `characterMediaDto.js`, `serviceAccessor.js`.
+    - `controllers/`: `characterController.js` (`/v1/characters`).
+    - `services/`: `CharacterService.js`, `CharacterMediaService.js`, `characterMediaDto.js`, `serviceAccessor.js`.
     - `db/`: `characterClient.js`, `CharacterRepository.js`, `CharacterMediaRepository.js`.
     - `errors.js`: `CharactersError`, `CharactersValidationError`, `CharactersNotFoundError`, `CharactersConflictError`, `CharactersUnauthorizedError`.
-  - `internal/elements/`: Reusable visual reference elements (outfits, props, styles, backgrounds), flat max-6 `is_cover`-only media (`element_media.is_cover` ONLY, zero `role`, zero `is_primary`, canonical `PATCH /api/v2/elements/:id/cover`, no auto-promotion on cover delete), consistency guidelines, and `@Element` prompt token resolution:
+  - `internal/elements/`: Reusable visual reference elements (outfits, props, styles, backgrounds), flat max-6 `is_cover`-only media (`element_media.is_cover` ONLY, zero `role`, zero `is_primary`, no auto-promotion on cover delete), consistency guidelines, and optional synchronous Vision LLM analysis (`POST /v1/elements/:id/analyze`):
     - `tools.js`: Peer-module black-box entrypoint composed by `public/tools.js`.
     - `policies.js`: Entity-owned `ELEMENT_REFERENCE_UPLOAD_POLICY` built via `createUploadPolicy` from `src/systems/media/internal/media/tools.js`.
-    - `controllers/`: `elementController.js`.
+    - `controllers/`: `elementController.js` (`/v1/elements`).
     - `middleware/`: `elementUploadGuard.js`.
-    - `services/`: `ElementService.js`, `ElementMediaService.js`, `ElementAnalysisService.js`, `elementMediaDto.js`, `promptBuilderProService.js`, `serviceAccessor.js`.
+    - `services/`: `ElementService.js`, `ElementMediaService.js`, `ElementAnalysisService.js`, `elementMediaDto.js`, `serviceAccessor.js`.
     - `db/`: `elementClient.js`, `ElementRepository.js`, `ElementMediaRepository.js`.
     - `errors.js`: `ElementsError`, `ElementsValidationError`, `ElementsNotFoundError`, `ElementsConflictError`, `ElementsUnauthorizedError`.
   - `internal/errors.js`: Unified `MediaError` (`AppError`) hierarchy: `MediaError`, `MediaValidationError`, `MediaNotFoundError`, `MediaConflictError`, `MediaStorageError`, `MediaUploadError`, `MediaQuotaError`, `ValidationError`, `UploadError`, `QuotaError` (all extending `MediaError`), plus `StorageError` and `StorageValidationError`.
@@ -139,12 +139,12 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 
 ### System 6: Workspace (`src/systems/workspace/`)
 - **Import Aliases:** `#workspace/api`, `#workspace/tools`
-- **Role:** Organizes user projects, cycle-safe hierarchical folder trees, and two-stage soft-delete trash/restore lifecycle. `ProjectReadService.js` delegates Character and Element media formatting and sheet/cover resolution exclusively to `#media/tools` (`formatCharacterMediaItem`, `resolveCharacterSheetMedia`, `formatElementMediaItem`, `resolveElementCoverMedia`) as black boxes.
+- **Role:** Organizes user projects (with automatic protected default project), cycle-safe hierarchical folder trees, and Asset-only two-stage soft-delete trash/restore lifecycle (`assets.deleted_at`).
 - **Directory Structure & Internal Services:**
-  - `public/api.js`: Sealed gateway exporting ONLY the 4 mounted routers: `projectsRouter` (`/api/projects/*`), `foldersRouter` (`/api/folders/*`), `trashRouter` (`/api/trash/*`), and `workspaceBulkRouter` (`/api/workspace/*`).
-  - `public/tools.js`: Sealed surface exposing `ProjectService`, `ProjectReadService`, `FolderService`, `TrashService`, `ProjectRepository`, `FolderRepository`, `configureWorkspace`, `assertProjectAccess`, `moveItemToTrash`, `FolderError`, and canonical `Workspace*Error` classes (`WorkspaceError`, `WorkspaceValidationError`, `WorkspaceNotFoundError`, `WorkspaceConflictError`, `WorkspaceUnauthorizedError`).
+  - `public/api.js`: Sealed gateway exporting ONLY the 3 mounted routers: `projectsRouter` (`/v1/projects`), `foldersRouter` (`/v1/folders`), and `trashRouter` (`/v1/trash`).
+  - `public/tools.js`: Sealed surface exposing `ProjectService`, `FolderService`, `TrashService`, `ProjectRepository`, `FolderRepository`, `configureWorkspace`, `ensureDefaultProject`, `resolveProjectId`, `assertProjectAccess`, `moveItemToTrash`, `FolderError`, and canonical `Workspace*Error` classes (`WorkspaceError`, `WorkspaceValidationError`, `WorkspaceNotFoundError`, `WorkspaceConflictError`, `WorkspaceUnauthorizedError`).
   - `internal/controllers/`: `projectsController.js`, `foldersController.js`, `trashController.js`.
-  - `internal/services/`: `ProjectService.js`, `ProjectReadService.js`, `FolderService.js`, `folderTree.js`, `TrashService.js`, `serviceAccessor.js`.
+  - `internal/services/`: `ProjectService.js`, `FolderService.js`, `folderTree.js`, `TrashService.js`, `serviceAccessor.js`.
   - `internal/db/`: `workspaceClient.js`, `ProjectRepository.js`, `FolderRepository.js`.
   - `internal/errors.js`: `WorkspaceError`, `WorkspaceValidationError`, `WorkspaceNotFoundError`, `WorkspaceConflictError`, `WorkspaceUnauthorizedError`, `FolderError`.
 - **Owned Database Tables:** `project`, `folders` (Asset soft-delete state lives directly on `public.assets.deleted_at`).

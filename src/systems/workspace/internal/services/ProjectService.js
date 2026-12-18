@@ -1,6 +1,6 @@
 /**
  * System 8: Workspace — ProjectService (Internal)
- * @owns System 8: Workspace — project lifecycle, default project resolution, naming, user scoping, and canonical v1 Project DTO mapping.
+ * @owns System 6: Workspace — project lifecycle, default project resolution, naming, user scoping, and canonical v1 Project DTO mapping.
  */
 import { createLogger, parsePaginationParams, ValidationError } from "#shared";
 import { hasInFlightMedia, MediaConflictError } from "#media/tools";

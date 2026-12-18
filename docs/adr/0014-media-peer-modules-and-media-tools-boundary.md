@@ -1,4 +1,4 @@
-# ADR-0014: Equal Media Peer Modules (`media`, `assets`, `characters`, `elements`) and Black-Box `internal/media/tools.js` Boundary
+﻿# ADR-0014: Equal Media Peer Modules (`media`, `assets`, `characters`, `elements`) and Black-Box `internal/media/tools.js` Boundary
 
 - **Status:** Accepted
 - **Date:** 2026-12-09
@@ -15,13 +15,13 @@ After ADR-0012 consolidated `assets`, `characters`, and `elements` under System 
 
 ## Decision
 
-We restructured `src/systems/media/internal/` into **4 equal black-box peer modules** (`media`, `assets`, `characters`, `elements`) with a mechanically enforced single internal entrypoint (`src/systems/media/internal/media/tools.js`) and thin public composition barrels—with **zero SQL schema migrations** and **zero HTTP or `#media/tools` contract regressions**:
+We restructured `src/systems/media/internal/` into **4 equal black-box peer modules** (`media`, `assets`, `characters`, `elements`) with a mechanically enforced single internal entrypoint (`src/systems/media/internal/media/tools.js`) and thin public composition barrelsâ€”with **zero SQL schema migrations** and **zero HTTP or `#media/tools` contract regressions**:
 
 1. **Four Equal Peer Modules (`internal/{media,assets,characters,elements}`):**
    - Replaced `internal/core/` with the pure peer module `src/systems/media/internal/media/`, strictly owning `public.media`, object storage (`storage/`), multimodal ingestion (`ingestion/`), and media upload middleware (`src/systems/media/internal/media/middleware/uploadMiddleware.js`).
    - Purified `src/systems/media/internal/media/db/MediaRepository.js` to query `public.media` exclusively (zero `asset_media`, `character_media`, or `element_media` queries), providing pure row CRUD, `reapIfOrphan`, and `failPendingMediaByIds`.
    - Kept `src/systems/media/internal/media/ingestion/UploadPolicy.js` strictly generic (`DEFAULT_UPLOAD_POLICY`, `GENERATED_OUTPUT_UPLOAD_POLICY`, `AUDIO_UPLOAD_POLICY`, `CLIP_VIDEO_UPLOAD_POLICY`, and the `createUploadPolicy` factory) and cleaned `src/systems/media/internal/media/services/saveTypes.js` (removing dead `ELEMENT_SHEET`).
-   - Extracted HTTP-free `src/systems/media/internal/media/tools.js` as the single internal entrypoint for pure media operations, and moved asset-specific HTTP handlers (`handleMediaIngest`, `handleAssetUpload`, `handleDeleteMedia`, `handleMoveToFolder`) into `src/systems/media/internal/assets/controllers/assetMediaController.js` while keeping `src/systems/media/internal/media/controllers/mediaController.js` pure to owned-media reads.
+   - Extracted HTTP-free `src/systems/media/internal/media/tools.js` as the single internal entrypoint for pure media operations, and moved asset-specific HTTP handlers (`handleMediaIngest`, `handleAssetUpload`, `handleDeleteMedia`, `handleMoveToFolder`) into `src/systems/media/internal/assets/controllers/assetMediaController.js` while keeping `src/systems/media/internal/media/controllers/mediaController.js` pure to owned-media reads. <!-- no-check -->
 2. **Entity-Owned Policies, DB Clients & Peer `tools.js` Entrypoints:**
    - `internal/assets/`: Added local `src/systems/media/internal/assets/db/assetClient.js` (removing `assets/db/*` dependence on `mediaClient.js`), moved asset-scoped `asset_media` repository queries into `src/systems/media/internal/assets/db/AssetMediaRepository.js` (formerly WorkflowMediaRepository.js, renamed in ADR-0015), and added `src/systems/media/internal/assets/tools.js`.
    - `internal/characters/`: Added entity-owned `src/systems/media/internal/characters/policies.js` (`CHARACTER_SHEET_UPLOAD_POLICY`, `CHARACTER_DETAIL_UPLOAD_POLICY` built via `createUploadPolicy`) and `src/systems/media/internal/characters/tools.js`.
@@ -53,7 +53,7 @@ We restructured `src/systems/media/internal/` into **4 equal black-box peer modu
 ## Verification
 
 - Full quality gate (`npm run gate`) passes with zero exceptions:
-  - `npm run arch`: `0` violations across `R1`–`R18` and file/system Tarjan SCC cycle detection (`arch-baseline.json` = `{}`).
+  - `npm run arch`: `0` violations across `R1`â€“`R18` and file/system Tarjan SCC cycle detection (`arch-baseline.json` = `{}`).
   - `npm run catalog`: `docs/agents/service-catalog.md` synchronized with `0` diff.
   - `node scripts/check-doc-paths.cjs`: `0` missing file references across all markdown docs (`AGENTS.md`, `CLAUDE.md`, `docs/**`).
   - Secrets scan: PASS.

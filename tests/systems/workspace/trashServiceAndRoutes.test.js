@@ -1,6 +1,6 @@
 import { describe, it, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { TrashService, FolderRepository, FolderService, ProjectReadService, configureWorkspace } from "#workspace/tools";
+import { TrashService, FolderRepository, FolderService, configureWorkspace } from "#workspace/tools";
 import {
     MediaConflictError,
     AssetRepository,
@@ -108,32 +108,25 @@ describe("T1: AssetRepository Soft-Delete (assets.deleted_at) and TrashService",
         assert.equal(missingRestore, null);
     });
 
-    it("TrashService constructor throws when any required dependency is missing", () => {
+    it("TrashService constructor throws when any required dependency is missing (Asset-only Trash)", () => {
         const fakeDb = { assets: {} };
         const fakeWf = { authService: {} };
-        const fakeEl = {};
-        const fakeCh = {};
 
         assert.throws(
-            () => new TrashService({ assetService: fakeWf, elementService: fakeEl, characterService: fakeCh }),
+            () => new TrashService({ assetService: fakeWf }),
             /TrashService requires db\.assets/
         );
         assert.throws(
-            () => new TrashService({ db: {}, assetService: fakeWf, elementService: fakeEl, characterService: fakeCh }),
+            () => new TrashService({ db: {}, assetService: fakeWf }),
             /TrashService requires db\.assets/
         );
         assert.throws(
-            () => new TrashService({ db: fakeDb, elementService: fakeEl, characterService: fakeCh }),
+            () => new TrashService({ db: fakeDb }),
             /TrashService requires assetService/
         );
-        assert.throws(
-            () => new TrashService({ db: fakeDb, assetService: fakeWf, characterService: fakeCh }),
-            /TrashService requires elementService/
-        );
-        assert.throws(
-            () => new TrashService({ db: fakeDb, assetService: fakeWf, elementService: fakeEl }),
-            /TrashService requires characterService/
-        );
+        const ts = new TrashService({ db: fakeDb, assetService: fakeWf });
+        assert.equal(ts.elementService, undefined);
+        assert.equal(ts.characterService, undefined);
     });
 
     it("TrashService.requestDelete enforces ownership (404 on cross-tenant), moves to trash on 1st call, and dispatches to canonical owner on 2nd call", async () => {
@@ -264,27 +257,19 @@ describe("T1: AssetRepository Soft-Delete (assets.deleted_at) and TrashService",
 
         setDb(fakeDb);
         try {
-            // 0. Unauthenticated element or character delete -> 401 before any trash insert
+            // 0. Non-asset kinds are rejected upfront with 400 (Trash is Asset-only)
             await assert.rejects(
                 () => trashService.requestDelete({ kind: "element", id: "elem-1", userId: null }),
-                (err) => err.statusCode === 401
+                (err) => err.statusCode === 400
             );
             await assert.rejects(
                 () => trashService.requestDelete({ kind: "character", id: "wf-char-1", userId: null }),
-                (err) => err.statusCode === 401
+                (err) => err.statusCode === 400
             );
 
-            // 1. Cross-tenant workflow, element, and character -> 404 before any trash insert
+            // 1. Cross-tenant asset -> 404 before any trash insert
         await assert.rejects(
             () => trashService.requestDelete({ kind: "workflow", id: "wf-gen-1", userId: "attacker" }),
-            (err) => err.statusCode === 404
-        );
-        await assert.rejects(
-            () => trashService.requestDelete({ kind: "element", id: "elem-1", userId: "attacker" }),
-            (err) => err.statusCode === 404
-        );
-        await assert.rejects(
-            () => trashService.requestDelete({ kind: "character", id: "wf-char-1", userId: "attacker" }),
             (err) => err.statusCode === 404
         );
         assert.equal(trashRows.size, 0, "Cross-tenant requests must never insert into trash");
@@ -326,44 +311,18 @@ describe("T1: AssetRepository Soft-Delete (assets.deleted_at) and TrashService",
         assert.equal(trashRows.has("wf-gen-1"), false);
         assert.deepEqual(permanentCalls[0], { service: "workflow", workflowId: "wf-gen-1", userId: "user-1" });
 
-        // 5. Standalone Element deletes directly via elementService.deleteElement without touching public.trash
-        const elemRes = await trashService.requestDelete({ kind: "element", id: "elem-1", userId: "user-1" });
-        assert.equal("trashed" in elemRes, false);
-        assert.equal(elemRes.deletedMediaCount, 2);
-        assert.equal(trashRows.size, 0, "Element delete must never insert into public.trash");
-        assert.deepEqual(permanentCalls[1], { service: "element", id: "elem-1", userId: "user-1" });
-
-        // 6. Standalone Character deletes directly via characterService.deleteCharacter without touching public.trash
-        const charRes = await trashService.requestDelete({ kind: "character", id: "wf-char-1", userId: "user-1" });
-        assert.equal("trashed" in charRes, false);
-        assert.equal(charRes.deletedMediaCount, 3);
-        assert.equal(trashRows.size, 0, "Character delete must never insert into public.trash");
-        assert.deepEqual(permanentCalls[2], { service: "character", characterId: "wf-char-1", userId: "user-1" });
-
-        // 7. Standalone element (workflow_id = null) and character (workflow_id = null) also delete directly without touching trash
-        const orphanElemRes = await trashService.requestDelete({ kind: "element", id: "elem-orphan", userId: "user-1" });
-        assert.deepEqual(orphanElemRes, {
-            workflowId: "elem-orphan",
-            unlinkedMediaCount: 0,
-            deletedOrphanCount: 0,
-            deletedMediaCount: 0,
-            storageFailures: [],
-        });
-        assert.equal("trashed" in orphanElemRes, false);
+        // 5. Trash is strictly scoped to Assets: character/element delete kinds are rejected
+        await assert.rejects(
+            () => trashService.requestDelete({ kind: "element", id: "elem-1", userId: "user-1" }),
+            (err) => err.statusCode === 400 && /Trash only supports assets/.test(err.message)
+        );
+        await assert.rejects(
+            () => trashService.requestDelete({ kind: "character", id: "wf-char-1", userId: "user-1" }),
+            (err) => err.statusCode === 400 && /Trash only supports assets/.test(err.message)
+        );
         assert.equal(trashRows.size, 0);
 
-        const orphanCharRes = await trashService.requestDelete({ kind: "character", id: "char-orphan", userId: "user-1" });
-        assert.deepEqual(orphanCharRes, {
-            workflowId: "char-orphan",
-            unlinkedMediaCount: 0,
-            deletedOrphanCount: 0,
-            deletedMediaCount: 0,
-            storageFailures: [],
-        });
-        assert.equal("trashed" in orphanCharRes, false);
-        assert.equal(trashRows.size, 0);
-
-        // 8. permanentlyDeleteByWorkflowOwner delegates directly to workflowService.deleteWorkflow (no sidecar element/character lookups)
+        // 6. permanentlyDeleteByWorkflowOwner delegates directly to assetService.deleteWorkflow (no sidecar element/character lookups)
         permanentCalls.length = 0;
         const directWfOwnerRes = await trashService.permanentlyDeleteByWorkflowOwner({
             workflowId: "wf-elem-1",
@@ -719,20 +678,7 @@ describe("T1: AssetRepository Soft-Delete (assets.deleted_at) and TrashService",
             assert.equal(insertTrashCalls.length, 0, "trash=false must skip insertIfAbsent");
             assert.deepEqual(permanentCalls[0], { service: "workflow", workflowId: "wf-direct-del", userId: "user-1" });
 
-            // 4. Explicit trash: "false" (query string form) on 1st delete for element and character -> direct permanent delete
-            const directElemRes = await trashService.requestDelete({ kind: "element", id: "elem-direct", userId: "user-1", trash: "false" });
-            assert.equal("trashed" in directElemRes, false);
-            assert.equal(directElemRes.deletedMediaCount, 2);
-            assert.equal(insertTrashCalls.length, 0);
-            assert.deepEqual(permanentCalls[1], { service: "element", id: "elem-direct", userId: "user-1" });
-
-            const directCharRes = await trashService.requestDelete({ kind: "character", id: "wf-char-direct", userId: "user-1", trash: false });
-            assert.equal("trashed" in directCharRes, false);
-            assert.equal(directCharRes.deletedMediaCount, 3);
-            assert.equal(insertTrashCalls.length, 0);
-            assert.deepEqual(permanentCalls[2], { service: "character", characterId: "wf-char-direct", userId: "user-1" });
-
-            // 5. requestDeleteMany with trash: false -> permanently deletes batch on 1st delete without inserting into trash
+            // 4. requestDeleteMany with trash: false -> permanently deletes batch on 1st delete without inserting into trash
             const batchDirectRes = await trashService.requestDeleteMany({
                 ids: ["wf-batch-1", "wf-batch-2"],
                 userId: "user-1",
@@ -741,7 +687,7 @@ describe("T1: AssetRepository Soft-Delete (assets.deleted_at) and TrashService",
             assert.deepEqual(batchDirectRes.workflow_ids, ["wf-batch-1", "wf-batch-2"]);
             assert.equal("trashed" in batchDirectRes, false);
             assert.equal(insertTrashCalls.length, 0);
-            assert.equal(permanentCalls.length, 5);
+            assert.equal(permanentCalls.length, 3);
         } finally {
             setDb(db);
         }
@@ -1120,100 +1066,6 @@ describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID
                 2,
                 "FolderRepository.countAssetsIn must still include trashed workflows"
             );
-        } finally {
-            supabase.from = origSupabaseFrom;
-            supabaseAdmin.from = origAdminFrom;
-        }
-    });
-
-    it("5. ProjectReadService.getProjectData excludes trashed container workflows & legacy sheet workflows while still returning standalone characters and elements even when all workflows are trashed", async () => {
-        const tables = {
-            project: [{ id: "proj-1", project_name: "Studio Project", user_id: "user-1" }],
-            workflow: [
-                {
-                    id: "wf-active-gen",
-                    project_id: "proj-1",
-                    display_name: "Active Generation WF",
-                    workflow_type: "GENERATION",
-                    create_time: "2026-10-25T10:00:00.000Z",
-                },
-                {
-                    id: "wf-trashed-gen",
-                    project_id: "proj-1",
-                    display_name: "Trashed Generation WF",
-                    workflow_type: "GENERATION",
-                    create_time: "2026-10-25T11:00:00.000Z",
-                    deleted_at: "2026-10-25T14:00:00.000Z",
-                },
-                {
-                    id: "wf-legacy-sheet",
-                    project_id: "proj-1",
-                    display_name: "Legacy Sheet WF",
-                    workflow_type: "ELEMENT_SHEET",
-                    create_time: "2026-10-25T12:00:00.000Z",
-                },
-            ],
-            element: [
-                { id: "el-standalone", project_id: "proj-1", user_id: "user-1", name: "StandaloneElem", is_favorited: false },
-            ],
-            characters: [
-                {
-                    id: "char-standalone",
-                    project_id: "proj-1",
-                    user_id: "user-1",
-                    name: "StandaloneChar",
-                },
-            ],
-            media: [],
-            workflow_media: [],
-            trash: [
-                { id: "t-gen", asset_id: "wf-trashed-gen", user_id: "user-1" },
-            ],
-        };
-
-        const mockClient = createTableClient(tables);
-        const origSupabaseFrom = supabase.from;
-        const origAdminFrom = supabaseAdmin.from;
-        supabase.from = mockClient.from.bind(mockClient);
-        supabaseAdmin.from = mockClient.from.bind(mockClient);
-
-        try {
-            const db = {
-                projects: { findById: async (id) => tables.project.find((p) => p.id === id) || null },
-                assets: new AssetRepository(),
-                elements: {
-                    findByProject: async (pid) => tables.element.filter((e) => e.project_id === pid),
-                },
-                characters: {
-                    findByProject: async (pid) => tables.characters.filter((c) => c.project_id === pid),
-                },
-                characterMedia: { findByCharacterIds: async () => [] },
-                elementMedia: { findByElementIds: async () => [] },
-                media: { findByProjectAll: async () => [] },
-                assetMedia: { findRelationsByAssetIds: async () => [] },
-            };
-            const service = new ProjectReadService({ db });
-
-            // Case A: Active container workflow remains; trashed container and legacy sheet workflows excluded
-            const partialResult = await service.getProjectData({ projectId: "proj-1", userId: "user-1" });
-            assert.deepEqual(
-                partialResult.workflows.map((w) => w.id),
-                ["wf-active-gen"],
-                "getProjectData must exclude trashed workflows and leftover sheet workflows"
-            );
-            assert.deepEqual(
-                partialResult.trashedWorkflows.map((w) => w.id),
-                ["wf-trashed-gen"]
-            );
-            assert.deepEqual(partialResult.elements.map((e) => e.id), ["el-standalone"]);
-            assert.deepEqual(partialResult.characters.map((c) => c.id), ["char-standalone"]);
-
-            // Case B: All container workflows trashed -> standalone characters and elements still load natively
-            tables.workflow[0].deleted_at = "2026-10-25T15:00:00.000Z";
-            const allTrashedResult = await service.getProjectData({ projectId: "proj-1", userId: "user-1" });
-            assert.deepEqual(allTrashedResult.workflows, []);
-            assert.deepEqual(allTrashedResult.elements.map((e) => e.id), ["el-standalone"]);
-            assert.deepEqual(allTrashedResult.characters.map((c) => c.id), ["char-standalone"]);
         } finally {
             supabase.from = origSupabaseFrom;
             supabaseAdmin.from = origAdminFrom;
@@ -2737,24 +2589,15 @@ describe("Media Status Deletion Guard: TrashService.requestDelete & requestDelet
         assert.deepEqual(permanentDeletes, ["wf-fail"]);
     });
 
-    it("T6: TrashService bulkDeleteWorkspace & deleteTrashed accept asset_ids and emit both *_asset_ids and *_workflow_ids", async () => {
-        const trashRows = new Map();
+    it("T6: TrashService deleteTrashed accepts asset_ids and emits both *_asset_ids and *_workflow_ids", async () => {
+        const trashRows = new Map([
+            ["asset-1", { asset_id: "asset-1", workflow_id: "asset-1", user_id: "user-1" }],
+            ["asset-2", { asset_id: "asset-2", workflow_id: "asset-2", user_id: "user-1" }],
+        ]);
         const deletedIds = [];
         const trashService = new TrashService({
             db: {
                 trash: {
-                    insertManyIfAbsent: async ({ assetIds, workflowIds, userId }) => {
-                        const ids = assetIds || workflowIds || [];
-                        const inserted = [];
-                        for (const id of ids) {
-                            if (!trashRows.has(id)) {
-                                const row = { asset_id: id, workflow_id: id, user_id: userId };
-                                trashRows.set(id, row);
-                                inserted.push(row);
-                            }
-                        }
-                        return inserted;
-                    },
                     findTrashedWorkflowIds: async ({ userId, assetIds, workflowIds }) => {
                         const ids = assetIds || workflowIds;
                         return [...trashRows.values()]
@@ -2778,18 +2621,9 @@ describe("Media Status Deletion Guard: TrashService.requestDelete & requestDelet
                     return { assetId: targetId, workflowId: targetId, deletedMediaCount: 1, storageFailures: [] };
                 },
             },
-            elementService: { deleteElement: async () => ({}) },
-            characterService: { deleteCharacter: async () => ({}) },
         });
 
-        const bulkRes = await trashService.bulkDeleteWorkspace({
-            userId: "user-1",
-            asset_ids: ["assets/asset-1", "asset-2"],
-        });
-        assert.deepEqual(bulkRes.trashed_asset_ids, ["asset-1", "asset-2"]);
-        assert.deepEqual(bulkRes.trashed_workflow_ids, ["asset-1", "asset-2"]);
-        assert.deepEqual(bulkRes.already_trashed_asset_ids, []);
-        assert.deepEqual(bulkRes.deleted_asset_ids, []);
+        assert.equal(trashService.bulkDeleteWorkspace, undefined, "Retired bulkDeleteWorkspace must be removed");
 
         const permRes = await trashService.deleteTrashed({
             userId: "user-1",
@@ -2800,10 +2634,8 @@ describe("Media Status Deletion Guard: TrashService.requestDelete & requestDelet
         assert.deepEqual(deletedIds, ["asset-1"]);
     });
 
-    it("Wave 1A: delegates permanent asset/character/element deletes through #media/tools with zero req leakage and legacy deleteWorkflow fallback", async () => {
+    it("Wave 1A: delegates permanent asset deletes through #media/tools with zero req leakage and legacy deleteWorkflow fallback", async () => {
         const assetDeleteArgs = [];
-        const charDeleteArgs = [];
-        const elemDeleteArgs = [];
         const mockReq = { headers: { authorization: "Bearer secret" } };
 
         const fakeDb = {
@@ -2812,12 +2644,6 @@ describe("Media Status Deletion Guard: TrashService.requestDelete & requestDelet
             },
             assetMedia: {
                 findMediaStatusesByAssetIds: async () => new Map([["asset-1", [{ id: "m-1", status: "success" }]]]),
-            },
-            characters: {
-                findById: async (id) => (id === "char-1" ? { id, user_id: "user-1" } : null),
-            },
-            elements: {
-                findById: async (id) => (id === "elem-1" ? { id, user_id: "user-1" } : null),
             },
         };
 
@@ -2833,31 +2659,14 @@ describe("Media Status Deletion Guard: TrashService.requestDelete & requestDelet
                     return { assetId: args.assetId, workflowId: args.assetId, deletedMediaCount: 1, storageFailures: [] };
                 },
             },
-            characterService: {
-                deleteCharacter: async (args) => {
-                    charDeleteArgs.push(args);
-                    return { characterId: args.characterId, workflowId: args.characterId, deletedMediaCount: 0, storageFailures: [] };
-                },
-            },
-            elementService: {
-                deleteElement: async (elementId, userId) => {
-                    elemDeleteArgs.push({ elementId, userId });
-                    return { elementId, workflowId: elementId, deletedMediaCount: 0, storageFailures: [] };
-                },
-            },
         });
 
         setDb(fakeDb);
         try {
             await trashService.requestDelete({ kind: "asset", id: "asset-1", userId: "user-1", trash: false, req: mockReq });
-            await trashService.requestDelete({ kind: "character", id: "char-1", userId: "user-1", req: mockReq });
-            await trashService.requestDelete({ kind: "element", id: "elem-1", userId: "user-1", req: mockReq });
 
             assert.deepEqual(assetDeleteArgs, [{ assetId: "asset-1", userId: "user-1" }]);
             assert.equal("req" in assetDeleteArgs[0], false, "deleteAsset tool must not forward HTTP req");
-            assert.deepEqual(charDeleteArgs, [{ characterId: "char-1", userId: "user-1" }]);
-            assert.equal("req" in charDeleteArgs[0], false, "deleteCharacter tool must not forward HTTP req");
-            assert.deepEqual(elemDeleteArgs, [{ elementId: "elem-1", userId: "user-1" }]);
 
             // Legacy assetService mock with deleteWorkflow only (no deleteAsset)
             const legacyCalls = [];
@@ -2870,8 +2679,6 @@ describe("Media Status Deletion Guard: TrashService.requestDelete & requestDelet
                         return { assetId: args.assetId, workflowId: args.workflowId, deletedMediaCount: 0, storageFailures: [] };
                     },
                 },
-                characterService: { deleteCharacter: async () => ({}) },
-                elementService: { deleteElement: async () => ({}) },
             });
 
             await legacyTrashService.permanentlyDeleteByWorkflowOwner({ assetId: "legacy-asset-1", userId: "user-1", req: mockReq });

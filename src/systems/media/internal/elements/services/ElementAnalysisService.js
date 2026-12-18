@@ -1,5 +1,5 @@
 /**
- * @owns System 7: Elements
+ * @owns System 4: Media & Storage — Elements
  * ElementAnalysisService.js
  * Standalone AI Vision Analysis & Taste Profile Service.
  * Handles element media retrieval directly from `element_media`, multimodal LLM vision

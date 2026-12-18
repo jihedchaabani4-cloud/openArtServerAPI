@@ -1,5 +1,6 @@
 import express from "express";
-import apiRouter from "../src/api/routes.js";
+import healthRouter from "../src/api/probes/health.js";
+import readyRouter from "../src/api/probes/ready.js";
 import v1Router from "../src/api/v1/routes.js";
 
 export function extractRoutes(appOrRouter, basePath = "") {
@@ -79,10 +80,11 @@ export function extractRoutes(appOrRouter, basePath = "") {
     const stack = appOrRouter._router?.stack || appOrRouter.stack || [];
     traverse(stack, basePath);
   } else {
-    // Mount both `/v1` and remaining Phase-2 `/api` trees on a dummy express app
+    // Mount canonical `/v1` router and root infrastructure probes (`/health`, `/ready`)
     const app = express();
+    app.use("/health", healthRouter);
+    app.use("/ready", readyRouter);
     app.use("/v1", v1Router);
-    app.use("/api", apiRouter);
     traverse(app._router.stack, "");
   }
 

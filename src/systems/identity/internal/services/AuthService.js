@@ -15,22 +15,10 @@ import {
 
 const authLogger = createLogger("auth_service");
 
-let _ensureWalletHook = null;
 let _ensureDefaultProjectHook = null;
-let _getCreditBalanceHook = null;
 
-export function configureIdentityHooks({ ensureWallet, ensureDefaultProject, getCreditBalance } = {}) {
-  if (ensureWallet !== undefined) _ensureWalletHook = ensureWallet;
+export function configureIdentityHooks({ ensureDefaultProject } = {}) {
   if (ensureDefaultProject !== undefined) _ensureDefaultProjectHook = ensureDefaultProject;
-  if (getCreditBalance !== undefined) _getCreditBalanceHook = getCreditBalance;
-}
-
-export async function fetchUserCreditBalance(userId) {
-  if (typeof _getCreditBalanceHook !== "function") {
-    return 0;
-  }
-  const result = await _getCreditBalanceHook({ userId });
-  return typeof result === "number" ? result : (result?.balance ?? 0);
 }
 
 export function isValidEmail(email) {
@@ -113,21 +101,10 @@ export const AuthService = {
   },
 
   /**
-   * Initializes user wallet and default project eagerly (both hooks are non-fatal).
+   * Initializes user default project eagerly (non-fatal).
    */
   async ensureUserAccount(userId) {
     if (!userId) return;
-
-    if (typeof _ensureWalletHook === "function") {
-      try {
-        await Promise.resolve(_ensureWalletHook(userId));
-      } catch (err) {
-        authLogger.warn(
-          { event: "auth.ensure_wallet_failed", userId, err: err?.message || String(err) },
-          "Non-fatal error ensuring user wallet"
-        );
-      }
-    }
 
     if (typeof _ensureDefaultProjectHook === "function") {
       try {

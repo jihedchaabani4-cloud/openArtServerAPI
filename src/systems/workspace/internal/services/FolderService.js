@@ -1,6 +1,6 @@
 /**
  * System 8: Workspace — FolderService (Internal)
- * @owns System 8: Workspace — folder tree hierarchy, lifecycle, pagination, and validations
+ * @owns System 6: Workspace — folder tree hierarchy, lifecycle, pagination, and validations
  */
 import { envConfig, parsePaginationParams } from "#shared";
 import {

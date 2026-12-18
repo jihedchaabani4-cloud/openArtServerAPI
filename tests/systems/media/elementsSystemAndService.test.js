@@ -21,29 +21,16 @@ import {
 } from "#media/tools";
 import { elementsRouter } from "#media/api";
 import { elementRepository } from "../../../src/systems/media/internal/elements/db/ElementRepository.js";
-import promptBuilderProService, {
-    extractElementTokens,
-    stripElementTokens,
-    PromptBuilderProService,
-} from "../../../src/systems/media/internal/elements/services/promptBuilderProService.js";
 import { getElementContextForPrompt } from "../../../src/systems/media/internal/elements/services/ElementService.js";
 import {
+    listElements,
     createElement,
-    listProjectElements,
-    addImageToElement,
-    removeImageFromElement,
+    getElement,
     updateElement,
-    toggleElementLike,
-    setElementCover,
     deleteElement,
-    v1ListElements,
-    v1CreateElement,
-    v1GetElement,
-    v1UpdateElement,
-    v1DeleteElement,
-    v1AddElementMedia,
-    v1RemoveElementMedia,
-    v1AnalyzeElement,
+    addElementMedia,
+    removeElementMedia,
+    analyzeElement,
 } from "../../../src/systems/media/internal/elements/controllers/elementController.js";
 import { setElementServices } from "../../../src/systems/media/internal/elements/services/serviceAccessor.js";
 import { toV1ElementDto } from "../../../src/systems/media/internal/elements/services/elementMediaDto.js";
@@ -315,18 +302,10 @@ describe("Media Elements Module (#media/tools & #media/api)", () => {
             assert.ok(ElementAnalysisService);
             assert.ok(ElementRepository);
             assert.ok(elementRepository);
-            assert.equal(typeof extractElementTokens, "function");
-            assert.equal(typeof stripElementTokens, "function");
-            assert.ok(PromptBuilderProService);
             assert.equal(typeof getElementContextForPrompt, "function");
         });
 
         it("internal services throw typed Elements*Error subclasses instead of raw Error", async () => {
-            await assert.rejects(
-                () => promptBuilderProService.buildMultiElementPayload({ userPrompt: "" }),
-                (err) => err instanceof ElementsValidationError && err.statusCode === 400 && err.message.includes("ERR_INVALID_PARAMS: userPrompt is required")
-            );
-
             const analysis = new ElementAnalysisService();
             await assert.rejects(
                 () => analysis.analyzeElement({ imageUrls: [] }),
@@ -705,142 +684,6 @@ describe("Element PATCH /api/v2/elements/:id Partial Update Contract (standalone
         assert.equal(resC.cover_media_url, null, "Omitted coverMediaId preserves previous state (null)");
         assert.equal(resC.name, "Gauntlet V2");
     });
-
-    it("8. Controller PATCH /api/v2/elements/:id maps req.body with coverMediaId and returns 200 with updated element", async () => {
-        const { elementService } = await import("../../../src/container.js");
-        const originalUpdate = elementService.updateElement;
-
-        elementService.updateElement = async (id, patch) => {
-            return {
-                id,
-                name: patch.name || "Original",
-                coverMediaId: patch.coverMediaId,
-                cover_media_url: patch.coverMediaId ? `https://example.com/${patch.coverMediaId}.png` : null,
-            };
-        };
-
-        try {
-            const req = {
-                params: { id: "00000000-0000-0000-0000-000000000001" },
-                body: { name: "Patched Element", coverMediaId: "media-99" },
-                user: { id: "user-1" },
-            };
-            let resBody = null;
-            const res = {
-                status() { return this; },
-                json(d) { resBody = d; return this; },
-            };
-
-            await updateElement(req, res);
-            assert.equal(resBody.status, "success");
-            assert.equal(resBody.element.name, "Patched Element");
-            assert.equal(resBody.element.cover_media_url, "https://example.com/media-99.png");
-        } finally {
-            elementService.updateElement = originalUpdate;
-        }
-    });
-});
-}
-
-// ─── Source: elementPromptPayloadTokens.test.js ───
-{
-describe("Ticket 0.2 Unit Test: promptBuilderProService purity and ElementService token resolution", () => {
-  it("exports token extraction and stripping helpers", async () => {
-    assert.equal(typeof extractElementTokens, "function");
-    assert.equal(typeof stripElementTokens, "function");
-
-    const prompt = 'A futuristic scene with @CyberSuit and @"Neon Helmet" in a rainy city';
-    const tokens = extractElementTokens(prompt);
-    assert.deepEqual(tokens, ["CyberSuit", "Neon Helmet"]);
-
-    const stripped = stripElementTokens(prompt);
-    assert.equal(stripped, "A futuristic scene with and in a rainy city");
-  });
-
-  it("buildMultiElementPayload builds prompt payload correctly with plain element DTOs", async () => {
-    const promptBuilder = promptBuilderProService;
-
-    const payload = await promptBuilder.buildMultiElementPayload({
-      userPrompt: "A hero standing on a rooftop @HeroCape",
-      elements: [
-        {
-          name: "HeroCape",
-          description: "A dark red flowing cape",
-          reference_images: ["https://cdn.example.com/cape.png"],
-          _contextNote: "Element Context (HeroCape): A dark red flowing cape",
-        },
-      ],
-    });
-
-    assert.ok(payload);
-    assert.ok(payload.compiled_prompt.includes("HeroCape"));
-    assert.ok(payload.compiled_prompt.includes("A dark red flowing cape"));
-    assert.deepEqual(payload.reference_sheets, ["https://cdn.example.com/cape.png"]);
-    assert.deepEqual(payload.referenceImages, ["https://cdn.example.com/cape.png"]);
-    assert.equal(payload.contextNote, "Element Context (HeroCape): A dark red flowing cape");
-    assert.equal(payload.scenePrompt, "A hero standing on a rooftop");
-  });
-
-  it("ElementService.buildPromptPayload resolves @tokens using instance db and getElementContextForPrompt", async () => {
-    const { ElementService } = await import("#media/tools");
-
-    const mockElement = {
-      id: "elem-123",
-      name: "SuperArmor",
-      description: "Golden protective plate armor",
-      workflow_id: "wf-123",
-    };
-
-    const mockMedia = [
-      { id: "m-1", url: "https://cdn.example.com/armor-front.jpg" },
-      { id: "m-2", url: "https://cdn.example.com/armor-back.jpg" },
-    ];
-
-    const fakeDb = {
-      elements: {
-        findById: async (id) => (id === mockElement.id ? mockElement : null),
-        findByName: async (name) => (name.toLowerCase() === mockElement.name.toLowerCase() ? mockElement : null),
-        resolveRecord: async () => mockElement,
-      },
-      elementMedia: {
-        findByElement: async (elemId) => (elemId === mockElement.id ? mockMedia : []),
-      },
-      media: {},
-    };
-
-    const service = new ElementService({
-      db: fakeDb,
-      mediaService: {},
-    });
-
-    // Test getElementContextForPrompt directly
-    const ctx = await service.getElementContextForPrompt({
-      nameOrId: "SuperArmor",
-      projectId: "proj-abc",
-    });
-    assert.ok(ctx);
-    assert.equal(ctx.name, "SuperArmor");
-    assert.equal(ctx.description, "Golden protective plate armor");
-    assert.deepEqual(ctx.referenceImageUrls, [
-      "https://cdn.example.com/armor-front.jpg",
-      "https://cdn.example.com/armor-back.jpg",
-    ]);
-
-    // Test buildPromptPayload which resolves @SuperArmor token
-    const result = await service.buildPromptPayload({
-      userPrompt: "Warrior wearing @SuperArmor ready for battle",
-      projectId: "proj-abc",
-    });
-
-    assert.ok(result);
-    assert.ok(result.compiled_prompt.includes("SuperArmor"));
-    assert.ok(result.compiled_prompt.includes("Golden protective plate armor"));
-    assert.deepEqual(result.reference_sheets, [
-      "https://cdn.example.com/armor-front.jpg",
-      "https://cdn.example.com/armor-back.jpg",
-    ]);
-    assert.equal(result.scenePrompt, "Warrior wearing ready for battle");
-  });
 });
 }
 
@@ -948,109 +791,50 @@ describe("Phase 2a: Elements Thin Controller & Single-Pass Service Ownership", (
         );
     });
 
-    it("Controllers ignore spoofed req.body.userId and mask 5xx errors via safePublicRouteError helper", async () => {
+    it("Controllers ignore spoofed req.body.userId and forward 5xx errors via next(err)", async () => {
         const { elementService } = await import("../../../src/container.js");
 
         // 1. createElement ignores req.body.userId when req.user is missing -> 401 fail-closed
         {
-            const { res, state } = createMockRes();
+            let forwarded = null;
             await createElement(
-                { user: null, body: { name: "Spoofed", projectId: "proj-1", userId: "victim-user" } },
-                res
+                { user: null, body: { name: "Spoofed", project_id: "proj-1", userId: "victim-user" } },
+                {},
+                (err) => { forwarded = err; }
             );
-            assert.equal(state.statusCode, 401);
-            assert.equal(state.body.error, true);
-            assert.equal(state.body.code, "UNAUTHORIZED");
+            assert.equal(forwarded.statusCode, 401);
+            assert.equal(forwarded.code, "unauthorized");
         }
 
-        // 2. addImageToElement ignores req.body.userId when req.user is missing -> 401 fail-closed
+        // 2. addElementMedia ignores req.body.userId when req.user is missing -> 401 fail-closed
         {
-            const { res, state } = createMockRes();
-            await addImageToElement(
+            let forwarded = null;
+            await addElementMedia(
                 {
                     user: null,
                     params: { id: "00000000-0000-0000-0000-000000000055" },
-                    body: { imageUrl: "https://example.com/a.png", userId: "victim-user" },
+                    body: { source_url: "https://example.com/a.png", userId: "victim-user" },
                 },
-                res
+                {},
+                (err) => { forwarded = err; }
             );
-            assert.equal(state.statusCode, 401);
-            assert.equal(state.body.error, true);
-            assert.equal(state.body.code, "UNAUTHORIZED");
+            assert.equal(forwarded.statusCode, 401);
+            assert.equal(forwarded.code, "unauthorized");
         }
 
-        // 3. 5xx errors in listProjectElements are safely masked (no internal leak)
-        const origList = elementService.listProjectElements;
-        elementService.listProjectElements = async () => {
+        // 3. 5xx errors in listElements are forwarded and masked via toV1ErrorResponse
+        const origList = elementService.listElements;
+        elementService.listElements = async () => {
             throw new Error("raw postgres connection string secret://db");
         };
         try {
-            const { res, state } = createMockRes();
-            await listProjectElements({ user: { id: "user-1" }, params: { projectId: "proj-1" } }, res);
-            assert.equal(state.statusCode, 500);
-            assert.equal(state.body.error, true);
-            assert.equal(state.body.code, "INTERNAL_ERROR");
-            assert.equal(state.body.category, "SERVER_FAULT");
-            assert.equal(state.body.message, "An unexpected error occurred. Please try again later.");
-            assert.ok(state.body.traceId);
-            assert.doesNotMatch(state.body.message, /secret:\/\/db/);
+            let forwarded = null;
+            await listElements({ user: { id: "user-1" }, query: { project_id: "proj-1" } }, {}, (err) => { forwarded = err; });
+            const mapped = toV1ErrorResponse(forwarded);
+            assert.equal(mapped.statusCode, 500);
+            assert.doesNotMatch(JSON.stringify(mapped.body), /secret:\/\/db/);
         } finally {
-            elementService.listProjectElements = origList;
-        }
-    });
-
-    it("addImageToElement & removeImageFromElement verify ownership ONCE (via ElementMediaService) and fail closed on unowned/unauthenticated", async () => {
-        const { elementMediaService, db } = await import("../../../src/container.js");
-
-        const origAdd = elementMediaService.addReferenceMedia;
-        const origRemove = elementMediaService.removeReferenceMedia;
-        const origResolve = db.elements.resolveRecord;
-        let resolveCount = 0;
-        db.elements.resolveRecord = async () => {
-            resolveCount++;
-            return null;
-        };
-
-        let capturedAddArgs = null;
-        let capturedRemoveArgs = null;
-        elementMediaService.addReferenceMedia = async (args) => {
-            capturedAddArgs = args;
-            return { ok: true, media: { id: "m-1", url: "https://cdn.art/1.png" } };
-        };
-        elementMediaService.removeReferenceMedia = async (args) => {
-            capturedRemoveArgs = args;
-            return { ok: true, deletedMediaId: args.mediaId };
-        };
-
-        try {
-            const addRes = createMockRes();
-            await addImageToElement(
-                {
-                    user: { id: "auth-user-1" },
-                    params: { id: "00000000-0000-0000-0000-000000000055" },
-                    body: { imageUrl: "https://cdn.art/1.png", userId: "spoofed-body-user" },
-                },
-                addRes.res
-            );
-            assert.equal(addRes.state.statusCode, 201);
-            assert.equal(capturedAddArgs.userId, "auth-user-1", "Must pass req.user.id, never req.body.userId");
-
-            const remRes = createMockRes();
-            await removeImageFromElement(
-                {
-                    user: { id: "auth-user-1" },
-                    params: { id: "00000000-0000-0000-0000-000000000055", mediaId: "m-1" },
-                },
-                remRes.res
-            );
-            assert.equal(remRes.state.statusCode, 200);
-            assert.equal(capturedRemoveArgs.userId, "auth-user-1");
-            assert.equal("req" in capturedRemoveArgs, false, "Must not pass Express req into service");
-            assert.equal(resolveCount, 0, "Controller must not run duplicate assertOwns before ElementMediaService");
-        } finally {
-            elementMediaService.addReferenceMedia = origAdd;
-            elementMediaService.removeReferenceMedia = origRemove;
-            db.elements.resolveRecord = origResolve;
+            elementService.listElements = origList;
         }
     });
 });
@@ -1149,26 +933,9 @@ describe("T2: Decoupled ElementRepository, Native Endpoints & 3-Table Safe Direc
         const unliked = await service.toggleLike({ elementId: "elem-like-1", favorited: false, userId: "user-1" });
         assert.equal(unliked.is_favorited, false);
         assert.equal(store.is_favorited, false);
-
-        // Controller delegation check
-        const { elementService } = await import("../../../src/container.js");
-        const origToggle = elementService.toggleLike;
-        elementService.toggleLike = async (args) => service.toggleLike(args);
-        try {
-            const { res, state } = createMockRes();
-            await toggleElementLike(
-                { params: { id: "elem-like-1" }, body: { is_favorited: true }, user: { id: "user-1" } },
-                res
-            );
-            assert.equal(state.statusCode, 200);
-            assert.equal(state.body.ok, true);
-            assert.equal(state.body.is_favorited, true);
-        } finally {
-            elementService.toggleLike = origToggle;
-        }
     });
 
-    it("PATCH /api/v2/elements/:id/cover switches cover via elementMedia.setCoverMedia and clears on null", async () => {
+    it("ElementService.setElementCover switches cover via elementMedia.setCoverMedia and clears on null", async () => {
         const elem = { id: "elem-cov-1", user_id: "user-1", project_id: "proj-1" };
         const links = [
             { element_id: "elem-cov-1", media_id: "m-1", url: "https://cdn.art/1.png", is_cover: true },
@@ -1206,45 +973,24 @@ describe("T2: Decoupled ElementRepository, Native Endpoints & 3-Table Safe Direc
         });
         const service = new ElementService({ db: mockDb, mediaService, assertOwns: async () => elem });
 
-        const { elementService } = await import("../../../src/container.js");
-        const origSetCover = elementService.setElementCover;
-        elementService.setElementCover = async (args) => service.setElementCover(args);
-        try {
-            const r1 = createMockRes();
-            await setElementCover(
-                { params: { id: "elem-cov-1" }, body: { mediaId: "m-2" }, user: { id: "user-1" } },
-                r1.res
-            );
-            assert.equal(r1.state.statusCode, 200);
-            assert.equal(r1.state.body.ok, true);
-            assert.equal(r1.state.body.id, "elem-cov-1");
-            assert.equal(r1.state.body.cover_media_id, "m-2");
-            assert.equal(r1.state.body.cover_media_url, "https://cdn.art/2.png");
-            assert.equal("primary_media_id" in r1.state.body, false);
-            assert.deepEqual(setCoverCalls, [{ eId: "elem-cov-1", mId: "m-2" }]);
+        const r1 = await service.setElementCover({ elementId: "elem-cov-1", mediaId: "m-2", userId: "user-1" });
+        assert.equal(r1.cover_media_id, "m-2");
+        assert.equal(r1.cover_media_url, "https://cdn.art/2.png");
+        assert.equal("primary_media_id" in r1, false);
+        assert.deepEqual(setCoverCalls, [{ eId: "elem-cov-1", mId: "m-2" }]);
 
-            const r2 = createMockRes();
-            await setElementCover(
-                { params: { id: "elem-cov-1" }, body: { cover_media_id: null }, user: { id: "user-1" } },
-                r2.res
-            );
-            assert.equal(r2.state.statusCode, 200);
-            assert.equal(r2.state.body.cover_media_id, null);
-            assert.equal(r2.state.body.cover_media_url, null);
-            assert.deepEqual(clearCoverCalls, ["elem-cov-1"]);
+        const r2 = await service.setElementCover({ elementId: "elem-cov-1", mediaId: null, userId: "user-1" });
+        assert.equal(r2.cover_media_id, null);
+        assert.equal(r2.cover_media_url, null);
+        assert.deepEqual(clearCoverCalls, ["elem-cov-1"]);
 
-            const r3 = createMockRes();
-            await setElementCover(
-                { params: { id: "elem-cov-1" }, body: { mediaId: "m-unlinked" }, user: { id: "user-1" } },
-                r3.res
-            );
-            assert.equal(r3.state.statusCode, 400);
-        } finally {
-            elementService.setElementCover = origSetCover;
-        }
+        await assert.rejects(
+            () => service.setElementCover({ elementId: "elem-cov-1", mediaId: "m-unlinked", userId: "user-1" }),
+            (err) => err.statusCode === 400
+        );
     });
 
-    it("ElementService.deleteElement & DELETE /api/v2/elements/:id reap ONLY 3-table orphans and never touch workflows", async () => {
+    it("ElementService.deleteElement reaps ONLY 3-table orphans and never touches workflows", async () => {
         const deletedStorageUrls = [];
         const deletedElementIds = [];
         const reapCalls = [];
@@ -1286,22 +1032,13 @@ describe("T2: Decoupled ElementRepository, Native Endpoints & 3-Table Safe Direc
             },
         });
 
-        const { elementService } = await import("../../../src/container.js");
-        const origDelete = elementService.deleteElement;
-        elementService.deleteElement = async (id, userId) => service.deleteElement(id, userId);
-        try {
-            const { res, state } = createMockRes();
-            await deleteElement({ params: { id: "elem-del-1" }, user: { id: "user-1" } }, res);
-            assert.equal(state.statusCode, 200);
-            assert.equal(state.body.deleted, true);
-            assert.equal(state.body.unlinkedMediaCount, 2);
-            assert.equal(state.body.deletedOrphanCount, 1);
-            assert.deepEqual(deletedStorageUrls, ["https://cdn.art/orphan.png"]);
-            assert.deepEqual(deletedElementIds, ["elem-del-1"]);
-            assert.equal(reapCalls.length, 2);
-        } finally {
-            elementService.deleteElement = origDelete;
-        }
+        const delRes = await service.deleteElement("elem-del-1", "user-1");
+        assert.equal(delRes.elementId, "elem-del-1");
+        assert.equal(delRes.unlinkedMediaCount, 2);
+        assert.equal(delRes.deletedOrphanCount, 1);
+        assert.deepEqual(deletedStorageUrls, ["https://cdn.art/orphan.png"]);
+        assert.deepEqual(deletedElementIds, ["elem-del-1"]);
+        assert.equal(reapCalls.length, 2);
     });
 });
 }
@@ -1800,7 +1537,7 @@ describe("T5 (/v1/elements): Opt-In Analysis, Consolidated Cover PATCH, 409 In-F
             const m2 = await h.db.media.createMedia({ url: "https://cdn.example.com/w2.png" });
 
             // Default auto_analyze (false) -> zero analysis calls
-            const createRes = await invokeV1(v1CreateElement, {
+            const createRes = await invokeV1(createElement, {
                 body: {
                     name: "Titanium Watch",
                     media_ids: [m1.id, m2.id],
@@ -1820,14 +1557,14 @@ describe("T5 (/v1/elements): Opt-In Analysis, Consolidated Cover PATCH, 409 In-F
                 const m = await h.db.media.createMedia({ url: `https://cdn.example.com/extra-${i}.png` });
                 tooManyIds.push(m.id);
             }
-            const overLimitRes = await invokeV1(v1CreateElement, {
+            const overLimitRes = await invokeV1(createElement, {
                 body: { name: "Too Many", media_ids: tooManyIds },
             });
             assert.equal(overLimitRes.statusCode, 400);
             assert.equal(overLimitRes.body.error.code, "limit_exceeded");
 
             // Explicit POST /v1/elements/:id/analyze updates description and returns clean payload
-            const analyzeRes = await invokeV1(v1AnalyzeElement, {
+            const analyzeRes = await invokeV1(analyzeElement, {
                 params: { id: elemId },
                 body: { element_type: "object" },
             });
@@ -1851,7 +1588,7 @@ describe("T5 (/v1/elements): Opt-In Analysis, Consolidated Cover PATCH, 409 In-F
             const m2 = await h.db.media.createMedia({ project_id: PROJECT_B_ID, url: "https://cdn.example.com/c2.png" });
             const mOtherProj = await h.db.media.createMedia({ project_id: DEFAULT_PROJECT_ID, url: "https://cdn.example.com/default-proj.png" });
 
-            const created = await invokeV1(v1CreateElement, {
+            const created = await invokeV1(createElement, {
                 body: {
                     name: "Chrono V1",
                     project_id: PROJECT_B_ID,
@@ -1865,7 +1602,7 @@ describe("T5 (/v1/elements): Opt-In Analysis, Consolidated Cover PATCH, 409 In-F
             assert.equal(created.body.data.media_count, 3);
 
             // Consolidated PATCH: rename + favorited + switch cover to m2
-            const switched = await invokeV1(v1UpdateElement, {
+            const switched = await invokeV1(updateElement, {
                 params: { id: elemId },
                 body: {
                     name: "Chrono V2",
@@ -1882,7 +1619,7 @@ describe("T5 (/v1/elements): Opt-In Analysis, Consolidated Cover PATCH, 409 In-F
             assert.equal(switched.body.data.cover_media_url, "https://cdn.example.com/c2.png");
 
             // Explicit cover_media_id: null clears cover without affecting metadata
-            const cleared = await invokeV1(v1UpdateElement, {
+            const cleared = await invokeV1(updateElement, {
                 params: { id: elemId },
                 body: { cover_media_id: null },
             });
@@ -1893,11 +1630,11 @@ describe("T5 (/v1/elements): Opt-In Analysis, Consolidated Cover PATCH, 409 In-F
             assert.equal(cleared.body.data.media_count, 3);
 
             // Create a second element for list pagination & filter test
-            await invokeV1(v1CreateElement, {
+            await invokeV1(createElement, {
                 body: { name: "Style Board", element_type: "style", favorited: false },
             });
 
-            const listFiltered = await invokeV1(v1ListElements, {
+            const listFiltered = await invokeV1(listElements, {
                 query: { project_id: PROJECT_B_ID, element_type: "object", favorited: "true" },
             });
             assert.equal(listFiltered.statusCode, 200);
@@ -1913,13 +1650,13 @@ describe("T5 (/v1/elements): Opt-In Analysis, Consolidated Cover PATCH, 409 In-F
         setElementServices({ elementService: h.elemSvc, elementMediaService: h.elemMediaSvc });
 
         try {
-            const created = await invokeV1(v1CreateElement, {
+            const created = await invokeV1(createElement, {
                 body: { name: "Guarded Element" },
             });
             const elemId = created.body.data.id;
 
             // Attach 1st image -> auto-claims is_cover = true
-            const add1 = await invokeV1(v1AddElementMedia, {
+            const add1 = await invokeV1(addElementMedia, {
                 params: { id: elemId },
                 body: { source_url: "https://cdn.example.com/first-cover.png" },
             });
@@ -1928,7 +1665,7 @@ describe("T5 (/v1/elements): Opt-In Analysis, Consolidated Cover PATCH, 409 In-F
             const coverMediaId = add1.body.data.media_id;
 
             // Attach 2nd image -> is_cover = false
-            const add2 = await invokeV1(v1AddElementMedia, {
+            const add2 = await invokeV1(addElementMedia, {
                 params: { id: elemId },
                 body: { source_url: "https://cdn.example.com/second-ref.png" },
             });
@@ -1940,13 +1677,13 @@ describe("T5 (/v1/elements): Opt-In Analysis, Consolidated Cover PATCH, 409 In-F
             await h.db.media.updateMedia(secondMediaId, { status: "processing" });
 
             // DELETE /v1/elements/:id MUST reject with 409 media_processing!
-            const blockedDeleteElem = await invokeV1(v1DeleteElement, { params: { id: elemId } });
+            const blockedDeleteElem = await invokeV1(deleteElement, { params: { id: elemId } });
             assert.equal(blockedDeleteElem.statusCode, 409);
             assert.equal(blockedDeleteElem.body.error.code, "media_processing");
             assert.ok(await h.db.elements.resolveRecord(elemId), "Element must NOT be deleted while media is processing");
 
             // DELETE /v1/elements/:id/media/:media_id on in-flight media MUST reject with 409 media_processing!
-            const blockedUnlink = await invokeV1(v1RemoveElementMedia, {
+            const blockedUnlink = await invokeV1(removeElementMedia, {
                 params: { id: elemId, media_id: secondMediaId },
             });
             assert.equal(blockedUnlink.statusCode, 409);
@@ -1956,7 +1693,7 @@ describe("T5 (/v1/elements): Opt-In Analysis, Consolidated Cover PATCH, 409 In-F
             await h.db.media.updateMedia(secondMediaId, { status: "success" });
 
             // Remove the COVER image -> surfaces was_cover=true, media_reaped=true, cover_media_id=null (ZERO auto-promote!)
-            const unlinkCover = await invokeV1(v1RemoveElementMedia, {
+            const unlinkCover = await invokeV1(removeElementMedia, {
                 params: { id: elemId, media_id: coverMediaId },
             });
             assert.equal(unlinkCover.statusCode, 200);
@@ -1970,14 +1707,14 @@ describe("T5 (/v1/elements): Opt-In Analysis, Consolidated Cover PATCH, 409 In-F
             });
 
             // Confirm GET /v1/elements/:id shows cover_media_id: null and remaining media is_cover: false
-            const afterCoverRemoved = await invokeV1(v1GetElement, { params: { id: elemId } });
+            const afterCoverRemoved = await invokeV1(getElement, { params: { id: elemId } });
             assert.equal(afterCoverRemoved.statusCode, 200);
             assert.equal(afterCoverRemoved.body.data.cover_media_id, null);
             assert.equal(afterCoverRemoved.body.data.media.length, 1);
             assert.equal(afterCoverRemoved.body.data.media[0].is_cover, false);
 
             // Now DELETE /v1/elements/:id succeeds and returns canonical receipt
-            const delElem = await invokeV1(v1DeleteElement, { params: { id: elemId } });
+            const delElem = await invokeV1(deleteElement, { params: { id: elemId } });
             assert.equal(delElem.statusCode, 200);
             assert.deepEqual(delElem.body.data, {
                 id: elemId,

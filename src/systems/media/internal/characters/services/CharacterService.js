@@ -1,13 +1,12 @@
 /**
- * @owns System 6: Characters
+ * @owns System 4: Media & Storage — Characters
  * CharacterService
  * Canonical owner of all standalone Character entity operations, lifecycle, and domain orchestration.
  *
  * Clean Architecture Boundary:
  *   - CharacterMediaService handles storage uploads, Supabase buckets, and `character_media` rows.
- *   - CharacterGenerationService handles AI WorkflowDispatchService job dispatching and LLM descriptions.
  *   - CharacterRepository (db.characters) & CharacterMediaRepository (db.characterMedia) handle persistence.
- *   - Zero reads/writes to `public.workflow` or `public.workflow_media`.
+ *   - Zero queue dispatch or AI generation side-effects (sheet generation runs exclusively via System 1 `POST /v1/generations`).
  */
 
 import { randomUUID } from "node:crypto";
@@ -18,7 +17,6 @@ import {
     createLogger,
     parsePaginationParams,
 } from "#shared";
-import { CharacterGenerationService } from "./CharacterGenerationService.js";
 import { characterMediaRepository } from "../db/CharacterMediaRepository.js";
 import { hasInFlightMedia } from "../../media/tools.js";
 import { MediaConflictError } from "../../errors.js";
@@ -52,9 +50,7 @@ export class CharacterService {
     /**
      * @param {Object} deps
      * @param {Object} deps.db                   - Repository map (db.characters, db.characterMedia, db.media, db.projects)
-     * @param {Object} [deps.workflowDispatcher] - WorkflowDispatchService instance
      * @param {Object} deps.mediaService         - Pre-configured CharacterMediaService (required)
-     * @param {Object} [deps.generationService]  - Optional pre-configured CharacterGenerationService
      * @param {Object} [deps.storageService]     - Optional StorageService (falls back to mediaService.storageService)
      * @param {Function} [deps.assertOwns]       - Ownership assertion function
      * @param {Function} [deps.assertOwnsAny]    - Multi-type ownership assertion function
@@ -62,9 +58,7 @@ export class CharacterService {
      */
     constructor({
         db,
-        workflowDispatcher,
         mediaService,
-        generationService,
         storageService = null,
         assertOwns = defaultAssertOwns,
         assertOwnsAny = defaultAssertOwnsAny,
@@ -88,10 +82,6 @@ export class CharacterService {
         this.assertOwns = assertOwns || defaultAssertOwns;
         this.assertOwnsAny = assertOwnsAny || defaultAssertOwnsAny;
         this.resolveProjectId = typeof resolveProjectId === "function" ? resolveProjectId : null;
-        this.generationService = generationService || new CharacterGenerationService({
-            db,
-            workflowDispatcher: workflowDispatcher || null,
-        });
     }
 
     /**
@@ -408,37 +398,26 @@ export class CharacterService {
                 };
             }
 
-            // 3. Case B: AI Visual Sheet Generation
-            const genResult = await this.generationService.enqueueSheetGeneration({
-                characterId,
-                prompt: charPrompt,
-                references: sanitizedReferences,
-                projectId,
-                userId,
-                name: charName,
-            });
-
+            // 3. Case B: Pure sync character creation without sheet media
             crudOperationLog({
                 traceId,
                 operation: "createCharacter",
                 status: "ok",
                 durationMs: Date.now() - start,
                 characterId,
-                mode: "ai-generation",
+                mode: "sync",
             });
 
             return {
                 characterId,
-                taskId: genResult.taskId,
-                status: genResult.status,
-                needsCredits: genResult.needsCredits,
-                message: genResult.message,
+                status: "created",
+                message: "Character created.",
                 project_id: projectId,
                 character: {
                     ...(char || upsertPayload),
-                    sheet_media_id: genResult.placeholderMedia?.id || null,
+                    sheet_media_id: null,
                 },
-                media: genResult.placeholderMedia,
+                media: null,
             };
         } catch (err) {
             crudOperationLog({
@@ -976,84 +955,6 @@ export class CharacterService {
         return await this.mediaService.removeMedia({ characterId, mediaId, userId });
     }
 
-    /**
-     * Explicit async 3-view turnaround sheet generation for `POST /v1/characters/:id/generate-sheet`.
-     */
-    async generateCharacterSheetV1({
-        characterId,
-        userId,
-        prompt = undefined,
-        references = [],
-        webhookUrl = null,
-    } = {}) {
-        if (!userId || userId === "anonymous") {
-            throw new CrudServiceError("Authentication required", {
-                statusCode: 401,
-                errorCode: "UNAUTHORIZED",
-                operation: "generateCharacterSheetV1",
-            });
-        }
-        if (!characterId) {
-            throw new CrudServiceError("characterId is required", {
-                statusCode: 400,
-                errorCode: "VALIDATION_ERROR",
-                operation: "generateCharacterSheetV1",
-            });
-        }
-
-        await this.assertOwns("character", characterId, userId);
-
-        const existingChar = await this.db.characters.findByCharacterId(characterId);
-        if (!existingChar) {
-            throw new CrudServiceError("Character not found", {
-                statusCode: 404,
-                errorCode: "NOT_FOUND",
-                operation: "generateCharacterSheetV1",
-            });
-        }
-
-        const sanitizedReferences = toMediaIdList(references);
-        for (const refId of sanitizedReferences) {
-            if (!refId.startsWith("http")) {
-                await this.assertOwnsAny(["character", "media", "element", "workflow"], refId.trim(), userId);
-            }
-        }
-
-        const resolvedCharId = existingChar.id || characterId;
-        const targetProjectId = existingChar.project_id;
-        const charName = existingChar.name || "Untitled Character";
-        const trimmedPrompt = typeof prompt === "string" ? prompt.trim() : "";
-        const effectivePrompt = trimmedPrompt || existingChar.description || charName;
-
-        if (trimmedPrompt && trimmedPrompt !== existingChar.description) {
-            await this.updateCharacter({
-                characterId: resolvedCharId,
-                updates: { description: trimmedPrompt },
-                userId,
-            }).catch(() => null);
-        }
-
-        const genResult = await this.generationService.enqueueSheetGeneration({
-            characterId: resolvedCharId,
-            prompt: effectivePrompt,
-            references: sanitizedReferences,
-            projectId: targetProjectId,
-            userId,
-            name: charName,
-            webhookUrl: webhookUrl || null,
-            throwOnInsufficientCredits: true,
-        });
-
-        const generationId = genResult.executionId || genResult.taskId || null;
-        return {
-            generation_id: generationId,
-            character_id: resolvedCharId,
-            media_id: genResult.placeholderMedia?.id || null,
-            status: "queued",
-            poll_url: generationId ? `/v1/generations/${generationId}` : null,
-        };
-    }
-
     // ── Media Delegations ────────────────────────────────────────────────────
 
     async setCharacterSheetMedia(params) {
@@ -1066,67 +967,6 @@ export class CharacterService {
 
     async removeMediaFromCharacter(params) {
         return await this.mediaService.removeDetailMedia(params);
-    }
-
-    // ── AI Generation Delegations ────────────────────────────────────────────
-
-    /**
-     * Generate or regenerate turnaround sheet directly on the standalone character.
-     */
-    async generateCharacterSheet({ characterId, prompt, references, projectId, userId }) {
-        if (!userId) {
-            throw new CrudServiceError("userId is required", {
-                statusCode: 401,
-                errorCode: "UNAUTHORIZED",
-            });
-        }
-
-        await this.assertOwns("character", characterId, userId);
-        if (projectId) {
-            await this.assertOwns("project", projectId, userId);
-        }
-
-        const sanitizedReferences = toMediaIdList(references);
-        for (const refId of sanitizedReferences) {
-            if (!refId.startsWith("http")) {
-                await this.assertOwnsAny(["character", "media", "element", "workflow"], refId.trim(), userId);
-            }
-        }
-
-        const existingChar = await this.db.characters.findByCharacterId(characterId).catch(() => null);
-        const resolvedCharId = existingChar?.id || characterId;
-        const targetProjectId = projectId || existingChar?.project_id;
-        const charName = existingChar?.name || existingChar?.title || "Untitled Character";
-        const effectivePrompt =
-            (prompt && prompt.trim()) ||
-            existingChar?.description ||
-            existingChar?.character_info ||
-            charName;
-
-        // If prompt was updated, synchronize character entity
-        if (prompt && prompt.trim() && prompt.trim() !== existingChar?.description) {
-            await this.updateCharacter({
-                characterId: resolvedCharId,
-                updates: { description: prompt.trim() },
-                userId,
-            }).catch(() => null);
-        }
-
-        return await this.generationService.enqueueSheetGeneration({
-            characterId: resolvedCharId,
-            prompt: effectivePrompt,
-            references: sanitizedReferences,
-            projectId: targetProjectId,
-            userId,
-            name: charName,
-        });
-    }
-
-    /**
-     * Generate an evocative character prompt using the AI Art Director
-     */
-    async generateDescription(params) {
-        return await this.generationService.generateDescription(params);
     }
 }
 

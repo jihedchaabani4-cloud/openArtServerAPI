@@ -42,12 +42,10 @@ import { AssetAuthorizationService } from "#media/tools";
 import {
   assertSecurityConfiguredForEnvironment,
   assetService,
-  projectReadService,
   db,
   createOwnershipResolvers,
 } from "../../../src/container.js";
 import { supabase } from "#shared/db/supabase.js";
-import { ProjectReadService } from "#workspace/tools";
 
 // ─── Source: identitySystem.test.js ───
 {
@@ -937,29 +935,6 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
         else delete process.env.DEV_AUTH_BYPASS;
       }
     });
-
-    it("ProjectReadService._verifyMediaOwnership NEVER bypasses for internal-secret or DEV_AUTH_BYPASS", async () => {
-      process.env.INTERNAL_AUTH_ENABLED = "true";
-      process.env.DEV_AUTH_BYPASS = "true";
-      const service = new ProjectReadService({ db: {} });
-
-      // Mock verifyMediaOwnership to check whether internal secret returns true without owner check
-      const reqWithSecret = {
-        method: "GET",
-        originalUrl: "/api/workflows/project-data/proj-123",
-        headers: { "x-internal-secret": VALID_TEST_SECRET },
-      };
-
-      // Mock db/supabase inside service: foreign owner
-      const origVerify = service._verifyMediaOwnership;
-      try {
-        // Calling _verifyMediaOwnership for foreign user must return false
-        const isAuthorized = await service._verifyMediaOwnership("media-123", "foreign-user-id", reqWithSecret);
-        assert.equal(isAuthorized, false, "Internal secret and DEV_AUTH_BYPASS must never grant ownership bypass on media");
-      } finally {
-        service._verifyMediaOwnership = origVerify;
-      }
-    });
   });
 
   // ── (e) HTTP route tests: internal-secret strictly enforces tenant ownership (both allowed pairs) ──
@@ -969,35 +944,32 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
     const USER_A = "11111111-1111-4111-8111-111111111111";
     const USER_B = "22222222-2222-4222-8222-222222222222";
 
-    let origGetProjectData;
     let origUpdateMetadata;
 
-    before(async () => {
-      origGetProjectData = projectReadService.getProjectData;
-      origUpdateMetadata = assetService.updateAssetMetadata;
-
-      // Mock getProjectData strictly enforcing ownership
-      projectReadService.getProjectData = async ({ projectId, userId }) => {
-        if (projectId === "proj-user-B" && userId !== USER_B) {
-          const err = new Error("Project not found");
-          err.statusCode = 404;
-          throw err;
-        }
-        if (projectId === "proj-user-A" && userId === USER_A) {
-          return {
-            projectName: "User A Project",
-            projectId: "proj-user-A",
-            sessions: [],
-            workflows: [],
-            media: [],
-            elements: [],
-            characters: [],
-          };
-        }
+    const mockGetProjectData = async ({ projectId, userId }) => {
+      if (projectId === "proj-user-B" && userId !== USER_B) {
         const err = new Error("Project not found");
         err.statusCode = 404;
         throw err;
-      };
+      }
+      if (projectId === "proj-user-A" && userId === USER_A) {
+        return {
+          projectName: "User A Project",
+          projectId: "proj-user-A",
+          sessions: [],
+          workflows: [],
+          media: [],
+          elements: [],
+          characters: [],
+        };
+      }
+      const err = new Error("Project not found");
+      err.statusCode = 404;
+      throw err;
+    };
+
+    before(async () => {
+      origUpdateMetadata = assetService.updateAssetMetadata;
 
       // Mock updateAssetMetadata strictly delegating to authService
       assetService.updateAssetMetadata = async ({ assetId, updates, userId, req }) => {
@@ -1021,7 +993,7 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
       // Mount allow-listed S2S route pairs guarded by real requireAuth & domain services
       app.get("/api/assets/project-data/:projectId", requireAuth, async (req, res, next) => {
         try {
-          const data = await projectReadService.getProjectData({
+          const data = await mockGetProjectData({
             projectId: req.params.projectId,
             userId: req.user.id,
           });
@@ -1059,7 +1031,6 @@ describe("D2.6 Security Hardening Boundary Tests", () => {
     });
 
     after(async () => {
-      projectReadService.getProjectData = origGetProjectData;
       assetService.updateAssetMetadata = origUpdateMetadata;
       if (server) {
         await new Promise((resolve) => server.close(resolve));
@@ -1990,34 +1961,23 @@ describe("T2 — Identity Auth Security Fixes, ensureDefaultProject Hook & /v1/a
   });
 
   describe("2. configureIdentityHooks & ensureDefaultProject eager provisioning", () => {
-    it("invokes both ensureWallet and ensureDefaultProject eagerly and stays non-fatal when either throws", async () => {
+    it("invokes ensureDefaultProject eagerly and stays non-fatal when it throws (zero wallet hook while billing is dormant)", async () => {
       const calls = [];
       configureIdentityHooks({
-        ensureWallet: async (uid) => { calls.push(`wallet:${uid}`); },
         ensureDefaultProject: async (uid) => { calls.push(`project:${uid}`); },
       });
 
       try {
         await AuthService.ensureUserAccount("user-hook-1");
-        assert.deepEqual(calls, ["wallet:user-hook-1", "project:user-hook-1"]);
-
-        // Wallet hook throws -> default project hook still executes, no throw
-        const calls2 = [];
-        configureIdentityHooks({
-          ensureWallet: async () => { throw new Error("wallet boom"); },
-          ensureDefaultProject: async (uid) => { calls2.push(`project:${uid}`); },
-        });
-        await assert.doesNotReject(() => AuthService.ensureUserAccount("user-hook-2"));
-        assert.deepEqual(calls2, ["project:user-hook-2"]);
+        assert.deepEqual(calls, ["project:user-hook-1"]);
 
         // Default project hook throws -> resolves cleanly (non-fatal)
         configureIdentityHooks({
-          ensureWallet: async () => {},
           ensureDefaultProject: async () => { throw new Error("project boom"); },
         });
         await assert.doesNotReject(() => AuthService.ensureUserAccount("user-hook-3"));
       } finally {
-        configureIdentityHooks({ ensureWallet: null, ensureDefaultProject: null });
+        configureIdentityHooks({ ensureDefaultProject: null });
       }
     });
   });
@@ -2100,7 +2060,7 @@ describe("T2 — Identity Auth Security Fixes, ensureDefaultProject Hook & /v1/a
       supabase.auth.signInWithPassword = origSignIn;
       supabase.auth.getUser = origGetUser;
       process.env = origEnv;
-      configureIdentityHooks({ ensureWallet: null, ensureDefaultProject: null });
+      configureIdentityHooks({ ensureDefaultProject: null });
       if (server) await new Promise((resolve) => server.close(resolve));
     });
 
@@ -2113,7 +2073,6 @@ describe("T2 — Identity Auth Security Fixes, ensureDefaultProject Hook & /v1/a
     it("returns canonical /v1 { data } envelopes and Cache-Control: no-store on signup, login, logout, and me", async () => {
       const provisioned = [];
       configureIdentityHooks({
-        ensureWallet: async (uid) => provisioned.push(`w:${uid}`),
         ensureDefaultProject: async (uid) => provisioned.push(`p:${uid}`),
       });
 
@@ -2131,7 +2090,7 @@ describe("T2 — Identity Auth Security Fixes, ensureDefaultProject Hook & /v1/a
           requires_email_confirmation: false,
         },
       });
-      assert.deepEqual(provisioned, ["w:u-signup", "p:u-signup"]);
+      assert.deepEqual(provisioned, ["p:u-signup"]);
 
       // Signup requiring email confirmation
       const resConfirm = await fetch(`${baseUrl}/v1/auth/signup`, {

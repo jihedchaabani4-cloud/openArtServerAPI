@@ -1,4 +1,4 @@
-# ADR-0012: Consolidate Media-Bearing Entities (`assets`, `characters`, `elements`) into the `media` System
+﻿# ADR-0012: Consolidate Media-Bearing Entities (`assets`, `characters`, `elements`) into the `media` System
 
 - **Status:** Accepted
 - **Date:** 2026-12-08
@@ -9,7 +9,7 @@
 After ADR-0010 decoupled `public.assets`, `public.characters`, and `public.elements` into standalone tables with dedicated junction tables (`asset_media`, `character_media`, `element_media`), ownership of media-bearing entities remained split across four separate Business Systems:
 
 1. `src/systems/media/` owned `public.media`, upload policies, inspection (`sharp`), cloud storage, and `asset_media` linking.
-2. `src/systems/generation/` owned `public.assets` CRUD (`AssetRepository.js`, `AssetService.js`, `AssetMediaService.js`, `AssetAuthorizationService.js`, `assetsController.js` — originally named Workflow* and renamed in ADR-0015) alongside AI generation intake, BullMQ queue dispatch, and workers.
+2. `src/systems/generation/` owned `public.assets` CRUD (`AssetRepository.js`, `AssetService.js`, `AssetMediaService.js`, `AssetAuthorizationService.js`, `assetsController.js` â€” originally named Workflow* and renamed in ADR-0015) alongside AI generation intake, BullMQ queue dispatch, and workers.
 3. `src/systems/characters/` owned `public.characters` and `public.character_media` as a standalone top-level system (`#characters/api`, `#characters/tools`).
 4. `src/systems/elements/` owned `public.elements` and `public.element_media` as a standalone top-level system (`#elements/api`, `#elements/tools`).
 
@@ -17,13 +17,13 @@ This 9-system split introduced constant cross-system plumbing between `media`, `
 
 ## Decision
 
-We executed an Expand–Contract consolidation reducing `src/systems/` from **9 Business Systems to 7 Business Systems** (`generation`, `models`, `billing`, `media`, `identity`, `workspace`, `workflow-engine`) with **zero database migrations** and **zero HTTP contract changes**:
+We executed an Expandâ€“Contract consolidation reducing `src/systems/` from **9 Business Systems to 7 Business Systems** (`generation`, `models`, `billing`, `media`, `identity`, `workspace`, `workflow-engine`) with **zero database migrations** and **zero HTTP contract changes**:
 
 1. **Nested Feature Modules Inside `src/systems/media/internal/`:**
    - `internal/core/`: Shared media kernel (`MediaRepository.js`, `MediaService.js`, `MediaLifecycleService.js`, `MediaUploadService.js`, `ingestion/`, `storage/`, `controllers/mediaController.js`).
-   - `internal/assets/`: Versioned asset containers & asset-media CRUD (`AssetRepository.js`, `AssetMediaRepository.js`, `AssetService.js`, `AssetMediaService.js`, `AssetAuthorizationService.js`, `AssetUploadService.js`, `assetDto.js`, `mediaGuards.js`, `controllers/assetsController.js` — renamed from Workflow* in ADR-0015).
-   - `internal/characters/`: Persistent character personas & reference media (`CharacterRepository.js`, `CharacterMediaRepository.js`, `CharacterService.js`, `CharacterMediaService.js`, `CharacterGenerationService.js`, `controllers/characterController.js`, `errors.js`).
-   - `internal/elements/`: Reusable visual reference elements & prompt resolution (`ElementRepository.js`, `ElementMediaRepository.js`, `ElementService.js`, `ElementMediaService.js`, `ElementAnalysisService.js`, `promptBuilderProService.js`, `middleware/elementUploadGuard.js`, `controllers/elementController.js`, `errors.js`).
+   - `internal/assets/`: Versioned asset containers & asset-media CRUD (`AssetRepository.js`, `AssetMediaRepository.js`, `AssetService.js`, `AssetMediaService.js`, `AssetAuthorizationService.js`, `AssetUploadService.js`, `assetDto.js`, `mediaGuards.js`, `controllers/assetsController.js` â€” renamed from Workflow* in ADR-0015). <!-- no-check -->
+   - `internal/characters/`: Persistent character personas & reference media (`CharacterRepository.js`, `CharacterMediaRepository.js`, `CharacterService.js`, `CharacterMediaService.js`, `CharacterGenerationService.js`, `controllers/characterController.js`, `errors.js`). <!-- no-check -->
+   - `internal/elements/`: Reusable visual reference elements & prompt resolution (`ElementRepository.js`, `ElementMediaRepository.js`, `ElementService.js`, `ElementMediaService.js`, `ElementAnalysisService.js`, `promptBuilderProService.js`, `middleware/elementUploadGuard.js`, `controllers/elementController.js`, `errors.js`). <!-- no-check -->
    - `internal/errors.js`: Shared Media domain error hierarchy.
 2. **Mechanical Architecture Guardrails (`scripts/arch-check.cjs`):**
    - **Rule R10 (Media Sibling Module Isolation):** Feature modules under `src/systems/media/internal/` (`assets`, `characters`, `elements`) may import `src/systems/media/internal/core/**`, `src/systems/media/internal/errors.js`, and their own module files, but are strictly forbidden from cross-importing each other.

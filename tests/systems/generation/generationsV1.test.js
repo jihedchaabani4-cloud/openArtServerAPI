@@ -13,7 +13,6 @@ import {
   WorkflowDispatchService,
   configureGeneration,
 } from "#generation/tools";
-import { BillingInsufficientFundsError } from "#billing/tools";
 import { configureMedia, getMediaRepository } from "#media/tools";
 import { AppError, encodeCursor } from "#shared";
 import { supabase } from "#shared/db/supabase.js";
@@ -64,8 +63,6 @@ describe("P2-T5 — Sealed #generation/api & #generation/tools Gateways", () => 
       Object.keys(generationToolsNamespace).sort(),
       [
         "GenerationRepository",
-        "GenerationRequestService",
-        "GenerationService",
         "GenerationV1Service",
         "WorkflowDispatchService",
         "configureGeneration",
@@ -174,7 +171,7 @@ describe("P2-T5 — GenerationRepository (public.generations)", () => {
     return { client, calls, rows: currentRows };
   }
 
-  it("create normalizes numeric credits and translates Postgres 23505 with constraint name", async () => {
+  it("create normalizes media_ids and translates Postgres 23505 with constraint name", async () => {
     const { client, calls } = createMockSupabaseForGenerations();
     const repo = new GenerationRepository(client);
     const created = await repo.create({
@@ -186,13 +183,9 @@ describe("P2-T5 — GenerationRepository (public.generations)", () => {
       operation: "generate",
       workflow_id: "image-generation-v3",
       status: "queued",
-      credits_held: "11.00",
-      credits_charged: "0.00",
     });
 
     assert.equal(calls.from[0], "generations");
-    assert.equal(created.credits_held, 11);
-    assert.equal(created.credits_charged, 0);
     assert.deepEqual(created.media_ids, []);
 
     const dupMock = createMockSupabaseForGenerations({
@@ -286,15 +279,14 @@ describe("P2-T5 — GenerationRepository (public.generations)", () => {
     const processingId = randomUUID();
     const { client } = createMockSupabaseForGenerations({
       rows: [
-        { id: queuedId, user_id: USER_A, status: "queued", credits_held: 11, credits_charged: 0 },
-        { id: processingId, user_id: USER_A, status: "processing", credits_held: 11, credits_charged: 0 },
+        { id: queuedId, user_id: USER_A, status: "queued" },
+        { id: processingId, user_id: USER_A, status: "processing" },
       ],
     });
     const repo = new GenerationRepository(client);
 
     const canceled = await repo.markCanceled(queuedId);
     assert.equal(canceled?.status, "canceled");
-    assert.equal(canceled?.credits_charged, 0);
 
     // Second cancel or canceling a processing generation returns null
     assert.equal(await repo.markCanceled(queuedId), null);
@@ -315,16 +307,11 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
   let mediaStore;
   let assetMediaStore;
   let characterMediaStore;
-  let reserveCalls;
-  let rollbackCalls;
   let dispatchCalls;
   let removedJobIds;
-  let failedOpsCalls;
   let resolveProjectCalls;
   let mockRedisLock;
-  let nextReserveError;
   let nextDispatchError;
-  let nextRollbackError;
   let nextCreateDuplicateKey;
 
   function createHarnessService(overrides = {}) {
@@ -398,11 +385,10 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
         row.started_at = startedAt;
         return { ...row };
       },
-      async markSucceeded(id, { creditsCharged = 0, completedAt = new Date().toISOString() } = {}) {
+      async markSucceeded(id, { completedAt = new Date().toISOString() } = {}) {
         const row = generationsStore.get(id);
         if (!row || !["queued", "processing"].includes(row.status)) return null;
         row.status = "succeeded";
-        row.credits_charged = creditsCharged;
         row.completed_at = completedAt;
         return { ...row };
       },
@@ -412,7 +398,6 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
         row.status = "failed";
         row.error_code = errorCode;
         row.error_message = errorMessage;
-        row.credits_charged = 0;
         row.completed_at = completedAt;
         return { ...row };
       },
@@ -420,7 +405,6 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
         const row = generationsStore.get(id);
         if (!row || row.status !== "queued") return null;
         row.status = "canceled";
-        row.credits_charged = 0;
         row.completed_at = completedAt;
         return { ...row };
       },
@@ -593,28 +577,6 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
       throw new AppError("not_found", "Project not found", { statusCode: 404 });
     };
 
-    const reserveCredits = async (args) => {
-      reserveCalls.push(args);
-      if (nextReserveError) {
-        throw nextReserveError;
-      }
-      return { reserved: true, referenceId: args.referenceId, amount: args.amount };
-    };
-
-    const rollbackCredits = async (refId) => {
-      rollbackCalls.push(refId);
-      if (nextRollbackError) {
-        throw nextRollbackError;
-      }
-      return { rolledBack: true, referenceId: refId };
-    };
-
-    const failedOpsService = {
-      async record(op) {
-        failedOpsCalls.push(op);
-      },
-    };
-
     return {
       generationRepo,
       service: new GenerationV1Service({
@@ -622,9 +584,6 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
         generationRepo,
         workflowDispatcher,
         resolveProjectId,
-        reserveCredits,
-        rollbackCredits,
-        failedOpsService,
         assertOwns,
         assertOwnsAny,
         redis: mockRedisLock,
@@ -718,15 +677,10 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
       { asset_id: ASSET_VIDEO, media_id: MEDIA_VID_SRC, version_number: 1, role: "output", is_primary: true },
     ];
     characterMediaStore = [];
-    reserveCalls = [];
-    rollbackCalls = [];
     dispatchCalls = [];
     removedJobIds = [];
-    failedOpsCalls = [];
     resolveProjectCalls = [];
-    nextReserveError = null;
     nextDispatchError = null;
-    nextRollbackError = null;
     nextCreateDuplicateKey = null;
 
     const locks = new Map();
@@ -751,7 +705,7 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
     configureGeneration({ generationV1Service: service });
   });
 
-  it("POST /v1/generations returns 202 Accepted + Location header, holds credits first, persists row, and enqueues BullMQ job", async () => {
+  it("POST /v1/generations returns 202 Accepted + Location header, persists row without credit fields, and enqueues BullMQ job", async () => {
     const res = await fetch(`${baseUrl}/v1/generations`, {
       method: "POST",
       headers: {
@@ -777,58 +731,21 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
     assert.equal(gen.project_id, PROJ_DEFAULT);
     assert.ok(gen.asset_id);
     assert.ok(gen.media_id);
-    assert.equal(gen.credits_held, 19); // 1 LLM + 18 (2k nano_banana_2_1)
+    assert.equal(gen.credits_held, undefined, "Dormant billing: credits_held must not be emitted");
+    assert.equal(gen.usage, undefined, "Dormant billing: usage must not be emitted");
     assert.equal(gen.poll_url, `/v1/generations/${gen.id}`);
     assert.deepEqual(gen.metadata, { scene: "opening" });
 
-    assert.equal(reserveCalls.length, 1);
-    assert.equal(reserveCalls[0].amount, 19);
-    assert.equal(reserveCalls[0].referenceId, `gen:${gen.id}`);
     assert.equal(dispatchCalls.length, 1);
     assert.equal(dispatchCalls[0].jobId, `usecase-${gen.id}`);
     assert.equal(dispatchCalls[0].generationId, gen.id);
-    assert.equal(dispatchCalls[0].billingReferenceId, `gen:${gen.id}`);
-    assert.equal(dispatchCalls[0].creditsHeld, 19);
+    assert.equal(dispatchCalls[0].billingReferenceId, undefined);
+    assert.equal(dispatchCalls[0].creditsHeld, undefined);
     assert.deepEqual(dispatchCalls[0].serverContext.mediaIds, [gen.media_id]);
     assert.equal(resolveProjectCalls.length, 1);
   });
 
-  it("POST /v1/generations returns 402 insufficient_credits with shortfall details and writes ZERO orphan asset/media/generation rows", async () => {
-    nextReserveError = new BillingInsufficientFundsError(11, 3);
-    const initialAssetCount = assetsStore.size;
-    const initialMediaCount = mediaStore.size;
-
-    const res = await fetch(`${baseUrl}/v1/generations`, {
-      method: "POST",
-      headers: {
-        Authorization: "Bearer token-user-a",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: "nano_banana_2_1",
-        input: { prompt: "Insufficient balance test" },
-      }),
-    });
-
-    assert.equal(res.status, 402);
-    const body = await res.json();
-    assert.equal(body.error.type, "billing_error");
-    assert.equal(body.error.code, "insufficient_credits");
-    assert.deepEqual(body.error.details, {
-      required_credits: 11,
-      available_credits: 3,
-      shortfall_credits: 8,
-      currency: "credits",
-    });
-
-    // Strict zero-orphan guarantee
-    assert.equal(assetsStore.size, initialAssetCount, "ZERO asset rows written on 402");
-    assert.equal(mediaStore.size, initialMediaCount, "ZERO media rows written on 402");
-    assert.equal(generationsStore.size, 0, "ZERO generation rows written on 402");
-    assert.equal(dispatchCalls.length, 0, "ZERO BullMQ jobs enqueued on 402");
-  });
-
-  it("POST /v1/generations returns 503 queue_dispatch_failed with synchronous hold rollback, failed placeholder & failed generation row", async () => {
+  it("POST /v1/generations returns 503 queue_dispatch_failed with failed placeholder & failed generation row", async () => {
     nextDispatchError = new Error("Redis ECONNREFUSED 10.0.0.1:6379");
 
     const res = await fetch(`${baseUrl}/v1/generations`, {
@@ -839,7 +756,7 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
       },
       body: JSON.stringify({
         model: "nano_banana_2_1",
-        input: { prompt: "Dispatch failure rollback test" },
+        input: { prompt: "Dispatch failure compensation test" },
       }),
     });
 
@@ -851,40 +768,12 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
     assert.equal(body.error.retryable, true);
     assert.doesNotMatch(body.error.message, /ECONNREFUSED|10\.0\.0\.1|redis/i);
 
-    assert.equal(reserveCalls.length, 1);
-    assert.equal(rollbackCalls.length, 1);
-    assert.equal(rollbackCalls[0], reserveCalls[0].referenceId);
-
     const [savedGen] = [...generationsStore.values()];
     assert.equal(savedGen.status, "failed");
     assert.equal(savedGen.error_code, "queue_dispatch_failed");
-    assert.equal(savedGen.credits_charged, 0);
 
     const createdMedia = mediaStore.get(savedGen.media_ids[0]);
     assert.equal(createdMedia.status, "failed");
-  });
-
-  it("POST /v1/generations records ROLLBACK in failedOpsService if rollback fails during dispatch compensation", async () => {
-    nextDispatchError = new Error("BullMQ unavailable");
-    nextRollbackError = new Error("Wallet DB timeout");
-
-    const res = await fetch(`${baseUrl}/v1/generations`, {
-      method: "POST",
-      headers: {
-        Authorization: "Bearer token-user-a",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: "nano_banana_2_1",
-        input: { prompt: "Failed rollback recording test" },
-      }),
-    });
-
-    assert.equal(res.status, 503);
-    assert.equal(failedOpsCalls.length, 1);
-    assert.equal(failedOpsCalls[0].operationType, "ROLLBACK");
-    assert.equal(failedOpsCalls[0].referenceId, reserveCalls[0].referenceId);
-    assert.equal(failedOpsCalls[0].userId, USER_A);
   });
 
   it("POST /v1/generations supports asset_id in-place v2+ edit with Redis edit lock and 409 conflict guard", async () => {
@@ -932,10 +821,10 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
     assert.equal(lockedRes.status, 409);
     const lockedBody = await lockedRes.json();
     assert.equal(lockedBody.error.code, "edit_already_in_progress");
-    assert.equal(reserveCalls.length, 1, "Must reject 409 BEFORE reserving credits");
+    assert.equal(dispatchCalls.length, 1, "Must reject 409 BEFORE dispatching");
   });
 
-  it("POST /v1/generations handles Postgres 23505 DB idempotency conflict by rolling back duplicate hold & replaying existing generation", async () => {
+  it("POST /v1/generations handles Postgres 23505 DB idempotency conflict by replaying existing generation without dispatching duplicate job", async () => {
     const existingGenId = randomUUID();
     generationsStore.set(existingGenId, {
       id: existingGenId,
@@ -948,9 +837,6 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
       operation: "generate",
       workflow_id: "image-generation-v3",
       status: "queued",
-      credits_held: 11,
-      credits_charged: 0,
-      billing_reference_id: `gen:${existingGenId}`,
       idempotency_key: "idem-race-key-001",
       webhook_url: null,
       metadata: { origin: "first-request" },
@@ -979,10 +865,7 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
     assert.equal(body.data.id, existingGenId);
     assert.deepEqual(body.data.metadata, { origin: "first-request" });
 
-    // Duplicate hold rolled back, zero BullMQ job dispatched
-    assert.equal(reserveCalls.length, 1);
-    assert.equal(rollbackCalls.length, 1);
-    assert.equal(rollbackCalls[0], reserveCalls[0].referenceId);
+    // Zero BullMQ job dispatched on duplicate replay
     assert.equal(dispatchCalls.length, 0);
   });
 
@@ -1031,7 +914,7 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
     assert.equal(rawUrlRes.status, 400);
     assert.equal((await rawUrlRes.json()).error.code, "direct_url_not_allowed");
 
-    // 5. foreign asset_id -> 404 (zero credit hold)
+    // 5. foreign asset_id -> 404 (zero dispatch)
     const foreignRes = await fetch(`${baseUrl}/v1/generations`, {
       method: "POST",
       headers: { Authorization: "Bearer token-user-a", "Content-Type": "application/json" },
@@ -1042,7 +925,7 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
       }),
     });
     assert.equal(foreignRes.status, 404);
-    assert.equal(reserveCalls.length, 0);
+    assert.equal(dispatchCalls.length, 0);
   });
 
   it("POST /v1/generations supports character_sheet operation linked directly to character_media without creating an asset", async () => {
@@ -1192,11 +1075,7 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
       duration_ms: null,
       thumbnail_url: "https://cdn.example.com/thumb.png",
     });
-    assert.deepEqual(okBody.data.usage, {
-      credits_held: 11,
-      credits_charged: 11,
-      currency: "credits",
-    });
+    assert.equal(okBody.data.usage, undefined, "Dormant billing: usage must be omitted from GET /v1/generations/:id");
     assert.deepEqual(okBody.data.timing, {
       created_at: "2026-12-18T10:00:00.000Z",
       started_at: "2026-12-18T10:00:02.000Z",
@@ -1207,18 +1086,13 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
     });
     assert.equal(okBody.data.error, null);
 
-    // 3. Failed -> credits_refunded + error object
+    // 3. Failed -> error object (no billing usage field)
     const failRes = await fetch(`${baseUrl}/v1/generations/${failedId}`, {
       headers: { Authorization: "Bearer token-user-a" },
     });
     assert.equal(failRes.status, 200);
     const failBody = await failRes.json();
-    assert.deepEqual(failBody.data.usage, {
-      credits_held: 181,
-      credits_charged: 0,
-      credits_refunded: 181,
-      currency: "credits",
-    });
+    assert.equal(failBody.data.usage, undefined, "Dormant billing: usage must be omitted on failed generation");
     assert.deepEqual(failBody.data.error, {
       code: "content_safety_violation",
       message: "Your prompt violates our content safety policy.",
@@ -1374,7 +1248,7 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
       created_at: "2026-12-18T10:00:00.000Z",
     });
 
-    // 1. Cancel queued -> 200 canceled + BullMQ remove + rollbackCredits + placeholder failed
+    // 1. Cancel queued -> 200 canceled + BullMQ remove + placeholder failed
     const cancelRes = await fetch(`${baseUrl}/v1/generations/${queuedId}/cancel`, {
       method: "POST",
       headers: { Authorization: "Bearer token-user-a" },
@@ -1382,10 +1256,8 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
     assert.equal(cancelRes.status, 200);
     const cancelBody = await cancelRes.json();
     assert.equal(cancelBody.data.status, "canceled");
-    assert.equal(cancelBody.data.usage.credits_refunded, 11);
-    assert.equal(cancelBody.data.usage.credits_charged, 0);
+    assert.equal(cancelBody.data.usage, undefined, "Dormant billing: usage must be omitted on canceled generation");
     assert.deepEqual(removedJobIds, [`usecase-${queuedId}`]);
-    assert.deepEqual(rollbackCalls, [`gen:${queuedId}`]);
     assert.equal(mediaStore.get(pendingMediaId).status, "failed");
     assert.equal(mediaStore.get(pendingMediaId).error_message, "Canceled by user");
 
@@ -1442,7 +1314,6 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
 
     assert.equal(res.status, 409);
     assert.equal((await res.json()).error.code, "generation_not_cancelable");
-    assert.equal(rollbackCalls.length, 0);
     assert.equal(removedJobIds.length, 0);
   });
 
@@ -1517,21 +1388,20 @@ describe("P2-T5 — Unified /v1/generations HTTP & Domain Lifecycle", () => {
       assert.equal(body.data.operation, sc.expect.operation, sc.label);
       assert.equal(body.data.modality, sc.expect.modality, sc.label);
       assert.equal(body.data.model, sc.expect.model, sc.label);
-      assert.ok(body.data.credits_held > 0, `${sc.label} must hold positive credits`);
+      assert.equal(body.data.status, "queued", sc.label);
+      assert.equal(body.data.credits_held, undefined, `${sc.label} must not emit credits_held while billing is dormant`);
       const dispatched = dispatchCalls[beforeDispatchLen];
       assert.equal(dispatched.useCaseId || dispatched.workflow?.id, sc.expect.workflowId, sc.label);
     }
   });
 });
 
-// ── 4. Worker Real Two-Phase Billing Lifecycle & Dispatch removeJob ──────────
+// ── 4. Worker Execution Lifecycle & Dispatch removeJob (Dormant Billing) ─────
 
-describe("P2-T5 — useCaseWorker Real Two-Phase Billing Hold/Settle/Rollback & Heartbeat", () => {
-  it("marks processing, fires extendHold heartbeat during execution, clears interval, settles credits, and marks generation succeeded", async () => {
+describe("P2-T5 — useCaseWorker Execution Lifecycle, Crash Cleanup & removeJob (Dormant Billing)", () => {
+  it("marks processing, runs workflow, and marks generation succeeded cleanly without billing calls", async () => {
     const generationId = randomUUID();
-    const billingRef = `gen:${generationId}`;
     const events = [];
-    const extendCalls = [];
 
     const mockGenRepo = {
       async markProcessing(id, opts) {
@@ -1539,7 +1409,7 @@ describe("P2-T5 — useCaseWorker Real Two-Phase Billing Hold/Settle/Rollback & 
         return { id, status: "processing" };
       },
       async markSucceeded(id, opts) {
-        events.push({ op: "markSucceeded", id, creditsCharged: opts.creditsCharged });
+        events.push({ op: "markSucceeded", id, completedAt: opts.completedAt });
         return { id, status: "succeeded" };
       },
       async markFailed(id, opts) {
@@ -1551,7 +1421,7 @@ describe("P2-T5 — useCaseWorker Real Two-Phase Billing Hold/Settle/Rollback & 
     const fakeEngineFactory = () => ({
       async runWorkflow() {
         events.push({ op: "runWorkflow.start" });
-        await new Promise((resolve) => setTimeout(resolve, 65));
+        await new Promise((resolve) => setTimeout(resolve, 20));
         events.push({ op: "runWorkflow.end" });
         return { status: "completed", workflowId: "image-generation-v3" };
       },
@@ -1564,15 +1434,11 @@ describe("P2-T5 — useCaseWorker Real Two-Phase Billing Hold/Settle/Rollback & 
         userId: USER_A,
         executionId: generationId,
         generationId,
-        billingReferenceId: billingRef,
-        creditsHeld: 19,
         input: { prompt: "Long-running job" },
         serverContext: {
           assetId: ASSET_OWNED,
           mediaIds: [MEDIA_IMG_SRC],
           generationId,
-          billingReferenceId: billingRef,
-          creditsHeld: 19,
         },
       },
     };
@@ -1580,79 +1446,17 @@ describe("P2-T5 — useCaseWorker Real Two-Phase Billing Hold/Settle/Rollback & 
     const res = await processUseCaseJob(job, {
       engineFactory: fakeEngineFactory,
       generationRepo: mockGenRepo,
-      settleCredits: async (ref) => {
-        events.push({ op: "settleCredits", ref });
-        return { settled: true, referenceId: ref };
-      },
-      rollbackCredits: async (ref) => {
-        events.push({ op: "rollbackCredits", ref });
-      },
-      extendHold: async (ref, ttl) => {
-        extendCalls.push({ ref, ttl });
-      },
-      heartbeatIntervalMs: 20,
     });
 
     assert.equal(res.status, "completed");
-    assert.ok(extendCalls.length >= 2, `Expected extendHold heartbeat to fire >= 2 times, got ${extendCalls.length}`);
-    assert.equal(extendCalls[0].ref, billingRef);
-    assert.equal(extendCalls[0].ttl, 300);
-
-    // Ensure heartbeat timer was cleared in finally (no further calls after job completion)
-    const countAfterFinish = extendCalls.length;
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.equal(extendCalls.length, countAfterFinish, "Heartbeat interval must be cleared in finally");
-
     assert.deepEqual(
       events.map((e) => e.op),
-      ["markProcessing", "runWorkflow.start", "runWorkflow.end", "settleCredits", "markSucceeded"]
+      ["markProcessing", "runWorkflow.start", "runWorkflow.end", "markSucceeded"]
     );
-    assert.equal(events[3].ref, billingRef);
-    assert.equal(events[4].creditsCharged, 19);
   });
 
-  it("records failed COMMIT in failedOpsService when settleCredits throws after workflow success", async () => {
+  it("marks media failed and marks generation failed on execution failure without duplicate marking in handleUseCaseWorkerFailure", async () => {
     const generationId = randomUUID();
-    const billingRef = `gen:${generationId}`;
-    const failedOps = [];
-    const succeededCalls = [];
-
-    const job = {
-      id: `usecase-${generationId}`,
-      data: {
-        useCaseId: "image-generation-v3",
-        userId: USER_A,
-        generationId,
-        billingReferenceId: billingRef,
-        creditsHeld: 11,
-        input: { prompt: "Settle failure test" },
-        serverContext: { mediaIds: [MEDIA_IMG_SRC], generationId, billingReferenceId: billingRef, creditsHeld: 11 },
-      },
-    };
-
-    await processUseCaseJob(job, {
-      engineFactory: () => ({ async runWorkflow() { return { status: "completed" }; } }),
-      generationRepo: {
-        markProcessing: async () => ({ id: generationId, status: "processing" }),
-        markSucceeded: async (id, opts) => { succeededCalls.push({ id, ...opts }); return { id, status: "succeeded" }; },
-      },
-      failedOpsService: { record: async (op) => failedOps.push(op) },
-      settleCredits: async () => { throw new Error("Supabase transient error"); },
-      extendHold: async () => {},
-    });
-
-    assert.equal(failedOps.length, 1);
-    assert.equal(failedOps[0].operationType, "COMMIT");
-    assert.equal(failedOps[0].referenceId, billingRef);
-    assert.equal(failedOps[0].amount, 11);
-    assert.equal(succeededCalls.length, 1);
-    assert.equal(succeededCalls[0].creditsCharged, 11);
-  });
-
-  it("rolls back credits and marks generation failed on execution failure without double-rollback in handleUseCaseWorkerFailure", async () => {
-    const generationId = randomUUID();
-    const billingRef = `gen:${generationId}`;
-    const rollbacks = [];
     const markedFailed = [];
     const mediaFailures = [];
     const origMediaRepo = getMediaRepository();
@@ -1680,10 +1484,8 @@ describe("P2-T5 — useCaseWorker Real Two-Phase Billing Hold/Settle/Rollback & 
         useCaseId: "image-generation-v3",
         userId: USER_A,
         generationId,
-        billingReferenceId: billingRef,
-        creditsHeld: 11,
         input: { prompt: "Provider error" },
-        serverContext: { mediaIds: [MEDIA_IMG_SRC], generationId, billingReferenceId: billingRef, creditsHeld: 11 },
+        serverContext: { mediaIds: [MEDIA_IMG_SRC], generationId },
       },
     };
 
@@ -1701,11 +1503,6 @@ describe("P2-T5 — useCaseWorker Real Two-Phase Billing Hold/Settle/Rollback & 
             },
           }),
           generationRepo: mockGenRepo,
-          rollbackCredits: async (ref) => {
-            rollbacks.push(ref);
-            return { rolledBack: true, referenceId: ref };
-          },
-          extendHold: async () => {},
         });
       } catch (err) {
         thrownErr = err;
@@ -1715,26 +1512,22 @@ describe("P2-T5 — useCaseWorker Real Two-Phase Billing Hold/Settle/Rollback & 
       assert.equal(mediaFailures.length, 1);
       assert.equal(mediaFailures[0].mediaId, MEDIA_IMG_SRC);
       assert.equal(mediaFailures[0].status, "failed");
-      assert.deepEqual(rollbacks, [billingRef]);
       assert.equal(markedFailed.length, 1);
       assert.equal(markedFailed[0].id, generationId);
 
-      // BullMQ 'failed' listener fires handleUseCaseWorkerFailure(job, thrownErr) — must NOT double-rollback
+      // BullMQ 'failed' listener fires handleUseCaseWorkerFailure(job, thrownErr) — must NOT double-mark
       await handleUseCaseWorkerFailure(job, thrownErr, {
         generationRepo: mockGenRepo,
-        rollbackCredits: async (ref) => rollbacks.push(ref),
       });
-      assert.equal(rollbacks.length, 1, "Must not double-rollback when processUseCaseJob already cleaned up");
+      assert.equal(mediaFailures.length, 1, "Must not double-mark media when errorReport was already handled");
     } finally {
       configureMedia({ mediaRepo: origMediaRepo });
     }
   });
 
-  it("worker crash handler (handleUseCaseWorkerFailure) marks media failed, rolls back hold (with failedOpsService fallback), and marks generation failed", async () => {
+  it("worker crash handler (handleUseCaseWorkerFailure) marks media failed and marks generation failed", async () => {
     const generationId = randomUUID();
-    const billingRef = `gen:${generationId}`;
     const markedFailed = [];
-    const failedOps = [];
     const mediaFailures = [];
     const origMediaRepo = getMediaRepository();
 
@@ -1753,10 +1546,8 @@ describe("P2-T5 — useCaseWorker Real Two-Phase Billing Hold/Settle/Rollback & 
         useCaseId: "video-generation-v3",
         userId: USER_A,
         generationId,
-        billingReferenceId: billingRef,
-        creditsHeld: 181,
         input: { prompt: "Crash mid-job" },
-        serverContext: { mediaIds: [MEDIA_VID_SRC], generationId, billingReferenceId: billingRef, creditsHeld: 181 },
+        serverContext: { mediaIds: [MEDIA_VID_SRC], generationId },
       },
     };
 
@@ -1768,12 +1559,6 @@ describe("P2-T5 — useCaseWorker Real Two-Phase Billing Hold/Settle/Rollback & 
             return { id, status: "failed" };
           },
         },
-        failedOpsService: {
-          record: async (op) => failedOps.push(op),
-        },
-        rollbackCredits: async () => {
-          throw new Error("Wallet unreachable during crash cleanup");
-        },
       });
     } finally {
       configureMedia({ mediaRepo: origMediaRepo });
@@ -1782,19 +1567,13 @@ describe("P2-T5 — useCaseWorker Real Two-Phase Billing Hold/Settle/Rollback & 
     assert.equal(mediaFailures.length, 1);
     assert.equal(mediaFailures[0].mediaId, MEDIA_VID_SRC);
     assert.equal(mediaFailures[0].status, "failed");
-    assert.equal(failedOps.length, 1);
-    assert.equal(failedOps[0].operationType, "ROLLBACK");
-    assert.equal(failedOps[0].referenceId, billingRef);
-    assert.equal(failedOps[0].amount, 181);
     assert.equal(markedFailed.length, 1);
     assert.equal(markedFailed[0].id, generationId);
   });
 
   it("skips execution cleanly when generation was canceled right before worker picked it up", async () => {
     const generationId = randomUUID();
-    const billingRef = `gen:${generationId}`;
     let engineCalled = false;
-    let settled = false;
 
     const result = await processUseCaseJob(
       {
@@ -1803,8 +1582,6 @@ describe("P2-T5 — useCaseWorker Real Two-Phase Billing Hold/Settle/Rollback & 
           useCaseId: "image-generation-v3",
           userId: USER_A,
           generationId,
-          billingReferenceId: billingRef,
-          creditsHeld: 11,
           input: { prompt: "Already canceled" },
         },
       },
@@ -1819,16 +1596,12 @@ describe("P2-T5 — useCaseWorker Real Two-Phase Billing Hold/Settle/Rollback & 
           markProcessing: async () => null,
           findById: async () => ({ id: generationId, status: "canceled" }),
         },
-        settleCredits: async () => {
-          settled = true;
-        },
       }
     );
 
     assert.equal(result.status, "canceled");
     assert.equal(result.skipped, true);
     assert.equal(engineCalled, false);
-    assert.equal(settled, false);
   });
 
   it("WorkflowDispatchService.removeJob removes queued jobs and handles missing jobs cleanly", async () => {

@@ -183,20 +183,21 @@ describe("RC1.4-D3(3) — UseCaseWorker Failure Handler Idempotency, Crash Clean
     assert.deepEqual(capturedCall.opts.serverContext, fakeJob1.data.serverContext);
   });
 
-  it("TEST 4 (Bootstrap): standalone root worker.js wires WorkflowAdapters, markMediaFailed, Billing, Media, and Identity without index.js", () => {
+  it("TEST 4 (Bootstrap): standalone root worker.js wires WorkflowAdapters, markMediaFailed, sweepStalePlaceholders, Media, and Identity without index.js or dormant Billing", () => {
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
     const script = `
       const { worker } = await import("./worker.js");
-      const { getMarkMediaFailed, getWorkflowAdapters } = await import("./src/systems/generation/internal/services/serviceAccessor.js");
+      const { getMarkMediaFailed, getSweepStalePlaceholders, getWorkflowAdapters } = await import("./src/systems/generation/internal/services/serviceAccessor.js");
       const { assertWorkerConfigured } = await import("./src/systems/generation/internal/workers/useCaseWorker.js");
       const { getDefaultWalletService } = await import("./src/systems/billing/internal/services/serviceAccessor.js");
       const { getMediaRepository } = await import("#media/tools");
       const cfg = assertWorkerConfigured();
       if (!worker) throw new Error("root worker.js did not export worker");
       if (typeof cfg.markMediaFailed !== "function") throw new Error("markMediaFailed not wired");
+      if (typeof getSweepStalePlaceholders() !== "function") throw new Error("sweepStalePlaceholders not wired");
       if (getMarkMediaFailed() !== cfg.markMediaFailed) throw new Error("serviceAccessor markMediaFailed mismatch");
       if (getWorkflowAdapters() !== cfg.workflowAdapters) throw new Error("serviceAccessor workflowAdapters mismatch");
-      if (!getDefaultWalletService()) throw new Error("WalletService not wired in billing serviceAccessor");
+      if (getDefaultWalletService() !== null) throw new Error("Dormant Billing WalletService must NOT be wired at bootstrap");
       if (!getMediaRepository()) throw new Error("MediaRepository not wired");
       console.log("STANDALONE_WORKER_OK");
       process.exit(0);

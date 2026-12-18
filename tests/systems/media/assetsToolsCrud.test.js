@@ -1907,7 +1907,7 @@ describe("Ticket #36 (T4) — /v1/assets Repositories, DTOs, Services & v1 Contr
         };
 
         try {
-            const listRes = await invoke(assetsController.v1ListAssets, {
+            const listRes = await invoke(assetsController.listAssets, {
                 user: { id: "u1" },
                 query: { expand: "versions", include_descendants: "true", favorited: "true" },
             });
@@ -1916,27 +1916,27 @@ describe("Ticket #36 (T4) — /v1/assets Repositories, DTOs, Services & v1 Contr
             assert.equal(listRes.body.data[0].args.includeDescendants, true);
             assert.ok(listRes.body.meta);
 
-            const badExpand = await invoke(assetsController.v1ListAssets, {
+            const badExpand = await invoke(assetsController.listAssets, {
                 user: { id: "u1" },
                 query: { expand: "unknown" },
             });
             assert.equal(badExpand.forwardedErr.statusCode, 400);
 
-            const createRes = await invoke(assetsController.v1CreateAsset, {
+            const createRes = await invoke(assetsController.createAsset, {
                 user: { id: "u1" },
                 body: { name: "New" },
             });
             assert.equal(createRes.status, 201);
             assert.deepEqual(createRes.body, { data: { id: "a-new", name: "New" } });
 
-            const getRes = await invoke(assetsController.v1GetAsset, {
+            const getRes = await invoke(assetsController.getAsset, {
                 user: { id: "u1" },
                 params: { id: "a1" },
             });
             assert.equal(getRes.status, 200);
             assert.deepEqual(getRes.body, { data: { id: "a1" } });
 
-            const patchRes = await invoke(assetsController.v1UpdateAsset, {
+            const patchRes = await invoke(assetsController.updateAsset, {
                 user: { id: "u1" },
                 params: { id: "a1" },
                 body: { name: "Renamed" },
@@ -1944,14 +1944,14 @@ describe("Ticket #36 (T4) — /v1/assets Repositories, DTOs, Services & v1 Contr
             assert.equal(patchRes.status, 200);
             assert.deepEqual(patchRes.body, { data: { id: "a1", name: "Renamed" } });
 
-            const emptyPatch = await invoke(assetsController.v1UpdateAsset, {
+            const emptyPatch = await invoke(assetsController.updateAsset, {
                 user: { id: "u1" },
                 params: { id: "a1" },
                 body: {},
             });
             assert.equal(emptyPatch.forwardedErr.statusCode, 400);
 
-            const delSoft = await invoke(assetsController.v1DeleteAsset, {
+            const delSoft = await invoke(assetsController.deleteAsset, {
                 user: { id: "u1" },
                 params: { id: "a1" },
                 query: {},
@@ -1959,14 +1959,14 @@ describe("Ticket #36 (T4) — /v1/assets Repositories, DTOs, Services & v1 Contr
             assert.equal(delSoft.status, 200);
             assert.deepEqual(delSoft.body, { data: { id: "a1", trashed: true } });
 
-            const listVer = await invoke(assetsController.v1ListAssetVersions, {
+            const listVer = await invoke(assetsController.listAssetVersions, {
                 user: { id: "u1" },
                 params: { id: "a1" },
             });
             assert.equal(listVer.status, 200);
             assert.equal(listVer.body.data.length, 1);
 
-            const attachVer = await invoke(assetsController.v1AttachAssetVersion, {
+            const attachVer = await invoke(assetsController.attachAssetVersion, {
                 user: { id: "u1" },
                 params: { id: "a1" },
                 body: { media_id: "00000000-0000-4000-8000-000000000009", role: "edit" },
@@ -1974,14 +1974,14 @@ describe("Ticket #36 (T4) — /v1/assets Repositories, DTOs, Services & v1 Contr
             assert.equal(attachVer.status, 201);
             assert.equal(attachVer.body.data.version_number, 2);
 
-            const delVer = await invoke(assetsController.v1DeleteAssetVersion, {
+            const delVer = await invoke(assetsController.deleteAssetVersion, {
                 user: { id: "u1" },
                 params: { id: "a1", media_id: "m1" },
             });
             assert.equal(delVer.status, 200);
             assert.deepEqual(delVer.body, { data: { asset_id: "a1", media_id: "m1", unlinked: true } });
 
-            const detachVer = await invoke(assetsController.v1DetachAssetVersion, {
+            const detachVer = await invoke(assetsController.detachAssetVersion, {
                 user: { id: "u1" },
                 params: { id: "a1", media_id: "m1" },
                 body: { name: "Split" },

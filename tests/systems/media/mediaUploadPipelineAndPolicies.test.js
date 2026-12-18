@@ -2,7 +2,7 @@ import { describe, it, beforeEach, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { PassThrough, Readable } from "node:stream";
 import sharp from "sharp";
-import { ELEMENT_REFERENCE_UPLOAD_POLICY, CHARACTER_SHEET_UPLOAD_POLICY, CHARACTER_DETAIL_UPLOAD_POLICY, ValidationError, UploadError, QuotaError, MediaUploadService, AssetUploadService, MediaService, AssetMediaRepository } from "#media/tools";
+import { ELEMENT_REFERENCE_UPLOAD_POLICY, CHARACTER_SHEET_UPLOAD_POLICY, CHARACTER_DETAIL_UPLOAD_POLICY, ValidationError, UploadError, QuotaError, MediaUploadService, MediaService, AssetMediaRepository } from "#media/tools";
 import { DEFAULT_UPLOAD_POLICY, GENERATED_OUTPUT_UPLOAD_POLICY, AUDIO_UPLOAD_POLICY, CLIP_VIDEO_UPLOAD_POLICY, resolveMiddlewarePolicy } from "../../../src/systems/media/internal/media/ingestion/UploadPolicy.js";
 import { MediaInspector } from "../../../src/systems/media/internal/media/ingestion/MediaInspector.js";
 import { extractAudioMetadata, extractMediaMetadata } from "../../../src/systems/media/internal/media/ingestion/MediaMetadataExtractor.js";
@@ -946,112 +946,6 @@ describe("MediaUploadService Stateless Platform Contract", () => {
 });
 
 describe("Canonical Primary-Media Persistence & AssetMedia Contract", () => {
-    it("Standalone upload directly persists asset_media with role: 'original', is_primary: true on insert without redundant secondary call", async () => {
-        AssetMediaRepository.enableTestMemoryFallback();
-        AssetMediaRepository.clearMemory();
-
-        let assetInsertData = null;
-        let redundantSecondaryCalled = false;
-
-        const mockAssetsRepo = {
-            createAsset: async (assetData) => {
-                assetInsertData = { ...assetData };
-                return { id: "wf-canonical-1", ...assetData };
-            },
-            updatePrimaryMedia: async () => {
-                redundantSecondaryCalled = true;
-            },
-        };
-
-        const assetMediaRepo = new AssetMediaRepository();
-        let mediaTableCreatedRow = null;
-        const mockMediaRepo = {
-            createMedia: async (mediaData) => {
-                mediaTableCreatedRow = { id: "media-canonical-1", ...mediaData };
-                return mediaTableCreatedRow;
-            },
-        };
-
-        const mockDb = {
-            assets: mockAssetsRepo,
-            media: mockMediaRepo,
-            assetMedia: assetMediaRepo,
-            projects: {
-                findByUser: async () => [{ id: "proj-canonical", user_id: "user-123" }],
-            },
-        };
-
-        const mediaService = new MediaService({ db: mockDb });
-
-        const mockUploadService = {
-            upload: async () => ({
-                uploaded: [{
-                    storageKey: "user-123/uploads/canonical.webp",
-                    url: "https://mock-storage.local/canonical.webp",
-                    mimeType: "image/webp",
-                    size: 8888,
-                    type: "image",
-                    width: 1920,
-                    height: 1080,
-                    ratio: "16:9",
-                    format: "WEBP",
-                    durationSec: null,
-                    originalName: "photo.png",
-                }],
-                failures: [],
-            }),
-            discard: async () => ({ deletedCount: 0 }),
-        };
-
-        const mockAssetMediaService = new AssetMediaService({
-            db: mockDb,
-            storageService: {},
-            authService: {
-                verifyAssetOwnership: async () => true,
-                verifyMediaOwnership: async () => true,
-            },
-            mediaUploadService: mockUploadService,
-        });
-
-        const assetUploadSvc = new AssetUploadService({
-            db: mockDb,
-            mediaUploadService: mockUploadService,
-            assetMediaService: mockAssetMediaService,
-            authService: mockAssetMediaService.authService,
-            mediaService,
-        });
-
-        const result = await assetUploadSvc.uploadAsset({
-            source: { buffer: VALID_PNG_BUFFER, originalname: "photo.png", mimetype: "image/png" },
-            userId: "user-123",
-            projectId: "proj-canonical",
-            displayName: "Canonical Upload",
-        });
-
-        // 1. Assert return DTO
-        assert.equal(result.isNew, true);
-        assert.equal(result.mediaId, "media-canonical-1");
-        assert.equal(result.workflowId, "wf-canonical-1");
-
-        // 2. Assert asset creation never wrote to removed primary_media_id column and uses source_type: "upload"
-        assert.strictEqual(assetInsertData.primary_media_id, undefined, "Must NOT write to assets.primary_media_id");
-        assert.equal(assetInsertData.source_type, "upload");
-
-        // 3. Assert media row never received is_primary (removed column on media table)
-        assert.strictEqual(mediaTableCreatedRow.is_primary, undefined, "media table must NOT have is_primary column written");
-
-        // 4. Assert canonical asset_media relation was persisted directly on createMedia with role: 'original' and is_primary: true
-        const primaryMedia = await assetMediaRepo.getPrimaryMedia("wf-canonical-1");
-        assert.ok(primaryMedia, "A primary media record must exist in asset_media");
-        assert.equal(primaryMedia.workflow_id, "wf-canonical-1");
-        assert.equal(primaryMedia.media_id, "media-canonical-1");
-        assert.equal(primaryMedia.role, "original", "Standalone upload must have role: 'original'");
-        assert.equal(primaryMedia.is_primary, true, "Persisted relation must have is_primary: true directly on insert");
-
-        // 5. Assert redundant secondary update was not triggered
-        assert.equal(redundantSecondaryCalled, false, "Redundant secondary updatePrimaryMedia must not be called");
-    });
-
     it("AssetMediaRepository & all server repositories route to supabaseAdmin to bypass RLS in background operations", async () => {
         const { supabaseAdmin } = await import("#shared/db/supabase.js");
         const assetMediaRepo = new AssetMediaRepository();

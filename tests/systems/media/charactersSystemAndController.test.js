@@ -19,25 +19,14 @@ import {
 import { charactersRouter } from "#media/api";
 import { characterRepository } from "../../../src/systems/media/internal/characters/db/CharacterRepository.js";
 import { CHARACTER_MAX_DETAIL_MEDIA } from "../../../src/systems/media/internal/characters/services/CharacterMediaService.js";
-import { CharacterGenerationService } from "../../../src/systems/media/internal/characters/services/CharacterGenerationService.js";
 import {
+    listCharacters,
     createCharacter,
-    generateCharacterSheet,
-    generateCharacterDescription,
+    getCharacter,
     updateCharacter,
     deleteCharacter,
-    addMediaToCharacter,
-    removeMediaFromCharacter,
-    setCharacterSheetMedia,
-    uploadCharacterMedia,
-    v1ListCharacters,
-    v1CreateCharacter,
-    v1GetCharacter,
-    v1UpdateCharacter,
-    v1DeleteCharacter,
-    v1AddCharacterMedia,
-    v1RemoveCharacterMedia,
-    v1GenerateCharacterSheet,
+    addCharacterMedia,
+    removeCharacterMedia,
 } from "../../../src/systems/media/internal/characters/controllers/characterController.js";
 import { setCharacterServices } from "../../../src/systems/media/internal/characters/services/serviceAccessor.js";
 import { toV1CharacterDto } from "../../../src/systems/media/internal/characters/services/characterMediaDto.js";
@@ -288,7 +277,6 @@ describe("Media Characters Module (#media/tools & #media/api)", () => {
             assert.ok(CharacterService);
             assert.ok(CharacterMediaService);
             assert.ok(CharacterRepository);
-            assert.ok(CharacterGenerationService);
             assert.equal(CHARACTER_MAX_DETAIL_MEDIA, 5);
             assert.ok(characterRepository);
         });
@@ -328,7 +316,6 @@ describe("Media Characters Module (#media/tools & #media/api)", () => {
                 "DELETE /:id",
                 "POST /:id/media",
                 "DELETE /:id/media/:media_id",
-                "POST /:id/generate-sheet",
             ];
             for (const expected of expectedRoutes) {
                 assert.ok(
@@ -342,6 +329,7 @@ describe("Media Characters Module (#media/tools & #media/api)", () => {
                 "/create",
                 "/character",
                 "/generate-description",
+                "/:id/generate-sheet",
                 "/:characterId/sheet-media",
                 "/:characterId/upload",
             ]) {
@@ -408,33 +396,29 @@ function fakeReq(overrides = {}) {
     };
 }
 
-describe("Controller 5xx masking boundary (character controller)", () => {
-    const maskedCases = [
-        { name: "createCharacter", method: "createCharacter", handler: createCharacter, req: { body: { project_id: "proj-1", name: "Character" } } },
-        { name: "generateCharacterSheet", method: "generateCharacterSheet", handler: generateCharacterSheet, req: { params: { characterId: "char-1" } } },
-        { name: "updateCharacter", method: "updateCharacter", handler: updateCharacter, req: { params: { characterId: "char-1" } } },
-        { name: "deleteCharacter", method: "deleteCharacter", handler: deleteCharacter, req: { params: { characterId: "char-1" } } },
-        { name: "addMediaToCharacter", method: "addMediaToCharacter", handler: addMediaToCharacter, req: { params: { characterId: "char-1" }, body: { mediaId: "media-1" } } },
-        { name: "removeMediaFromCharacter", method: "removeMediaFromCharacter", handler: removeMediaFromCharacter, req: { params: { characterId: "char-1", mediaId: "media-1" } } },
-        { name: "setCharacterSheetMedia", method: "setCharacterSheetMedia", handler: setCharacterSheetMedia, req: { params: { characterId: "char-1" }, body: { mediaId: "media-1" } } },
-        { name: "uploadCharacterMedia (sheet default)", method: "setCharacterSheetMedia", handler: uploadCharacterMedia, req: { params: { characterId: "char-1" } } },
-        { name: "uploadCharacterMedia (detail)", method: "addMediaToCharacter", handler: uploadCharacterMedia, req: { params: { characterId: "char-1" }, body: { type: "detail" } } },
+describe("Controller error forwarding boundary (character controller)", () => {
+    const forwardedCases = [
+        { name: "listCharacters", method: "listCharacters", handler: listCharacters, req: {} },
+        { name: "createCharacter", method: "createCharacterV1", handler: createCharacter, req: { body: { name: "Character" } } },
+        { name: "getCharacter", method: "getCharacterV1", handler: getCharacter, req: { params: { id: "char-1" } } },
+        { name: "updateCharacter", method: "updateCharacterV1", handler: updateCharacter, req: { params: { id: "char-1" }, body: { name: "Updated" } } },
+        { name: "deleteCharacter", method: "deleteCharacterV1", handler: deleteCharacter, req: { params: { id: "char-1" } } },
+        { name: "addCharacterMedia", method: "addMediaV1", handler: addCharacterMedia, req: { params: { id: "char-1" }, body: { media_id: "media-1", role: "detail" } } },
+        { name: "removeCharacterMedia", method: "removeMediaV1", handler: removeCharacterMedia, req: { params: { id: "char-1", media_id: "media-1" } } },
     ];
 
-    for (const sample of maskedCases) {
-        it(`masks internal 5xx details in ${sample.name}`, async () => {
+    for (const sample of forwardedCases) {
+        it(`forwards internal 5xx errors via next(err) and masks via toV1ErrorResponse in ${sample.name}`, async () => {
             const err = leakyError();
-            const restore = makeStubThrow(sample.service || characterService, sample.method, err);
+            const restore = makeStubThrow(characterService, sample.method, err);
             try {
-                const res = fakeRes();
-                await sample.handler(fakeReq(sample.req), res);
+                let forwarded = null;
+                await sample.handler(fakeReq(sample.req), fakeRes(), (e) => { forwarded = e; });
+                assert.equal(forwarded, err);
 
-                assert.equal(res.statusCode, 500);
-                assert.equal(res.body.ok, false);
-                assert.equal(res.body.message, "Internal server error");
-                assert.equal(res.body.errorCode, "INTERNAL_ERROR");
-
-                const serialized = JSON.stringify(res.body);
+                const mapped = toV1ErrorResponse(forwarded);
+                assert.equal(mapped.statusCode, 500);
+                const serialized = JSON.stringify(mapped.body);
                 assert.ok(!serialized.includes("ECONNREFUSED"), "must not leak connection details");
                 assert.ok(!serialized.includes("sk-internal-77"), "must not leak credential-looking fragments");
             } finally {
@@ -442,60 +426,6 @@ describe("Controller 5xx masking boundary (character controller)", () => {
             }
         });
     }
-
-    it("preserves intentional public 4xx messages and errorCodes", async () => {
-        const err = Object.assign(new Error("Character not found"), {
-            statusCode: 404,
-            errorCode: "CHARACTER_NOT_FOUND",
-        });
-        const restore = makeStubThrow(characterService, "deleteCharacter", err);
-        try {
-            const res = fakeRes();
-            await deleteCharacter(fakeReq({ params: { characterId: "char-1" } }), res);
-
-            assert.equal(res.statusCode, 404);
-            assert.equal(res.body.ok, false);
-            assert.equal(res.body.message, "Character not found");
-            assert.equal(res.body.errorCode, "CHARACTER_NOT_FOUND");
-        } finally {
-            restore();
-        }
-    });
-
-    it("preserves the INSUFFICIENT_CREDITS -> 402 contract on generateCharacterSheet", async () => {
-        const err = Object.assign(new Error("Not enough credits"), { code: "INSUFFICIENT_CREDITS" });
-        const restore = makeStubThrow(characterService, "generateCharacterSheet", err);
-        try {
-            const res = fakeRes();
-            await generateCharacterSheet(fakeReq({ params: { characterId: "char-1" } }), res);
-
-            assert.equal(res.statusCode, 402);
-            assert.equal(res.body.ok, false);
-            assert.equal(res.body.message, "Not enough credits");
-            assert.notEqual(res.body.errorCode, "INTERNAL_ERROR");
-        } finally {
-            restore();
-        }
-    });
-
-    it("keeps generateCharacterDescription masked on 5xx (regression guard)", async () => {
-        const restore = makeStubThrow(characterService, "generateDescription", leakyError());
-        try {
-            const res = fakeRes();
-            await generateCharacterDescription(fakeReq(), res);
-
-            assert.equal(res.statusCode, 500);
-            assert.equal(res.body.ok, false);
-            assert.equal(res.body.message, "An unexpected error occurred. Please try again later.");
-            assert.equal(res.body.code, "INTERNAL_ERROR");
-
-            const serialized = JSON.stringify(res.body);
-            assert.ok(!serialized.includes("ECONNREFUSED"), "must not leak connection details");
-            assert.ok(!serialized.includes("sk-internal-77"), "must not leak credential-looking fragments");
-        } finally {
-            restore();
-        }
-    });
 });
 
 describe("safePublicRouteError mapping", () => {
@@ -877,16 +807,6 @@ describe("T2 Standalone CharacterService — Zero Workflow Coupling & 3-Table Sa
             db: mockDb,
             storageService,
             mediaService: { storageService, uploadSheetMedia: async () => ({ media: { id: "m-new", role: "sheet" } }) },
-            generationService: {
-                enqueueSheetGeneration: async () => ({
-                    ok: true,
-                    taskId: "task-gen-1",
-                    status: "processing",
-                    needsCredits: false,
-                    message: "Character sheet generation initiated.",
-                    placeholderMedia: { id: "m-placeholder-1", status: "processing" },
-                }),
-            },
             assertOwns: async () => ({ id: "char-del-1" }),
             assertOwnsAny: async () => ({ id: "ref-1" }),
         });
@@ -901,15 +821,16 @@ describe("T2 Standalone CharacterService — Zero Workflow Coupling & 3-Table Sa
         assert.equal(createdUpload.character.sheet_media_id, "m-new");
         assert.equal("primary_media_id" in createdUpload.character, false, "createCharacter upload path must NOT emit primary_media_id");
 
-        // Create character via AI generation emits truthful sheet_media_id (ZERO primary_media_id)
-        const createdGen = await service.createCharacter({
+        // Pure sync create without media emits sheet_media_id: null (ZERO queue/generation side-effects)
+        const createdSync = await service.createCharacter({
             projectId: "proj-1",
             userId: "user-1",
-            name: "Gen Hero",
+            name: "Sync Hero",
             prompt: "Cyberpunk knight",
         });
-        assert.equal(createdGen.character.sheet_media_id, "m-placeholder-1");
-        assert.equal("primary_media_id" in createdGen.character, false, "createCharacter generation path must NOT emit primary_media_id");
+        assert.equal(createdSync.status, "created");
+        assert.equal(createdSync.character.sheet_media_id, null);
+        assert.equal("primary_media_id" in createdSync.character, false, "createCharacter must NOT emit primary_media_id");
 
         // Update standalone character (favoriting & renaming)
         const updated = await service.updateCharacter({
@@ -1469,7 +1390,7 @@ describe("T5 (/v1/characters): Sync CRUD, Cursor Pagination, 409 In-Flight Guard
         setCharacterServices({ characterService: h.charSvc, characterMediaService: h.charMediaSvc });
 
         try {
-            const res = await invokeV1(v1CreateCharacter, {
+            const res = await invokeV1(createCharacter, {
                 body: {
                     name: "Nova",
                     description: "Pure sync character without media",
@@ -1488,7 +1409,7 @@ describe("T5 (/v1/characters): Sync CRUD, Cursor Pagination, 409 In-Flight Guard
             assert.equal(res.body.data.profile.style, null, "Must not inject hardcoded style='Realistic'");
 
             // With source_url -> attaches synchronously with role='sheet'
-            const resWithSheet = await invokeV1(v1CreateCharacter, {
+            const resWithSheet = await invokeV1(createCharacter, {
                 body: {
                     name: "Kael",
                     project_id: PROJECT_B_ID,
@@ -1539,7 +1460,7 @@ describe("T5 (/v1/characters): Sync CRUD, Cursor Pagination, 409 In-Flight Guard
             });
 
             // User-wide paginated list (limit=2)
-            const page1 = await invokeV1(v1ListCharacters, { query: { limit: "2" } });
+            const page1 = await invokeV1(listCharacters, { query: { limit: "2" } });
             assert.equal(page1.statusCode, 200);
             assert.equal(page1.body.data.length, 2);
             assert.deepEqual(
@@ -1550,7 +1471,7 @@ describe("T5 (/v1/characters): Sync CRUD, Cursor Pagination, 409 In-Flight Guard
             assert.equal(page1.body.meta.has_more, true);
             assert.ok(page1.body.meta.next_cursor);
 
-            const page2 = await invokeV1(v1ListCharacters, {
+            const page2 = await invokeV1(listCharacters, {
                 query: { limit: "2", cursor: page1.body.meta.next_cursor },
             });
             assert.equal(page2.statusCode, 200);
@@ -1562,7 +1483,7 @@ describe("T5 (/v1/characters): Sync CRUD, Cursor Pagination, 409 In-Flight Guard
             assert.equal(page2.body.meta.next_cursor, null);
 
             // project_id="default" + favorited="true"
-            const filtered = await invokeV1(v1ListCharacters, {
+            const filtered = await invokeV1(listCharacters, {
                 query: { project_id: "default", favorited: "true" },
             });
             assert.equal(filtered.statusCode, 200);
@@ -1572,7 +1493,7 @@ describe("T5 (/v1/characters): Sync CRUD, Cursor Pagination, 409 In-Flight Guard
             );
 
             // Invalid cursor -> 400 invalid_cursor
-            const badCursor = await invokeV1(v1ListCharacters, {
+            const badCursor = await invokeV1(listCharacters, {
                 query: { cursor: "not-a-valid-cursor!!!" },
             });
             assert.equal(badCursor.statusCode, 400);
@@ -1595,33 +1516,36 @@ describe("T5 (/v1/characters): Sync CRUD, Cursor Pagination, 409 In-Flight Guard
             const charId = created.id;
             const sheetMediaId = created.sheet_media_id;
 
-            const detailAdded = await invokeV1(v1AddCharacterMedia, {
+            const detailAdded = await invokeV1(addCharacterMedia, {
                 params: { id: charId },
                 body: { role: "detail", source_url: "https://cdn.example.com/detail-ready.png" },
             });
             assert.equal(detailAdded.statusCode, 201);
             const detailMediaId = detailAdded.body.data.media_id;
 
-            // Trigger explicit async sheet generation -> adds processing placeholder media
-            const genRes = await invokeV1(v1GenerateCharacterSheet, {
-                params: { id: charId },
-                body: { prompt: "3-view turnaround cyber armor" },
+            // Simulate an in-flight processing sheet media row created by POST /v1/generations
+            const processingMedia = await h.db.media.createMedia({
+                id: randomUUID(),
+                project_id: DEFAULT_PROJECT_ID,
+                user_id: USER_ID,
+                status: "processing",
+                url: null,
             });
-            assert.equal(genRes.statusCode, 202);
-            assert.equal(genRes.body.data.status, "queued");
-            assert.equal(genRes.body.data.character_id, charId);
-            assert.ok(genRes.body.data.generation_id);
-            assert.equal(genRes.body.data.poll_url, `/v1/generations/${genRes.body.data.generation_id}`);
-            const processingMediaId = genRes.body.data.media_id;
+            const processingMediaId = processingMedia.id;
+            await h.db.characterMedia.attachMedia({
+                characterId: charId,
+                mediaId: processingMediaId,
+                role: "sheet",
+            });
 
             // Attempting to DELETE character while placeholder is processing -> 409 media_processing!
-            const blockedCharDelete = await invokeV1(v1DeleteCharacter, { params: { id: charId } });
+            const blockedCharDelete = await invokeV1(deleteCharacter, { params: { id: charId } });
             assert.equal(blockedCharDelete.statusCode, 409);
             assert.equal(blockedCharDelete.body.error.code, "media_processing");
             assert.ok(await h.db.characters.findByCharacterId(charId), "Character must NOT be deleted while media is processing");
 
             // Attempting to unlink the processing media itself -> 409 media_processing!
-            const blockedMediaUnlink = await invokeV1(v1RemoveCharacterMedia, {
+            const blockedMediaUnlink = await invokeV1(removeCharacterMedia, {
                 params: { id: charId, media_id: processingMediaId },
             });
             assert.equal(blockedMediaUnlink.statusCode, 409);
@@ -1634,7 +1558,7 @@ describe("T5 (/v1/characters): Sync CRUD, Cursor Pagination, 409 In-Flight Guard
             });
 
             // Unlink BOTH detail and sheet media via DELETE /v1/characters/:id/media/:media_id
-            const unlinkDetail = await invokeV1(v1RemoveCharacterMedia, {
+            const unlinkDetail = await invokeV1(removeCharacterMedia, {
                 params: { id: charId, media_id: detailMediaId },
             });
             assert.equal(unlinkDetail.statusCode, 200);
@@ -1646,7 +1570,7 @@ describe("T5 (/v1/characters): Sync CRUD, Cursor Pagination, 409 In-Flight Guard
                 sheet_media_id: processingMediaId,
             });
 
-            const unlinkGeneratedSheet = await invokeV1(v1RemoveCharacterMedia, {
+            const unlinkGeneratedSheet = await invokeV1(removeCharacterMedia, {
                 params: { id: charId, media_id: processingMediaId },
             });
             assert.equal(unlinkGeneratedSheet.statusCode, 200);
@@ -1654,7 +1578,7 @@ describe("T5 (/v1/characters): Sync CRUD, Cursor Pagination, 409 In-Flight Guard
             assert.equal(unlinkGeneratedSheet.body.data.sheet_media_id, sheetMediaId);
 
             // Now character has no processing media -> DELETE /v1/characters/:id succeeds with receipt
-            const delChar = await invokeV1(v1DeleteCharacter, { params: { id: charId } });
+            const delChar = await invokeV1(deleteCharacter, { params: { id: charId } });
             assert.equal(delChar.statusCode, 200);
             assert.deepEqual(delChar.body.data, {
                 id: charId,
@@ -1664,7 +1588,7 @@ describe("T5 (/v1/characters): Sync CRUD, Cursor Pagination, 409 In-Flight Guard
             });
 
             // Subsequent GET returns 404
-            const afterGet = await invokeV1(v1GetCharacter, { params: { id: charId } });
+            const afterGet = await invokeV1(getCharacter, { params: { id: charId } });
             assert.equal(afterGet.statusCode, 404);
         } finally {
             setCharacterServices({ characterService, characterMediaService: characterService.mediaService });

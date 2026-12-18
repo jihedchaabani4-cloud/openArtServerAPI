@@ -1,5 +1,5 @@
 /**
- * @owns System 6: Characters
+ * @owns System 4: Media & Storage — Characters
  * CharacterMediaService
  * Dedicated Domain Service owning standalone character media storage and `character_media` orchestration.
  * Handles turnaround body sheet uploads, detail reference images, and 3-table safe media cleanup.

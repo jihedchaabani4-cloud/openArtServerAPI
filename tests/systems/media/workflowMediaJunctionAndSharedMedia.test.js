@@ -13,8 +13,6 @@ import {
 } from "#media/tools";
 import { inferAssetMediaRole, ASSET_MEDIA_ROLES } from "../../../src/systems/media/internal/assets/db/assetMediaRole.js";
 import { supabase } from "#shared/db/supabase.js";
-import { GenerationService } from "#generation/tools";
-import { ProjectReadService } from "#workspace/tools";
 import { db, createOwnershipResolvers } from "../../../src/container.js";
 import { CrudServiceError } from "#shared";
 import { assertOwns, configureOwnershipResolvers } from "#identity/tools";
@@ -201,156 +199,6 @@ describe("B3: asset_media junction readers, tenant isolation & candidate library
     );
   });
 
-  it("ProjectReadService.getWorkflowByMedia resolves assetId via asset_media without reading media.workflow_id", async () => {
-    let queriedAssetId = null;
-    const mockDb = {
-      assetMedia: {
-        findByMedia: async (mediaId) =>
-          mediaId === "m-proj-1" ? [{ asset_id: "wf-from-junction", workflow_id: "wf-from-junction", media_id: "m-proj-1", role: "output" }] : [],
-        findByAsset: async (assetId) => [{ id: "m-proj-1", asset_id: assetId, workflow_id: assetId, role: "output", url: "https://example.com/1.png", status: "completed" }],
-      },
-      assets: {
-        findById: async (assetId) => {
-          queriedAssetId = assetId;
-          return { id: assetId, project_id: "proj-1" };
-        },
-      },
-      media: {},
-    };
-
-    const service = new ProjectReadService({ db: mockDb });
-    service._verifyMediaOwnership = async () => true;
-
-    // Even if media row has NO workflow_id property, getWorkflowByMedia must resolve assetId from asset_media
-    const result = await service.getWorkflowByMedia({
-      mediaId: "m-proj-1",
-      userId: "user-1",
-    });
-
-    assert.equal(queriedAssetId, "wf-from-junction");
-    assert.equal(result.workflow.id, "wf-from-junction");
-    assert.equal(result.items.length, 1);
-  });
-
-  it("GenerationService.#buildLibraryPayload caps candidates at 8 (created_at ASC) while preserving pinned primary_media_id without sheet-role pinning", async () => {
-    // 12 candidate media rows for wf-many; legacy sheet-tagged item at #10, pinned primary_media_id at #11
-    const allCandidates = Array.from({ length: 12 }, (_, idx) => {
-      const n = idx + 1;
-      const padded = String(n).padStart(2, "0");
-      return {
-        id: `m-${n}`,
-        workflow_id: "wf-many",
-        workflowId: "wf-many",
-        role: n === 10 ? "sheet" : "output",
-        mediaRole: n === 10 ? "sheet" : "output",
-        is_primary: n === 11,
-        isPrimary: n === 11,
-        step_id: n === 10 ? "character_sheet" : "image_generation",
-        generation_config_id: "cfg-1",
-        url: `https://cdn.example.com/img-${n}.png`,
-        width: 1024,
-        height: 1024,
-        status: "completed",
-        create_time: `2026-01-${padded}T00:00:00.000Z`,
-        workflow_media_created_at: `2026-01-${padded}T00:00:00.000Z`,
-      };
-    });
-
-    const mockDb = {
-      projects: {
-        findByUser: async () => [{ id: "proj-1" }],
-      },
-      assets: {
-        findByProjectsPaginated: async () => ({
-          workflows: [
-            {
-              id: "wf-many",
-              project_id: "proj-1",
-              session_id: "sess-1",
-              display_name: "Hero Asset",
-              primary_media_id: "m-11",
-              favorited: false,
-              workflow_type: "GENERATION",
-              create_time: "2026-01-01T00:00:00.000Z",
-            },
-            {
-              id: "wf-unpinned",
-              project_id: "proj-1",
-              session_id: "sess-1",
-              display_name: "Unpinned Generation",
-              primary_media_id: null,
-              favorited: false,
-              workflow_type: "IMAGE",
-              create_time: "2026-01-02T00:00:00.000Z",
-            },
-          ],
-          total: 2,
-        }),
-      },
-      assetMedia: {
-        findByAssetIds: async () => [
-          ...allCandidates,
-          {
-            id: "m-unpinned-1",
-            workflow_id: "wf-unpinned",
-            workflowId: "wf-unpinned",
-            role: "output",
-            mediaRole: "output",
-            step_id: "image_generation",
-            generation_config_id: "cfg-1",
-            url: "https://cdn.example.com/unpinned-1.png",
-            width: 1024,
-            height: 1024,
-            status: "completed",
-            create_time: "2026-01-02T00:00:00.000Z",
-            workflow_media_created_at: "2026-01-02T00:00:00.000Z",
-          },
-        ],
-      },
-      media: {
-        findByIds: async (ids) =>
-          allCandidates
-            .filter((m) => ids.includes(m.id))
-            // Intentionally strip workflow_id from media row to prove GenerationService uses workflow.id
-            .map(({ workflow_id: _w, workflowId: _wid, ...rest }) => rest),
-      },
-      configs: {
-        findByIdsWithReferences: async () => [
-          {
-            id: "cfg-1",
-            prompt: "cinematic hero portrait",
-            model: "nanobana_2",
-            aspect_ratio: "1:1",
-            generation_type: "TEXT_ONLY",
-            seed: 42,
-            visibility: "PRIVATE",
-            references: [],
-          },
-        ],
-      },
-    };
-
-    const service = new GenerationService({ db: mockDb });
-    const library = await service.getUserLibrary("user-1", { projectId: "proj-1", limit: 30, offset: 0 });
-
-    assert.equal(library.data.length, 2);
-    const entryMany = library.data[0];
-    assert.ok(Array.isArray(entryMany.candidates), "Library entry must include candidates array");
-    assert.equal(entryMany.candidates.length, 8, "Candidates must be capped at 8 items");
-
-    const candidateIds = entryMany.candidates.map((c) => c.id);
-    // Must preserve m-11 (pinned primary_media_id) plus first 7 items in created_at ASC order (no sheet-role pinning)
-    assert.deepEqual(candidateIds, ["m-1", "m-2", "m-3", "m-4", "m-5", "m-6", "m-7", "m-11"]);
-    assert.equal(entryMany.primary_media?.id, "m-11");
-    assert.equal(entryMany.primary_media?.workflow_id, "wf-many");
-
-    // Unpinned workflow has primary_media: null and 1 candidate in candidates
-    const entryUnpinned = library.data[1];
-    assert.equal(entryUnpinned.primary_media, null);
-    assert.equal(entryUnpinned.candidates.length, 1);
-    assert.equal(entryUnpinned.candidates[0].id, "m-unpinned-1");
-  });
-
   it("AssetMediaService.resolveOwnedSourceMedia rejects unlinked media (0 asset_media links) with 404", async () => {
     const mockDb = {
       media: {
@@ -379,104 +227,6 @@ describe("B3: asset_media junction readers, tenant isolation & candidate library
     await assert.rejects(
       () => assetMediaService.resolveOwnedSourceMedia({ mediaId: "m-orphan-1", userId: "user-1", projectId: "proj-1" }),
       (err) => err.statusCode === 404
-    );
-  });
-
-  it("measures payload size on a representative 30-workflow page (primary_media only vs 8-capped candidates vs 20 uncapped)", async () => {
-    // Representative 30-workflow page: 10 workflows with 1 media, 15 workflows with 4 media, 5 workflows with 16 media
-    const workflows = Array.from({ length: 30 }, (_, idx) => {
-      const wfNum = idx + 1;
-      return {
-        id: `wf-page-${wfNum}`,
-        project_id: "proj-bench-1",
-        session_id: "sess-bench-1",
-        display_name: `Workflow Asset #${wfNum}`,
-        primary_media_id: `m-wf-${wfNum}-1`,
-        favorited: wfNum % 5 === 0,
-        workflow_type: wfNum <= 5 ? "CHARACTER" : "IMAGE",
-        create_time: "2026-01-15T12:00:00.000Z",
-      };
-    });
-
-    const relationRows = [];
-    for (let i = 0; i < workflows.length; i++) {
-      const wf = workflows[i];
-      const count = i < 5 ? 16 : (i < 20 ? 4 : 1);
-      for (let j = 1; j <= count; j++) {
-        relationRows.push({
-          id: `m-wf-${i + 1}-${j}`,
-          workflow_id: wf.id,
-          workflowId: wf.id,
-          role: j === 1 && wf.workflow_type === "CHARACTER" ? "sheet" : "output",
-          mediaRole: j === 1 && wf.workflow_type === "CHARACTER" ? "sheet" : "output",
-          step_id: j === 1 && wf.workflow_type === "CHARACTER" ? "character_sheet" : "image_generation",
-          generation_config_id: "cfg-bench-1",
-          url: `https://cdn.example.com/projects/proj-bench-1/${wf.id}/media-${j}.png`,
-          width: 1024,
-          height: 1024,
-          status: "completed",
-          create_time: `2026-01-15T12:${String(j).padStart(2, "0")}:00.000Z`,
-          workflow_media_created_at: `2026-01-15T12:${String(j).padStart(2, "0")}:00.000Z`,
-        });
-      }
-    }
-
-    const mockDb = {
-      projects: {
-        findByUser: async () => [{ id: "proj-bench-1" }],
-      },
-      assets: {
-        findByProjectsPaginated: async () => ({ workflows, total: 30 }),
-      },
-      assetMedia: {
-        findByAssetIds: async () => relationRows,
-      },
-      media: {
-        findByIds: async (ids) => relationRows.filter((r) => ids.includes(r.id)),
-      },
-      configs: {
-        findByIdsWithReferences: async () => [
-          {
-            id: "cfg-bench-1",
-            prompt: "A detailed cinematic keyframe of a futuristic floating market at dusk",
-            model: "nanobana_2",
-            aspect_ratio: "16:9",
-            generation_type: "TEXT_ONLY",
-            seed: 123456,
-            visibility: "PRIVATE",
-            references: [],
-          },
-        ],
-      },
-    };
-
-    const service = new GenerationService({ db: mockDb });
-    const afterPayload = await service.getUserLibrary("user-bench", { projectId: "proj-bench-1", limit: 30, offset: 0 });
-    const beforePrimaryOnlyPayload = {
-      ...afterPayload,
-      data: afterPayload.data.map(({ candidates: _c, ...rest }) => rest),
-    };
-
-    const beforeBytes = Buffer.byteLength(JSON.stringify(beforePrimaryOnlyPayload), "utf8");
-    const afterBytes = Buffer.byteLength(JSON.stringify(afterPayload), "utf8");
-    const uncappedPayload = {
-      ...afterPayload,
-      data: afterPayload.data.map((entry, idx) => ({
-        ...entry,
-        candidates: relationRows.filter((r) => r.workflow_id === workflows[idx].id),
-      })),
-    };
-    const uncappedBytes = Buffer.byteLength(JSON.stringify(uncappedPayload), "utf8");
-
-    assert.equal(afterPayload.data.length, 30);
-    // Every workflow with 16 items was capped at 8
-    for (let i = 0; i < 5; i++) {
-      assert.equal(afterPayload.data[i].candidates.length, 8);
-    }
-    assert.ok(beforeBytes > 0 && afterBytes > beforeBytes);
-    assert.ok(
-      afterBytes < uncappedBytes,
-      `Expected 8-capped payload (${afterBytes} B) < uncapped payload (${uncappedBytes} B); primary-only baseline: ${beforeBytes} B`
     );
   });
 });
@@ -1250,23 +1000,23 @@ describe("Generic Asset Primary Media — Centralize and Reuse Canonical Contrac
         assert.equal(coverLinks.length, 0, "Zero auto-promotion; no media is marked cover");
     });
 
-    it("11. Controller PATCH /api/workflows/:id/primary-media supports primaryMediaId in req.body", async () => {
-        const { setPrimaryMedia } = await import("../../../src/systems/media/internal/assets/controllers/assetsController.js");
+    it("11. Controller PATCH /v1/assets/:id supports primary_media_id in req.body", async () => {
+        const { updateAsset } = await import("../../../src/systems/media/internal/assets/controllers/assetsController.js");
         const { assetService } = await import("../../../src/container.js");
 
         let invokedParams = null;
-        const originalSetPrimary = assetService.setPrimaryMedia;
-        assetService.setPrimaryMedia = async (params) => {
+        const originalUpdateAssetV1 = assetService.updateAssetV1;
+        assetService.updateAssetV1 = async (params) => {
             invokedParams = params;
-            return { primary_media_id: params.mediaId, primaryMediaId: params.mediaId };
+            return { id: params.assetId, primary_media_id: params.primaryMediaId };
         };
 
         try {
             let jsonResponse = null;
             let statusCode = 200;
             const req = {
-                params: { id: "wf-ctrl-test" },
-                body: { primaryMediaId: "media-uuid-999" },
+                params: { id: "asset-ctrl-test" },
+                body: { primary_media_id: "media-uuid-999" },
                 user: { id: "user-test" },
             };
             const res = {
@@ -1274,15 +1024,14 @@ describe("Generic Asset Primary Media — Centralize and Reuse Canonical Contrac
                 json: (payload) => { jsonResponse = payload; return res; },
             };
 
-            await setPrimaryMedia(req, res);
+            await updateAsset(req, res, (err) => { throw err; });
 
             assert.equal(statusCode, 200);
-            assert.equal(invokedParams?.mediaId, "media-uuid-999");
-            assert.equal(jsonResponse?.ok, true);
-            assert.equal(jsonResponse?.primaryMediaId, "media-uuid-999");
-            assert.equal(jsonResponse?.primary_media_id, "media-uuid-999");
+            assert.equal(invokedParams?.assetId, "asset-ctrl-test");
+            assert.equal(invokedParams?.primaryMediaId, "media-uuid-999");
+            assert.equal(jsonResponse?.data?.primary_media_id, "media-uuid-999");
         } finally {
-            assetService.setPrimaryMedia = originalSetPrimary;
+            assetService.updateAssetV1 = originalUpdateAssetV1;
         }
     });
 });

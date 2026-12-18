@@ -56,7 +56,7 @@ import {
   createIdempotencyStore,
   idempotencyStore,
 } from "#shared/redis";
-import { isProductionEnvironment, assertSecurityConfiguredForEnvironment, assertWalletConfiguredForEnvironment, assertRateLimitConfiguredForEnvironment, assetService } from "../../src/container.js";
+import { isProductionEnvironment, assertSecurityConfiguredForEnvironment, assertRateLimitConfiguredForEnvironment, assetService } from "../../src/container.js";
 import http from "node:http";
 import app from "../../index.js";
 import { _resetReadinessCacheForTest } from "../../src/api/probes/ready.js";
@@ -547,7 +547,7 @@ describe("RC1.2-S2 — NODE_ENV and Rate Limit Fail-Safe Boundary Tests", () => 
     });
   });
 
-  describe("2. Security & Wallet Boot Assertions with Inverted Default", () => {
+  describe("2. Security Boot Assertions with Inverted Default", () => {
     it("TEST 5: unset NODE_ENV refuses boot if INTERNAL_SECRET is missing or < 32 chars", () => {
       delete process.env.NODE_ENV;
       delete process.env.INTERNAL_SECRET;
@@ -564,26 +564,11 @@ describe("RC1.2-S2 — NODE_ENV and Rate Limit Fail-Safe Boundary Tests", () => 
       );
     });
 
-    it("TEST 6: unset NODE_ENV refuses boot if WalletService credentials are missing", () => {
-      delete process.env.NODE_ENV;
-      delete process.env.SUPABASE_URL;
-      delete process.env.SUPABASE_SERVICE_ROLE_KEY;
-      delete process.env.SUPABASE_KEY;
-
-      assert.throws(
-        () => assertWalletConfiguredForEnvironment(),
-        /WalletService is required in production mode/
-      );
-    });
-
-    it("TEST 7: NODE_ENV='development' allows boot with missing secrets and wallet credentials", () => {
+    it("TEST 7: NODE_ENV='development' allows boot with missing secrets", () => {
       process.env.NODE_ENV = "development";
       delete process.env.INTERNAL_SECRET;
-      delete process.env.SUPABASE_URL;
-      delete process.env.SUPABASE_KEY;
 
       assert.doesNotThrow(() => assertSecurityConfiguredForEnvironment());
-      assert.doesNotThrow(() => assertWalletConfiguredForEnvironment());
     });
   });
 

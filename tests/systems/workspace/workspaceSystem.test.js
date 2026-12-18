@@ -10,7 +10,6 @@ import {
     resolveProjectId,
     configureWorkspace,
     ProjectService,
-    ProjectReadService,
     FolderService,
     TrashService,
     ProjectRepository,
@@ -67,7 +66,6 @@ describe("System 8: Workspace — Sealed Public Surface Contract", () => {
             "FolderError",
             "FolderRepository",
             "FolderService",
-            "ProjectReadService",
             "ProjectRepository",
             "ProjectService",
             "TrashService",
@@ -112,7 +110,6 @@ describe("System 8: Workspace — Gateways & Public Tools Contract", () => {
         assert.equal(typeof resolveProjectId, "function");
         assert.equal(typeof configureWorkspace, "function");
         assert.equal(typeof ProjectService, "function");
-        assert.equal(typeof ProjectReadService, "function");
         assert.equal(typeof FolderService, "function");
         assert.equal(typeof TrashService, "function");
         assert.equal(typeof ProjectRepository, "function");

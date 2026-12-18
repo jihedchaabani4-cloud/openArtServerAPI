@@ -4,8 +4,6 @@ import * as generationToolsNamespace from "#generation/tools";
 import {
     GenerationRepository,
     WorkflowDispatchService,
-    GenerationService,
-    GenerationRequestService,
     GenerationV1Service,
     configureGeneration,
     startGenerationWorker,
@@ -23,8 +21,8 @@ import {
     GenerationNotFoundError,
     GenerationCompilationError,
     GenerationQueueDispatchError,
+    sanitizeClientError,
 } from "../../../src/systems/generation/internal/errors.js";
-import { sendGenerationControllerError } from "../../../src/systems/generation/internal/controllers/generationControllerHelpers.js";
 import * as generationApiNamespace from "#generation/api";
 import { generationsRouter } from "#generation/api";
 import express from "express";
@@ -48,8 +46,6 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
         ].sort();
         const expectedToolsExports = [
             "GenerationRepository",
-            "GenerationRequestService",
-            "GenerationService",
             "GenerationV1Service",
             "WorkflowDispatchService",
             "configureGeneration",
@@ -123,8 +119,6 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
         assert.equal(typeof JobExecutionContext, "function");
         assert.equal(typeof createJobExecutionContext, "function");
         assert.equal(typeof AssetService, "function");
-        assert.equal(typeof GenerationService, "function");
-        assert.equal(typeof GenerationRequestService, "function");
         assert.equal(typeof GenerationV1Service, "function");
         assert.equal(typeof AssetRepository, "function");
         assert.equal(typeof configureGeneration, "function");
@@ -185,31 +179,15 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
     });
 
     it("masks raw Redis/internal error messages on HTTP 503 QUEUE_DISPATCH_FAILED responses", () => {
-        let statusCode = 200;
-        let payload = null;
-        const res = {
-            status(code) { statusCode = code; return res; },
-            json(body) { payload = body; return res; },
-        };
         const err = new GenerationQueueDispatchError(
             "Failed to enqueue workflow: ECONNREFUSED 10.0.0.5:6379 ioredis cluster down"
         );
-        err.workflowId = "wf-503";
-        err.mediaId = "m-503";
-        err.mediaIds = ["m-503"];
+        const sanitized = sanitizeClientError(err);
 
-        sendGenerationControllerError(res, err, {
-            logger: { error() {} },
-            actionName: "generateImage",
-            fallbackMessage: "Failed to generate image",
-        });
-
-        assert.equal(statusCode, 503);
-        assert.equal(payload.ok, false);
-        assert.equal(payload.code, "QUEUE_DISPATCH_FAILED");
-        assert.equal(payload.workflowId, "wf-503");
-        assert.equal(payload.mediaId, "m-503");
-        assert.doesNotMatch(payload.message, /ECONNREFUSED|10\.0\.0\.5|ioredis|redis/i);
+        assert.equal(sanitized.statusCode, 503);
+        assert.equal(sanitized.code, "QUEUE_DISPATCH_FAILED");
+        assert.doesNotMatch(sanitized.userMessage, /ECONNREFUSED|10\.0\.0\.5|ioredis|redis/i);
+        assert.doesNotMatch(sanitized.userMessage, /credit|refund/i);
     });
 
     it("should enforce Generation typed error hierarchy", () => {
@@ -330,7 +308,7 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
         assert.equal(queriedTables.includes("workflow_media"), false, "Must never query legacy workflow_media table");
     });
 
-    it("T7: toAssetDto and GenerationService.getWorkflowDetail/getAssetVersions expose ordered version history and lineage", async () => {
+    it("T7: toAssetDto exposes ordered version history and lineage fields", async () => {
         const { toAssetDto } = await import("../../../src/systems/media/internal/assets/services/assetDto.js");
         const dto = toAssetDto({
             id: "asset-dto-1",
@@ -351,64 +329,6 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
         assert.equal(dto.versionNumber, 2);
         assert.equal(dto.parentMediaId, "m-v1");
         assert.deepEqual(dto.metadata, { tag: "hero" });
-
-        const genService = new GenerationService({
-            db: {
-                projects: { findByUser: async () => [{ id: "proj-1" }] },
-                assets: {
-                    findByIdInProjects: async () => ({
-                        id: "asset-dto-1",
-                        project_id: "proj-1",
-                        display_name: "Edited Portrait",
-                        source_type: "upload",
-                        source_asset_id: "asset-root-0",
-                        workflow_type: "UPLOAD",
-                        favorited: false,
-                        create_time: "2026-12-04T10:00:00Z",
-                    }),
-                },
-                assetMedia: {
-                    findByAssetIds: async () => [
-                        {
-                            id: "m-v2",
-                            asset_id: "asset-dto-1",
-                            version_number: 2,
-                            parent_media_id: "m-v1",
-                            role: "edit",
-                            is_primary: true,
-                            url: "https://cdn.example.com/v2.png",
-                            status: "success",
-                        },
-                        {
-                            id: "m-v1",
-                            asset_id: "asset-dto-1",
-                            version_number: 1,
-                            parent_media_id: null,
-                            role: "original",
-                            is_primary: false,
-                            url: "https://cdn.example.com/v1.png",
-                            status: "success",
-                        },
-                    ],
-                },
-            },
-        });
-
-        const detail = await genService.getWorkflowDetail("user-1", "asset-dto-1");
-        assert.equal(detail.asset.source_type, "upload");
-        assert.equal(detail.asset.source_asset_id, "asset-root-0");
-        assert.equal(detail.versions.length, 2);
-        assert.equal(detail.versions[0].id, "m-v1");
-        assert.equal(detail.versions[0].version_number, 1);
-        assert.equal(detail.versions[0].parent_media_id, null);
-        assert.equal(detail.versions[1].id, "m-v2");
-        assert.equal(detail.versions[1].version_number, 2);
-        assert.equal(detail.versions[1].parent_media_id, "m-v1");
-        assert.equal(detail.versions[1].is_primary, true);
-
-        const versionsRes = await genService.getAssetVersions("user-1", "asset-dto-1");
-        assert.equal(versionsRes.assetId, "asset-dto-1");
-        assert.deepEqual(versionsRes.versions.map((v) => v.version_number), [1, 2]);
     });
 
     it("T7: container exposes canonical db.assets/db.assetMedia, assetService/assetMediaService, workflowAdapters.getAssetPrimaryMedia, and 'asset' ownership resolver", async () => {
@@ -441,115 +361,16 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
         assert.equal(await resolvers.media("media-linked-1", "bob"), null);
     });
 
-    it("GenerationService adopts #media/tools (getAssetById, listProjectAssets, getAssetPrimaryMedia), drops dead media.findByWorkflow, and serviceAccessor omits dead characterService/elementService", async () => {
+    it("generation serviceAccessor exposes canonical v1 services and omits dead legacy & billing slots", async () => {
         const { getGenerationServices } = await import("../../../src/systems/generation/internal/services/serviceAccessor.js");
         const services = getGenerationServices();
         assert.equal("characterService" in services, false, "serviceAccessor must not expose dead characterService");
         assert.equal("elementService" in services, false, "serviceAccessor must not expose dead elementService");
-
-        let legacyFindByWorkflowCalled = false;
-        const assetRows = [
-            {
-                id: "asset-t-1",
-                project_id: "proj-1",
-                user_id: "user-1",
-                display_name: "Tool Asset",
-                source_type: "generation",
-                folder_id: null,
-                create_time: "2026-12-09T10:00:00Z",
-            },
-        ];
-        const mediaRows = [
-            {
-                id: "m-t-1",
-                asset_id: "asset-t-1",
-                is_primary: true,
-                role: "output",
-                version_number: 1,
-                url: "https://cdn.example.com/t1.png",
-                status: "success",
-            },
-        ];
-
-        // 1. getWorkflowDetail falls back to #media/tools getAssetById when findByIdInProjects is absent, and enforces project ownership
-        const detailService = new GenerationService({
-            db: {
-                projects: { findByUser: async (uid) => (uid === "user-1" ? [{ id: "proj-1" }] : []) },
-                assets: {
-                    findById: async (id) => assetRows.find((a) => a.id === id) || null,
-                    findByProjectsPaginated: async () => ({ workflows: assetRows, total: 1 }),
-                },
-                assetMedia: {
-                    findByAsset: async (id) => mediaRows.filter((m) => m.asset_id === id),
-                },
-                media: {
-                    findByWorkflow: async () => {
-                        legacyFindByWorkflowCalled = true;
-                        throw new Error("Dead db.media.findByWorkflow must not be called");
-                    },
-                },
-            },
-        });
-
-        const detail = await detailService.getWorkflowDetail("user-1", "asset-t-1");
-        assert.equal(detail.asset.id, "asset-t-1");
-        assert.equal(detail.primary_media.id, "m-t-1");
-        await assert.rejects(() => detailService.getWorkflowDetail("user-foreign", "asset-t-1"), /Workflow not found/);
-
-        // 2. listProjectAssets delegates to #media/tools listProjectAssets when only findByProject is available
-        const listViaToolService = new GenerationService({
-            db: {
-                projects: { findByUser: async () => [{ id: "proj-1" }] },
-                assets: {
-                    findByProject: async () => assetRows,
-                },
-                assetMedia: {
-                    findByAsset: async (id) => mediaRows.filter((m) => m.asset_id === id),
-                },
-            },
-        });
-        const listedViaTool = await listViaToolService.listProjectAssets({ userId: "user-1", projectId: "proj-1" });
-        assert.equal(listedViaTool.items.length, 1);
-        assert.equal(listedViaTool.items[0].id, "asset-t-1");
-        assert.equal(listedViaTool.items[0].primaryMediaId, "m-t-1");
-        assert.equal(listedViaTool.nextCursor, null);
-
-        // 3. listProjectAssets uses #media/tools getAssetPrimaryMedia when assetMedia only exposes findByAsset
-        const listViaPrimaryMediaService = new GenerationService({
-            db: {
-                projects: { findByUser: async () => [{ id: "proj-1" }] },
-                assets: {
-                    listProjectAssets: async () => assetRows,
-                },
-                assetMedia: {
-                    findByAsset: async (id) => mediaRows.filter((m) => m.asset_id === id),
-                },
-            },
-        });
-        const listedViaPrimary = await listViaPrimaryMediaService.listProjectAssets({ userId: "user-1", projectId: "proj-1" });
-        assert.equal(listedViaPrimary.items.length, 1);
-        assert.equal(listedViaPrimary.items[0].primaryMediaId, "m-t-1");
-
-        // 4. #buildLibraryPayload does NOT call dead db.media.findByWorkflow even when assetMedia has no readers
-        const noAssetMediaReadersService = new GenerationService({
-            db: {
-                projects: { findByUser: async () => [{ id: "proj-1" }] },
-                assets: {
-                    findByProjectsPaginated: async () => ({ workflows: assetRows, total: 1 }),
-                },
-                assetMedia: {},
-                media: {
-                    findByWorkflow: async () => {
-                        legacyFindByWorkflowCalled = true;
-                        throw new Error("Dead db.media.findByWorkflow must not be called");
-                    },
-                },
-            },
-        });
-        const lib = await noAssetMediaReadersService.getUserLibrary("user-1", { projectId: "proj-1" });
-        assert.equal(lib.data.length, 1);
-        assert.equal(lib.data[0].primary_media, null);
-        assert.equal(legacyFindByWorkflowCalled, false);
+        assert.equal("generationService" in services, false, "serviceAccessor must not expose dead legacy generationService");
+        assert.equal("generationRequestService" in services, false, "serviceAccessor must not expose dead legacy generationRequestService");
+        assert.equal("failedOpsService" in services, false, "serviceAccessor must not expose dormant billing failedOpsService");
+        assert.equal("sweepStalePlaceholders" in services, true, "serviceAccessor must expose sweepStalePlaceholders");
+        assert.equal("generationV1Service" in services, true, "serviceAccessor must expose generationV1Service");
     });
 });
 }

@@ -1,5 +1,5 @@
 /**
- * System 8: Workspace — Public API Gateway (#workspace/api)
+ * System 6: Workspace — Public API Gateway (#workspace/api)
  *
  * Sealed HTTP gateway exposing ONLY the 3 canonical /v1 Express routers:
  *   - projectsRouter (`/v1/projects`)

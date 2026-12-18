@@ -1,7 +1,7 @@
 /**
  * System 4: Media & Storage — Pure `/v1/media` Controller
  */
-import { safePublicRouteError, validateSchema, z } from "#shared";
+import { validateSchema, z } from "#shared";
 import { getMediaService } from "../services/serviceAccessor.js";
 
 const createMediaJsonSchema = z
@@ -115,20 +115,5 @@ export async function deleteMedia(req, res, next) {
         return res.status(200).json({ data: result });
     } catch (err) {
         return next(err);
-    }
-}
-
-/**
- * Legacy compatibility handler (preserved until T6 gateway cutover).
- */
-export async function handleGetMedia(req, res) {
-    try {
-        const { id } = req.params;
-        const userId = req.user?.id;
-        const media = await getMediaService().getOwnedMedia({ mediaId: id, userId });
-        return res.json({ ok: true, media });
-    } catch (err) {
-        const { statusCode, errorCode, publicMessage } = safePublicRouteError(err);
-        return res.status(statusCode).json({ ok: false, errorCode, error: publicMessage });
     }
 }

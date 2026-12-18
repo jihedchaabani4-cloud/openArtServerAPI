@@ -56,11 +56,11 @@
 
 Every generation flow coordinated by `src/systems/generation/` and executed by `src/systems/workflow-engine/` obeys a strict two-phase separation:
 
-### Phase 1: Synchronous Intake & Queue Dispatch (`GenerationRequestService.js` + `WorkflowDispatchService.js`)
-1. **Verify Ownership & Inputs (1x Fail-Fast Gate):** Validate request contracts, ban raw HTTP URLs, verify user ownership of project, workflow, references, media params, characters, elements, and inline prompt tags via `#identity/tools`, and validate model parameters via `#models/tools`.
-2. **Create Pending Media Placeholder:** Atomically persist the `asset` container and single `processing` `media` placeholder via `#media/tools` (`createAssetPlaceholderAtomic` or `appendMediaToAsset`).
+### Phase 1: Synchronous Intake & Queue Dispatch (`GenerationV1Service.js` + `WorkflowDispatchService.js`)
+1. **Verify Ownership & Inputs (1x Fail-Fast Gate):** Validate request contracts, ban raw HTTP URLs, verify user ownership of project, asset, character, references, media params, elements, and inline prompt tags via `#identity/tools`, and validate model parameters via `#models/tools`.
+2. **Create Pending Media Placeholder & Generation Row:** Atomically persist the `asset` container (or character `sheet` link) and single `processing` `media` placeholder via `#media/tools`, then insert the `queued` row in `public.generations`.
 3. **Fail-Fast Validation & Protected Queue Dispatch:** Call `WorkflowDispatchService.dispatch(...)`, which validates the workflow & required inputs via `#workflow-engine/tools` `verifyInput()` and enqueues 1 job into BullMQ (`workflow-jobs`) with bounded retry backoff.
-   - **Single-Owner Rollback on Dispatch Failure:** If enqueueing fails, `WorkflowDispatchService` throws `GenerationQueueDispatchError` (503) without firing ambient hooks; the calling intake service marks the pending placeholder `failed` (and releases any credit hold via `#billing/tools`).
+   - **Single-Owner Compensation on Dispatch Failure:** If enqueueing fails, `WorkflowDispatchService` throws `GenerationQueueDispatchError` (503) without firing ambient hooks; `GenerationV1Service` marks the pending placeholder and generation row `failed`.
 
 ### Phase 2: Asynchronous Worker Execution (`useCaseWorker.js` -> `#workflow-engine/tools`)
 1. **Fresh Engine Per Job:** For each pulled BullMQ job (`concurrency: envConfig.useCaseWorkerConcurrency` [default `6`], `lockDuration: 300_000`, `lockRenewTime: 60_000`, `stalledInterval: 60_000`, `maxStalledCount: 0`), `useCaseWorker.js` calls `createWorkflowEngine({ adapters: workflowAdapters, onFailure })` from `#workflow-engine/tools` and runs `engine.runWorkflow(...)`.
@@ -69,4 +69,4 @@ Every generation flow coordinated by `src/systems/generation/` and executed by `
 4. **On Error or Crash:**
    - Inside `runWorkflow`: `ExecutionEngine` sanitizes the error neutrally, attaches `err.errorReport`, and invokes the job's `onFailure` handler (`createGenerationFailureHandler({ markMediaFailed })`), which formats client-safe copy via Generation's `sanitizeClientError` and marks ONLY `serverContext.mediaIds` as `failed`.
    - Unhandled worker crash (no `err.errorReport`): `handleUseCaseWorkerFailure` runs the same `createGenerationFailureHandler`.
-   - Process hard-kill (OOM/SIGKILL): `ReservationReaperService.js` in `billing` automatically sweeps expired holds and stale processing placeholders.
+   - Process hard-kill (OOM/SIGKILL): `worker.js` runs `MediaWorkflowLifecycleService.sweepStalePlaceholders()` periodically to recover stale `processing` placeholders.

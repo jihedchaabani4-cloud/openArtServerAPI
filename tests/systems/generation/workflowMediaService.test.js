@@ -19,7 +19,7 @@ import {
 } from "#media/tools";
 import { formatWorkflowReferenceQuotaMessage } from "../../../src/systems/media/internal/errors.js";
 import { CrudServiceError, baseLogger } from "#shared";
-import { deleteMedia as assetsControllerDeleteMedia } from "../../../src/systems/media/internal/assets/controllers/assetsController.js";
+import { deleteAssetVersion } from "../../../src/systems/media/internal/assets/controllers/assetsController.js";
 import { assetService } from "../../../src/container.js";
 
 // ─── Source: workflowMediaServiceAttachAndRollback.test.js ───
@@ -3048,9 +3048,8 @@ describe("Task A: Scoped Media Deletion & Shared-Media Lifecycle Boundary Tests"
     AssetMediaRepository.enableTestMemoryFallback();
   });
 
-  it("TEST 1: deleteMedia for an owned media without asset context fails safely with a 400 client error", async () => {
-    let statusCode = null;
-    let jsonPayload = null;
+  it("TEST 1: deleteAssetVersion without asset context forwards 404 fail-closed via next(err)", async () => {
+    let forwardedErr = null;
 
     const req = {
       params: { media_id: "media-shared-1" },
@@ -3060,89 +3059,71 @@ describe("Task A: Scoped Media Deletion & Shared-Media Lifecycle Boundary Tests"
     };
 
     const res = {
-      status(code) {
-        statusCode = code;
-        return this;
-      },
-      json(payload) {
-        jsonPayload = payload;
-        return this;
-      },
+      status() { return this; },
+      json() { return this; },
     };
 
-    // The media is owned by the caller; without this override the fail-closed
-    // authorization service would deny a media row that does not exist in the
-    // test database, masking the asset-context validation under test.
-    const origAuth = assetService.authService?.verifyMediaOwnership;
+    await deleteAssetVersion(req, res, (err) => { forwardedErr = err; });
+
+    assert.ok(forwardedErr, "Must forward error via next(err)");
+    assert.equal(forwardedErr.statusCode, 404, "Missing asset id must fail closed with HTTP 404");
+  });
+
+  it("TEST 1b: deleteAssetVersion for a nonexistent asset/media forwards 404 (fail-closed)", async () => {
+    let forwardedErr = null;
+    const origFindOwnershipByIds = assetService.db?.assets?.findOwnershipByIds;
+    if (assetService.db?.assets) assetService.db.assets.findOwnershipByIds = async () => [];
+
+    const req = {
+      params: { id: "asset-missing-1", media_id: "media-shared-1" },
+      query: {},
+      body: {},
+      user: { id: "user-1" },
+    };
+
+    const res = {
+      status() { return this; },
+      json() { return this; },
+    };
+
     try {
-      if (assetService?.authService) {
-        assetService.authService.verifyMediaOwnership = async () => true;
-      }
-      await assetsControllerDeleteMedia(req, res);
+      await deleteAssetVersion(req, res, (err) => { forwardedErr = err; });
     } finally {
-      if (origAuth) {
-        assetService.authService.verifyMediaOwnership = origAuth;
-      }
+      if (assetService.db?.assets) assetService.db.assets.findOwnershipByIds = origFindOwnershipByIds;
     }
 
-    assert.equal(statusCode, 400, "Must return HTTP 400 when asset context is omitted");
-    assert.match(String(jsonPayload?.message || ""), /asset.*required/i, "Error must state that asset context is required");
+    assert.ok(forwardedErr, "Must forward 404 error via next(err)");
+    assert.equal(forwardedErr.statusCode, 404, "Unknown asset/media must be denied as not found (fail-closed)");
   });
 
-  it("TEST 1b: deleteMedia for a nonexistent media returns 404 (fail-closed, no asset-context leak)", async () => {
-    let statusCode = null;
-    let jsonPayload = null;
+  it("TEST 2: deleteAssetVersion for cross-tenant / unauthorized asset forwards 404 without information leak", async () => {
+    let forwardedErr = null;
+    const origFindOwnershipByIds = assetService.db?.assets?.findOwnershipByIds;
+    if (assetService.db?.assets) {
+      assetService.db.assets.findOwnershipByIds = async (ids) =>
+        (ids || []).map((id) => ({ id, project: { user_id: "owner-tenant-b" } }));
+    }
 
     const req = {
-      params: { media_id: "media-shared-1" },
+      params: { id: "asset-tenant-b", media_id: "media-shared-1" },
       query: {},
-      body: {},
-      user: { id: "user-1" },
-    };
-
-    const res = {
-      status(code) {
-        statusCode = code;
-        return this;
-      },
-      json(payload) {
-        jsonPayload = payload;
-        return this;
-      },
-    };
-
-    await assetsControllerDeleteMedia(req, res);
-
-    assert.equal(statusCode, 404, "Unknown media must be denied as not found (fail-closed)");
-    assert.equal(jsonPayload?.ok, false);
-  });
-
-  it("TEST 2: deleteMedia for cross-tenant / unauthorized asset returns 404 without information leak", async () => {
-    let statusCode = null;
-    let jsonPayload = null;
-
-    const req = {
-      params: { media_id: "media-shared-1" },
-      query: { workflow_id: "wf-tenant-b" },
       body: {},
       user: { id: "attacker-tenant-a" },
     };
 
     const res = {
-      status(code) {
-        statusCode = code;
-        return this;
-      },
-      json(payload) {
-        jsonPayload = payload;
-        return this;
-      },
+      status() { return this; },
+      json() { return this; },
     };
 
-    await assetsControllerDeleteMedia(req, res);
+    try {
+      await deleteAssetVersion(req, res, (err) => { forwardedErr = err; });
+    } finally {
+      if (assetService.db?.assets) assetService.db.assets.findOwnershipByIds = origFindOwnershipByIds;
+    }
 
-    assert.equal(statusCode, 404, "Cross-tenant access must return HTTP 404");
-    assert.equal(jsonPayload?.ok, false);
+    assert.ok(forwardedErr, "Must forward 404 error via next(err)");
+    assert.equal(forwardedErr.statusCode, 404, "Cross-tenant access must return HTTP 404");
   });
 
   it("TEST 3: Removing media from asset A preserves association in asset B and preserves storage asset", async () => {

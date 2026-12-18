@@ -1,6 +1,6 @@
 import { describe, it, beforeEach, afterEach, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { ProjectService, ProjectReadService, ProjectRepository } from "#workspace/tools";
+import { ProjectService, ProjectRepository } from "#workspace/tools";
 import { projectsRouter } from "#workspace/api";
 import {
     listProjects,
@@ -244,62 +244,6 @@ describe("Slice B: ProjectService & Repository isolation", () => {
         const res = await serviceClean.deleteProject({ id: "p-clean", userId: "u1" });
         assert.deepEqual(res, { id: "p-clean", deleted: true });
         assert.equal(deleted, true);
-    });
-
-    it("ProjectReadService.getProjectData queries strictly through injected db repositories", async () => {
-        let queriedProjects = false;
-        let queriedMedia = false;
-        let queriedElements = false;
-        let queriedCharacters = false;
-        let queriedWorkflowMedia = false;
-
-        const mockDb = {
-            projects: {
-                findById: async (id) => {
-                    queriedProjects = true;
-                    return { id, project_name: "Repo Clean Project", user_id: "user-1" };
-                },
-            },
-            assets: {
-                findByProject: async () => [
-                    { id: "wf-1", display_name: "Workflow 1", create_time: "2026-01-01T00:00:00Z", workflow_type: "GENERATION" },
-                ],
-            },
-            media: {
-                findByProjectAll: async (projectId) => {
-                    queriedMedia = true;
-                    return [];
-                },
-            },
-            elements: {
-                findByWorkflowIds: async (ids) => {
-                    queriedElements = true;
-                    return [];
-                },
-            },
-            characters: {
-                findByProjectOrWorkflowIds: async ({ projectId, workflowIds }) => {
-                    queriedCharacters = true;
-                    return [];
-                },
-            },
-            assetMedia: {
-                findRelationsByAssetIds: async (ids) => {
-                    queriedWorkflowMedia = true;
-                    return [];
-                },
-            },
-        };
-
-        const readService = new ProjectReadService({ db: mockDb });
-        const data = await readService.getProjectData({ projectId: "proj-1", userId: "user-1" });
-
-        assert.ok(queriedProjects, "Must query projects repository");
-        assert.ok(queriedMedia, "Must query media repository");
-        assert.ok(queriedElements, "Must query elements repository");
-        assert.ok(queriedCharacters, "Must query characters repository");
-        assert.ok(queriedWorkflowMedia, "Must query workflowMedia repository");
-        assert.equal(data.projectName, "Repo Clean Project");
     });
 });
 }

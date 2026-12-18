@@ -162,7 +162,6 @@ export {
     deleteMedia,
     AssetRepository,
     AssetMediaRepository,
-    AssetUploadService,
     AssetService,
     AssetMediaService,
     AssetAuthorizationService,

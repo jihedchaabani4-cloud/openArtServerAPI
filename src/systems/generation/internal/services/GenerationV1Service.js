@@ -1,12 +1,11 @@
 /**
  * GenerationV1Service
- * @owns System 1: Generation — unified headless /v1/generations async intake, hold-first two-phase billing, inspection, keyset pagination, and cancellation.
+ * @owns System 1: Generation — unified headless /v1/generations async intake, inspection, keyset pagination, and cancellation.
  *
  * Clean Architecture Boundaries:
  *   - Zero `#workspace/tools` import (Rule R14): accepts injected `resolveProjectId` IoC callback.
- *   - Zero Express or Supabase imports (Rules R12, R13).
- *   - Strictly hold-first billing: reserves credits BEFORE any writes to `assets`, `media`, or `generations`.
- *   - Compensates synchronously on DB or BullMQ dispatch failure (rolling back hold + failing placeholder/generation).
+ *   - Zero Express, Supabase, or Billing imports (Rules R12, R13; ADR-0018).
+ *   - Compensates synchronously on DB or BullMQ dispatch failure (failing placeholder/generation).
  *   - DB idempotency defense-in-depth on Postgres `23505` `(user_id, idempotency_key)` conflicts.
  */
 
@@ -21,15 +20,7 @@ import {
   normalizeErrorCode,
 } from "#shared";
 import { redisConnection } from "#shared/redis";
-import {
-  reserveCredits as defaultReserveCredits,
-  rollbackCredits as defaultRollbackCredits,
-  BillingInsufficientFundsError,
-} from "#billing/tools";
-import {
-  verifyInput as defaultVerifyWorkflowInput,
-  calculateCost as defaultCalculateWorkflowCost,
-} from "#workflow-engine/tools";
+import { verifyInput as defaultVerifyWorkflowInput } from "#workflow-engine/tools";
 import {
   assertOwns as defaultAssertOwns,
   assertOwnsAny as defaultAssertOwnsAny,
@@ -58,10 +49,23 @@ import {
   parseAnglesRequest,
   parseImageEditRequest,
 } from "./imageEditContract.js";
-import { MEDIA_PARAM_KEYS } from "./GenerationRequestService.js";
 import { GenerationNotFoundError } from "../errors.js";
 
 const logger = createLogger("generation_v1_service");
+
+export const MEDIA_PARAM_KEYS = Object.freeze([
+  "input_image",
+  "image_url",
+  "mask",
+  "last_frame",
+  "input_video",
+  "reference_video",
+  "images",
+  "reference_images",
+  "reference_videos",
+  "audio_url",
+  "audio_urls",
+]);
 
 export const GENERATION_OPERATIONS = Object.freeze([
   "generate",
@@ -588,35 +592,6 @@ function createQueueDispatchError(message = "Generation service is temporarily u
   return err;
 }
 
-function createInsufficientCreditsError(required, available) {
-  const reqNum = Number(required) || 0;
-  const availNum = Number(available) || 0;
-  const shortfall = Math.max(0, reqNum - availNum);
-  const err = new AppError(
-    "insufficient_credits",
-    `Insufficient credits: ${reqNum} required, ${availNum} available.`,
-    {
-      statusCode: 402,
-      category: "BILLING_FAULT",
-      retryable: false,
-      context: {
-        required_credits: reqNum,
-        available_credits: availNum,
-        shortfall_credits: shortfall,
-        currency: "credits",
-      },
-    }
-  );
-  err.code = "insufficient_credits";
-  err.details = {
-    required_credits: reqNum,
-    available_credits: availNum,
-    shortfall_credits: shortfall,
-    currency: "credits",
-  };
-  return err;
-}
-
 function defaultGetModel(modelId) {
   if (!modelId || typeof modelId !== "string" || !modelId.trim()) {
     return null;
@@ -903,18 +878,6 @@ function computeTiming(row) {
   };
 }
 
-function buildUsage(row) {
-  const creditsHeld = Number(row.credits_held ?? 0);
-  const creditsCharged = Number(row.credits_charged ?? 0);
-  const refunded = row.status === "failed" || row.status === "canceled";
-  return {
-    credits_held: creditsHeld,
-    credits_charged: creditsCharged,
-    ...(refunded ? { credits_refunded: creditsHeld } : {}),
-    currency: "credits",
-  };
-}
-
 function buildError(row) {
   if (row.status !== "failed") return null;
   return {
@@ -932,10 +895,6 @@ export class GenerationV1Service {
    * @param {Object} [deps.workflowDispatcher]
    * @param {Object|null} [deps.folderService]
    * @param {Function|null} [deps.resolveProjectId] - IoC callback resolving optional/"default" project_id (Rule R14)
-   * @param {Function} [deps.reserveCredits]
-   * @param {Function} [deps.rollbackCredits]
-   * @param {Object|null} [deps.failedOpsService]
-   * @param {Function} [deps.calculateWorkflowCost]
    * @param {Function} [deps.verifyWorkflowInput]
    * @param {Function} [deps.assertOwns]
    * @param {Function} [deps.assertOwnsAny]
@@ -951,10 +910,6 @@ export class GenerationV1Service {
     workflowDispatcher = null,
     folderService = null,
     resolveProjectId = null,
-    reserveCredits = defaultReserveCredits,
-    rollbackCredits = defaultRollbackCredits,
-    failedOpsService = null,
-    calculateWorkflowCost = defaultCalculateWorkflowCost,
     verifyWorkflowInput = defaultVerifyWorkflowInput,
     assertOwns = defaultAssertOwns,
     assertOwnsAny = defaultAssertOwnsAny,
@@ -969,10 +924,6 @@ export class GenerationV1Service {
     this.workflowDispatcher = workflowDispatcher;
     this.folderService = folderService;
     this.resolveProjectId = typeof resolveProjectId === "function" ? resolveProjectId : null;
-    this.reserveCredits = reserveCredits;
-    this.rollbackCredits = rollbackCredits;
-    this.failedOpsService = failedOpsService;
-    this.calculateWorkflowCost = calculateWorkflowCost;
     this.verifyWorkflowInput = verifyWorkflowInput;
     this.assertOwns = assertOwns;
     this.assertOwnsAny = assertOwnsAny;
@@ -1399,38 +1350,6 @@ export class GenerationV1Service {
     }
   }
 
-  async _rollbackHoldSafe({ billingReferenceId, userId, generationId, amount, reason }) {
-    if (!billingReferenceId || typeof this.rollbackCredits !== "function") return;
-    try {
-      await this.rollbackCredits(billingReferenceId);
-    } catch (rollbackErr) {
-      logger.error(
-        {
-          event: "billing.rollback_failed",
-          billingReferenceId,
-          generationId,
-          userId,
-          amount,
-          reason,
-          err: rollbackErr?.message || String(rollbackErr),
-        },
-        `[GenerationV1Service] CRITICAL: Failed to rollback credit hold "${billingReferenceId}" (${reason})`
-      );
-      if (this.failedOpsService && typeof this.failedOpsService.record === "function") {
-        await this.failedOpsService
-          .record({
-            operationType: "ROLLBACK",
-            referenceId: billingReferenceId,
-            userId,
-            amount: Number(amount) || 0,
-            payload: { generationId, reason },
-            failureReason: rollbackErr?.message || String(rollbackErr),
-          })
-          .catch(() => {});
-      }
-    }
-  }
-
   _formatCreateResponseDto(row) {
     const mediaId = Array.isArray(row.media_ids) && row.media_ids.length > 0 ? row.media_ids[0] : null;
     return {
@@ -1443,7 +1362,6 @@ export class GenerationV1Service {
       ...(row.character_id ? { character_id: row.character_id } : {}),
       media_id: mediaId,
       project_id: row.project_id,
-      credits_held: Number(row.credits_held ?? 0),
       poll_url: `/v1/generations/${row.id}`,
       webhook_url: row.webhook_url ?? null,
       metadata: row.metadata && typeof row.metadata === "object" ? row.metadata : {},
@@ -1516,7 +1434,6 @@ export class GenerationV1Service {
       media_id: mediaId,
       project_id: row.project_id,
       outputs,
-      usage: buildUsage(row),
       error: buildError(row),
       timing: computeTiming(row),
       poll_url: `/v1/generations/${row.id}`,
@@ -1530,8 +1447,8 @@ export class GenerationV1Service {
 
   /**
    * Unified async generation intake (`POST /v1/generations`).
-   * Strictly enforces hold-first billing BEFORE any DB writes, DB idempotency replay
-   * on `23505`, and synchronous rollback + compensation on any post-hold failure.
+   * Enforces input validation, ownership checks, DB idempotency replay on `23505`,
+   * and synchronous compensation on any persistence or queue dispatch failure.
    */
   async createGeneration({
     userId,
@@ -1728,7 +1645,7 @@ export class GenerationV1Service {
           });
         }
 
-        // Acquire exclusive edit lock BEFORE inspecting primary media or holding credits
+        // Acquire exclusive edit lock BEFORE inspecting primary media
         editLock = await this._acquireEditLock(cleanAssetId);
 
         resolvedProjectId =
@@ -1982,7 +1899,7 @@ export class GenerationV1Service {
       }
     }
 
-    // Build dry-run workflow input (uses dummy media_id strictly for verifyInput + calculateCost)
+    // Build dry-run workflow input (uses dummy media_id strictly for verifyInput)
     const baseRuntimeInput = {
       prompt: finalPrompt,
       model: resolvedModelId,
@@ -2025,56 +1942,11 @@ export class GenerationV1Service {
       );
     }
 
-    const costEstimate = this.calculateWorkflowCost(workflowTarget, {
-      ...baseRuntimeInput,
-      media_id: "00000000-0000-0000-0000-000000000000",
-    });
-    const totalCredits = Number(
-      typeof costEstimate === "number" ? costEstimate : costEstimate?.totalCredits
-    );
-    if (!Number.isFinite(totalCredits) || totalCredits < 0) {
-      throw new AppError("PRICING_CONFIG_ERROR", "Unable to compute valid credit cost for generation.", {
-        statusCode: 500,
-      });
-    }
-
-      // 5. Generate IDs & HOLD-FIRST BILLING (STRICTLY BEFORE ANY DB WRITES to assets, media, or generations!)
+      // 5. Generate IDs & Persist Placeholder + Generation Row + Enqueue (with full synchronous compensation)
       const generationId = randomUUID();
-      const billingReferenceId = `gen:${generationId}`;
-      let holdActive = false;
       let persistedMediaIds = [];
       let generationRowInserted = false;
 
-      if (typeof this.reserveCredits === "function") {
-        try {
-          await this.reserveCredits({
-            userId,
-            amount: totalCredits,
-            referenceId: billingReferenceId,
-            metadata: {
-              generation_id: generationId,
-              model: resolvedModelId,
-              operation: resolvedOperation,
-              modality: resolvedModality,
-            },
-          });
-          holdActive = true;
-        } catch (billingErr) {
-          if (
-            billingErr instanceof BillingInsufficientFundsError ||
-            billingErr?.code === "INSUFFICIENT_FUNDS" ||
-            billingErr?.code === "INSUFFICIENT_CREDITS" ||
-            billingErr?.name === "BillingInsufficientFundsError"
-          ) {
-            const required = billingErr.required ?? billingErr.context?.required ?? totalCredits;
-            const available = billingErr.available ?? billingErr.context?.available ?? 0;
-            throw createInsufficientCreditsError(required, available);
-          }
-          throw billingErr;
-        }
-      }
-
-      // 7. Persist Placeholder + Generation Row + Enqueue (with full synchronous compensation)
       const initialGenerationConfig = {
         prompt: finalPrompt,
         model: resolvedModelId,
@@ -2172,19 +2044,9 @@ export class GenerationV1Service {
         }
       } catch (placeholderErr) {
         logger.error(
-          { generationId, billingReferenceId, err: placeholderErr?.message },
-          "[GenerationV1Service] Placeholder persistence failed after credit hold; rolling back hold"
+          { generationId, err: placeholderErr?.message },
+          "[GenerationV1Service] Placeholder persistence failed; compensating"
         );
-        if (holdActive) {
-          holdActive = false;
-          await this._rollbackHoldSafe({
-            billingReferenceId,
-            userId,
-            generationId,
-            amount: totalCredits,
-            reason: "placeholder_creation_failed",
-          });
-        }
         await this._markMediaListFailedSafe(persistedMediaIds, "Failed to persist placeholder media");
         throw createQueueDispatchError();
       }
@@ -2206,9 +2068,6 @@ export class GenerationV1Service {
           status: "queued",
           input: safeInput,
           metadata: safeMetadata,
-          credits_held: totalCredits,
-          credits_charged: 0,
-          billing_reference_id: billingReferenceId,
           webhook_url: normalizedWebhookUrl,
           webhook_events: normalizedWebhookEvents,
           idempotency_key: normalizedIdempotencyKey,
@@ -2223,18 +2082,8 @@ export class GenerationV1Service {
         if (isIdemDuplicate) {
           logger.info(
             { generationId, userId, idempotencyKey: normalizedIdempotencyKey },
-            "[GenerationV1Service] Postgres 23505 idempotency conflict; rolling back duplicate hold & replaying existing generation"
+            "[GenerationV1Service] Postgres 23505 idempotency conflict; replaying existing generation"
           );
-          if (holdActive) {
-            holdActive = false;
-            await this._rollbackHoldSafe({
-              billingReferenceId,
-              userId,
-              generationId,
-              amount: totalCredits,
-              reason: "idempotency_23505_replay",
-            });
-          }
           await this._markMediaListFailedSafe(persistedMediaIds, "Superseded by idempotent replay");
 
           const existing = await generationRepo.findByIdempotencyKey(userId, normalizedIdempotencyKey);
@@ -2247,19 +2096,9 @@ export class GenerationV1Service {
         }
 
         logger.error(
-          { generationId, billingReferenceId, err: insertErr?.message },
-          "[GenerationV1Service] Failed to insert generation row after hold; compensating"
+          { generationId, err: insertErr?.message },
+          "[GenerationV1Service] Failed to insert generation row; compensating"
         );
-        if (holdActive) {
-          holdActive = false;
-          await this._rollbackHoldSafe({
-            billingReferenceId,
-            userId,
-            generationId,
-            amount: totalCredits,
-            reason: "generation_insert_failed",
-          });
-        }
         await this._markMediaListFailedSafe(persistedMediaIds, "Failed to persist generation record");
         throw createQueueDispatchError();
       }
@@ -2283,8 +2122,6 @@ export class GenerationV1Service {
         mediaIds: persistedMediaIds,
         projectId: resolvedProjectId,
         generationId,
-        billingReferenceId,
-        creditsHeld: totalCredits,
       };
 
       try {
@@ -2295,26 +2132,14 @@ export class GenerationV1Service {
           executionId: generationId,
           jobId: `usecase-${generationId}`,
           generationId,
-          billingReferenceId,
-          creditsHeld: totalCredits,
           traceId: generationId,
           serverContext,
         });
       } catch (dispatchErr) {
         logger.error(
-          { generationId, billingReferenceId, err: dispatchErr?.message },
-          "[GenerationV1Service] Queue dispatch failed; rolling back hold and failing placeholder/generation"
+          { generationId, err: dispatchErr?.message },
+          "[GenerationV1Service] Queue dispatch failed; failing placeholder/generation"
         );
-        if (holdActive) {
-          holdActive = false;
-          await this._rollbackHoldSafe({
-            billingReferenceId,
-            userId,
-            generationId,
-            amount: totalCredits,
-            reason: "queue_dispatch_failed",
-          });
-        }
         await this._markMediaListFailedSafe(persistedMediaIds, "Queue dispatch failed");
         if (generationRowInserted && typeof generationRepo.markFailed === "function") {
           await generationRepo
@@ -2367,7 +2192,7 @@ export class GenerationV1Service {
   }
 
   /**
-   * Inspects a single owned generation with hydrated `outputs[]`, `usage`, `error`, `timing`, and `metadata`.
+   * Inspects a single owned generation with hydrated `outputs[]`, `error`, `timing`, and `metadata`.
    * Returns 404 for missing or foreign generations.
    */
   async getGeneration({ generationId, userId } = {}) {
@@ -2483,7 +2308,7 @@ export class GenerationV1Service {
 
   /**
    * Atomically cancels a queued generation, removes the BullMQ job best-effort,
-   * refunds the billing hold, and marks placeholder media failed.
+   * and marks placeholder media failed.
    * Returns 404 if missing/foreign, 409 (`generation_not_cancelable`) if no longer queued.
    */
   async cancelGeneration({ generationId, userId } = {}) {
@@ -2538,17 +2363,6 @@ export class GenerationV1Service {
     // Best-effort remove BullMQ job
     if (this.workflowDispatcher && typeof this.workflowDispatcher.removeJob === "function") {
       await this.workflowDispatcher.removeJob(`usecase-${cleanId}`).catch(() => {});
-    }
-
-    // Refund billing hold (idempotent; records in failedOpsService on failure)
-    if (canceledRow.billing_reference_id) {
-      await this._rollbackHoldSafe({
-        billingReferenceId: canceledRow.billing_reference_id,
-        userId,
-        generationId: cleanId,
-        amount: canceledRow.credits_held,
-        reason: "canceled_by_user",
-      });
     }
 
     // Mark placeholder media as failed

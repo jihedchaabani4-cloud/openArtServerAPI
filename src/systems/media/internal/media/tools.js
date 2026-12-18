@@ -58,7 +58,6 @@ import {
 import { createDefaultStorageService } from "./storage/storageFactory.js";
 import { StorageService } from "./storage/StorageService.js";
 import { StoragePathResolver, storagePathResolver } from "./storage/StoragePathResolver.js";
-import { handleGetMedia } from "./controllers/mediaController.js";
 
 const mediaToolsLogger = createLogger("media-tools");
 
@@ -778,7 +777,4 @@ export {
     SAVE_TYPES,
     RETENTION_POLICIES,
     resolveUploadPolicyForSaveType,
-
-    // Pure Media Controller
-    handleGetMedia,
 };

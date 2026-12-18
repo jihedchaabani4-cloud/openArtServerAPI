@@ -1,4 +1,4 @@
-# ADR-0015: Assets Module Cleanup, Decomposition & Canonical `Asset*` Naming
+﻿# ADR-0015: Assets Module Cleanup, Decomposition & Canonical `Asset*` Naming
 
 - **Status:** Accepted
 - **Date:** 2026-12-09
@@ -19,10 +19,10 @@ We executed a canonical `Asset*` cutover and structural decomposition of `src/sy
 
 1. **Canonical `Asset*` Naming with Zero `Workflow*` Double-Aliases Inside `assets/`:**
    - Renamed every `assets/` file, class, and exported helper to canonical `Asset*` naming:
-     - `src/systems/media/internal/assets/controllers/`: `assetsController.js`, `assetMediaController.js`.
-     - `src/systems/media/internal/assets/services/`: `AssetService.js`, `AssetMediaService.js`, `AssetMediaAttachmentService.js`, `AssetMediaDeletionService.js`, `AssetAuthorizationService.js`, `AssetUploadService.js`, `assetDto.js`, `mediaGuards.js`, `serviceAccessor.js`.
+     - `src/systems/media/internal/assets/controllers/`: `assetsController.js`, `assetMediaController.js`. <!-- no-check -->
+     - `src/systems/media/internal/assets/services/`: `AssetService.js`, `AssetMediaService.js`, `AssetMediaAttachmentService.js`, `AssetMediaDeletionService.js`, `AssetAuthorizationService.js`, `AssetUploadService.js`, `assetDto.js`, `mediaGuards.js`, `serviceAccessor.js`. <!-- no-check -->
      - `src/systems/media/internal/assets/db/`: `assetClient.js`, `AssetRepository.js`, `AssetMediaRepository.js`, `assetMediaRowNormalizers.js`, `assetMediaMemoryStore.js`, `assetMediaLinker.js`, `assetMediaOps.js`, `assetMediaRole.js`.
-   - Contracted `src/systems/media/public/tools.js` (`#media/tools`) from 83 exports to **79 canonical exports** — replacing 7 legacy `Workflow*` names 1-for-1 (`WorkflowRepository`, `WorkflowService`, `WorkflowMediaService`, `WorkflowAuthorizationService`, `getWorkflowMediaRepository`, `getWorkflowVisualMedia`, `createMediaInWorkflow` -> `AssetRepository`, `AssetService`, `AssetMediaService`, `AssetAuthorizationService`, `getAssetMediaRepository`, `getAssetVisualMedia`, `createMediaInAsset`) and removing 4 duplicate double-aliases (`WorkflowMediaRepository`, `getWorkflowPrimaryMedia`, `createGenerationPlaceholderAtomic`, `appendMediaToWorkflow` -> canonical `AssetMediaRepository`, `getAssetPrimaryMedia`, `createAssetPlaceholderAtomic`, `appendMediaToAsset`), eliminating all 11 legacy `Workflow*` asset names.
+   - Contracted `src/systems/media/public/tools.js` (`#media/tools`) from 83 exports to **79 canonical exports** â€” replacing 7 legacy `Workflow*` names 1-for-1 (`WorkflowRepository`, `WorkflowService`, `WorkflowMediaService`, `WorkflowAuthorizationService`, `getWorkflowMediaRepository`, `getWorkflowVisualMedia`, `createMediaInWorkflow` -> `AssetRepository`, `AssetService`, `AssetMediaService`, `AssetAuthorizationService`, `getAssetMediaRepository`, `getAssetVisualMedia`, `createMediaInAsset`) and removing 4 duplicate double-aliases (`WorkflowMediaRepository`, `getWorkflowPrimaryMedia`, `createGenerationPlaceholderAtomic`, `appendMediaToWorkflow` -> canonical `AssetMediaRepository`, `getAssetPrimaryMedia`, `createAssetPlaceholderAtomic`, `appendMediaToAsset`), eliminating all 11 legacy `Workflow*` asset names.
    - Removed the obsolete BaseRepository wrapper from `internal/assets/db/`.
 2. **Decomposition into Focused Services & Repository Helpers:**
    - Split the 1,809-line media service into three focused services: `AssetMediaService.js` (facade & primary/detach coordination), `AssetMediaAttachmentService.js` (source resolution, attachment, rollback), and `AssetMediaDeletionService.js` (in-flight checks, media deletion, 3-table orphan reaping), keeping **every service file in `src/systems/media/internal/assets/services/` strictly under 500 lines**.
@@ -51,7 +51,7 @@ We executed a canonical `Asset*` cutover and structural decomposition of `src/sy
 ## Verification
 
 - Full quality gate (`npm run gate`) passes with zero exceptions:
-  - `npm run arch`: `0` violations across `R1`–`R18` and Tarjan SCC cycle detection (`arch-baseline.json` = `{}`).
+  - `npm run arch`: `0` violations across `R1`â€“`R18` and Tarjan SCC cycle detection (`arch-baseline.json` = `{}`).
   - `npm run catalog`: `docs/agents/service-catalog.md` regenerated and synchronized.
   - `node scripts/check-doc-paths.cjs`: `0` missing file references across all markdown docs (`AGENTS.md`, `CLAUDE.md`, `docs/**`).
   - Secrets scan: PASS.

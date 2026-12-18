@@ -1,14 +1,13 @@
+/**
+ * System 4: Media & Storage — Characters `/v1/characters` Controller
+ */
 import {
     AppError,
     ValidationError,
-    createLogger,
-    safePublicRouteError,
     validateSchema,
     z,
 } from "#shared";
 import { getCharacterService } from "../services/serviceAccessor.js";
-
-const controllerLogger = createLogger("controller");
 
 const HTTP_URL_SCHEMA = z
     .string()
@@ -27,7 +26,7 @@ const CHARACTER_PROFILE_SCHEMA = z.object({
     guidelines: z.array(z.string().trim().min(1).max(1000)).max(50).optional(),
 });
 
-const V1_CREATE_CHARACTER_SCHEMA = z.object({
+const CREATE_CHARACTER_SCHEMA = z.object({
     name: z.string().trim().min(1, "name is required").max(200),
     description: z.string().trim().max(5000).nullable().optional(),
     project_id: z.string().trim().min(1).nullable().optional(),
@@ -38,24 +37,18 @@ const V1_CREATE_CHARACTER_SCHEMA = z.object({
     base64: z.string().trim().min(1).nullable().optional(),
 });
 
-const V1_UPDATE_CHARACTER_SCHEMA = z.object({
+const UPDATE_CHARACTER_SCHEMA = z.object({
     name: z.string().trim().min(1).max(200).optional(),
     description: z.string().trim().max(5000).nullable().optional(),
     favorited: z.boolean().optional(),
     profile: CHARACTER_PROFILE_SCHEMA.optional(),
 });
 
-const V1_ADD_CHARACTER_MEDIA_SCHEMA = z.object({
+const ADD_CHARACTER_MEDIA_SCHEMA = z.object({
     role: z.enum(["sheet", "detail"]).default("detail"),
     media_id: z.string().trim().min(1).nullable().optional(),
     source_url: HTTP_URL_SCHEMA.nullable().optional(),
     base64: z.string().trim().min(1).nullable().optional(),
-});
-
-const V1_GENERATE_SHEET_SCHEMA = z.object({
-    prompt: z.string().trim().max(5000).nullable().optional(),
-    references: z.array(z.string().trim().min(1)).max(10).optional(),
-    webhook_url: HTTP_URL_SCHEMA.nullable().optional(),
 });
 
 function requireAuthenticatedUserId(req) {
@@ -113,260 +106,9 @@ function normalizeCreateCharacterBody(rawBody = {}) {
 }
 
 /**
- * POST /api/characters/create & POST /api/characters
- * Creates character entity and either saves uploaded image or initiates AI sheet generation.
- */
-export async function createCharacter(req, res) {
-    try {
-        const {
-            project_id,
-            projectId,
-            name,
-            prompt = "",
-            references = []
-        } = req.body || {};
-
-        const targetProjectId = project_id || projectId;
-        if (!targetProjectId) {
-            return res.status(400).json({ ok: false, message: "project_id is required" });
-        }
-
-        const userId = req.user.id;
-        const file = req.file;
-        const imageUrl = req.body?.imageUrl;
-
-        const characterService = getCharacterService();
-        const result = await characterService.createCharacter({
-            projectId: targetProjectId,
-            userId,
-            name,
-            prompt,
-            references,
-            file,
-            imageUrl,
-        });
-
-        return res.json({ ok: true, ...result });
-    } catch (err) {
-        controllerLogger.error({ err }, `createCharacter error: ${err?.message}`);
-        const { statusCode, errorCode, publicMessage } = safePublicRouteError(err);
-        return res.status(statusCode).json({ ok: false, errorCode, message: publicMessage });
-    }
-}
-
-/**
- * POST /api/characters/:characterId/generate-sheet
- * Regenerates the 3-view turnaround sheet for an existing character.
- */
-export async function generateCharacterSheet(req, res) {
-    try {
-        const { characterId } = req.params;
-        const { prompt, references, project_id, projectId } = req.body || {};
-        const userId = req.user.id;
-
-        if (!characterId) {
-            return res.status(400).json({ ok: false, message: "characterId is required" });
-        }
-
-        const characterService = getCharacterService();
-        const result = await characterService.generateCharacterSheet({
-            characterId,
-            prompt,
-            references,
-            projectId: project_id || projectId,
-            userId,
-        });
-
-        return res.json({ ok: true, ...result });
-    } catch (err) {
-        controllerLogger.error({ characterId: req.params?.characterId, err }, `generateCharacterSheet error: ${err?.message}`);
-        const { statusCode, errorCode, publicMessage } = safePublicRouteError(err, {
-            statusCode: err?.statusCode || (err?.code === "INSUFFICIENT_CREDITS" ? 402 : 500),
-        });
-        return res.status(statusCode).json({ ok: false, errorCode, message: publicMessage });
-    }
-}
-
-/**
- * POST /api/characters/generate-description
- * Generates an evocative character prompt using the AI Art Director.
- */
-export async function generateCharacterDescription(req, res) {
-    try {
-        const { concept, archetype, style } = req.body || {};
-        const userId = req.user?.id;
-        const characterService = getCharacterService();
-        const result = await characterService.generateDescription({ concept, archetype, style, userId });
-        return res.json({ ok: true, ...result });
-    } catch (err) {
-        controllerLogger.error({ err }, `generateCharacterDescription error: ${err?.message}`);
-        const rawStatus = Number(err?.statusCode);
-        const statusCode = Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
-        const isServerFault = statusCode >= 500 || err?.category === "SERVER_FAULT";
-        const clientCode = isServerFault ? "INTERNAL_ERROR" : (err?.code || "REQUEST_ERROR");
-        const clientMessage = isServerFault
-            ? "An unexpected error occurred. Please try again later."
-            : (err?.safeMessage || err?.message || "Request failed");
-        const traceId = req.headers?.["x-trace-id"] || req.headers?.["traceparent"] || undefined;
-        return res.status(statusCode).json({
-            ok: false,
-            error: true,
-            code: clientCode,
-            category: err?.category || (isServerFault ? "SERVER_FAULT" : "USER_FAULT"),
-            message: clientMessage,
-            ...(traceId ? { traceId } : {}),
-        });
-    }
-}
-
-/**
- * PATCH /api/characters/:characterId
- * Dedicated API to update character fields (name, description, character_info, traits, etc.)
- */
-export async function updateCharacter(req, res) {
-    try {
-        const { characterId } = req.params;
-        const userId = req.user.id;
-        const characterService = getCharacterService();
-        const result = await characterService.updateCharacter({ characterId, updates: req.body, userId });
-        return res.json({ ok: true, ...result });
-    } catch (err) {
-        controllerLogger.error({ characterId: req.params?.characterId, err }, `updateCharacter error: ${err.message}`);
-        const { statusCode, errorCode, publicMessage } = safePublicRouteError(err);
-        return res.status(statusCode).json({ ok: false, errorCode, message: publicMessage });
-    }
-}
-
-/**
- * DELETE /api/characters/:characterId
- * Directly removes standalone character entity and safely reaps unreferenced media.
- */
-export async function deleteCharacter(req, res) {
-    try {
-        const { characterId } = req.params;
-        const userId = req.user.id;
-        const characterService = getCharacterService();
-        const result = await characterService.deleteCharacter({ characterId, userId });
-        return res.json({ ok: true, ...result });
-    } catch (err) {
-        controllerLogger.error({ characterId: req.params?.characterId, err }, `deleteCharacter error: ${err.message}`);
-        const { statusCode, errorCode, publicMessage } = safePublicRouteError(err);
-        return res.status(statusCode).json({ ok: false, errorCode, message: publicMessage });
-    }
-}
-
-/**
- * POST /api/characters/:characterId/media
- * Attaches a detail reference image to character (multipart file, dataUrl, or mediaId).
- */
-export async function addMediaToCharacter(req, res) {
-    try {
-        const { characterId } = req.params;
-        const mediaId = req.body?.mediaId || req.body?.workflowId || req.body?.workflow_id;
-        const imageUrl = req.body?.imageUrl;
-        const projectId = req.body?.projectId || req.body?.project_id || req.query?.projectId || req.query?.project_id;
-        const userId = req.user.id;
-        const file = req.file;
-
-        const characterService = getCharacterService();
-        const result = await characterService.addMediaToCharacter({
-            characterId,
-            mediaId,
-            imageUrl,
-            file,
-            projectId,
-            userId,
-        });
-        return res.json({ ok: true, ...result });
-    } catch (err) {
-        controllerLogger.error({ characterId: req.params?.characterId, err }, `addMediaToCharacter error: ${err.message}`);
-        const { statusCode, errorCode, publicMessage } = safePublicRouteError(err);
-        return res.status(statusCode).json({ ok: false, errorCode, message: publicMessage });
-    }
-}
-
-/**
- * DELETE /api/characters/:characterId/media/:mediaId
- * Removes a detail reference image from character.
- */
-export async function removeMediaFromCharacter(req, res) {
-    try {
-        const { characterId, mediaId: paramMediaId } = req.params;
-        const mediaId = paramMediaId || req.body?.mediaId;
-        const userId = req.user.id;
-        const characterService = getCharacterService();
-        const result = await characterService.removeMediaFromCharacter({ characterId, mediaId, userId });
-        return res.json({ ok: true, ...result });
-    } catch (err) {
-        controllerLogger.error({ characterId: req.params?.characterId, mediaId: req.params?.mediaId, err }, `removeMediaFromCharacter error: ${err.message}`);
-        const { statusCode, errorCode, publicMessage } = safePublicRouteError(err);
-        return res.status(statusCode).json({ ok: false, errorCode, message: publicMessage });
-    }
-}
-
-/**
- * POST /api/characters/:characterId/sheet-media
- * Sets or replaces turnaround body sheet media (multipart file, dataUrl, or mediaId).
- */
-export async function setCharacterSheetMedia(req, res) {
-    try {
-        const { characterId } = req.params;
-        const mediaId = req.body?.mediaId || req.body?.workflowId || req.body?.workflow_id;
-        const imageUrl = req.body?.imageUrl;
-        const projectId = req.body?.projectId || req.body?.project_id || req.query?.projectId || req.query?.project_id;
-        const userId = req.user.id;
-        const file = req.file;
-
-        const characterService = getCharacterService();
-        const result = await characterService.setCharacterSheetMedia({
-            characterId,
-            mediaId,
-            imageUrl,
-            file,
-            projectId,
-            userId,
-        });
-        return res.json({ ok: true, ...result });
-    } catch (err) {
-        controllerLogger.error({ characterId: req.params?.characterId, err }, `setCharacterSheetMedia error: ${err.message}`);
-        const { statusCode, errorCode, publicMessage } = safePublicRouteError(err);
-        return res.status(statusCode).json({ ok: false, errorCode, message: publicMessage });
-    }
-}
-
-/**
- * POST /api/characters/:characterId/upload
- * Unified upload endpoint for character media (sheet or detail).
- */
-export async function uploadCharacterMedia(req, res) {
-    try {
-        const { characterId } = req.params;
-        const type = req.body?.type || req.query?.type || "sheet";
-        const projectId = req.body?.projectId || req.body?.project_id || req.query?.projectId || req.query?.project_id;
-        const userId = req.user.id;
-        const file = req.file;
-        const imageUrl = req.body?.imageUrl;
-        const mediaId = req.body?.mediaId || req.body?.workflowId || req.body?.workflow_id;
-
-        const characterService = getCharacterService();
-        const result = type === "detail"
-            ? await characterService.addMediaToCharacter({ characterId, mediaId, imageUrl, file, projectId, userId })
-            : await characterService.setCharacterSheetMedia({ characterId, mediaId, imageUrl, file, projectId, userId });
-
-        return res.json({ ok: true, ...result });
-    } catch (err) {
-        controllerLogger.error({ characterId: req.params?.characterId, err }, `uploadCharacterMedia error: ${err.message}`);
-        const { statusCode, errorCode, publicMessage } = safePublicRouteError(err);
-        return res.status(statusCode).json({ ok: false, errorCode, message: publicMessage });
-    }
-}
-
-// ─── /v1/characters Headless API Handlers ─────────────────────────────────────
-
-/**
  * GET /v1/characters
  */
-export async function v1ListCharacters(req, res, next) {
+export async function listCharacters(req, res, next) {
     try {
         const userId = requireAuthenticatedUserId(req);
         const query = req.query || {};
@@ -396,13 +138,13 @@ export async function v1ListCharacters(req, res, next) {
 
 /**
  * POST /v1/characters
- * Pure sync CRUD — ZERO automatic AI sheet generation or billing side-effects.
+ * Pure sync CRUD — ZERO AI sheet generation or queue side-effects.
  */
-export async function v1CreateCharacter(req, res, next) {
+export async function createCharacter(req, res, next) {
     try {
         const userId = requireAuthenticatedUserId(req);
         const normalizedBody = normalizeCreateCharacterBody(req.body);
-        const parsed = validateSchema(V1_CREATE_CHARACTER_SCHEMA, normalizedBody, "body");
+        const parsed = validateSchema(CREATE_CHARACTER_SCHEMA, normalizedBody, "body");
 
         const sources = [
             req.file ? "file" : null,
@@ -443,7 +185,7 @@ export async function v1CreateCharacter(req, res, next) {
 /**
  * GET /v1/characters/:id
  */
-export async function v1GetCharacter(req, res, next) {
+export async function getCharacter(req, res, next) {
     try {
         const userId = requireAuthenticatedUserId(req);
         const characterId = req.params?.id || req.params?.characterId;
@@ -460,11 +202,11 @@ export async function v1GetCharacter(req, res, next) {
 /**
  * PATCH /v1/characters/:id
  */
-export async function v1UpdateCharacter(req, res, next) {
+export async function updateCharacter(req, res, next) {
     try {
         const userId = requireAuthenticatedUserId(req);
         const characterId = req.params?.id || req.params?.characterId;
-        const parsed = validateSchema(V1_UPDATE_CHARACTER_SCHEMA, req.body || {}, "body");
+        const parsed = validateSchema(UPDATE_CHARACTER_SCHEMA, req.body || {}, "body");
 
         const characterService = getCharacterService();
         const character = await characterService.updateCharacterV1({
@@ -485,7 +227,7 @@ export async function v1UpdateCharacter(req, res, next) {
 /**
  * DELETE /v1/characters/:id
  */
-export async function v1DeleteCharacter(req, res, next) {
+export async function deleteCharacter(req, res, next) {
     try {
         const userId = requireAuthenticatedUserId(req);
         const characterId = req.params?.id || req.params?.characterId;
@@ -502,11 +244,11 @@ export async function v1DeleteCharacter(req, res, next) {
 /**
  * POST /v1/characters/:id/media
  */
-export async function v1AddCharacterMedia(req, res, next) {
+export async function addCharacterMedia(req, res, next) {
     try {
         const userId = requireAuthenticatedUserId(req);
         const characterId = req.params?.id || req.params?.characterId;
-        const parsed = validateSchema(V1_ADD_CHARACTER_MEDIA_SCHEMA, req.body || {}, "body");
+        const parsed = validateSchema(ADD_CHARACTER_MEDIA_SCHEMA, req.body || {}, "body");
 
         const sources = [
             req.file ? "file" : null,
@@ -553,7 +295,7 @@ export async function v1AddCharacterMedia(req, res, next) {
 /**
  * DELETE /v1/characters/:id/media/:media_id
  */
-export async function v1RemoveCharacterMedia(req, res, next) {
+export async function removeCharacterMedia(req, res, next) {
     try {
         const userId = requireAuthenticatedUserId(req);
         const characterId = req.params?.id || req.params?.characterId;
@@ -567,30 +309,6 @@ export async function v1RemoveCharacterMedia(req, res, next) {
         });
 
         return res.status(200).json({ data: receipt });
-    } catch (err) {
-        return next(err);
-    }
-}
-
-/**
- * POST /v1/characters/:id/generate-sheet
- */
-export async function v1GenerateCharacterSheet(req, res, next) {
-    try {
-        const userId = requireAuthenticatedUserId(req);
-        const characterId = req.params?.id || req.params?.characterId;
-        const parsed = validateSchema(V1_GENERATE_SHEET_SCHEMA, req.body || {}, "body");
-
-        const characterService = getCharacterService();
-        const receipt = await characterService.generateCharacterSheetV1({
-            characterId,
-            userId,
-            prompt: parsed.prompt ?? undefined,
-            references: parsed.references ?? [],
-            webhookUrl: parsed.webhook_url ?? null,
-        });
-
-        return res.status(202).json({ data: receipt });
     } catch (err) {
         return next(err);
     }

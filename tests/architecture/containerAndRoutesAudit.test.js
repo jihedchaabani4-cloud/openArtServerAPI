@@ -1,7 +1,7 @@
 import { describe, it, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import * as container from "../../src/container.js";
-import { db, assetService, projectReadService } from "../../src/container.js";
+import { db, assetService } from "../../src/container.js";
 import { WorkflowDispatchService } from "#generation/tools";
 import {
     AssetService,
@@ -17,13 +17,11 @@ import {
     CharacterMediaRepository,
 } from "#media/tools";
 import { TrashService } from "#workspace/tools";
-import { configureBilling, BillingNotFoundError } from "#billing/tools";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import http from "node:http";
-import apiRouter from "../../src/api/routes.js";
 import v1Router from "../../src/api/v1/routes.js";
 import { extractRoutes } from "../../scripts/dump-routes.js";
 import { supabase, supabaseAdmin } from "#shared/db/supabase.js";
@@ -77,22 +75,10 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
             "container.assetMediaService must hold assetService.authService"
         );
 
-        // 4. AssetUploadService and its attached AssetMediaService
-        assert.ok(container.assetUploadService, "container.assetUploadService must be instantiated");
-        assert.equal(
-            container.assetUploadService.mediaUploadService,
-            rootUploadService,
-            "assetUploadService.mediaUploadService must hold root mediaUploadService"
-        );
-        assert.ok(
-            container.assetUploadService.assetMediaService instanceof AssetMediaService,
-            "assetUploadService.assetMediaService must be instance of AssetMediaService"
-        );
-        assert.equal(
-            container.assetUploadService.assetMediaService.mediaUploadService,
-            rootUploadService,
-            "assetUploadService.assetMediaService must hold root mediaUploadService"
-        );
+        // 4. Legacy AssetUploadService & Dormant Billing are retired/unwired
+        assert.equal("assetUploadService" in container, false, "container.assetUploadService must be removed");
+        assert.equal("walletService" in container, false, "container.walletService must be unwired while billing is dormant");
+        assert.equal("failedOpsService" in container, false, "container.failedOpsService must be unwired while billing is dormant");
 
         // 5. ElementMediaService: standalone wiring (decoupled from workflowMediaService & workflow authService)
         assert.ok(container.db.elementMedia instanceof ElementMediaRepository, "container.db.elementMedia must be ElementMediaRepository");
@@ -161,6 +147,7 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
 
         const originalDbProjectsFindById = container.db.projects.findById;
         const originalDbProjectsFindByUser = container.db.projects.findByUser;
+        const originalDbProjectsFindOwned = container.db.projects.findOwnedProject;
         const originalDbAssetsCreate = container.db.assets.createAsset;
         const originalDbAssetsDeleteById = container.db.assets.deleteById;
         const originalDbAssetsFindById = container.db.assets.findById;
@@ -185,14 +172,16 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
                 };
             }
 
+            const validProjectId = "00000000-0000-4000-8000-000000000011";
             const mockAsset = {
                 id: "wf-wiring-new",
                 user_id: "user-wiring-1",
-                project_id: "proj-wiring-1",
+                project_id: validProjectId,
                 workflow_type: "UPLOAD",
             };
             container.db.projects.findById = async (id) => ({ id, user_id: "user-wiring-1" });
             container.db.projects.findByUser = async (uid, pid) => [{ id: pid, user_id: uid }];
+            container.db.projects.findOwnedProject = async (pid, uid) => ({ id: pid, user_id: uid });
             container.db.assets.createAsset = async (data) => ({ ...mockAsset, ...data });
             container.db.assets.findById = async () => mockAsset;
             container.db.assets.deleteById = async () => ({ deleted: true });
@@ -204,10 +193,10 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
             };
 
             await assert.rejects(
-                () => container.assetUploadService.uploadAsset({
+                () => container.assetService.createAssetWithOptionalMedia({
                     source: { buffer: VALID_PNG_BUFFER, originalName: "test-wiring-file.png" },
                     userId: "user-wiring-1",
-                    projectId: "proj-wiring-1",
+                    projectId: validProjectId,
                 }),
                 /Simulated DB failure during attach/
             );
@@ -225,6 +214,7 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
             }
             container.db.projects.findById = originalDbProjectsFindById;
             container.db.projects.findByUser = originalDbProjectsFindByUser;
+            container.db.projects.findOwnedProject = originalDbProjectsFindOwned;
             container.db.assets.createAsset = originalDbAssetsCreate;
             container.db.assets.findById = originalDbAssetsFindById;
             container.db.assets.deleteById = originalDbAssetsDeleteById;
@@ -336,13 +326,13 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
         );
         assert.equal(
             container.trashService.elementService,
-            container.elementService,
-            "trashService.elementService must hold container.elementService"
+            undefined,
+            "trashService must be strictly Asset-only and decoupled from elementService"
         );
         assert.equal(
             container.trashService.characterService,
-            container.characterService,
-            "trashService.characterService must hold container.characterService"
+            undefined,
+            "trashService must be strictly Asset-only and decoupled from characterService"
         );
         assert.equal(container.assetService.trashService, undefined, "assetService must not depend on trashService");
         assert.equal(container.elementService.trashService, undefined, "elementService must not depend on trashService");
@@ -366,29 +356,27 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
             undefined,
             "container.characterService.mediaIngestionService must be removed"
         );
-        assert.strictEqual(
-            container.assetUploadService.binaryIngestionService,
-            undefined,
-            "container.assetUploadService.binaryIngestionService must be removed"
-        );
     });
 
-    it("WorkflowDispatchService & workflowAdapters wiring: container exposes workflowDispatcher cleanly and removes legacy executionEngine/jobQueueService aliases", () => {
+    it("WorkflowDispatchService & workflowAdapters wiring: container exposes workflowDispatcher cleanly and decouples CharacterService from queue dispatch", () => {
         assert.ok(container.workflowDispatcher instanceof WorkflowDispatchService, "container.workflowDispatcher must be instance of WorkflowDispatchService");
         assert.ok(container.workflowAdapters && typeof container.workflowAdapters.completeMedia === "function", "container.workflowAdapters must expose domain adapters");
         assert.equal("executionEngine" in container, false, "container.executionEngine must be removed");
         assert.equal("jobQueueService" in container, false, "container.jobQueueService must be removed");
         assert.equal("v3Dispatcher" in container, false, "container.v3Dispatcher must be removed");
         assert.equal("useCaseService" in container, false, "container.useCaseService must be removed");
+        assert.equal("generationRequestService" in container, false, "container.generationRequestService must be removed");
+        assert.equal("generationService" in container, false, "container.generationService must be removed");
+        assert.equal("projectReadService" in container, false, "container.projectReadService must be removed");
         assert.equal(
-            container.generationRequestService.workflowDispatcher,
+            container.generationV1Service.workflowDispatcher,
             container.workflowDispatcher,
-            "generationRequestService must hold container.workflowDispatcher"
+            "generationV1Service must hold container.workflowDispatcher"
         );
         assert.equal(
-            container.characterService.generationService.workflowDispatcher,
-            container.workflowDispatcher,
-            "characterService.generationService must hold container.workflowDispatcher"
+            container.characterService.generationService,
+            undefined,
+            "characterService must be decoupled from queue dispatch (sheet generation runs via POST /v1/generations)"
         );
     });
 });
@@ -438,7 +426,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     const app = express();
     app.use(express.json());
     app.use("/v1", v1Router);
-    app.use("/api", apiRouter);
     app.use((req, res) => {
       res.status(404).json({ ok: false, message: "Route not found" });
     });
@@ -487,7 +474,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
   let origVerifyAsset;
   let origVerifyAssetBulk;
   let origVerifyMedia;
-  let origProjectReadVerifyMedia;
   let origDbProjectsFindByUser;
   let origDbProjectsFindById;
   let origDbProjectsFindOwnedProject;
@@ -508,7 +494,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
   let origDbFoldersListByProject;
   let origDbGenerationsFindOwnedById;
   let origDbGenerationsFindById;
-  let origWalletService;
   let origDevAuthBypass;
 
   let origSupabaseFrom;
@@ -563,11 +548,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       assetService.authService.verifyAssetOwnership = async () => false;
       assetService.authService.verifyAssetOwnershipBulk = async () => null;
       assetService.authService.verifyMediaOwnership = async () => false;
-    }
-
-    if (projectReadService) {
-      origProjectReadVerifyMedia = projectReadService._verifyMediaOwnership;
-      projectReadService._verifyMediaOwnership = async () => false;
     }
 
     if (db?.projects) {
@@ -640,15 +620,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       db.generations.findOwnedById = async () => null;
       db.generations.findById = async () => null;
     }
-
-    origWalletService = container.walletService;
-    configureBilling({
-      walletService: {
-        getTransactionV1: async () => {
-          throw new BillingNotFoundError("Transaction not found", { code: "transaction_not_found" });
-        },
-      },
-    });
   });
 
   afterEach(() => {
@@ -657,9 +628,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       if (origVerifyAsset) assetService.authService.verifyAssetOwnership = origVerifyAsset;
       if (origVerifyAssetBulk) assetService.authService.verifyAssetOwnershipBulk = origVerifyAssetBulk;
       if (origVerifyMedia) assetService.authService.verifyMediaOwnership = origVerifyMedia;
-    }
-    if (projectReadService && origProjectReadVerifyMedia) {
-      projectReadService._verifyMediaOwnership = origProjectReadVerifyMedia;
     }
     if (db?.projects) {
       if (origDbProjectsFindByUser) db.projects.findByUser = origDbProjectsFindByUser;
@@ -697,7 +665,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       if (origDbGenerationsFindOwnedById) db.generations.findOwnedById = origDbGenerationsFindOwnedById;
       if (origDbGenerationsFindById) db.generations.findById = origDbGenerationsFindById;
     }
-    configureBilling({ walletService: origWalletService });
     if (origSupabaseFrom) {
       supabase.from = origSupabaseFrom;
     }
@@ -863,14 +830,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     await assertV1ForeignNotFound(res, "DELETE /v1/characters/:id/media/:media_id");
   });
 
-  it("TEST R4-24: POST /v1/characters/:id/generate-sheet for foreign character returns 404 not_found_error", async () => {
-    const res = await reqAlice(`/v1/characters/${FOREIGN_CHAR_ID}/generate-sheet`, {
-      method: "POST",
-      body: JSON.stringify({ prompt: "Hacked sheet" }),
-    });
-    await assertV1ForeignNotFound(res, "POST /v1/characters/:id/generate-sheet");
-  });
-
   // Elements (/v1/elements/:id/*)
   it("TEST R4-25: GET /v1/elements/:id for foreign element returns 404 not_found_error", async () => {
     const res = await reqAlice(`/v1/elements/${FOREIGN_ELEM_ID}`);
@@ -927,15 +886,9 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     await assertV1ForeignNotFound(res, "POST /v1/generations/:id/cancel");
   });
 
-  // Wallet (/v1/wallet/transactions/:id)
-  it("TEST R4-33: GET /v1/wallet/transactions/:id for foreign transaction returns 404 not_found_error", async () => {
-    const res = await reqAlice(`/v1/wallet/transactions/${FOREIGN_TX_ID}`);
-    await assertV1ForeignNotFound(res, "GET /v1/wallet/transactions/:id");
-  });
+  // ── PART 1B: Retired Legacy & Dormant Billing Routes Return 404 ──
 
-  // ── PART 1B: Retired Phase-1 & Phase-2 Legacy Routes Return 404 ──
-
-  it("TEST R4-RETIRED: Retired Phase-1 and Phase-2 legacy /api/* business routes return 404", async () => {
+  it("TEST R4-RETIRED: Retired legacy /api/* routes, removed character generate-sheet, and dormant billing routes return 404", async () => {
     const retiredRequests = [
       { method: "GET", path: `/api/workflows/project-data/${FOREIGN_PROJ_ID}` },
       { method: "GET", path: `/api/v2/elements/${FOREIGN_ELEM_ID}` },
@@ -949,6 +902,10 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       { method: "GET", path: "/api/wallet/balance" },
       { method: "GET", path: "/api/wallet/price" },
       { method: "GET", path: "/api/payments/packages" },
+      { method: "POST", path: `/v1/characters/${FOREIGN_CHAR_ID}/generate-sheet`, body: JSON.stringify({ prompt: "test" }) },
+      { method: "GET", path: "/v1/wallet" },
+      { method: "GET", path: `/v1/wallet/transactions/${FOREIGN_TX_ID}` },
+      { method: "GET", path: "/v1/billing/packages" },
     ];
 
     for (const reqSpec of retiredRequests) {
@@ -979,7 +936,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       "DELETE /v1/characters/:id",
       "GET /v1/characters/:id",
       "PATCH /v1/characters/:id",
-      "POST /v1/characters/:id/generate-sheet",
       "POST /v1/characters/:id/media",
       "DELETE /v1/characters/:id/media/:media_id",
       "DELETE /v1/elements/:id",
@@ -1000,7 +956,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       "PATCH /v1/projects/:id",
       "DELETE /v1/trash/:asset_id",
       "POST /v1/trash/:asset_id/restore",
-      "GET /v1/wallet/transactions/:id",
     ]);
 
     const liveAuthParamRoutes = new Set();

@@ -86,8 +86,6 @@ export class WorkflowDispatchService {
     serverContext = null,
     jobId: explicitJobId = null,
     generationId = null,
-    billingReferenceId = null,
-    creditsHeld = null,
   } = {}) {
     const workflowOrId = workflow || useCaseId || workflowId;
     const mergedInput = mergeServerContext(input, serverContext);
@@ -114,8 +112,6 @@ export class WorkflowDispatchService {
 
     const resolvedWorkflowId = validation.workflowId;
     const resolvedGenerationId = generationId || serverContext?.generationId || null;
-    const resolvedBillingReferenceId = billingReferenceId || serverContext?.billingReferenceId || null;
-    const resolvedCreditsHeld = creditsHeld ?? serverContext?.creditsHeld ?? null;
     const resolvedRunId = runId || executionId || workflowRunId || resolvedGenerationId || randomUUID();
     const effectiveTraceId = traceId || resolvedRunId;
     const referenceId = idempotencyKey || `exec:${resolvedWorkflowId}:${userId || "anon"}:${resolvedRunId}`;
@@ -155,10 +151,6 @@ export class WorkflowDispatchService {
             traceId: effectiveTraceId,
             serverContext: opaqueServerContext,
             ...(resolvedGenerationId ? { generationId: resolvedGenerationId } : {}),
-            ...(resolvedBillingReferenceId ? { billingReferenceId: resolvedBillingReferenceId } : {}),
-            ...(resolvedCreditsHeld !== null && resolvedCreditsHeld !== undefined
-              ? { creditsHeld: resolvedCreditsHeld }
-              : {}),
             _context: jobContext,
           },
           { jobId }

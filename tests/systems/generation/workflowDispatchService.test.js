@@ -338,7 +338,6 @@ describe("WorkflowDispatchService & Pure ExecutionEngine — Separated Queue vs 
     const {
       sanitizeClientError,
       GenerationSafetyError,
-      GenerationHoldExpiredError,
       GenerationUpstreamError,
       GenerationValidationError,
     } = await import("../../../src/systems/generation/internal/errors.js");
@@ -359,11 +358,7 @@ describe("WorkflowDispatchService & Pure ExecutionEngine — Separated Queue vs 
     assert.equal(upstreamSanitized.category, "UPSTREAM_FAULT");
     assert.equal(upstreamSanitized.statusCode, 502);
     assert.ok(!/wavespeed|ltx|https|file\.js/i.test(upstreamSanitized.userMessage));
-
-    const holdSanitized = sanitizeClientError(new GenerationHoldExpiredError("Hold expired for media-1"));
-    assert.equal(holdSanitized.code, "HOLD_EXPIRED");
-    assert.equal(holdSanitized.category, "HOLD_EXPIRED");
-    assert.equal(holdSanitized.statusCode, 409);
+    assert.ok(!/credit|refund/i.test(upstreamSanitized.userMessage), "Dormant billing: userMessage must not reference credits/refunds");
 
     const sqlLeakSanitized = sanitizeClientError(
       new Error('SELECT * FROM media WHERE id = "123" relation "media" does not exist in supabase postgres')

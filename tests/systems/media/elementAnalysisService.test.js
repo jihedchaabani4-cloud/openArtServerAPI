@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { LLMService, llmService } from "../../../src/systems/models/internal/services/LLMService.js";
 import { LlmNode } from "../../../src/systems/workflow-engine/internal/nodes/index.js";
 import { ElementAnalysisService } from "#media/tools";
-import { createElement, analyzeElement, v1CreateElement } from "../../../src/systems/media/internal/elements/controllers/elementController.js";
-import { elementService, characterService, db } from "../../../src/container.js";
+import { createElement, analyzeElement } from "../../../src/systems/media/internal/elements/controllers/elementController.js";
+import { elementService, db } from "../../../src/container.js";
 import { redisConnection, workerRedisConnection } from "#shared/redis";
 
 // ─── Source: elementAnalysisBillingBoundary.test.js ───
@@ -169,7 +169,7 @@ describe("F1 — Element Analysis & LLMService Billing Context Boundary Tests", 
       };
 
       // 3A: Default auto_analyze (omitted -> false) MUST NOT invoke Vision LLM
-      await v1CreateElement(
+      await createElement(
         {
           user: { id: "user-auth-elem-999" },
           body: {
@@ -190,7 +190,7 @@ describe("F1 — Element Analysis & LLMService Billing Context Boundary Tests", 
       assert.strictEqual(llmCallCount, 0, "auto_analyze=false default must not trigger LLMService");
 
       // 3B: Explicit auto_analyze=true forwards authenticated userId to LLMService
-      await v1CreateElement(
+      await createElement(
         {
           user: { id: "user-auth-elem-999" },
           body: {
@@ -222,62 +222,22 @@ describe("F1 — Element Analysis & LLMService Billing Context Boundary Tests", 
     }
   });
 
-  // ── TEST 4: POST /api/v2/elements/analyze returns clean 500 SERVER_FAULT error if billing context is missing ──
-  it("TEST 4: POST /api/v2/elements/analyze returns 500 with clean error code when userId is missing", async () => {
+  // ── TEST 4: POST /v1/elements/:id/analyze forwards 401 unauthorized via next(err) when user is missing ──
+  it("TEST 4: POST /v1/elements/:id/analyze forwards 401 unauthorized via next(err) when userId is missing", async () => {
     const mockReq = {
-      user: null, // Missing billing context
-      body: {
-        projectId: "proj-1",
-        workflowId: "wf-1",
-        imageUrls: ["https://cdn.example.com/ref.png"],
-        elementName: "Sample",
-        elementType: "object",
-      },
+      user: null,
+      params: { id: "elem-1" },
+      body: { element_type: "object" },
     };
 
-    let responseStatusCode = null;
-    let responseBody = null;
-    const mockRes = {
-      status(code) {
-        responseStatusCode = code;
-        return this;
-      },
-      json(data) {
-        responseBody = data;
-        return this;
-      },
-    };
-
-    await analyzeElement(mockReq, mockRes);
-
-    assert.strictEqual(responseStatusCode, 500, "Must return HTTP 500 (SERVER_FAULT) for server billing invariant failure");
-    assert.strictEqual(responseBody?.error, true);
-    assert.strictEqual(responseBody?.code, "INTERNAL_ERROR", "Response must contain generic INTERNAL_ERROR code for client");
-    assert.ok(responseBody?.traceId, "Response must include traceId for debugging");
-    assert.strictEqual(responseBody?.category, "SERVER_FAULT");
-    assert.strictEqual(responseBody?.message, "An unexpected error occurred. Please try again later.", "Must return generic apology message to client");
-  });
-
-  // ── TEST 5: CharacterGenerationService forwards userId to LLMService ──
-  it("TEST 5: CharacterGenerationService forwards userId to LLMService", async () => {
-    let capturedUserId = null;
-    llmService.generate = async (params) => {
-      capturedUserId = params.userId;
-      return {
-        raw: JSON.stringify({ title: "Neon Samurai", description: "A cybernetic warrior", keywords: ["cyber", "neon"] }),
-        content: "A cybernetic warrior",
-        json: { title: "Neon Samurai", description: "A cybernetic warrior", keywords: ["cyber", "neon"] },
-        model: "gemini-3.1-flash-lite",
-      };
-    };
-
-    const result = await characterService.generateDescription({
-      concept: "Cybernetic Ronin",
-      userId: "user-char-auth-777",
+    let forwardedErr = null;
+    await analyzeElement(mockReq, {}, (err) => {
+      forwardedErr = err;
     });
 
-    assert.ok(result);
-    assert.strictEqual(capturedUserId, "user-char-auth-777", "generateDescription must forward userId to llmService");
+    assert.ok(forwardedErr, "Must forward error via next(err)");
+    assert.strictEqual(forwardedErr.statusCode, 401);
+    assert.strictEqual(forwardedErr.code, "unauthorized");
   });
 
   // ── TEST 6: Workflow run with LlmNode without userId fails with BILLING_CONTEXT_MISSING (no LLM call, no free execution) ──

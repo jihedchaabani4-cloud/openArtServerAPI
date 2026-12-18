@@ -1,14 +1,13 @@
 /**
- * @owns System 7: Elements
+ * @owns System 4: Media & Storage — Elements
  * ElementService
- * Application / Domain Service for standalone AI Elements (decoupled from `public.workflow`).
+ * Application / Domain Service for standalone AI Elements (decoupled from `public.assets`).
  *
  * Clean Architecture Boundary:
- *   - Orchestrates standalone Element lifecycle: create, read, update, favorite toggle, cover switch, delete, prompt-building.
+ *   - Orchestrates standalone Element lifecycle: create, read, update, favorite toggle, cover switch, delete.
  *   - Coordinates with ElementMediaService & ElementMediaRepository (`public.element_media`).
  *   - `element_media.is_cover` is the single source of truth for Element Cover.
  *   - Reference images are dynamically derived from `element_media`.
- *   - Zero reads/writes to `public.workflow` or `public.workflow_media`.
  */
 
 import { randomUUID } from "node:crypto";
@@ -26,7 +25,6 @@ import { MediaRepository, hasInFlightMedia } from "../../media/tools.js";
 import { MediaConflictError } from "../../errors.js";
 import { ElementMediaService, getElementMaxMedia } from "./ElementMediaService.js";
 import { ElementAnalysisService } from "./ElementAnalysisService.js";
-import promptBuilderProService, { extractElementTokens } from "./promptBuilderProService.js";
 import {
     resolveElementCoverMedia,
     toV1ElementDto,
@@ -1228,44 +1226,6 @@ export class ElementService {
      */
     async addImageToElement({ elementId, imageUrl, file, mediaId, projectId, userId }) {
         return this.mediaService.addReferenceMedia({ elementId, imageUrl, file, mediaId, projectId, userId });
-    }
-
-    // ── PROMPT BUILDING ────────────────────────────────────────────────────────
-
-    /**
-     * Resolve @ElementName tokens and build generation prompt payload.
-     */
-    async buildPromptPayload({ userPrompt, elements = [], elementIds = [], projectId }) {
-        const resolvedElements = [...elements];
-
-        for (const id of elementIds) {
-            const elem = await this.db.elements.findById(id);
-            if (elem) resolvedElements.push(elem);
-        }
-
-        // Resolve @ElementName tokens from DB using this instance's getElementContextForPrompt
-        if (projectId && typeof userPrompt === "string") {
-            const tokens = extractElementTokens(userPrompt);
-            for (const token of tokens) {
-                try {
-                    const ctx = await this.getElementContextForPrompt({ nameOrId: token, projectId });
-                    if (ctx) {
-                        resolvedElements.push({
-                            name:             ctx.name,
-                            description:      ctx.description,
-                            reference_images: ctx.referenceImageUrls,
-                            _contextNote:     ctx.contextNote,
-                        });
-                    } else {
-                        logger.warn({ token, projectId }, `[ElementService] @${token} not found in project ${projectId} — skipping`);
-                    }
-                } catch (err) {
-                    logger.warn({ token, projectId, error: err.message }, `[ElementService] Failed to resolve @${token}`);
-                }
-            }
-        }
-
-        return promptBuilderProService.buildMultiElementPayload({ userPrompt, elements: resolvedElements });
     }
 }
 

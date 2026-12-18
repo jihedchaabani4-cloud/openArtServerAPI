@@ -1,38 +1,46 @@
 import "dotenv/config";
 import { useCaseWorker, handleUseCaseWorkerFailure } from "./useCaseWorker.js";
-import { runReservationReaper } from "#billing/tools";
+import { getSweepStalePlaceholders } from "../services/serviceAccessor.js";
 import { createLogger, envConfig } from "#shared";
 
 const workerLogger = createLogger("worker");
 
-const REAPER_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+const SWEEPER_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 
-export async function startReaper() {
-  workerLogger.info({ interval: REAPER_INTERVAL_MS }, "[Reaper] Starting reservation reaper loop");
+export async function startStalePlaceholderSweeper() {
+  const sweepFn = getSweepStalePlaceholders();
+  if (typeof sweepFn !== "function") {
+    return;
+  }
+
+  workerLogger.info({ interval: SWEEPER_INTERVAL_MS }, "[Sweeper] Starting stale placeholder recovery loop");
 
   try {
-    const count = await runReservationReaper();
+    const count = await sweepFn();
     if (count > 0) {
-      workerLogger.warn({ count }, `[Reaper] Boot sweep: released ${count} orphaned billing hold(s)`);
+      workerLogger.warn({ count }, `[Sweeper] Boot sweep: marked ${count} stale placeholder(s) failed`);
     }
   } catch (err) {
-    workerLogger.error({ err: err.message }, "[Reaper] Boot sweep failed");
+    workerLogger.error({ err: err.message }, "[Sweeper] Boot sweep failed");
   }
 
   // Supports DISABLE_IN_PROCESS_REAPER=true for multi-replica deployments
   if (!envConfig.disableInProcessReaper && !envConfig.isTest) {
-    setInterval(async () => {
+    const timer = setInterval(async () => {
       try {
-        await runReservationReaper();
+        await sweepFn();
       } catch (err) {
-        workerLogger.error({ err: err.message }, "[Reaper] Scheduled sweep failed");
+        workerLogger.error({ err: err.message }, "[Sweeper] Scheduled sweep failed");
       }
-    }, REAPER_INTERVAL_MS);
+    }, SWEEPER_INTERVAL_MS);
+    if (typeof timer.unref === "function") {
+      timer.unref();
+    }
   }
 }
 
 if (!envConfig.isTest) {
-  startReaper();
+  startStalePlaceholderSweeper();
 }
 
 export { useCaseWorker as worker, useCaseWorker, handleUseCaseWorkerFailure };

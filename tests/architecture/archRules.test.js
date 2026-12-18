@@ -599,11 +599,9 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
       assert.ok(workflowExec);
       assert.ok(!workflowExec.text.includes("workflowRunner.js"));
 
-      // Pair 2: promptBuilderProService -> ElementService (must not exist)
+      // Pair 2: promptBuilderProService retired in ADR-0018 (must not exist)
       const promptBuilder = files.find((f) => f.rel === "src/systems/media/internal/elements/services/promptBuilderProService.js");
-      assert.ok(promptBuilder);
-      assert.ok(!promptBuilder.text.includes("elementService.js"));
-      assert.ok(!promptBuilder.text.includes("ElementService.js"));
+      assert.equal(promptBuilder, undefined);
 
       // Pair 3: catalogPresentation -> models/index.js (must not exist)
       const catalogPres = files.find((f) => f.rel === "src/systems/models/internal/services/catalogPresentation.js");

@@ -349,56 +349,16 @@ export class GenerationSafetyError extends GenerationValidationError {
     }
 }
 
-export class GenerationHoldExpiredError extends GenerationError {
-    constructor(message = "Cannot complete media because its credit hold has expired", { mediaId = null, context = {} } = {}) {
-        super("HOLD_EXPIRED", message, {
-            type: "OPERATIONAL",
-            category: "HOLD_EXPIRED",
-            statusCode: 409,
-            retryable: false,
-            billingAction: "NONE",
-            context: { mediaId, ...context },
-        });
-        this.name = "GenerationHoldExpiredError";
-        this.code = "HOLD_EXPIRED";
-        this.errorCode = "HOLD_EXPIRED";
-        this.category = "HOLD_EXPIRED";
-        this.statusCode = 409;
-        this.status = 409;
-        this.retryable = false;
-        this.isInternal = false;
-        this.mediaId = mediaId;
-    }
-}
-
 /**
- * Classifies and sanitizes any error for billable Generation jobs.
- * Reuses `#shared` neutral scrubbing/classification and formats Generation-specific
- * `HOLD_EXPIRED` (409) and credit-refund copy strictly at the Generation seam.
+ * Classifies and sanitizes any error for Generation jobs.
+ * Reuses `#shared` neutral scrubbing/classification strictly at the Generation seam.
  */
 export function sanitizeClientError(err) {
-    const rawCode = String(err?.code || err?.errorCode || "").trim();
-    const rawCategory = String(err?.category || "").toUpperCase();
-    const rawStatus = Number(err?.statusCode || err?.status || 0);
-
-    // Generation-specific billing hold expiration (409)
-    if (rawCode === "HOLD_EXPIRED" || rawCategory === "HOLD_EXPIRED" || rawStatus === 409) {
-        const msg = "Generation session expired before completion. Your credits have been refunded.";
-        return {
-            code: "HOLD_EXPIRED",
-            category: "HOLD_EXPIRED",
-            statusCode: 409,
-            retryable: false,
-            message: msg,
-            userMessage: msg,
-        };
-    }
-
     const base = sanitizePublicError(err);
 
     if (base.code === "SAFETY_CHECK_UNAVAILABLE" && base.category !== "RATE_LIMIT") {
         const userMessage =
-            "Safety check service is temporarily unavailable. Your credits have been refunded. Please try again shortly.";
+            "Safety check service is temporarily unavailable. Please try again shortly.";
         return { ...base, message: userMessage, userMessage };
     }
 
@@ -416,7 +376,7 @@ export function sanitizeClientError(err) {
 
     if (base.code === "PROVIDER_QUOTA_EXCEEDED") {
         const userMessage =
-            "This model is temporarily unavailable due to upstream provider maintenance. Your credits have been refunded. Please select a different model.";
+            "This model is temporarily unavailable due to upstream provider maintenance. Please select a different model.";
         return { ...base, message: userMessage, userMessage };
     }
 
@@ -426,7 +386,7 @@ export function sanitizeClientError(err) {
     }
 
     if (base.category === "UPSTREAM_FAULT") {
-        const userMessage = "Generation failed due to a temporary service issue. Your credits have been refunded.";
+        const userMessage = "Generation failed due to a temporary service issue.";
         return {
             ...base,
             code: base.code === "UPSTREAM_ERROR" ? "GENERATION_UPSTREAM_ERROR" : base.code,
@@ -437,7 +397,7 @@ export function sanitizeClientError(err) {
 
     if (base.category === "SERVER_FAULT") {
         const fallbackMessage =
-            "Generation failed due to an unexpected internal error. Your credits have been refunded.";
+            "Generation failed due to an unexpected internal error.";
         return { ...base, message: fallbackMessage, userMessage: fallbackMessage };
     }
 
@@ -480,7 +440,6 @@ export default {
     GenerationQueueDispatchError,
     GenerationUpstreamError,
     GenerationSafetyError,
-    GenerationHoldExpiredError,
     sanitizeClientError,
     CompilationError,
     throwCompilationErrors,

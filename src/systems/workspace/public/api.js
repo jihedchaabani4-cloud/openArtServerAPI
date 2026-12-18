@@ -14,6 +14,7 @@ import * as projectsController from "../internal/controllers/projectsController.
 import * as foldersController from "../internal/controllers/foldersController.js";
 import * as trashController from "../internal/controllers/trashController.js";
 import { requireAuth, rateLimit } from "#identity/tools";
+export { v1OpenApiRoutes } from "../internal/schemas/v1OpenApiRoutes.js";
 
 // ── Projects Router (/v1/projects) ──────────────────────────────────
 export const projectsRouter = express.Router();

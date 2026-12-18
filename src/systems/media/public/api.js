@@ -25,8 +25,18 @@ import * as assetsController from "../internal/assets/controllers/assetsControll
 import * as characterController from "../internal/characters/controllers/characterController.js";
 import * as elementController from "../internal/elements/controllers/elementController.js";
 import { preUploadElementCapacityGuard } from "../internal/elements/middleware/elementUploadGuard.js";
+import { mediaOpenApiRoutes } from "../internal/media/schemas.js";
+import { assetsOpenApiRoutes } from "../internal/assets/schemas.js";
+import { charactersOpenApiRoutes } from "../internal/characters/schemas.js";
+import { elementsOpenApiRoutes } from "../internal/elements/schemas.js";
 
 export { createUploadMiddleware };
+export const v1OpenApiRoutes = [
+    ...mediaOpenApiRoutes,
+    ...assetsOpenApiRoutes,
+    ...charactersOpenApiRoutes,
+    ...elementsOpenApiRoutes,
+];
 
 export const mediaRouter = Router();
 export const assetsRouter = Router();

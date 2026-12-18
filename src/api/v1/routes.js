@@ -27,6 +27,7 @@ import { modelsRouter } from "#models/api";
 import { v1Headers } from "./middleware/v1Headers.js";
 import { idempotencyMiddleware } from "./middleware/idempotency.js";
 import { v1NotFoundHandler, v1ErrorHandler } from "./middleware/v1ErrorHandler.js";
+import docsRouter from "../docs/router.js";
 
 const v1Router = express.Router();
 
@@ -61,6 +62,9 @@ v1Router.use("/generations", generationsMount);
 
 // ── System 2: Models Discovery & Pricing (/v1/models) ────────────────────────
 v1Router.use("/models",      modelsRouter);
+
+// ── Interactive OpenAPI 3.1 Spec & Scalar Docs (/v1/openapi.json, /v1/docs) ──
+v1Router.use(docsRouter);
 
 // ── Terminal `/v1` 404 & Canonical Error Envelope Handlers ───────────────────
 v1Router.use(v1NotFoundHandler);

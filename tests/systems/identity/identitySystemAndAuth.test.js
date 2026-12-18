@@ -68,7 +68,7 @@ describe("System 5: Identity & Auth (#identity/tools and #identity/api)", () => 
       "walletRateLimit",
     ].sort();
     assert.deepEqual(Object.keys(identityToolsNamespace).sort(), expectedToolsExports);
-    assert.deepEqual(Object.keys(identityApiNamespace).sort(), ["authRouter"]);
+    assert.deepEqual(Object.keys(identityApiNamespace).sort(), ["authRouter", "v1OpenApiRoutes"]);
 
     // Forbidden test hooks, legacy bags, and unused helpers must never leak
     for (const forbidden of [

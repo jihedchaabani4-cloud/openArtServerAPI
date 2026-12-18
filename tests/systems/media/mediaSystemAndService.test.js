@@ -213,10 +213,10 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
     });
 
     describe("4. Media Public API & Tools Sealed Surface (#media/api, #media/tools)", () => {
-        it("seals #media/api to exact production /v1 surface (assetsRouter, charactersRouter, createUploadMiddleware, elementsRouter, mediaRouter)", () => {
+        it("seals #media/api to exact production /v1 surface (assetsRouter, charactersRouter, createUploadMiddleware, elementsRouter, mediaRouter, v1OpenApiRoutes)", () => {
             assert.deepEqual(
                 Object.keys(mediaApiNamespace).sort(),
-                ["assetsRouter", "charactersRouter", "createUploadMiddleware", "elementsRouter", "mediaRouter"]
+                ["assetsRouter", "charactersRouter", "createUploadMiddleware", "elementsRouter", "mediaRouter", "v1OpenApiRoutes"]
             );
             assert.equal(typeof assetsRouter, "function");
             assert.equal(typeof charactersRouter, "function");

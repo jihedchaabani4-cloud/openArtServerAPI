@@ -10,6 +10,7 @@ import express from "express";
 
 import * as generationsV1Controller from "../internal/controllers/generationsV1Controller.js";
 import { requireAuth, rateLimit } from "#identity/tools";
+export { v1OpenApiRoutes } from "../internal/schemas/v1OpenApiRoutes.js";
 
 // ── Unified /v1/generations Router ───────────────────────────────────────────
 export const generationsRouter = express.Router();

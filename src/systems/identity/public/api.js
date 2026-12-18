@@ -13,6 +13,7 @@ import {
   getMe,
   logout,
 } from "../internal/controllers/authController.js";
+export { v1OpenApiRoutes } from "../internal/schemas/v1OpenApiRoutes.js";
 
 export const authRouter = Router();
 

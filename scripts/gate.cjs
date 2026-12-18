@@ -51,6 +51,7 @@ function npmTest() {
 
 runNode('arch-check (no new violations)', 'arch-check.cjs');
 runNode('service catalog up to date', 'gen-service-catalog.cjs', ['--check']);
+runNode('openapi & postman parity', 'gen-openapi.cjs', ['--check']);
 runNode('doc paths exist', 'check-doc-paths.cjs');
 secretsScan();
 if (!fast) npmTest(); else results.push({ name: 'npm test', status: 'SKIP', out: '', detail: '--fast' });

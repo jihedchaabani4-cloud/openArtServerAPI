@@ -45,6 +45,7 @@ describe("System 8: Workspace — Sealed Public Surface Contract", () => {
             "foldersRouter",
             "projectsRouter",
             "trashRouter",
+            "v1OpenApiRoutes",
         ];
         assert.deepEqual(Object.keys(workspaceApiNamespace).sort(), expectedApiExports);
 

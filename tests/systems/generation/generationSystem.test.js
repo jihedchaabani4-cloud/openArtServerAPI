@@ -43,6 +43,7 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
     it("seals #generation/api and #generation/tools to exact production surface (zero handler leaks or internal V3 exports)", () => {
         const expectedApiExports = [
             "generationsRouter",
+            "v1OpenApiRoutes",
         ].sort();
         const expectedToolsExports = [
             "GenerationRepository",
@@ -379,8 +380,8 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
 {
 describe("Generation API Boundary & Separation Tests", () => {
 
-  it("TEST 1: #generation/api seals to unified generationsRouter with zero legacy image/video routers", () => {
-    assert.deepStrictEqual(Object.keys(generationApiNamespace), ["generationsRouter"]);
+  it("TEST 1: #generation/api seals to unified generationsRouter + v1OpenApiRoutes with zero legacy image/video routers", () => {
+    assert.deepStrictEqual(Object.keys(generationApiNamespace).sort(), ["generationsRouter", "v1OpenApiRoutes"]);
     assert.strictEqual(generationApiNamespace.imagesRouter, undefined);
     assert.strictEqual(generationApiNamespace.videoRouter, undefined);
   });

@@ -49,8 +49,8 @@ after(async () => {
 // ── 1. Gateway Sealing Contract ──────────────────────────────────────────────
 
 describe("P2-T5 — Sealed #generation/api & #generation/tools Gateways", () => {
-  it("seals #generation/api to ONLY generationsRouter (retires imagesRouter & videoRouter)", () => {
-    assert.deepEqual(Object.keys(generationApiNamespace), ["generationsRouter"]);
+  it("seals #generation/api to generationsRouter + v1OpenApiRoutes (retires imagesRouter & videoRouter)", () => {
+    assert.deepEqual(Object.keys(generationApiNamespace).sort(), ["generationsRouter", "v1OpenApiRoutes"]);
     assert.equal(typeof generationsRouter, "function");
     assert.equal(generationApiNamespace.imagesRouter, undefined);
     assert.equal(generationApiNamespace.videoRouter, undefined);

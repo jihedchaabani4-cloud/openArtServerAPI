@@ -36,6 +36,7 @@
         "dev:full": "concurrently \"npm run dev:api\" \"npm run dev:worker\"",
         "gate": "node scripts/gate.cjs",
         "catalog": "node scripts/gen-service-catalog.cjs",
+        "openapi": "node scripts/gen-openapi.cjs",
         "arch": "node scripts/arch-check.cjs"
     },
     "dependencies": {
@@ -44,6 +45,7 @@
         "@higgsfield/client": "^0.2.6",
         "@huggingface/inference": "^4.13.13",
         "@runwayml/sdk": "^4.29.0",
+        "@scalar/express-api-reference": "^0.10.51",
         "@supabase/supabase-js": "^2.97.0",
         "@upstash/redis": "^1.37.0",
         "ajv": "^8.20.0",

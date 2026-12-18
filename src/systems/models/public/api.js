@@ -26,4 +26,5 @@ router.get("/:key/schema", getModelSchema);
 router.post("/:key/estimate", estimateModel);
 
 export const modelsRouter = router;
+export { v1OpenApiRoutes } from "../internal/schemas/v1OpenApiRoutes.js";
 export default router;

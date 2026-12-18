@@ -10,7 +10,7 @@ import { walletService, characterService, elementService } from "../../../src/co
 import { redisConnection, workerRedisConnection } from "#shared/redis";
 import { requireAuth, rateLimit, walletRateLimit } from "#identity/tools";
 import { resetLimitersForTest, setLimiterForTest } from "../../../src/systems/identity/internal/middleware/rateLimit.js";
-import { paymentsRouter } from "#billing/api";
+import { billingRouter } from "#billing/api";
 import { charactersRouter as characterRouter, elementsRouter as elementRouter } from "#media/api";
 import { v1Headers } from "../../../src/api/v1/middleware/v1Headers.js";
 import { v1NotFoundHandler, v1ErrorHandler } from "../../../src/api/v1/middleware/v1ErrorHandler.js";
@@ -818,10 +818,10 @@ describe("RC1.4-D1.2 — Rate Limiter Outage Policy Boundary Tests", () => {
     }
   });
 
-  it("TEST D1.2-4: Payments webhook is never rate limited", () => {
-    // Inspect paymentsRouter stack: no rateLimit or walletRateLimit middleware exists
-    const webhookLayer = paymentsRouter.stack.find(
-      (layer) => layer.route && layer.route.path === "/webhook"
+  it("TEST D1.2-4: Billing LemonSqueezy webhook is never rate limited", () => {
+    // Inspect billingRouter stack: no rateLimit or walletRateLimit middleware exists on webhook
+    const webhookLayer = billingRouter.stack.find(
+      (layer) => layer.route && layer.route.path === "/webhooks/lemonsqueezy"
     );
     assert.ok(webhookLayer, "Webhook route must be registered");
     const middlewareNames = webhookLayer.route.stack.map((s) => s.name);

@@ -1,6 +1,19 @@
-import { getWalletService, getCreditPackage, resolvePackageCredits } from "../services/serviceAccessor.js";
+/**
+ * System 3: Billing & Wallet — /v1/billing Controller (Internal)
+ *
+ * Pure HTTP adapter for credit packages, Lemon Squeezy checkout creation,
+ * cursor-paginated purchases, and raw-buffer HMAC-verified Lemon Squeezy webhooks.
+ * Emits canonical /v1 { data } / { data, meta } envelopes in 100% snake_case and
+ * forwards all errors to Express error middleware via next(err).
+ */
+import { createLogger, validateSchema, z } from "#shared";
 import { getAuthUserById } from "#identity/tools";
-import { createLogger } from "#shared";
+import { getWalletService, getCreditPackage, resolvePackageCredits } from "../services/serviceAccessor.js";
+import {
+    BillingError,
+    BillingValidationError,
+    BillingNotFoundError,
+} from "../errors.js";
 import {
     buildModelsComparison,
     fetchPackagesFromDB,
@@ -10,215 +23,316 @@ import {
 
 const paymentsLogger = createLogger("payments_controller");
 
-// ─── Controllers ──────────────────────────────────────────────────────────────
+const CheckoutBodySchema = z
+    .object({
+        package_id: z.string().trim().min(1, "package_id is required.").max(128),
+    })
+    .strict();
+
+function parseIncludeComparison(rawValue) {
+    if (rawValue === undefined || rawValue === null || rawValue === "") {
+        return false;
+    }
+    if (typeof rawValue === "boolean") {
+        return rawValue;
+    }
+    if (typeof rawValue === "string") {
+        const lower = rawValue.trim().toLowerCase();
+        if (lower === "true") return true;
+        if (lower === "false") return false;
+    }
+    throw new BillingValidationError("include_comparison must be a boolean ('true' or 'false').", {
+        code: "invalid_parameter",
+        param: "include_comparison",
+    });
+}
 
 /**
- * GET /api/payments/packages
- * Returns available credit packages from Supabase (no sensitive data).
+ * GET /v1/billing/packages
+ * Public catalog of active credit packages (PUBLIC_PACKAGE_FIELDS only).
+ * Sets Cache-Control: public, max-age=300 on 200 responses.
+ * Omits meta.models_comparison unless `?include_comparison=true`.
  */
-export async function getCreditPackages(req, res) {
+export async function getCreditPackages(req, res, next) {
     try {
+        const includeComparison = parseIncludeComparison(req.query?.include_comparison);
         const packages = await fetchPackagesFromDB();
 
         if (!packages) {
-            return res.status(503).json({ ok: false, message: "Could not load packages" });
+            throw new BillingError("SERVICE_UNAVAILABLE", "Could not load credit packages.", {
+                statusCode: 503,
+                retryable: true,
+            });
         }
 
-        const safe = packages.map(toPublicPackage);
-        const modelsComparison = buildModelsComparison(safe);
+        const data = packages.map(toPublicPackage);
+        res.setHeader("Cache-Control", "public, max-age=300");
 
-        return res.status(200).json({ ok: true, packages: safe, modelsComparison });
+        if (includeComparison) {
+            const models_comparison = buildModelsComparison(data);
+            return res.status(200).json({
+                data,
+                meta: { models_comparison },
+            });
+        }
+
+        return res.status(200).json({ data });
     } catch (err) {
-        paymentsLogger.error({ event: "payments.getCreditPackages_error", err: err?.message || String(err) }, "getCreditPackages error");
-        return res.status(500).json({ ok: false, message: "Internal server error" });
+        paymentsLogger.error(
+            { event: "payments.getCreditPackages_error", err: err?.message || String(err) },
+            "getCreditPackages error"
+        );
+        return next(err);
     }
 }
 
 /**
- * POST /api/payments/checkout
- * Returns the Lemon Squeezy checkout URL for the chosen package.
- * Embeds the user's ID and email in the checkout URL for webhook identification.
- *
- * Body: { packageId: "pack_100" | "pack_500" | "pack_1000" }
+ * POST /v1/billing/checkout
+ * Validates strict snake_case `{ package_id }` and returns 201 Created with the
+ * Lemon Squeezy checkout URL embedding user_id, package_id, and email.
  */
-export async function getCheckoutUrl(req, res) {
+export async function createCheckout(req, res, next) {
     try {
         const userId = req.user?.id;
-        const { packageId } = req.body;
+        const { package_id: packageId } = validateSchema(CheckoutBodySchema, req.body ?? {}, "body");
 
-        if (!packageId) {
-            return res.status(400).json({ ok: false, message: "packageId is required" });
-        }
-
-        // Fetch the specific package via Billing capability
-        let pkg;
-        try {
-            pkg = await getCreditPackage(packageId);
-        } catch (error) {
-            paymentsLogger.error({ event: "payments.fetch_package_error", packageId, err: error.message }, "DB error fetching package");
-            return res.status(500).json({ ok: false, message: "Database error" });
-        }
-
+        const pkg = await getCreditPackage(packageId);
         if (!pkg) {
-            return res.status(404).json({ ok: false, message: "Package not found or inactive" });
-        }
-
-        if (!pkg.checkout_url) {
-            return res.status(503).json({
-                ok: false,
-                message: "Checkout URL not configured for this package",
+            throw new BillingNotFoundError("Credit package not found or inactive.", {
+                code: "package_not_found",
+                context: { packageId },
             });
         }
 
-        // Get the user's email via Identity tools
-        const user = await getAuthUserById(userId);
-
-        if (!user) {
-            return res.status(400).json({ ok: false, message: "Could not resolve user" });
+        if (!pkg.checkout_url) {
+            throw new BillingError("SERVICE_UNAVAILABLE", "Checkout URL not configured for this package.", {
+                statusCode: 503,
+                retryable: true,
+                context: { packageId },
+            });
         }
 
-        // Build checkout URL with pre-filled email & user_id for webhook identification
+        const user = req.user?.email
+            ? { id: userId, email: req.user.email }
+            : await getAuthUserById(userId);
+
+        if (!user) {
+            throw new BillingValidationError("Could not resolve authenticated user.", {
+                code: "user_not_resolved",
+            });
+        }
+
         const url = new URL(pkg.checkout_url);
         if (user.email) url.searchParams.set("checkout[email]", user.email);
         url.searchParams.set("checkout[custom][user_id]", userId);
         url.searchParams.set("checkout[custom][package_id]", pkg.id);
 
-        paymentsLogger.info({ event: "payments.checkout_url_generated", userId, packageId: pkg.id }, "Checkout URL generated");
+        paymentsLogger.info(
+            { event: "payments.checkout_url_generated", userId, packageId: pkg.id },
+            "Checkout URL generated"
+        );
 
-        return res.status(200).json({
-            ok: true,
-            checkoutUrl: url.toString(),
-            package: {
-                id: pkg.id,
-                credits: pkg.credits,
-                price: pkg.price,
-                label: pkg.label,
+        return res.status(201).json({
+            data: {
+                checkout_url: url.toString(),
+                package: {
+                    id: pkg.id,
+                    label: pkg.label,
+                    credits: Number(pkg.credits),
+                    price: Number(pkg.price),
+                    currency: pkg.currency ?? "USD",
+                },
             },
         });
     } catch (err) {
-        paymentsLogger.error({ event: "payments.getCheckoutUrl_error", err: err?.message || String(err) }, "getCheckoutUrl error");
-        return res.status(500).json({ ok: false, message: "Internal server error" });
+        paymentsLogger.error(
+            { event: "payments.createCheckout_error", err: err?.message || String(err) },
+            "createCheckout error"
+        );
+        return next(err);
     }
 }
 
 /**
- * POST /api/payments/webhook
- * Receives order events from Lemon Squeezy.
- * Secured by HMAC-SHA256 signature verification.
- *
- * Handles: order_created
+ * GET /v1/billing/purchases
+ * Returns cursor-paginated Lemon Squeezy credit purchases for the authenticated user.
  */
-export async function handleWebhook(req, res) {
-    if (!Buffer.isBuffer(req.body)) {
-        paymentsLogger.warn({ event: "payments.webhook_rejected", reason: "not_raw_buffer" }, "Webhook rejected: body is not a raw Buffer");
-        return res.status(400).json({ ok: false, message: "Raw body buffer required" });
-    }
-    const signature = req.headers["x-signature"];
-
-    // ① Verify signature strictly over raw Buffer
-    const isValid = verifyWebhookSignature(req.body, signature);
-    if (!isValid) {
-        paymentsLogger.warn({ event: "payments.webhook_rejected", reason: "invalid_signature" }, "Webhook rejected: invalid signature");
-        return res.status(401).json({ ok: false, message: "Invalid signature" });
-    }
-
-    let event;
-    try {
-        event = JSON.parse(req.body.toString("utf8"));
-    } catch {
-        return res.status(400).json({ ok: false, message: "Invalid JSON body" });
-    }
-
-    const eventName = event?.meta?.event_name;
-    paymentsLogger.info({ event: "payments.webhook_received", eventName }, "Webhook received");
-
-    // ② Only handle order_created
-    if (eventName !== "order_created") {
-        return res.status(200).json({ ok: true, message: `Event ${eventName} ignored` });
-    }
-
-    try {
-        const customData = event?.meta?.custom_data || {};
-        const userId = customData.user_id;
-        const packageId = customData.package_id;
-        const orderId = String(event?.data?.id);
-        const variantId = String(event?.data?.attributes?.first_order_item?.variant_id);
-        const orderStatus = event?.data?.attributes?.status;
-
-        // ③ Only process paid orders
-        if (orderStatus !== "paid") {
-            paymentsLogger.info({ event: "payments.order_skipped", orderId, orderStatus }, "Order not paid, skipping");
-            return res.status(200).json({ ok: true, message: "Order not paid, skipped" });
-        }
-
-        if (!userId) {
-            paymentsLogger.error({ event: "payments.webhook_missing_user_id", orderId }, "Webhook missing user_id in custom_data");
-            return res.status(400).json({ ok: false, message: "Missing user_id" });
-        }
-
-        // ④ Look up credits from Billing using variantId first, then packageId as fallback
-        const creditsToAdd = await resolvePackageCredits({ variantId, packageId });
-
-        if (!creditsToAdd) {
-            paymentsLogger.error({ event: "payments.unknown_variant", variantId, packageId }, "Unknown product variant");
-            return res.status(400).json({ ok: false, message: "Unknown product variant" });
-        }
-
-        // ⑤ Credit the wallet (idempotent via referenceId = orderId)
-        const referenceId = `ls_order_${orderId}`;
-        const walletService = req.walletService || getWalletService();
-
-        await walletService.credit({
-            userId,
-            amount: creditsToAdd,
-            referenceId,
-            metadata: {
-                source: "lemon_squeezy",
-                orderId,
-                variantId,
-                packageId: packageId || null,
-            },
-        });
-
-        paymentsLogger.info({ event: "payments.credits_credited", userId, creditsToAdd, orderId }, "Credits added to wallet");
-
-        return res.status(200).json({ ok: true, message: "Credits added successfully" });
-    } catch (err) {
-        if (err?.code === "DUPLICATE_TRANSACTION") {
-            paymentsLogger.info({ event: "payments.webhook_duplicate", err: err.message }, "Webhook replayed, already processed");
-            return res.status(200).json({ ok: true, message: "Already processed" });
-        }
-
-        paymentsLogger.error({ event: "payments.webhook_error", err: err?.message || String(err) }, "Webhook processing error");
-        return res.status(500).json({ ok: false, message: "Failed to process payment" });
-    }
-}
-
-/**
- * GET /api/payments/history
- * Returns the user's purchase history (last 20 CREDIT transactions).
- */
-export async function getPurchaseHistory(req, res) {
+export async function listPurchases(req, res, next) {
     try {
         const userId = req.user?.id;
         const walletService = req.walletService || getWalletService();
+        const result = await walletService.listPurchasesV1({
+            userId,
+            limit: req.query?.limit,
+            cursor: req.query?.cursor ?? null,
+        });
 
-        const transactions = await walletService.getTransactions(userId, 20, 0);
-
-        const purchases = transactions
-            .filter((tx) => tx.type === "CREDIT" && tx.metadata?.source === "lemon_squeezy")
-            .map((tx) => ({
-                id: tx.id,
-                credits: tx.amount,
-                orderId: tx.metadata?.orderId,
-                packageId: tx.metadata?.packageId,
-                date: tx.created_at,
-                status: tx.status,
-            }));
-
-        return res.status(200).json({ ok: true, purchases });
+        return res.status(200).json({
+            data: result.data,
+            meta: result.meta,
+        });
     } catch (err) {
-        paymentsLogger.error({ event: "payments.getPurchaseHistory_error", err: err?.message || String(err) }, "getPurchaseHistory error");
-        return res.status(500).json({ ok: false, message: "Internal server error" });
+        paymentsLogger.error(
+            { event: "payments.listPurchases_error", err: err?.message || String(err) },
+            "listPurchases error"
+        );
+        return next(err);
+    }
+}
+
+/**
+ * POST /v1/billing/webhooks/lemonsqueezy
+ * Receives Lemon Squeezy order events with strict raw Buffer HMAC-SHA256 verification
+ * (`X-Signature`, timingSafeEqual) and idempotent crediting via `ls_order_<orderId>`.
+ */
+export async function handleWebhook(req, res, next) {
+    try {
+        if (!Buffer.isBuffer(req.body)) {
+            paymentsLogger.warn(
+                { event: "payments.webhook_rejected", reason: "not_raw_buffer" },
+                "Webhook rejected: body is not a raw Buffer"
+            );
+            throw new BillingValidationError("Raw body buffer required.", {
+                code: "raw_body_required",
+            });
+        }
+
+        const signature = req.headers?.["x-signature"];
+        const isValid = verifyWebhookSignature(req.body, signature);
+        if (!isValid) {
+            paymentsLogger.warn(
+                { event: "payments.webhook_rejected", reason: "invalid_signature" },
+                "Webhook rejected: invalid signature"
+            );
+            throw new BillingError("invalid_signature", "Invalid webhook signature.", {
+                statusCode: 401,
+                category: "USER_FAULT",
+            });
+        }
+
+        let event;
+        try {
+            event = JSON.parse(req.body.toString("utf8"));
+        } catch {
+            throw new BillingValidationError("Invalid JSON body.", {
+                code: "invalid_json",
+            });
+        }
+
+        const eventName = event?.meta?.event_name;
+        paymentsLogger.info({ event: "payments.webhook_received", eventName }, "Webhook received");
+
+        if (eventName !== "order_created") {
+            return res.status(200).json({
+                data: {
+                    received: true,
+                    ignored: true,
+                    event_name: eventName ?? null,
+                },
+            });
+        }
+
+        const customData = event?.meta?.custom_data || {};
+        const userId = typeof customData.user_id === "string" ? customData.user_id.trim() : "";
+        const packageId = typeof customData.package_id === "string" ? customData.package_id.trim() : "";
+        const rawOrderId = event?.data?.id;
+        const orderId = rawOrderId !== undefined && rawOrderId !== null ? String(rawOrderId).trim() : "";
+        const rawVariantId = event?.data?.attributes?.first_order_item?.variant_id;
+        const variantId = rawVariantId !== undefined && rawVariantId !== null ? String(rawVariantId).trim() : "";
+        const orderStatus = event?.data?.attributes?.status;
+
+        if (orderStatus !== "paid") {
+            paymentsLogger.info({ event: "payments.order_skipped", orderId, orderStatus }, "Order not paid, skipping");
+            return res.status(200).json({
+                data: {
+                    received: true,
+                    skipped: true,
+                    order_id: orderId || null,
+                    status: orderStatus ?? null,
+                },
+            });
+        }
+
+        if (!userId) {
+            paymentsLogger.error(
+                { event: "payments.webhook_missing_user_id", orderId },
+                "Webhook missing user_id in custom_data"
+            );
+            throw new BillingValidationError("Missing user_id in webhook custom_data.", {
+                code: "missing_user_id",
+                param: "meta.custom_data.user_id",
+            });
+        }
+
+        if (!orderId) {
+            paymentsLogger.error({ event: "payments.webhook_missing_order_id" }, "Webhook missing order id");
+            throw new BillingValidationError("Missing order id in webhook payload.", {
+                code: "missing_order_id",
+                param: "data.id",
+            });
+        }
+
+        const creditsToAdd = await resolvePackageCredits({ variantId, packageId });
+        if (!creditsToAdd) {
+            paymentsLogger.error(
+                { event: "payments.unknown_variant", variantId, packageId },
+                "Unknown product variant"
+            );
+            throw new BillingValidationError("Unknown product variant.", {
+                code: "unknown_variant",
+                param: "data.attributes.first_order_item.variant_id",
+            });
+        }
+
+        const referenceId = `ls_order_${orderId}`;
+        const walletService = req.walletService || getWalletService();
+
+        try {
+            await walletService.credit({
+                userId,
+                amount: creditsToAdd,
+                referenceId,
+                metadata: {
+                    source: "lemon_squeezy",
+                    order_id: orderId,
+                    variant_id: variantId || null,
+                    package_id: packageId || null,
+                },
+            });
+        } catch (creditErr) {
+            if (creditErr?.code === "DUPLICATE_TRANSACTION") {
+                paymentsLogger.info(
+                    { event: "payments.webhook_duplicate", orderId, referenceId, err: creditErr.message },
+                    "Webhook replayed, already processed"
+                );
+                return res.status(200).json({
+                    data: {
+                        received: true,
+                        duplicate: true,
+                    },
+                });
+            }
+            throw creditErr;
+        }
+
+        paymentsLogger.info(
+            { event: "payments.credits_credited", userId, creditsToAdd, orderId },
+            "Credits added to wallet"
+        );
+
+        return res.status(200).json({
+            data: {
+                received: true,
+                credited: true,
+                order_id: orderId,
+                credits: Number(creditsToAdd),
+            },
+        });
+    } catch (err) {
+        paymentsLogger.error(
+            { event: "payments.webhook_error", err: err?.message || String(err) },
+            "Webhook processing error"
+        );
+        return next(err);
     }
 }

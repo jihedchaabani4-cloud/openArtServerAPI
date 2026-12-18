@@ -579,30 +579,42 @@ describe("Sealed Models Subsystem Architecture", () => {
       }
     });
 
-    it("HTTP router POST /:key/estimate-price calculates price without operation parameter or provider leak", async () => {
+    it("HTTP router POST /:key/estimate calculates price without operation parameter or provider leak", async () => {
       const modelsRouter = (await import("#models/api")).default;
       const routeLayer = modelsRouter.stack.find(
-        (layer) => layer.route && layer.route.path === "/:key/estimate-price" && layer.route.methods.post
+        (layer) => layer.route && layer.route.path === "/:key/estimate" && layer.route.methods.post
       );
       assert.ok(routeLayer);
 
+      let statusCode = 200;
       let sentData = null;
+      let forwardedErr = null;
       const mockReq = {
         params: { key: "nano_banana_2_1" },
-        body: { prompt: "sunset over city", resolution: "2k" },
+        body: { input: { prompt: "sunset over city", resolution: "2k" } },
       };
       const mockRes = {
-        status: () => mockRes,
+        status: (code) => {
+          statusCode = code;
+          return mockRes;
+        },
         json: (data) => {
           sentData = data;
           return mockRes;
         },
       };
 
-      await routeLayer.route.stack[0].handle(mockReq, mockRes);
-      assert.strictEqual(sentData.success, true);
+      await routeLayer.route.stack[0].handle(mockReq, mockRes, (err) => {
+        forwardedErr = err;
+      });
+      assert.strictEqual(forwardedErr, null);
+      assert.strictEqual(statusCode, 200);
+      assert.strictEqual(sentData.data.model, "nano_banana_2_1");
       assert.strictEqual(sentData.data.credits, 18);
       assert.strictEqual(sentData.data.currency, "credits");
+      assert.strictEqual(sentData.data.pricing_version, "fixed_retail");
+      assert.strictEqual(sentData.data.manifest_version, "1.0.0");
+      assert.strictEqual(sentData.data.normalized_input.resolution, "2k");
       assert.strictEqual(sentData.data.planIdentity, undefined);
     });
   });

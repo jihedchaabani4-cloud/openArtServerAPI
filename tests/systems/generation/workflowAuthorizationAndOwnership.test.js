@@ -4,13 +4,14 @@ import { AssetRepository, AssetAuthorizationService } from "#media/tools";
 import { ResolveRefsNode } from "../../../src/systems/workflow-engine/internal/nodes/index.js";
 import express from "express";
 import http from "node:http";
-import { imagesRouter, videoRouter } from "#generation/api";
+import { requireAuth } from "#identity/tools";
+import * as imageController from "../../../src/systems/generation/internal/controllers/imageController.js";
+import * as videoController from "../../../src/systems/generation/internal/controllers/videoController.js";
 import { db, workflowDispatcher, elementService, assetMediaService } from "../../../src/container.js";
 import { rateLimitRedisConnection, redisConnection, workerRedisConnection } from "#shared/redis";
 import { supabase } from "#shared/db/supabase.js";
 import { toMediaIdList } from "#identity/tools";
 import { resetLimitersForTest } from "../../../src/systems/identity/internal/middleware/rateLimit.js";
-import apiRouter from "../../../src/api/routes.js";
 import v1Router from "../../../src/api/v1/routes.js";
 
 // ─── Source: workflowAuthorizationFailClosed.test.js ───
@@ -187,7 +188,6 @@ describe("RC1.1-R2 — Asset Ownership & Retired Workflow Item Routes Boundary T
     const app = express();
     app.use(express.json());
     app.use("/v1", v1Router);
-    app.use("/api", apiRouter);
     app.use((err, req, res, next) => {
       res.status(err.statusCode || 500).json({
         ok: false,
@@ -396,8 +396,8 @@ describe("Reference and Media Ownership Security & Boundary Tests (Task T2c)", (
 
     const app = express();
     app.use(express.json());
-    app.use("/api/images", imagesRouter);
-    app.use("/api/video", videoRouter);
+    app.post("/api/images/generated", requireAuth, imageController.generateImage);
+    app.post("/api/video/generated", requireAuth, videoController.generateVideo);
     app.use((err, req, res, next) => {
       res.status(err.statusCode || 500).json({
         ok: false,
@@ -935,9 +935,8 @@ describe("Workflow user_id Persistence, updateFolderId Hardening, and UUID Valid
     const app = express();
     app.use(express.json());
     app.use("/v1", v1Router);
-    app.use("/api", apiRouter);
-    app.use("/api/images", imagesRouter);
-    app.use("/api/video", videoRouter);
+    app.post("/api/images/generated", requireAuth, imageController.generateImage);
+    app.post("/api/video/generated", requireAuth, videoController.generateVideo);
     app.use((err, req, res, next) => {
       res.status(err.statusCode || 500).json({
         ok: false,

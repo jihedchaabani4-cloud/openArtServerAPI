@@ -17,6 +17,7 @@ import {
     CharacterMediaRepository,
 } from "#media/tools";
 import { TrashService } from "#workspace/tools";
+import { configureBilling, BillingNotFoundError } from "#billing/tools";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -409,6 +410,8 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
   const FOREIGN_FOLDER_ID = "00000000-0000-0000-0000-000000000088";
   const FOREIGN_CHAR_ID   = "00000000-0000-0000-0000-000000000031";
   const FOREIGN_ELEM_ID   = "00000000-0000-0000-0000-000000000041";
+  const FOREIGN_GEN_ID    = "00000000-0000-0000-0000-000000000051";
+  const FOREIGN_TX_ID     = "00000000-0000-0000-0000-000000000061";
   const FOREIGN_USER_ID   = "00000000-0000-0000-0000-000000000005";
 
   after(async () => {
@@ -503,6 +506,9 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
   let origDbFoldersFindOwned;
   let origDbFoldersFindOwnedInProject;
   let origDbFoldersListByProject;
+  let origDbGenerationsFindOwnedById;
+  let origDbGenerationsFindById;
+  let origWalletService;
   let origDevAuthBypass;
 
   let origSupabaseFrom;
@@ -627,6 +633,22 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       db.folders.findOwnedInProject = async () => null;
       db.folders.listByProject = async () => [];
     }
+
+    if (db?.generations) {
+      origDbGenerationsFindOwnedById = db.generations.findOwnedById;
+      origDbGenerationsFindById = db.generations.findById;
+      db.generations.findOwnedById = async () => null;
+      db.generations.findById = async () => null;
+    }
+
+    origWalletService = container.walletService;
+    configureBilling({
+      walletService: {
+        getTransactionV1: async () => {
+          throw new BillingNotFoundError("Transaction not found", { code: "transaction_not_found" });
+        },
+      },
+    });
   });
 
   afterEach(() => {
@@ -671,6 +693,11 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       if (origDbFoldersFindOwnedInProject) db.folders.findOwnedInProject = origDbFoldersFindOwnedInProject;
       if (origDbFoldersListByProject) db.folders.listByProject = origDbFoldersListByProject;
     }
+    if (db?.generations) {
+      if (origDbGenerationsFindOwnedById) db.generations.findOwnedById = origDbGenerationsFindOwnedById;
+      if (origDbGenerationsFindById) db.generations.findById = origDbGenerationsFindById;
+    }
+    configureBilling({ walletService: origWalletService });
     if (origSupabaseFrom) {
       supabase.from = origSupabaseFrom;
     }
@@ -886,9 +913,29 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     await assertV1ForeignNotFound(res, "POST /v1/elements/:id/analyze");
   });
 
-  // ── PART 1B: Retired Phase-1 Legacy Routes Return 404 ──
+  // Generations (/v1/generations/:id/*)
+  it("TEST R4-31: GET /v1/generations/:id for foreign generation returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/generations/${FOREIGN_GEN_ID}`);
+    await assertV1ForeignNotFound(res, "GET /v1/generations/:id");
+  });
 
-  it("TEST R4-RETIRED: Retired Phase-1 legacy /api/* routes return 404", async () => {
+  it("TEST R4-32: POST /v1/generations/:id/cancel for foreign generation returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/generations/${FOREIGN_GEN_ID}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    await assertV1ForeignNotFound(res, "POST /v1/generations/:id/cancel");
+  });
+
+  // Wallet (/v1/wallet/transactions/:id)
+  it("TEST R4-33: GET /v1/wallet/transactions/:id for foreign transaction returns 404 not_found_error", async () => {
+    const res = await reqAlice(`/v1/wallet/transactions/${FOREIGN_TX_ID}`);
+    await assertV1ForeignNotFound(res, "GET /v1/wallet/transactions/:id");
+  });
+
+  // ── PART 1B: Retired Phase-1 & Phase-2 Legacy Routes Return 404 ──
+
+  it("TEST R4-RETIRED: Retired Phase-1 and Phase-2 legacy /api/* business routes return 404", async () => {
     const retiredRequests = [
       { method: "GET", path: `/api/workflows/project-data/${FOREIGN_PROJ_ID}` },
       { method: "GET", path: `/api/v2/elements/${FOREIGN_ELEM_ID}` },
@@ -896,6 +943,12 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       { method: "GET", path: "/api/auth/wallet/balance" },
       { method: "POST", path: "/api/assets/upload", body: JSON.stringify({}) },
       { method: "POST", path: "/api/characters/create", body: JSON.stringify({ project_id: FOREIGN_PROJ_ID, name: "Legacy" }) },
+      { method: "POST", path: "/api/images/generated", body: JSON.stringify({ prompt: "test" }) },
+      { method: "POST", path: "/api/video/generated", body: JSON.stringify({ prompt: "test" }) },
+      { method: "GET", path: "/api/models" },
+      { method: "GET", path: "/api/wallet/balance" },
+      { method: "GET", path: "/api/wallet/price" },
+      { method: "GET", path: "/api/payments/packages" },
     ];
 
     for (const reqSpec of retiredRequests) {
@@ -938,6 +991,8 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       "DELETE /v1/folders/:id",
       "GET /v1/folders/:id",
       "PATCH /v1/folders/:id",
+      "GET /v1/generations/:id",
+      "POST /v1/generations/:id/cancel",
       "DELETE /v1/media/:id",
       "GET /v1/media/:id",
       "DELETE /v1/projects/:id",
@@ -945,6 +1000,7 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       "PATCH /v1/projects/:id",
       "DELETE /v1/trash/:asset_id",
       "POST /v1/trash/:asset_id/restore",
+      "GET /v1/wallet/transactions/:id",
     ]);
 
     const liveAuthParamRoutes = new Set();

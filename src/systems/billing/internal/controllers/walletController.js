@@ -1,178 +1,158 @@
-import { z } from "zod";
-import { WalletError } from "../errors.js";
-import { calculateCost } from "#models/tools";
-import { createLogger } from "#shared";
+/**
+ * System 3: Billing & Wallet — /v1/wallet Controller (Internal)
+ *
+ * Pure HTTP adapter: validates inbound params/query with Zod, delegates to WalletService,
+ * emits canonical /v1 { data } / { data, meta } envelopes in 100% snake_case, and forwards
+ * all errors to Express error middleware via next(err).
+ */
+import { createLogger, validateSchema, z } from "#shared";
+import { getWalletService } from "../services/serviceAccessor.js";
 
 const walletLogger = createLogger("wallet_controller");
 
+const emptyToUndefined = (val) => (val === "" ? undefined : val);
+
+const ListTransactionsQuerySchema = z.object({
+    type: z.preprocess(emptyToUndefined, z.enum(["debit", "credit"]).optional()),
+    status: z.preprocess(emptyToUndefined, z.enum(["pending", "completed", "failed"]).optional()),
+    limit: z.union([z.string(), z.number()]).optional(),
+    cursor: z.string().optional(),
+});
+
+const TransactionIdParamSchema = z.object({
+    id: z.string().trim().min(1, "Transaction id is required.").max(255),
+});
+
 /**
- * Wallet Controller
+ * GET /v1/wallet
+ * Returns wallet summary including available_credits and active held_credits.
  */
+export async function getWalletSummary(req, res, next) {
+    const start = Date.now();
+    const userId = req.user?.id;
 
-const TransactionsQuerySchema = z.object({
-  limit: z.coerce.number().int().min(1).max(100).default(20),
-  before: z.string().datetime({ offset: true }).optional(),
-  beforeId: z.string().uuid().optional(),
-});
+    try {
+        const walletService = req.walletService || getWalletService();
+        const data = await walletService.getWalletSummary(userId);
 
-const VALID_OPERATION_TYPES = [
-  "IMAGE_GENERATION",
-  "CHARACTER_SHEET",
-  "VIDEO_GENERATION",
-];
-const VALID_QUALITY_TIERS = ["standard", "hd", "4k"];
+        walletLogger.info(
+            {
+                operation: "get-wallet",
+                status: "success",
+                userId,
+                durationMs: Date.now() - start,
+            },
+            "Wallet summary fetched"
+        );
 
-const PriceQuerySchema = z.object({
-  modelKey: z.string().min(1),
-  operationType: z.enum(VALID_OPERATION_TYPES),
-  qualityTier: z.enum(VALID_QUALITY_TIERS).default("standard"),
-});
-
-function walletErrorToHttp(err) {
-  const codeMap = {
-    WALLET_NOT_FOUND: 404,
-    INSUFFICIENT_FUNDS: 402,
-    DUPLICATE_TRANSACTION: 409,
-    INVALID_METADATA: 400,
-    INVALID_TRANSITION: 409,
-    CONFLICT: 409,
-  };
-  return codeMap[err.code] || 500;
+        return res.status(200).json({ data });
+    } catch (err) {
+        walletLogger.error(
+            {
+                operation: "get-wallet",
+                status: "error",
+                userId,
+                error: err?.message,
+                code: err?.code,
+                durationMs: Date.now() - start,
+            },
+            "Failed to fetch wallet summary"
+        );
+        return next(err);
+    }
 }
 
-export async function getBalance(req, res) {
-  const start = Date.now();
-  const userId = req.user.id;
+/**
+ * GET /v1/wallet/transactions
+ * Returns cursor-paginated wallet transactions with optional type & status filters.
+ */
+export async function listTransactions(req, res, next) {
+    const start = Date.now();
+    const userId = req.user?.id;
 
-  try {
-    const balance = await req.walletService.getBalance(userId);
+    try {
+        const query = validateSchema(ListTransactionsQuerySchema, req.query ?? {}, "query");
+        const walletService = req.walletService || getWalletService();
+        const result = await walletService.listTransactionsV1({
+            userId,
+            type: query.type ?? null,
+            status: query.status ?? null,
+            limit: query.limit,
+            cursor: query.cursor ?? null,
+        });
 
-    walletLogger.info({
-      operation: "get-balance",
-      status: "success",
-      userId,
-      durationMs: Date.now() - start,
-    }, "Balance fetched");
+        walletLogger.info(
+            {
+                operation: "list-transactions",
+                status: "success",
+                userId,
+                limit: result.meta.limit,
+                count: result.data.length,
+                durationMs: Date.now() - start,
+            },
+            "Transactions fetched"
+        );
 
-    return res.json({ balance, userId });
-  } catch (err) {
-    walletLogger.error({
-      operation: "get-balance",
-      status: "error",
-      userId,
-      error: err.message,
-      code: err.code,
-      durationMs: Date.now() - start,
-    }, "Failed to fetch balance");
-
-    if (err instanceof WalletError) {
-      const status = walletErrorToHttp(err);
-      if (status < 500) {
-        return res.status(status).json({ error: err.code, message: err.message });
-      }
+        return res.status(200).json({
+            data: result.data,
+            meta: result.meta,
+        });
+    } catch (err) {
+        walletLogger.error(
+            {
+                operation: "list-transactions",
+                status: "error",
+                userId,
+                error: err?.message,
+                code: err?.code,
+                durationMs: Date.now() - start,
+            },
+            "Failed to fetch transactions"
+        );
+        return next(err);
     }
-    return res.status(500).json({ error: "INTERNAL_ERROR", message: "Failed to fetch balance." });
-  }
 }
 
-export async function getTransactions(req, res) {
-  const start = Date.now();
-  const userId = req.user.id;
+/**
+ * GET /v1/wallet/transactions/:id
+ * Fetches a single owned transaction by UUID or reference_id (404 on missing/foreign).
+ */
+export async function getTransaction(req, res, next) {
+    const start = Date.now();
+    const userId = req.user?.id;
 
-  const parsed = TransactionsQuerySchema.safeParse(req.query);
-  if (!parsed.success) {
-    return res.status(400).json({
-      error: "VALIDATION_ERROR",
-      message: parsed.error.issues.map((i) => i.message).join("; "),
-    });
-  }
+    try {
+        const params = validateSchema(TransactionIdParamSchema, req.params ?? {}, "params");
+        const walletService = req.walletService || getWalletService();
+        const data = await walletService.getTransactionV1({
+            userId,
+            idOrReference: params.id,
+        });
 
-  const { limit, before, beforeId } = parsed.data;
+        walletLogger.info(
+            {
+                operation: "get-transaction",
+                status: "success",
+                userId,
+                transactionId: data.id,
+                durationMs: Date.now() - start,
+            },
+            "Transaction fetched"
+        );
 
-  try {
-    const result = await req.walletService.getTransactions(userId, limit, before, beforeId);
-
-    walletLogger.info({
-      operation: "get-transactions",
-      status: "success",
-      userId,
-      limit,
-      count: result.transactions.length,
-      durationMs: Date.now() - start,
-    }, "Transactions fetched");
-
-    return res.json(result);
-  } catch (err) {
-    walletLogger.error({
-      operation: "get-transactions",
-      status: "error",
-      userId,
-      error: err.message,
-      code: err.code,
-      durationMs: Date.now() - start,
-    }, "Failed to fetch transactions");
-
-    if (err instanceof WalletError) {
-      const status = walletErrorToHttp(err);
-      if (status < 500) {
-        return res.status(status).json({ error: err.code, message: err.message });
-      }
+        return res.status(200).json({ data });
+    } catch (err) {
+        walletLogger.error(
+            {
+                operation: "get-transaction",
+                status: "error",
+                userId,
+                error: err?.message,
+                code: err?.code,
+                durationMs: Date.now() - start,
+            },
+            "Failed to fetch transaction"
+        );
+        return next(err);
     }
-    return res.status(500).json({ error: "INTERNAL_ERROR", message: "Failed to fetch transactions." });
-  }
-}
-
-export async function getPrice(req, res) {
-  const start = Date.now();
-  const userId = req.user.id;
-
-  const parsed = PriceQuerySchema.safeParse(req.query);
-  if (!parsed.success) {
-    return res.status(400).json({
-      error: "VALIDATION_ERROR",
-      message: parsed.error.issues.map((i) => i.message).join("; "),
-    });
-  }
-
-  const { modelKey, operationType, qualityTier } = parsed.data;
-
-  try {
-    const creditCost = calculateCost(modelKey, { quality: qualityTier });
-    const result = {
-      modelKey,
-      operationType,
-      qualityTier,
-      creditCost,
-      isActive: true,
-      cached: false,
-    };
-
-    walletLogger.info({
-      operation: "get-price",
-      status: "success",
-      userId,
-      modelKey,
-      operationType,
-      qualityTier,
-      creditCost,
-      durationMs: Date.now() - start,
-    }, "Price calculated");
-
-    return res.json(result);
-  } catch (err) {
-    walletLogger.error({
-      operation: "get-price",
-      status: "error",
-      userId,
-      modelKey,
-      error: err.message,
-      code: err.code,
-      durationMs: Date.now() - start,
-    }, "Failed to calculate price");
-
-    if (err.code === "PRICING_NOT_FOUND" || err.statusCode === 404) {
-      return res.status(404).json({ error: "PRICING_NOT_FOUND", message: `No active pricing found for ${modelKey}` });
-    }
-    return res.status(500).json({ error: "INTERNAL_ERROR", message: "Failed to fetch pricing." });
-  }
 }

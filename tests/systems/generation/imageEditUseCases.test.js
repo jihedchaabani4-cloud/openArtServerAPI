@@ -9,7 +9,7 @@
 
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { imagesRouter } from "#generation/api";
+import { generationsRouter } from "#generation/api";
 import { relightImage, changeImageAngle, removeImageBackground, editImage } from "../../../src/systems/generation/internal/controllers/imageController.js";
 import { getEditableImageModels } from "../../../src/systems/generation/internal/services/imageEditContract.js";
 import { getProjectData } from "../../../src/systems/generation/internal/controllers/projectController.js";
@@ -134,8 +134,8 @@ describe("In-Place Image Edit Controllers & Router Boundary (relightImage, chang
     }
   });
 
-  it("imagesRouter mounts POST /relight and POST /angles with auth and rate-limit middleware", () => {
-    const routes = imagesRouter.stack
+  it("generationsRouter mounts unified /v1/generations routes with auth and rate-limit middleware", () => {
+    const routes = generationsRouter.stack
       .filter((layer) => layer.route)
       .map((layer) => ({
         path: layer.route.path,
@@ -143,14 +143,10 @@ describe("In-Place Image Edit Controllers & Router Boundary (relightImage, chang
         handlersCount: layer.route.stack.length,
       }));
 
-    const relightRoute = routes.find((r) => r.path === "/relight");
-    const anglesRoute = routes.find((r) => r.path === "/angles");
-    assert.ok(relightRoute, "imagesRouter must register /relight");
-    assert.ok(anglesRoute, "imagesRouter must register /angles");
-    assert.ok(relightRoute.methods.includes("post"));
-    assert.ok(anglesRoute.methods.includes("post"));
-    assert.ok(relightRoute.handlersCount >= 3, "/relight must include requireAuth, rateLimit, controller");
-    assert.ok(anglesRoute.handlersCount >= 3, "/angles must include requireAuth, rateLimit, controller");
+    const createRoute = routes.find((r) => r.path === "/" && r.methods.includes("post"));
+    assert.ok(createRoute, "generationsRouter must register POST /");
+    assert.ok(createRoute.handlersCount >= 2, "POST / must include rateLimit + controller");
+    assert.ok(generationsRouter.stack.some((layer) => !layer.route), "generationsRouter must mount requireAuth");
   });
 
   describe("Common rejection rules across /relight and /angles", () => {
@@ -1455,10 +1451,11 @@ describe("GenerationRequestService.requestImageEdit behavioral tests", () => {
 });
 
 describe("POST /api/images/remove-background — Active fal.ai Models & Route Contract", () => {
-  it("mounts POST /remove-background on imagesRouter, delegates default Bria RMBG 2.0 and BiRefNet v2, and enforces schema", async () => {
-    const route = imagesRouter.stack.find((l) => l.route?.path === "/remove-background");
-    assert.ok(route, "imagesRouter must mount /remove-background");
-    assert.equal(route.route.methods.post, true);
+  it("delegates default Bria RMBG 2.0 and BiRefNet v2 remove-background contracts and enforces schema", async () => {
+    assert.ok(
+      generationsRouter.stack.some((l) => l.route?.path === "/" && l.route.methods.post),
+      "generationsRouter must mount unified POST /"
+    );
 
     const wfId = "wf-rmbg-ctrl-1";
     const userId = "user-rmbg-ctrl-1";
@@ -1566,10 +1563,11 @@ describe("POST /api/images/remove-background — Active fal.ai Models & Route Co
 });
 
 describe("POST /api/images/edit — In-Place Image Edit (Workflow-Locked nano_banana_2_1 & Fixed Parameters)", () => {
-  it("mounts POST /edit, locks model and parameters to image-edit-v3, enforces ownership, and delegates to image-edit-v3", async () => {
-    const route = imagesRouter.stack.find((l) => l.route?.path === "/edit");
-    assert.ok(route, "imagesRouter must mount /edit");
-    assert.equal(route.route.methods.post, true);
+  it("locks model and parameters to image-edit-v3, enforces ownership, and delegates to image-edit-v3", async () => {
+    assert.ok(
+      generationsRouter.stack.some((l) => l.route?.path === "/" && l.route.methods.post),
+      "generationsRouter must mount unified POST /"
+    );
 
     const wfId = "wf-edit-ctrl-1";
     const refWfId = "wf-ref-ctrl-2";

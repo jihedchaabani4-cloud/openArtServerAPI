@@ -3,7 +3,38 @@
  *
  * TransactionRepository (System 3: Billing & Wallet)
  */
+import { encodeCursor, ValidationError } from "#shared";
 import { WalletError, BillingConfigurationError } from "../errors.js";
+
+const STRICT_ISO_UTC_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|\+00:00)$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizeCursorTimestamp(raw) {
+    if (typeof raw === "string") {
+        const trimmed = raw.trim();
+        if (STRICT_ISO_UTC_RE.test(trimmed)) {
+            return trimmed;
+        }
+        const pgUtcNormalized = trimmed.replace(" ", "T").replace(/\+00$/, "+00:00");
+        if (STRICT_ISO_UTC_RE.test(pgUtcNormalized)) {
+            return pgUtcNormalized;
+        }
+    }
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime())) {
+        return parsed.toISOString();
+    }
+    return String(raw || "");
+}
+
+function createInvalidCursorError() {
+    const err = new ValidationError("invalid_cursor", "Invalid pagination cursor.", {
+        statusCode: 400,
+        context: { param: "cursor" },
+    });
+    err.param = "cursor";
+    return err;
+}
 
 export class TransactionRepository {
     /**
@@ -129,6 +160,156 @@ export class TransactionRepository {
         const { data, error } = await query;
         if (error) throw new WalletError(error.message, "DB_ERROR");
         return data ?? [];
+    }
+
+    /**
+     * Sums active PENDING DEBIT hold amounts for a wallet.
+     * Uses idx_transactions_wallet_pending_debits partial index.
+     *
+     * @param {string} walletId
+     * @returns {Promise<number>}
+     */
+    async getHeldCreditsByWalletId(walletId) {
+        if (!walletId) return 0;
+
+        const { data, error } = await this.supabase
+            .from("transactions")
+            .select("amount")
+            .eq("wallet_id", walletId)
+            .eq("type", "DEBIT")
+            .eq("status", "PENDING");
+
+        if (error) throw new WalletError(error.message, "DB_ERROR");
+
+        const total = (data || []).reduce((sum, row) => {
+            const amount = Number(row?.amount);
+            return sum + (Number.isFinite(amount) ? amount : 0);
+        }, 0);
+
+        return Math.round(total * 100) / 100;
+    }
+
+    /**
+     * Finds a single transaction scoped to `wallet_id = walletId` matching
+     * `id = idOrRef` (when UUID) or `reference_id = idOrRef`.
+     * Returns null when missing or owned by another wallet.
+     *
+     * @param {string} walletId
+     * @param {string} idOrRef
+     * @returns {Promise<object|null>}
+     */
+    async findOwnedByIdOrReference(walletId, idOrRef) {
+        if (!walletId || typeof idOrRef !== "string") return null;
+        const clean = idOrRef.trim();
+        if (!clean) return null;
+
+        if (UUID_RE.test(clean)) {
+            const { data, error } = await this.supabase
+                .from("transactions")
+                .select("*")
+                .eq("wallet_id", walletId)
+                .eq("id", clean)
+                .maybeSingle();
+
+            if (error) throw new WalletError(error.message, "DB_ERROR");
+            if (data && data.wallet_id === walletId) {
+                return data;
+            }
+
+            // Fallback in case a transaction's reference_id itself is a bare UUID
+            const { data: refData, error: refError } = await this.supabase
+                .from("transactions")
+                .select("*")
+                .eq("wallet_id", walletId)
+                .eq("reference_id", clean)
+                .maybeSingle();
+
+            if (refError) throw new WalletError(refError.message, "DB_ERROR");
+            return refData && refData.wallet_id === walletId ? refData : null;
+        }
+
+        const { data, error } = await this.supabase
+            .from("transactions")
+            .select("*")
+            .eq("wallet_id", walletId)
+            .eq("reference_id", clean)
+            .maybeSingle();
+
+        if (error) throw new WalletError(error.message, "DB_ERROR");
+        return data && data.wallet_id === walletId ? data : null;
+    }
+
+    /**
+     * Keyset-paginated transactions list ordered by `created_at DESC, id DESC`.
+     * Supports both `listPaginated(walletId, options)` and `listPaginated({ walletId, ... })`.
+     *
+     * @param {string|object} walletIdOrParams
+     * @param {{ type?: string|null, status?: string|null, source?: string|null, limit?: number, decodedCursor?: { v: 1, t: string, id: string }|null }} [maybeOptions]
+     * @returns {Promise<{ items: object[], hasMore: boolean, nextCursor: string|null }>}
+     */
+    async listPaginated(walletIdOrParams, maybeOptions = {}) {
+        const isObjArg = walletIdOrParams && typeof walletIdOrParams === "object";
+        const walletId = isObjArg ? walletIdOrParams.walletId : walletIdOrParams;
+        const {
+            type = null,
+            status = null,
+            source = null,
+            limit = 20,
+            decodedCursor = null,
+        } = isObjArg ? walletIdOrParams : (maybeOptions || {});
+
+        if (!walletId) {
+            return { items: [], hasMore: false, nextCursor: null };
+        }
+
+        const safeLimit = Number.isInteger(limit) && limit > 0 ? limit : 20;
+
+        let query = this.supabase
+            .from("transactions")
+            .select("*")
+            .eq("wallet_id", walletId);
+
+        if (type) {
+            query = query.eq("type", String(type).trim().toUpperCase());
+        }
+        if (status) {
+            query = query.eq("status", String(status).trim().toUpperCase());
+        }
+        if (source) {
+            query = query.eq("metadata->>source", String(source).trim());
+        }
+
+        if (decodedCursor !== null && decodedCursor !== undefined) {
+            const safeT = typeof decodedCursor.t === "string" ? decodedCursor.t.trim() : "";
+            const safeId = typeof decodedCursor.id === "string" ? decodedCursor.id.trim() : "";
+            if (!STRICT_ISO_UTC_RE.test(safeT) || !UUID_RE.test(safeId)) {
+                throw createInvalidCursorError();
+            }
+            query = query.or(`created_at.lt.${safeT},and(created_at.eq.${safeT},id.lt.${safeId})`);
+        }
+
+        query = query
+            .order("created_at", { ascending: false })
+            .order("id", { ascending: false })
+            .limit(safeLimit + 1);
+
+        const { data, error } = await query;
+        if (error) throw new WalletError(error.message, "DB_ERROR");
+
+        const rows = Array.isArray(data) ? data : [];
+        const hasMore = rows.length > safeLimit;
+        const items = hasMore ? rows.slice(0, safeLimit) : rows;
+        const lastItem = hasMore && items.length > 0 ? items[items.length - 1] : null;
+        const nextCursor =
+            lastItem && lastItem.created_at && lastItem.id
+                ? encodeCursor({
+                      v: 1,
+                      t: normalizeCursorTimestamp(lastItem.created_at),
+                      id: lastItem.id,
+                  })
+                : null;
+
+        return { items, hasMore, nextCursor };
     }
 
     /**

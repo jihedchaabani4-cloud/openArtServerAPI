@@ -1,14 +1,27 @@
 import "dotenv/config";
 import { EventEmitter } from "node:events";
 import { Worker } from "bullmq";
-import { wrapWorkerJob, createLogger, LogEvents, envConfig } from "#shared";
+import { wrapWorkerJob, createLogger, LogEvents, envConfig, normalizeErrorCode } from "#shared";
 import { workerRedisConnection } from "#shared/redis";
 import { createWorkflowEngine } from "#workflow-engine/tools";
+import {
+  settleCredits as defaultSettleCredits,
+  rollbackCredits as defaultRollbackCredits,
+  extendHold as defaultExtendHold,
+} from "#billing/tools";
 import { USECASE_QUEUE_NAME } from "../services/WorkflowDispatchService.js";
-import { getMarkMediaFailed, getWorkflowAdapters } from "../services/serviceAccessor.js";
+import {
+  getMarkMediaFailed,
+  getWorkflowAdapters,
+  getGenerationRepo,
+  getFailedOpsService,
+} from "../services/serviceAccessor.js";
 import { GenerationError, sanitizeClientError } from "../errors.js";
 
 const workerLogger = createLogger("worker");
+
+export const HOLD_HEARTBEAT_INTERVAL_MS = 240_000; // 4 minutes
+export const HOLD_EXTEND_TTL_SECONDS = 300;        // 5 minutes
 
 const REQUIRED_WORKER_ADAPTER_KEYS = Object.freeze([
   "getCharacterPromptContext",
@@ -20,6 +33,121 @@ const REQUIRED_WORKER_ADAPTER_KEYS = Object.freeze([
   "assertOwns",
   "assertOwnsAny",
 ]);
+
+function extractJobBillingMeta(job) {
+  const data = job?.data || {};
+  const serverContext = data.serverContext || null;
+  const generationId = data.generationId || serverContext?.generationId || null;
+  const billingReferenceId = data.billingReferenceId || serverContext?.billingReferenceId || null;
+  const rawCredits = data.creditsHeld ?? serverContext?.creditsHeld ?? 0;
+  const creditsHeld = Number.isFinite(Number(rawCredits)) ? Number(rawCredits) : 0;
+  return {
+    generationId,
+    billingReferenceId,
+    creditsHeld,
+  };
+}
+
+async function recordFailedBillingOpSafe(
+  failedOpsService,
+  { operationType, referenceId, userId, amount, payload, failureReason }
+) {
+  if (!failedOpsService || typeof failedOpsService.record !== "function") {
+    return;
+  }
+  try {
+    await failedOpsService.record({
+      operationType,
+      referenceId,
+      userId,
+      amount,
+      payload,
+      failureReason,
+    });
+  } catch (recordErr) {
+    workerLogger.error(
+      {
+        event: "billing.failed_ops_record_error",
+        operationType,
+        referenceId,
+        err: recordErr?.message || String(recordErr),
+      },
+      `[UseCaseWorker] Failed to persist failed ${operationType} op for "${referenceId}"`
+    );
+  }
+}
+
+async function rollbackBillingAndFailGeneration({
+  job,
+  err,
+  generationId,
+  billingReferenceId,
+  creditsHeld,
+  userId,
+  workflowId,
+  generationRepo,
+  failedOpsService,
+  rollbackCredits,
+  fallbackCode = "generation_failed",
+  fallbackMessage = "Generation failed due to an unexpected internal error. Your credits have been refunded.",
+}) {
+  if (billingReferenceId && typeof rollbackCredits === "function") {
+    try {
+      await rollbackCredits(billingReferenceId);
+    } catch (rollbackErr) {
+      workerLogger.error(
+        {
+          event: "billing.rollback_failed",
+          billingReferenceId,
+          generationId,
+          userId,
+          creditsHeld,
+          jobId: job?.id ?? null,
+          err: rollbackErr?.message || String(rollbackErr),
+        },
+        `[UseCaseWorker] CRITICAL: Failed to rollback credit hold "${billingReferenceId}"`
+      );
+      await recordFailedBillingOpSafe(failedOpsService, {
+        operationType: "ROLLBACK",
+        referenceId: billingReferenceId,
+        userId,
+        amount: creditsHeld,
+        payload: {
+          generationId,
+          workflowId,
+          jobId: job?.id ?? null,
+          reason: "worker_failure",
+        },
+        failureReason: rollbackErr?.message || String(rollbackErr),
+      });
+    }
+  }
+
+  if (generationId && typeof generationRepo?.markFailed === "function") {
+    const sanitized = err ? sanitizeClientError(err) : null;
+    const errorCode =
+      normalizeErrorCode(sanitized?.code || err?.code || fallbackCode) || "generation_failed";
+    const errorMessage = sanitized?.userMessage || fallbackMessage;
+
+    try {
+      await generationRepo.markFailed(generationId, {
+        errorCode,
+        errorMessage,
+        completedAt: new Date().toISOString(),
+      });
+    } catch (repoErr) {
+      workerLogger.error(
+        {
+          event: "generation.mark_failed_error",
+          generationId,
+          jobId: job?.id ?? null,
+          err: repoErr?.message || String(repoErr),
+        },
+        `[UseCaseWorker] Failed to mark generation "${generationId}" as failed`
+      );
+    }
+  }
+}
 
 /**
  * Creates Generation's pending-media failure handler scoped strictly to explicit
@@ -122,9 +250,21 @@ if (!envConfig.isTest) {
 /**
  * Processes a single queued workflow job by spawning a fresh isolated ExecutionEngine
  * instance from `#workflow-engine/tools` (sharing the frozen singleton NodeRegistry
- * and cached GraphCompiler) with Generation's scoped pending-media failure handler.
+ * and cached GraphCompiler) with Generation's scoped pending-media failure handler
+ * and real two-phase Billing hold heartbeat / settlement / rollback lifecycle.
  */
-export async function processUseCaseJob(job, { engineFactory = createWorkflowEngine } = {}) {
+export async function processUseCaseJob(
+  job,
+  {
+    engineFactory = createWorkflowEngine,
+    generationRepo = undefined,
+    failedOpsService = undefined,
+    settleCredits = defaultSettleCredits,
+    rollbackCredits = defaultRollbackCredits,
+    extendHold = defaultExtendHold,
+    heartbeatIntervalMs = HOLD_HEARTBEAT_INTERVAL_MS,
+  } = {}
+) {
   const { markMediaFailed, workflowAdapters } = assertWorkerConfigured();
 
   const {
@@ -138,7 +278,34 @@ export async function processUseCaseJob(job, { engineFactory = createWorkflowEng
     serverContext = null,
   } = job?.data || {};
 
-  const runId = workflowRunId || executionId || null;
+  const { generationId, billingReferenceId, creditsHeld } = extractJobBillingMeta(job);
+  const hasGenerationLifecycle = Boolean(generationId || billingReferenceId);
+  const resolvedGenerationRepo = generationRepo !== undefined ? generationRepo : getGenerationRepo();
+  const resolvedFailedOps = failedOpsService !== undefined ? failedOpsService : getFailedOpsService();
+  const effectiveWorkflowId = useCaseId || workflow?.id || workflowId || null;
+
+  // 1. Mark generation as `processing` if tracked (and abort cleanly if already canceled)
+  if (generationId && typeof resolvedGenerationRepo?.markProcessing === "function") {
+    const marked = await resolvedGenerationRepo.markProcessing(generationId, {
+      startedAt: new Date().toISOString(),
+    });
+    if (marked === null && typeof resolvedGenerationRepo.findById === "function") {
+      const existing = await resolvedGenerationRepo.findById(generationId).catch(() => null);
+      if (existing && existing.status === "canceled") {
+        workerLogger.info(
+          { event: "generation.skipped_canceled", generationId, jobId: job?.id ?? null },
+          `[UseCaseWorker] Skipping workflow execution for canceled generation "${generationId}"`
+        );
+        return {
+          status: "canceled",
+          generationId,
+          skipped: true,
+        };
+      }
+    }
+  }
+
+  const runId = workflowRunId || executionId || generationId || null;
   const onFailure = createGenerationFailureHandler({ markMediaFailed });
   const engine = engineFactory({
     adapters: workflowAdapters,
@@ -146,17 +313,146 @@ export async function processUseCaseJob(job, { engineFactory = createWorkflowEng
   });
 
   workerLogger.debug(
-    { useCaseId, workflowId, assetId: serverContext?.assetId ?? null, userId, executionId, workflowRunId, jobId: job?.id },
-    `Processing workflow "${useCaseId || workflow?.id || workflowId}"`
+    {
+      useCaseId,
+      workflowId,
+      generationId,
+      billingReferenceId,
+      assetId: serverContext?.assetId ?? null,
+      userId,
+      executionId,
+      workflowRunId,
+      jobId: job?.id,
+    },
+    `Processing workflow "${effectiveWorkflowId}"`
   );
 
-  return engine.runWorkflow(workflow || useCaseId || workflowId, input, {
-    userId,
-    executionId: executionId || runId,
-    runId,
-    jobId: job?.id ?? null,
-    serverContext,
-  });
+  // 2. Start hold-extension heartbeat timer every 4 min (non-fatal on error; cleared in finally)
+  let heartbeatTimer = null;
+  if (billingReferenceId && typeof extendHold === "function") {
+    const intervalMs =
+      Number.isFinite(Number(heartbeatIntervalMs)) && Number(heartbeatIntervalMs) > 0
+        ? Number(heartbeatIntervalMs)
+        : HOLD_HEARTBEAT_INTERVAL_MS;
+    heartbeatTimer = setInterval(() => {
+      Promise.resolve(extendHold(billingReferenceId, HOLD_EXTEND_TTL_SECONDS)).catch((extendErr) => {
+        workerLogger.warn(
+          {
+            event: "billing.extend_hold_failed",
+            billingReferenceId,
+            generationId,
+            jobId: job?.id ?? null,
+            err: extendErr?.message || String(extendErr),
+          },
+          `[UseCaseWorker] Non-fatal hold extension failure for "${billingReferenceId}"`
+        );
+      });
+    }, intervalMs);
+    if (typeof heartbeatTimer.unref === "function") {
+      heartbeatTimer.unref();
+    }
+  }
+
+  try {
+    // 3. Execute DAG via queue-free #workflow-engine/tools
+    const result = await engine.runWorkflow(workflow || useCaseId || workflowId, input, {
+      userId,
+      executionId: executionId || runId,
+      runId,
+      jobId: job?.id ?? null,
+      serverContext,
+    });
+
+    // 4. On Success: settle credit hold + mark generation succeeded
+    if (billingReferenceId && typeof settleCredits === "function") {
+      try {
+        await settleCredits(billingReferenceId);
+      } catch (settleErr) {
+        workerLogger.error(
+          {
+            event: "billing.settle_failed",
+            billingReferenceId,
+            generationId,
+            userId,
+            creditsHeld,
+            jobId: job?.id ?? null,
+            err: settleErr?.message || String(settleErr),
+          },
+          `[UseCaseWorker] CRITICAL: Failed to settle credit hold "${billingReferenceId}" after workflow succeeded`
+        );
+        await recordFailedBillingOpSafe(resolvedFailedOps, {
+          operationType: "COMMIT",
+          referenceId: billingReferenceId,
+          userId,
+          amount: creditsHeld,
+          payload: {
+            generationId,
+            workflowId: effectiveWorkflowId,
+            jobId: job?.id ?? null,
+          },
+          failureReason: settleErr?.message || String(settleErr),
+        });
+      }
+    }
+
+    if (generationId && typeof resolvedGenerationRepo?.markSucceeded === "function") {
+      try {
+        await resolvedGenerationRepo.markSucceeded(generationId, {
+          creditsCharged: creditsHeld,
+          completedAt: new Date().toISOString(),
+        });
+      } catch (repoErr) {
+        workerLogger.error(
+          {
+            event: "generation.mark_succeeded_error",
+            generationId,
+            jobId: job?.id ?? null,
+            err: repoErr?.message || String(repoErr),
+          },
+          `[UseCaseWorker] Failed to mark generation "${generationId}" as succeeded`
+        );
+      }
+    }
+
+    return result;
+  } catch (err) {
+    // 5. On Failure: rollback credit hold + mark generation failed (media already marked failed by engine onFailure or below)
+    if (hasGenerationLifecycle) {
+      if (!err?.errorReport) {
+        await onFailure({
+          stage: "execute",
+          runId,
+          workflowId: effectiveWorkflowId,
+          serverContext,
+          errorCode: err?.code || "GENERATION_FAILED",
+          errorMessage: err?.message || "Generation failed.",
+          error: err,
+        });
+      }
+
+      await rollbackBillingAndFailGeneration({
+        job,
+        err,
+        generationId,
+        billingReferenceId,
+        creditsHeld,
+        userId,
+        workflowId: effectiveWorkflowId,
+        generationRepo: resolvedGenerationRepo,
+        failedOpsService: resolvedFailedOps,
+        rollbackCredits,
+      });
+
+      if (err && typeof err === "object") {
+        err._generationCleanupDone = true;
+      }
+    }
+    throw err;
+  } finally {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+    }
+  }
 }
 
 /**
@@ -213,11 +509,24 @@ if (!envConfig.isTest) {
 
 /**
  * Worker crash / unhandled exception recovery handler.
- * If `ExecutionEngine.runWorkflow` already handled the error (`err.errorReport` present),
- * skips duplicate cleanup. Otherwise invokes Generation's pending-media failure handler directly.
+ * If `ExecutionEngine.runWorkflow` (and `processUseCaseJob`) already handled the error,
+ * skips duplicate cleanup. Otherwise marks pending media failed, rolls back any active
+ * credit hold (idempotently, with `failedOpsService` fallback), and marks the generation `failed`.
  */
-export async function handleUseCaseWorkerFailure(job, err) {
-  if (err?.errorReport) {
+export async function handleUseCaseWorkerFailure(
+  job,
+  err,
+  {
+    generationRepo = undefined,
+    failedOpsService = undefined,
+    rollbackCredits = defaultRollbackCredits,
+  } = {}
+) {
+  const { generationId, billingReferenceId, creditsHeld } = extractJobBillingMeta(job);
+  const hasGenerationLifecycle = Boolean(generationId || billingReferenceId);
+  const alreadyCleaned = Boolean(err?._generationCleanupDone);
+
+  if (err?.errorReport && (!hasGenerationLifecycle || alreadyCleaned)) {
     workerLogger.debug(
       { event: LogEvents.JOB_FAILED, jobId: job?.id, err },
       `[Worker] Job #${job?.id} failed with errorReport — cleanup already done by ExecutionEngine.runWorkflow.`
@@ -227,25 +536,47 @@ export async function handleUseCaseWorkerFailure(job, err) {
 
   workerLogger.error({ event: LogEvents.JOB_FAILED, jobId: job?.id, err }, `Job #${job?.id} FAILED: ${err?.message}`);
 
-  workerLogger.warn(
-    { jobId: job?.id },
-    `[Worker] Job #${job?.id} failed without errorReport — Worker failure detected. Marking pending media failed.`
-  );
+  if (!err?.errorReport) {
+    workerLogger.warn(
+      { jobId: job?.id, generationId, billingReferenceId },
+      `[Worker] Job #${job?.id} failed without errorReport — Worker failure detected. Marking pending media failed.`
+    );
 
-  const markMediaFailed = getMarkMediaFailed();
-  if (typeof markMediaFailed === "function") {
-    const onFailure = createGenerationFailureHandler({ markMediaFailed });
-    await onFailure({
-      stage: "worker_crash",
-      jobId: job?.id ?? null,
-      runId: job?.data?.workflowRunId || job?.data?.executionId || null,
-      workflowId: job?.data?.useCaseId || job?.data?.workflowId || null,
+    const markMediaFailed = getMarkMediaFailed();
+    if (typeof markMediaFailed === "function") {
+      const onFailure = createGenerationFailureHandler({ markMediaFailed });
+      await onFailure({
+        stage: "worker_crash",
+        jobId: job?.id ?? null,
+        runId: job?.data?.workflowRunId || job?.data?.executionId || generationId || null,
+        workflowId: job?.data?.useCaseId || job?.data?.workflowId || null,
+        userId: job?.data?.userId || null,
+        input: job?.data?.input || {},
+        serverContext: job?.data?.serverContext || null,
+        errorCode: "WORKER_CRASH",
+        errorMessage: "Generation failed unexpectedly. Your credits have been refunded. Please try again.",
+        error: err,
+      });
+    }
+  }
+
+  if (hasGenerationLifecycle && !alreadyCleaned) {
+    const resolvedGenerationRepo = generationRepo !== undefined ? generationRepo : getGenerationRepo();
+    const resolvedFailedOps = failedOpsService !== undefined ? failedOpsService : getFailedOpsService();
+
+    await rollbackBillingAndFailGeneration({
+      job,
+      err,
+      generationId,
+      billingReferenceId,
+      creditsHeld,
       userId: job?.data?.userId || null,
-      input: job?.data?.input || {},
-      serverContext: job?.data?.serverContext || null,
-      errorCode: "WORKER_CRASH",
-      errorMessage: "Generation failed unexpectedly. Your credits have been refunded. Please try again.",
-      error: err,
+      workflowId: job?.data?.useCaseId || job?.data?.workflowId || null,
+      generationRepo: resolvedGenerationRepo,
+      failedOpsService: resolvedFailedOps,
+      rollbackCredits,
+      fallbackCode: "worker_crash",
+      fallbackMessage: "Generation failed unexpectedly. Your credits have been refunded. Please try again.",
     });
   }
 }

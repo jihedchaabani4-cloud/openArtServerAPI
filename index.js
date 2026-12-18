@@ -85,8 +85,8 @@ app.use(
         credentials: true,
     })
 );
-// Payments webhook raw body parser MUST be mounted before any JSON parser
-app.use("/api/payments/webhook", express.raw({ type: "application/json" }));
+// Billing webhook raw body parser MUST be mounted before any JSON parser
+app.use("/v1/billing/webhooks/lemonsqueezy", express.raw({ type: "application/json", limit: "1mb" }));
 
 // Cookie parser (lightweight header parsing only, zero body buffering, needed for JWT auth)
 app.use(cookieParser());
@@ -150,7 +150,7 @@ export function isScopedLargeBodyRoute(path) {
 app.use((req, res, next) => {
     const rawPath = req.originalUrl?.split("?")[0] || req.path;
     const normalized = normalizeRoutePath(rawPath);
-    if (normalized === "/api/payments/webhook") {
+    if (normalized === "/v1/billing/webhooks/lemonsqueezy") {
         return next();
     }
     if (isScopedLargeBodyRoute(rawPath)) {

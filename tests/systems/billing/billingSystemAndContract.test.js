@@ -22,7 +22,7 @@ import {
     BillingConfigurationError,
     WalletError,
 } from "#billing/tools";
-import { paymentsRouter, walletRouter } from "#billing/api";
+import { billingRouter, walletRouter } from "#billing/api";
 import { WalletService } from "../../../src/systems/billing/internal/services/WalletService.js";
 import { reconcileExpiredHolds } from "../../../src/systems/billing/internal/services/ReservationReaperService.js";
 import { getCreditPackage, resolvePackageCredits } from "../../../src/systems/billing/internal/services/serviceAccessor.js";
@@ -186,7 +186,8 @@ describe("System 3: Billing & Wallet Contract & Gateway Tests", () => {
             "stopWalletWorker",
         ].sort();
         assert.deepEqual(Object.keys(billingToolsNamespace).sort(), expectedToolsExports);
-        assert.deepEqual(Object.keys(billingApiNamespace).sort(), ["paymentsRouter", "walletRouter"]);
+        assert.deepEqual(Object.keys(billingApiNamespace).sort(), ["billingRouter", "walletRouter"]);
+        assert.equal(billingApiNamespace.paymentsRouter, undefined, "Legacy paymentsRouter must be retired");
 
         for (const forbidden of [
             "WalletRepository",
@@ -217,14 +218,14 @@ describe("System 3: Billing & Wallet Contract & Gateway Tests", () => {
             assert.equal(billingToolsNamespace[forbidden], undefined, `#billing/tools must not export ${forbidden}`);
         }
 
-        for (const forbidden of ["default", "handleWebhook", "PUBLIC_PACKAGE_FIELDS", "toPublicPackage", "adminRouter"]) {
+        for (const forbidden of ["default", "paymentsRouter", "handleWebhook", "PUBLIC_PACKAGE_FIELDS", "toPublicPackage", "adminRouter"]) {
             assert.equal(billingApiNamespace[forbidden], undefined, `#billing/api must not export ${forbidden}`);
         }
     });
 
-    it("public api gateway exports Express paymentsRouter and walletRouter", () => {
-        assert.equal(typeof paymentsRouter, "function");
-        assert.equal(typeof paymentsRouter.use, "function");
+    it("public api gateway exports Express billingRouter and walletRouter", () => {
+        assert.equal(typeof billingRouter, "function");
+        assert.equal(typeof billingRouter.use, "function");
         assert.equal(typeof walletRouter, "function");
         assert.equal(typeof walletRouter.use, "function");
     });
@@ -239,6 +240,12 @@ describe("System 3: Billing & Wallet Contract & Gateway Tests", () => {
         const notFoundErr = new BillingNotFoundError("Wallet missing");
         assert.equal(notFoundErr.statusCode, 404);
         assert.equal(notFoundErr.code, "NOT_FOUND");
+        assert.equal(notFoundErr.safeMessage, "Wallet missing");
+
+        const txNotFoundErr = new BillingNotFoundError("Transaction not found", { code: "transaction_not_found" });
+        assert.equal(txNotFoundErr.statusCode, 404);
+        assert.equal(txNotFoundErr.code, "transaction_not_found");
+        assert.equal(txNotFoundErr.safeMessage, "Transaction not found");
 
         const fundsErr = new BillingInsufficientFundsError(50, 10);
         assert.equal(fundsErr.statusCode, 402);

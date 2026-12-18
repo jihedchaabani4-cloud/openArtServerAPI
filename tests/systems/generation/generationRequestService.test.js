@@ -5,7 +5,7 @@ import { AppError } from "#shared";
 import { redisConnection, workerRedisConnection, rateLimitRedisConnection } from "#shared/redis";
 import express from "express";
 import http from "node:http";
-import apiRouter from "../../../src/api/routes.js";
+import { requireAuth } from "#identity/tools";
 import v1Router from "../../../src/api/v1/routes.js";
 import { db, walletService, workflowDispatcher, folderService, assetService } from "../../../src/container.js";
 import { createWorkflowEngine } from "#workflow-engine/tools";
@@ -1017,7 +1017,8 @@ describe("Generation & Upload Endpoints with folderId & Worker Fallback (Task F-
     const app = express();
     app.use(express.json());
     app.use("/v1", v1Router);
-    app.use("/api", apiRouter);
+    app.post("/api/images/generated", requireAuth, generateImage);
+    app.post("/api/video/generated", requireAuth, generateVideo);
     app.use((err, req, res, next) => {
       res.status(err.statusCode || 500).json({
         ok: false,

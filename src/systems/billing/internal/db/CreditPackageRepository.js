@@ -33,7 +33,7 @@ export class CreditPackageRepository {
 
         if (error) {
             logger.error({ event: "credit_packages.list_error", err: error.message }, "Error fetching credit packages");
-            throw new BillingError(`Database error fetching credit packages: ${error.message}`, 500);
+            throw new BillingError("DB_ERROR", `Database error fetching credit packages: ${error.message}`, { statusCode: 500 });
         }
 
         return data || [];
@@ -56,7 +56,7 @@ export class CreditPackageRepository {
 
         if (error) {
             logger.error({ event: "credit_packages.find_by_id_error", packageId, err: error.message }, "Error fetching package by ID");
-            throw new BillingError(`Database error fetching package: ${error.message}`, 500);
+            throw new BillingError("DB_ERROR", `Database error fetching package: ${error.message}`, { statusCode: 500 });
         }
 
         return data || null;
@@ -78,7 +78,7 @@ export class CreditPackageRepository {
 
         if (error) {
             logger.error({ event: "credit_packages.find_by_variant_error", variantId, err: error.message }, "Error fetching credits by variant");
-            throw new BillingError(`Database error fetching credits for variant: ${error.message}`, 500);
+            throw new BillingError("DB_ERROR", `Database error fetching credits for variant: ${error.message}`, { statusCode: 500 });
         }
 
         return data?.credits != null ? Number(data.credits) : null;
@@ -100,7 +100,7 @@ export class CreditPackageRepository {
 
         if (error) {
             logger.error({ event: "credit_packages.find_credits_by_id_error", packageId, err: error.message }, "Error fetching package credits by ID");
-            throw new BillingError(`Database error fetching package credits: ${error.message}`, 500);
+            throw new BillingError("DB_ERROR", `Database error fetching package credits: ${error.message}`, { statusCode: 500 });
         }
 
         return data?.credits != null ? Number(data.credits) : null;

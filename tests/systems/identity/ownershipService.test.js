@@ -4,11 +4,11 @@ import express from "express";
 import http from "node:http";
 import { charactersRouter, elementsRouter } from "#media/api";
 import { v1NotFoundHandler, v1ErrorHandler } from "../../../src/api/v1/middleware/v1ErrorHandler.js";
-import { db, characterService, elementService, workflowDispatcher, createOwnershipResolvers } from "../../../src/container.js";
+import { db, characterService, elementService, workflowDispatcher, generationV1Service, createOwnershipResolvers } from "../../../src/container.js";
 import { AppError } from "#shared";
 import { rateLimitRedisConnection, redisConnection, workerRedisConnection } from "#shared/redis";
 import { supabase } from "#shared/db/supabase.js";
-import { imagesRouter, videoRouter } from "#generation/api";
+import { generationsRouter } from "#generation/api";
 import { assertOwns, assertOwnsAny, configureOwnershipResolvers } from "#identity/tools";
 
 // ─── Source: characterAndElementOwnershipBoundary.test.js ───
@@ -588,12 +588,14 @@ describe("Project Ownership Security & Boundary Tests (Task T2a)", () => {
 
   // Spies and original methods
   let originalFindByUser;
-  let originalCreateWorkflow;
-  let originalCreateMedia;
+  let originalFindOwnedProject;
+  let originalCreateAssetPlaceholder;
+  let originalCreateGeneration;
+  let originalReserveCredits;
   let originalLaunch;
 
-  let workflowCreationCalls = [];
-  let mediaCreationCalls = [];
+  let placeholderCalls = [];
+  let generationCreateCalls = [];
   let enqueueCalls = [];
 
   before(async () => {
@@ -606,14 +608,9 @@ describe("Project Ownership Security & Boundary Tests (Task T2a)", () => {
 
     const app = express();
     app.use(express.json());
-    app.use("/api/images", imagesRouter);
-    app.use("/api/video", videoRouter);
-    app.use((err, req, res, next) => {
-      res.status(err.statusCode || 500).json({
-        ok: false,
-        message: err.message,
-      });
-    });
+    app.use("/v1/generations", generationsRouter);
+    app.use(v1NotFoundHandler);
+    app.use(v1ErrorHandler);
 
     server = http.createServer(app);
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -635,12 +632,14 @@ describe("Project Ownership Security & Boundary Tests (Task T2a)", () => {
 
   beforeEach(() => {
     originalFindByUser = db.projects?.findByUser;
-    originalCreateWorkflow = db.assets?.createAsset;
-    originalCreateMedia = db.media?.createMedia;
+    originalFindOwnedProject = db.projects?.findOwnedProject;
+    originalCreateAssetPlaceholder = generationV1Service?.createPlaceholder;
+    originalCreateGeneration = db.generations?.create;
+    originalReserveCredits = generationV1Service?.reserveCredits;
     originalLaunch = workflowDispatcher?.dispatch;
 
-    workflowCreationCalls = [];
-    mediaCreationCalls = [];
+    placeholderCalls = [];
+    generationCreateCalls = [];
     enqueueCalls = [];
 
     // Mock project database table:
@@ -656,20 +655,41 @@ describe("Project Ownership Security & Boundary Tests (Task T2a)", () => {
         }
         return owned;
       };
-    }
-
-    if (db.assets) {
-      db.assets.createAsset = async (data) => {
-        workflowCreationCalls.push(data);
-        return { ...data, create_time: new Date().toISOString() };
+      db.projects.findOwnedProject = async (projectId, userId) => {
+        const matches = await db.projects.findByUser(userId, projectId);
+        return matches[0] || null;
       };
     }
 
-    if (db.media) {
-      db.media.createMedia = async (data) => {
-        mediaCreationCalls.push(data);
-        return { ...data, create_time: new Date().toISOString() };
+    if (generationV1Service) {
+      generationV1Service.createPlaceholder = async (params) => {
+        placeholderCalls.push(params);
+        return {
+          asset_id: params.assetId || "asset-mock-1",
+          workflow_id: params.assetId || "asset-mock-1",
+          media_id: params.mediaId || "media-mock-1",
+          version_number: 1,
+          role: "output",
+          source_type: "generation",
+          media_type: params.mediaType || "image",
+        };
       };
+    }
+
+    if (db.generations) {
+      db.generations.create = async (row) => {
+        generationCreateCalls.push(row);
+        return { ...row, created_at: new Date().toISOString() };
+      };
+    }
+
+    if (generationV1Service) {
+      generationV1Service.reserveCredits = async ({ amount, referenceId }) => ({
+        kind: "CHARGEABLE",
+        status: "HELD",
+        referenceId,
+        amount,
+      });
     }
 
     if (workflowDispatcher) {
@@ -686,104 +706,106 @@ describe("Project Ownership Security & Boundary Tests (Task T2a)", () => {
 
   afterEach(() => {
     if (db.projects && originalFindByUser) db.projects.findByUser = originalFindByUser;
-    if (db.assets && originalCreateWorkflow) db.assets.createAsset = originalCreateWorkflow;
-    if (db.media && originalCreateMedia) db.media.createMedia = originalCreateMedia;
+    if (db.projects && originalFindOwnedProject) db.projects.findOwnedProject = originalFindOwnedProject;
+    if (generationV1Service && originalCreateAssetPlaceholder) generationV1Service.createPlaceholder = originalCreateAssetPlaceholder;
+    if (db.generations && originalCreateGeneration) db.generations.create = originalCreateGeneration;
+    if (generationV1Service && originalReserveCredits) generationV1Service.reserveCredits = originalReserveCredits;
     if (workflowDispatcher && originalLaunch) workflowDispatcher.dispatch = originalLaunch;
   });
 
-  it("TEST 1: Image: User B using User A's projectId returns 404 and creates NO workflow/media/hold", async () => {
-    const res = await fetch(`${baseUrl}/api/images/generated`, {
+  it("TEST 1: Image: User B using User A's projectId returns 404 and creates NO asset/media/generation/job", async () => {
+    const res = await fetch(`${baseUrl}/v1/generations`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "Authorization": "Bearer token-user-B",
       },
       body: JSON.stringify({
-        prompt: "A beautiful sunrise in the mountains",
-        model: "nanobana_2",
+        model: "nano_banana_2_1",
         project_id: "proj-user-A", // BELONGS TO USER A!
+        input: { prompt: "A beautiful sunrise in the mountains" },
       }),
     });
 
     const body = await res.json();
     assert.strictEqual(res.status, 404, `Expected HTTP 404 for unowned project but got ${res.status}`);
-    assert.strictEqual(body.ok, false);
-    assert.match(body.message, /not found/i);
+    assert.strictEqual(body.error?.type, "not_found_error");
+    assert.match(body.error?.message || "", /not found/i);
 
     // Verify Invariants: NO resources created in DB, NO job enqueued
-    assert.strictEqual(workflowCreationCalls.length, 0, "No workflow must be created in User A's project");
-    assert.strictEqual(mediaCreationCalls.length, 0, "No media placeholder must be created in User A's project");
+    assert.strictEqual(placeholderCalls.length, 0, "No asset/media placeholder must be created in User A's project");
+    assert.strictEqual(generationCreateCalls.length, 0, "No generation row must be created in User A's project");
     assert.strictEqual(enqueueCalls.length, 0, "No useCase job must be enqueued");
   });
 
-  it("TEST 2: Video: User B using User A's projectId returns 404 and creates NO workflow/media/hold", async () => {
-    const res = await fetch(`${baseUrl}/api/video/generated`, {
+  it("TEST 2: Video: User B using User A's projectId returns 404 and creates NO asset/media/generation/job", async () => {
+    const res = await fetch(`${baseUrl}/v1/generations`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "Authorization": "Bearer token-user-B",
       },
       body: JSON.stringify({
-        prompt: "A cinematic drone shot flying over a forest",
-        model: "wan_3_0",
+        model: "seedance_2_5",
         project_id: "proj-user-A", // BELONGS TO USER A!
+        input: { prompt: "A cinematic drone shot flying over a forest" },
       }),
     });
 
     const body = await res.json();
     assert.strictEqual(res.status, 404, `Expected HTTP 404 for unowned project but got ${res.status}`);
-    assert.strictEqual(body.ok, false);
-    assert.match(body.message, /not found/i);
+    assert.strictEqual(body.error?.type, "not_found_error");
+    assert.match(body.error?.message || "", /not found/i);
 
     // Verify Invariants: NO resources created in DB, NO job enqueued
-    assert.strictEqual(workflowCreationCalls.length, 0, "No video workflow must be created in User A's project");
-    assert.strictEqual(mediaCreationCalls.length, 0, "No video media must be created in User A's project");
+    assert.strictEqual(placeholderCalls.length, 0, "No video placeholder must be created in User A's project");
+    assert.strictEqual(generationCreateCalls.length, 0, "No video generation must be created in User A's project");
     assert.strictEqual(enqueueCalls.length, 0, "No video useCase job must be enqueued");
   });
 
-  it("TEST 3: Image: Legitimate project owner (User A) using proj-user-A succeeds with 200", async () => {
-    const res = await fetch(`${baseUrl}/api/images/generated`, {
+  it("TEST 3: Image: Legitimate project owner (User A) using proj-user-A succeeds with 202", async () => {
+    const res = await fetch(`${baseUrl}/v1/generations`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "Authorization": "Bearer token-user-A",
       },
       body: JSON.stringify({
-        prompt: "A majestic lion on a cliff",
         model: "nano_banana_2_1",
         project_id: "proj-user-A", // BELONGS TO USER A!
+        input: { prompt: "A majestic lion on a cliff" },
       }),
     });
 
     const body = await res.json();
-    assert.strictEqual(res.status, 200, `Expected HTTP 200 for owned project but got ${res.status}`);
-    assert.strictEqual(body.ok, true);
-    assert.strictEqual(workflowCreationCalls.length, 1, "Workflow must be created for legitimate owner");
-    assert.strictEqual(workflowCreationCalls[0].project_id, "proj-user-A");
-    assert.strictEqual(mediaCreationCalls.length, 1, "Media must be created for legitimate owner");
+    assert.strictEqual(res.status, 202, `Expected HTTP 202 for owned project but got ${res.status}: ${JSON.stringify(body)}`);
+    assert.strictEqual(body.data?.status, "queued");
+    assert.strictEqual(body.data?.project_id, "proj-user-A");
+    assert.strictEqual(placeholderCalls.length, 1, "Placeholder must be created for legitimate owner");
+    assert.strictEqual(generationCreateCalls.length, 1, "Generation must be recorded for legitimate owner");
     assert.strictEqual(enqueueCalls.length, 1, "UseCase must be enqueued for legitimate owner");
   });
 
-  it("TEST 4: Video: Legitimate project owner (User A) using proj-user-A succeeds with 200", async () => {
-    const res = await fetch(`${baseUrl}/api/video/generated`, {
+  it("TEST 4: Video: Legitimate project owner (User A) using proj-user-A succeeds with 202", async () => {
+    const res = await fetch(`${baseUrl}/v1/generations`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "Authorization": "Bearer token-user-A",
       },
       body: JSON.stringify({
-        prompt: "A running stream in a forest",
         model: "seedance_2_5",
         project_id: "proj-user-A", // BELONGS TO USER A!
+        input: { prompt: "A running stream in a forest" },
       }),
     });
 
     const body = await res.json();
-    assert.strictEqual(res.status, 200, `Expected HTTP 200 for owned project but got ${res.status}`);
-    assert.strictEqual(body.ok, true);
-    assert.strictEqual(workflowCreationCalls.length, 1, "Video workflow must be created for legitimate owner");
-    assert.strictEqual(workflowCreationCalls[0].project_id, "proj-user-A");
-    assert.strictEqual(mediaCreationCalls.length, 1, "Video media must be created for legitimate owner");
+    assert.strictEqual(res.status, 202, `Expected HTTP 202 for owned project but got ${res.status}: ${JSON.stringify(body)}`);
+    assert.strictEqual(body.data?.status, "queued");
+    assert.strictEqual(body.data?.project_id, "proj-user-A");
+    assert.strictEqual(placeholderCalls.length, 1, "Video placeholder must be created for legitimate owner");
+    assert.strictEqual(generationCreateCalls.length, 1, "Video generation must be recorded for legitimate owner");
     assert.strictEqual(enqueueCalls.length, 1, "Video UseCase must be enqueued for legitimate owner");
   });
 });

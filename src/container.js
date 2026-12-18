@@ -23,8 +23,10 @@ import {
     resolveProjectId,
 } from "#workspace/tools";
 import {
+    GenerationRepository,
     GenerationService,
     GenerationRequestService,
+    GenerationV1Service,
     WorkflowDispatchService,
     configureGeneration,
 } from "#generation/tools";
@@ -186,6 +188,7 @@ export const db = {
     elements:       new ElementRepository(),
     elementMedia:   new ElementMediaRepository(),
     folders:        new FolderRepository(),
+    generations:    new GenerationRepository(),
 };
 /**
  * Builds the inverted per-resource-type ownership resolvers wired at the composition root.
@@ -432,6 +435,18 @@ export function createOwnershipResolvers(targetDb) {
             }
             return null;
         },
+
+        async generation(id, userId) {
+            const d = getDb();
+            if (d.generations?.findOwnedById) {
+                return d.generations.findOwnedById(id, userId).catch(() => null);
+            }
+            if (d.generations?.findById) {
+                const record = await d.generations.findById(id).catch(() => null);
+                if (record && record.user_id === userId) return record;
+            }
+            return null;
+        },
     };
 }
 
@@ -551,6 +566,14 @@ export const projectService = new ProjectService({
 });
 export const generationService = new GenerationService({ db });
 export const generationRequestService = new GenerationRequestService({ db, workflowDispatcher, folderService });
+export const generationV1Service = new GenerationV1Service({
+    db,
+    generationRepo: db.generations,
+    workflowDispatcher,
+    folderService,
+    resolveProjectId: resolveProjectIdHook,
+    failedOpsService,
+});
 configureCharacters({ characterService, characterMediaService });
 configureAssets({
     db,
@@ -575,12 +598,16 @@ configureWorkspace({ trashService, projectService, folderService, projectReadSer
 configureGeneration({
     generationService,
     generationRequestService,
+    generationV1Service,
+    generationRepo: db.generations,
     assetService,
     projectReadService,
     characterService,
     elementService,
     trashService,
     workflowDispatcher,
+    failedOpsService,
+    resolveProjectId: resolveProjectIdHook,
     markMediaFailed,
     workflowAdapters,
     db,

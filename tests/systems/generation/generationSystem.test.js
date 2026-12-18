@@ -2,9 +2,11 @@ import { describe, it, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import * as generationToolsNamespace from "#generation/tools";
 import {
+    GenerationRepository,
     WorkflowDispatchService,
     GenerationService,
     GenerationRequestService,
+    GenerationV1Service,
     configureGeneration,
     startGenerationWorker,
 } from "#generation/tools";
@@ -24,8 +26,7 @@ import {
 } from "../../../src/systems/generation/internal/errors.js";
 import { sendGenerationControllerError } from "../../../src/systems/generation/internal/controllers/generationControllerHelpers.js";
 import * as generationApiNamespace from "#generation/api";
-import { imagesRouter, videoRouter } from "#generation/api";
-import apiRouter from "../../../src/api/routes.js";
+import { generationsRouter } from "#generation/api";
 import express from "express";
 import http from "node:http";
 import { supabase } from "#shared/db/supabase.js";
@@ -43,12 +44,13 @@ import { execSync } from "node:child_process";
 describe("System 1: Generation & Workflows — Gateways & Public Tools Contract", () => {
     it("seals #generation/api and #generation/tools to exact production surface (zero handler leaks or internal V3 exports)", () => {
         const expectedApiExports = [
-            "imagesRouter",
-            "videoRouter",
+            "generationsRouter",
         ].sort();
         const expectedToolsExports = [
+            "GenerationRepository",
             "GenerationRequestService",
             "GenerationService",
+            "GenerationV1Service",
             "WorkflowDispatchService",
             "configureGeneration",
             "startGenerationWorker",
@@ -58,6 +60,8 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
         assert.deepEqual(Object.keys(generationToolsNamespace).sort(), expectedToolsExports);
 
         for (const forbiddenApi of [
+            "imagesRouter",
+            "videoRouter",
             "workflowsRouter",
             "v2WorkflowsRouter",
             "generationRouter",
@@ -114,25 +118,27 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
     });
 
     it("should export all expected V3 public tools and domain services", () => {
+        assert.equal(typeof GenerationRepository, "function");
         assert.equal(typeof WorkflowDispatchService, "function");
         assert.equal(typeof JobExecutionContext, "function");
         assert.equal(typeof createJobExecutionContext, "function");
         assert.equal(typeof AssetService, "function");
         assert.equal(typeof GenerationService, "function");
         assert.equal(typeof GenerationRequestService, "function");
+        assert.equal(typeof GenerationV1Service, "function");
         assert.equal(typeof AssetRepository, "function");
         assert.equal(typeof configureGeneration, "function");
         assert.equal(typeof startGenerationWorker, "function");
     });
 
-    it("should export valid Express routers from #generation/api", () => {
-        assert.equal(typeof imagesRouter, "function");
-        assert.equal(typeof videoRouter, "function");
+    it("should export only valid sealed generationsRouter from #generation/api", () => {
+        assert.equal(typeof generationsRouter, "function");
+        assert.equal(generationApiNamespace.imagesRouter, undefined, "retired imagesRouter must not be exported");
+        assert.equal(generationApiNamespace.videoRouter, undefined, "retired videoRouter must not be exported");
         assert.equal(generationApiNamespace.workflowsRouter, undefined, "retired workflowsRouter must not be exported");
         assert.equal(generationApiNamespace.v2WorkflowsRouter, undefined, "retired v2WorkflowsRouter must not be exported");
 
-        assert.ok(Array.isArray(imagesRouter.stack));
-        assert.ok(Array.isArray(videoRouter.stack));
+        assert.ok(Array.isArray(generationsRouter.stack));
     });
 
     it("rejects malformed or PostgREST-injection cursor values in AssetRepository.listProjectAssets", async () => {
@@ -552,85 +558,55 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
 {
 describe("Generation API Boundary & Separation Tests", () => {
 
-  it("TEST 1: API Router mounts /images and /video on separate, independent routers", () => {
-    // Find route layers mounted on apiRouter
-    const layers = apiRouter.stack.filter((layer) => layer.name === "router");
-    
-    // Find image layer and video layer
-    const imageLayer = layers.find((l) => l.regexp.test("/images"));
-    const videoLayer = layers.find((l) => l.regexp.test("/video"));
-
-    assert.ok(imageLayer, "apiRouter must mount /images");
-    assert.ok(videoLayer, "apiRouter must mount /video");
-
-    // Strictly separate instances: videoRouter !== imagesRouter
-    assert.notStrictEqual(
-      imageLayer.handle,
-      videoLayer.handle,
-      "Video router must NOT be an alias of imagesRouter (router.use('/video', imagesRouter) is forbidden)"
-    );
-    assert.strictEqual(imageLayer.handle, imagesRouter, "images router must be imagesRouter");
-    assert.strictEqual(videoLayer.handle, videoRouter, "video router must be videoRouter");
+  it("TEST 1: #generation/api seals to unified generationsRouter with zero legacy image/video routers", () => {
+    assert.deepStrictEqual(Object.keys(generationApiNamespace), ["generationsRouter"]);
+    assert.strictEqual(generationApiNamespace.imagesRouter, undefined);
+    assert.strictEqual(generationApiNamespace.videoRouter, undefined);
   });
 
-  it("TEST 2: imagesRouter exposes ONLY /generated, /relight, /angles, /remove-background, and /edit endpoints without legacy aliases", () => {
-    const registeredRoutes = imagesRouter.stack
+  it("TEST 2: generationsRouter exposes ONLY POST /, GET /, GET /:id, and POST /:id/cancel with auth and rate-limit middleware", () => {
+    const registeredRoutes = generationsRouter.stack
       .filter((layer) => layer.route)
       .map((layer) => ({
         path: layer.route.path,
-        methods: Object.keys(layer.route.methods),
+        methods: Object.keys(layer.route.methods).sort(),
+        handlersCount: layer.route.stack.length,
       }));
 
-    assert.strictEqual(
-      registeredRoutes.length,
-      5,
-      "imagesRouter must have exactly 5 routes: /generated, /relight, /angles, /remove-background, /edit"
-    );
     assert.deepStrictEqual(
-      registeredRoutes.map((r) => r.path),
-      ["/generated", "/relight", "/angles", "/remove-background", "/edit"]
+      registeredRoutes.map((r) => ({ path: r.path, methods: r.methods })),
+      [
+        { path: "/", methods: ["post"] },
+        { path: "/", methods: ["get"] },
+        { path: "/:id", methods: ["get"] },
+        { path: "/:id/cancel", methods: ["post"] },
+      ]
     );
-    for (const route of registeredRoutes) {
-      assert.ok(route.methods.includes("post"), `imagesRouter ${route.path} must accept POST`);
-    }
 
-    // Verify removed aliases do NOT exist
-    const forbiddenPaths = [
-      "/generated/edit/existing",
-      "/generated/edit/new",
-      "/motion",
-      "/extend",
-    ];
-    for (const p of forbiddenPaths) {
-      assert.ok(
-        !registeredRoutes.some((r) => r.path === p),
-        `imagesRouter must NOT contain alias "${p}"`
-      );
-    }
+    const postCreate = registeredRoutes.find((r) => r.path === "/" && r.methods.includes("post"));
+    assert.ok(postCreate && postCreate.handlersCount >= 2, "POST / must include rateLimit + controller");
+
+    const routerLevelMiddleware = generationsRouter.stack.filter((layer) => !layer.route);
+    assert.ok(routerLevelMiddleware.length >= 1, "generationsRouter must mount requireAuth at router level");
   });
 
-  it("TEST 3: videoRouter exposes ONLY /generated endpoint without aliases", () => {
-    const registeredRoutes = videoRouter.stack
+  it("TEST 3: legacy /generated, /relight, /angles, /remove-background, and /edit paths are not mounted on generationsRouter", () => {
+    const registeredPaths = generationsRouter.stack
       .filter((layer) => layer.route)
-      .map((layer) => ({
-        path: layer.route.path,
-        methods: Object.keys(layer.route.methods),
-      }));
+      .map((layer) => layer.route.path);
 
-    assert.strictEqual(registeredRoutes.length, 1, "videoRouter must have exactly 1 route: /generated");
-    assert.strictEqual(registeredRoutes[0].path, "/generated");
-    assert.ok(registeredRoutes[0].methods.includes("post"));
-
-    // Verify removed aliases do NOT exist
-    const forbiddenPaths = [
+    for (const forbidden of [
+      "/generated",
+      "/relight",
+      "/angles",
+      "/remove-background",
       "/edit",
       "/motion",
       "/extend",
-    ];
-    for (const p of forbiddenPaths) {
+    ]) {
       assert.ok(
-        !registeredRoutes.some((r) => r.path === p),
-        `videoRouter must NOT contain alias "${p}"`
+        !registeredPaths.includes(forbidden),
+        `generationsRouter must NOT contain legacy path "${forbidden}"`
       );
     }
   });
@@ -709,7 +685,7 @@ describe("V2 Workflow Run Security & Boundary Tests (Task T3)", () => {
 
     const app = express();
     app.use(express.json());
-    app.use("/api", apiRouter);
+    app.use("/v1/generations", generationsRouter);
     app.use((err, req, res, next) => {
       res.status(err.statusCode || 500).json({
         ok: false,

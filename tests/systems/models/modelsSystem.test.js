@@ -1,8 +1,14 @@
-import { describe, it, before } from "node:test";
+import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import http from "node:http";
+import express from "express";
+import Ajv2020 from "ajv/dist/2020.js";
 import * as models from "#models/tools";
 import { getModelConfig, validateModelInputs, calculateCost, executeGeneration, executeLLM, getCatalog, getModelSchema, ModelsError, ModelsValidationError, ModelsNotFoundError, ModelsConfigurationError, ModelsProviderError } from "#models/tools";
-import { initRegistry } from "../../../src/systems/models/internal/registry/modelRegistry.js";
+import { initRegistry, getRegistry } from "../../../src/systems/models/internal/registry/modelRegistry.js";
 import { resolveExecutionPlan } from "../../../src/systems/models/internal/registry/bindingResolver.js";
 import { mapToProviderPayload } from "../../../src/systems/models/internal/mapping/parameterMapper.js";
 import { registerProviderRunner, unregisterProviderRunner } from "../../../src/systems/models/internal/runtime/providerRuntimeRegistry.js";
@@ -18,11 +24,24 @@ import { NotEnoughCreditsError, AuthenticationError, ValidationError as HfValida
 import { TaskFailedError, TaskTimedOutError } from "@runwayml/sdk";
 import { runWithContext, baseLogger } from "#shared";
 import modelsRouter from "#models/api";
+import { v1Headers } from "../../../src/api/v1/middleware/v1Headers.js";
+import { v1NotFoundHandler, v1ErrorHandler } from "../../../src/api/v1/middleware/v1ErrorHandler.js";
 import {
   formatModelDto,
-  handleGetCatalog,
-  handleGetModelDetail,
+  listModels,
+  getModelDetail,
+  getModelSchema as handleGetModelSchema,
+  estimateModel,
 } from "../../../src/systems/models/internal/controllers/modelsController.js";
+import {
+  buildJsonSchema202012,
+  JSON_SCHEMA_DRAFT_2020_12,
+  MEDIA_REFERENCE_FIELDS,
+} from "../../../src/systems/models/internal/schema/jsonSchemaMapper.js";
+import {
+  encodeModelCursor,
+  decodeModelCursor,
+} from "../../../src/systems/models/internal/services/catalogQueries.js";
 import { VideoGenerateNode } from "../../../src/systems/workflow-engine/internal/nodes/index.js";
 import { resolveMediaMetadata } from "#media/tools";
 
@@ -141,170 +160,665 @@ describe("System 2: Models Management (#models/tools & #models/api)", () => {
     });
   });
 
-  describe("2. HTTP API Gateway (#models/api)", () => {
-    it("exports an Express router instance", () => {
-      assert.ok(modelsRouter);
-      assert.ok(Array.isArray(modelsRouter.stack));
-      assert.ok(modelsRouter.stack.length > 0);
+  describe("2. HTTP API Gateway (#models/api — /v1/models Cutover)", () => {
+    let server;
+    let baseUrl;
+
+    before(async () => {
+      const app = express();
+      app.use(express.json());
+      app.use(v1Headers);
+      app.use("/v1/models", modelsRouter);
+      app.use(v1NotFoundHandler);
+      app.use(v1ErrorHandler);
+
+      server = http.createServer(app);
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const { port } = server.address();
+      baseUrl = `http://127.0.0.1:${port}`;
     });
 
-    it("registers public read/estimate routes and does NOT mount unauthenticated POST /admin/reload", () => {
+    after(async () => {
+      if (server) {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    });
+
+    it("exports an Express router with ONLY the 4 sealed /v1 routes and drops all legacy routes", () => {
+      assert.ok(modelsRouter);
+      assert.ok(Array.isArray(modelsRouter.stack));
+
       const routes = modelsRouter.stack
         .filter((layer) => layer.route)
         .map((layer) => ({
           path: layer.route.path,
-          methods: Object.keys(layer.route.methods),
+          methods: Object.keys(layer.route.methods).sort(),
         }));
 
-      const paths = routes.map((r) => r.path);
-      assert.ok(paths.includes("/"));
-      assert.ok(paths.includes("/:key"));
-      assert.ok(paths.includes("/:key/schema"));
-      assert.ok(paths.includes("/:key/estimate-price"));
-      assert.equal(paths.includes("/admin/reload"), false, "Unauthenticated /admin/reload must not exist on public models router");
+      assert.deepStrictEqual(routes, [
+        { path: "/", methods: ["get"] },
+        { path: "/:key", methods: ["get"] },
+        { path: "/:key/schema", methods: ["get"] },
+        { path: "/:key/estimate", methods: ["post"] },
+      ]);
     });
 
-    it("formatModelDto produces normalized client DTO shape", () => {
-      const raw = {
-        modelFamily: "test-model",
-        displayName: "Test Model",
-        domain: "image",
-        badge: "PRO",
-        retailPricing: { standard: 15 },
-        capabilities: { inpaint: true },
-      };
+    it("retired legacy routes (/:key/:operation/schema, /:key/:operation/estimate-price, /:key/estimate-price, /admin/reload) return 404", async () => {
+      const retired = [
+        { method: "GET", path: "/v1/models/nano_banana_2_1/text_to_image/schema" },
+        { method: "POST", path: "/v1/models/nano_banana_2_1/text_to_image/estimate-price", body: {} },
+        { method: "POST", path: "/v1/models/nano_banana_2_1/estimate-price", body: { resolution: "2k" } },
+        { method: "POST", path: "/v1/models/admin/reload", body: {} },
+      ];
 
-      const dto = formatModelDto(raw);
-      assert.equal(dto.key, "test-model");
-      assert.equal(dto.displayName, "Test Model");
-      assert.equal(dto.category, "image");
-      assert.equal(dto.tier, "PRO");
-      assert.deepEqual(dto.tags, ["pro"]);
-      assert.deepEqual(dto.pricing, { standard: 15 });
-    });
-
-    it("GET /:key/schema and POST /:key/estimate-price return 404 for systemOnly internal models", async () => {
-      const schemaLayer = modelsRouter.stack.find(
-        (layer) => layer.route && layer.route.path === "/:key/schema" && layer.route.methods.get
-      );
-      const estimateLayer = modelsRouter.stack.find(
-        (layer) => layer.route && layer.route.path === "/:key/estimate-price" && layer.route.methods.post
-      );
-      assert.ok(schemaLayer);
-      assert.ok(estimateLayer);
-
-      const invoke = async (layer, req) => {
-        let statusCode = 200;
-        let payload = null;
-        const res = {
-          status(code) { statusCode = code; return this; },
-          json(data) { payload = data; return this; },
-        };
-        await layer.route.stack[0].handle(req, res);
-        return { statusCode, payload };
-      };
-
-      const schemaRes = await invoke(schemaLayer, { params: { key: "gemini_3_1_flash_lite" } });
-      assert.equal(schemaRes.statusCode, 404);
-      assert.equal(schemaRes.payload.success, false);
-
-      const estRes = await invoke(estimateLayer, {
-        params: { key: "gemini_3_1_flash_lite" },
-        body: { prompt: "internal probe" },
-      });
-      assert.equal(estRes.statusCode, 404);
-      assert.equal(estRes.payload.success, false);
-    });
-
-    it("handleGetCatalog (GET /api/models) returns byTask, tasks, modalities, requiredInputs, real badge/tier, and excludes systemOnly LLMs", () => {
-      const invokeController = (handler, req) => {
-        let statusCode = 200;
-        let payload = null;
-        const res = {
-          status(code) { statusCode = code; return this; },
-          json(data) { payload = data; return this; },
-        };
-        handler(req, res);
-        return { statusCode, payload };
-      };
-
-      const fullRes = invokeController(handleGetCatalog, { query: {} });
-      assert.equal(fullRes.statusCode, 200);
-      assert.equal(fullRes.payload.success, true);
-      const { total, models: dtoModels, grouped, byTask } = fullRes.payload.data;
-      assert.equal(total, dtoModels.length);
-      assert.ok(total > 0);
-      assert.ok(grouped && typeof grouped === "object");
-      assert.ok(byTask && typeof byTask === "object");
-      assert.equal(byTask.llm, undefined, "systemOnly LLM task must be excluded from public GET /api/models");
-      assert.equal(grouped.llm, undefined, "systemOnly LLM domain must be excluded from public GET /api/models");
-      assert.equal(
-        dtoModels.some((m) => m.key === "gemini_2_0_flash" || m.category === "llm"),
-        false,
-        "systemOnly LLMs must not appear in public catalog models"
-      );
-
-      const cinema = dtoModels.find((m) => m.key === "cinema_studio_4");
-      assert.ok(cinema, "Expected cinema_studio_4 in GET /api/models");
-      assert.equal(cinema.badge, "PRO");
-      assert.equal(cinema.tier, "PRO");
-      assert.deepEqual(cinema.tags, ["pro"]);
-      assert.deepEqual(cinema.tasks, ["cinema_studio"]);
-      assert.ok(cinema.modalities && Array.isArray(cinema.modalities.input) && Array.isArray(cinema.modalities.output));
-      assert.ok(Array.isArray(cinema.requiredInputs));
-      assert.ok(typeof cinema.pricing?.defaultCost === "number" && cinema.pricing.defaultCost > 0);
-      assert.equal(cinema.providerId, undefined);
-      assert.equal(cinema.activeProviders, undefined);
-      assert.equal(cinema.providers, undefined);
-
-      // GET /api/models?task=video_upscale returns ONLY video upscalers
-      const upscaleRes = invokeController(handleGetCatalog, { query: { task: "video_upscale" } });
-      assert.equal(upscaleRes.statusCode, 200);
-      assert.equal(upscaleRes.payload.success, true);
-      const upscaleModels = upscaleRes.payload.data.models;
-      assert.ok(upscaleModels.length >= 5);
-      for (const m of upscaleModels) {
-        assert.ok(m.tasks.includes("video_upscale"), `Unexpected non-video_upscale model "${m.key}"`);
+      for (const spec of retired) {
+        const res = await fetch(`${baseUrl}${spec.path}`, {
+          method: spec.method,
+          headers: spec.body ? { "Content-Type": "application/json" } : undefined,
+          body: spec.body ? JSON.stringify(spec.body) : undefined,
+        });
+        assert.equal(res.status, 404, `Expected 404 for retired route ${spec.method} ${spec.path}`);
+        const body = await res.json();
+        assert.equal(body.error?.type, "not_found_error");
+        assert.equal(body.error?.code, "route_not_found");
       }
-      assert.equal(upscaleModels.some((m) => m.key === "kling_3_0_pro"), false);
-      assert.equal(upscaleModels.some((m) => m.key === "cinema_studio_4"), false);
-      assert.deepEqual(Object.keys(upscaleRes.payload.data.byTask), ["video_upscale"]);
-
-      // Smart ?category= routing supports task values without breaking domain filtering
-      const categoryTaskRes = invokeController(handleGetCatalog, { query: { category: "video_upscale" } });
-      assert.equal(categoryTaskRes.payload.data.total, upscaleModels.length);
     });
 
-    it("handleGetModelDetail (GET /api/models/:key) resolves aliases (gpt-image-2 -> 200) and rejects systemOnly LLMs (gemini_2_0_flash -> 404)", () => {
-      const invokeController = (handler, req) => {
-        let statusCode = 200;
-        let payload = null;
-        const res = {
-          status(code) { statusCode = code; return this; },
-          json(data) { payload = data; return this; },
-        };
-        handler(req, res);
-        return { statusCode, payload };
+    it("formatModelDto produces canonical 100% snake_case Model DTO with zero camelCase mirrors", () => {
+      const raw = {
+        id: "test_model",
+        displayName: "Test Model",
+        description: "Test description",
+        domain: "image",
+        tasks: ["image_generation"],
+        modalities: { input: ["text", "image"], output: ["image"] },
+        requiredInputs: ["prompt"],
+        badge: "PRO",
+        defaultCost: 15,
+        retailPricing: { currency: "credits", fixedPrice: 15 },
+        capabilities: { prompt: true, input_image: true },
+        status: "active",
+        version: "1.2.0",
+        parameters: {
+          prompt: { type: "string", required: true, providerField: "promptText" },
+        },
+        rules: [{ if: { param: "last_frame", exists: true }, then: { require: ["input_image"] } }],
       };
 
-      const aliasRes = invokeController(handleGetModelDetail, { params: { key: "gpt-image-2" } });
-      assert.equal(aliasRes.statusCode, 200);
-      assert.equal(aliasRes.payload.success, true);
-      assert.equal(aliasRes.payload.data.key, "gpt_image_2");
-      assert.ok(aliasRes.payload.data.tasks.includes("image_generation"));
-      assert.ok(aliasRes.payload.data.modalities?.output?.includes("image"));
-      assert.ok(Array.isArray(aliasRes.payload.data.requiredInputs));
-      assert.equal(aliasRes.payload.data.providerId, undefined);
-      assert.equal(aliasRes.payload.data.providers, undefined);
+      const listDto = formatModelDto(raw);
+      assert.deepStrictEqual(listDto, {
+        key: "test_model",
+        display_name: "Test Model",
+        description: "Test description",
+        modality: "image",
+        modalities: { input: ["text", "image"], output: ["image"] },
+        operations: ["image_generation"],
+        tags: ["pro"],
+        status: "active",
+        replaced_by: null,
+        pricing: { currency: "credits", default_credits: 15, fixed_credits: 15 },
+        capabilities: { prompt: true, input_image: true },
+        required_inputs: ["prompt"],
+        version: "1.2.0",
+        schema_url: "/v1/models/test_model/schema",
+        estimate_url: "/v1/models/test_model/estimate",
+      });
+      assert.equal(listDto.displayName, undefined);
+      assert.equal(listDto.requiredInputs, undefined);
+      assert.equal(listDto.replacedBy, undefined);
+      assert.equal(listDto.pricing.fixedPrice, undefined);
+      assert.equal(listDto.pricing.defaultCost, undefined);
+      assert.equal(listDto.parameters, undefined);
+      assert.equal(listDto.rules, undefined);
 
-      const sysRes = invokeController(handleGetModelDetail, { params: { key: "gemini_2_0_flash" } });
-      assert.equal(sysRes.statusCode, 404);
-      assert.equal(sysRes.payload.success, false);
+      const detailDto = formatModelDto(raw, { includeDetails: true });
+      assert.deepStrictEqual(detailDto.parameters, {
+        prompt: { type: "string", required: true },
+      });
+      assert.equal(detailDto.parameters.prompt.providerField, undefined);
+      assert.equal(detailDto.rules.length, 1);
+    });
+
+    it("GET /v1/models returns canonical { data, meta }, 3-axis filters, Cache-Control + weak ETag / 304, and excludes systemOnly LLMs", async () => {
+      const res = await fetch(`${baseUrl}/v1/models`);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("cache-control"), "public, max-age=300");
+      const etag = res.headers.get("etag");
+      assert.ok(etag && etag.startsWith('W/"'), `Expected weak ETag, got ${etag}`);
+
+      // Conditional GET with matching ETag returns 304 Not Modified
+      const notModified = await fetch(`${baseUrl}/v1/models`, {
+        headers: { "If-None-Match": etag },
+      });
+      assert.equal(notModified.status, 304);
+      assert.equal(await notModified.text(), "");
+      assert.equal(notModified.headers.get("etag"), etag);
+
+      // Mismatched ETag returns 200
+      const fresh = await fetch(`${baseUrl}/v1/models`, {
+        headers: { "If-None-Match": 'W/"mismatch-etag"' },
+      });
+      assert.equal(fresh.status, 200);
+
+      const body = await res.json();
+      assert.equal(body.success, undefined);
+      assert.equal(body.grouped, undefined);
+      assert.equal(body.byTask, undefined);
+      assert.ok(Array.isArray(body.data));
+      assert.equal(body.meta.limit, 50);
+      assert.equal(body.data.length, 50);
+      assert.equal(body.meta.has_more, true);
+      assert.ok(typeof body.meta.next_cursor === "string" && body.meta.next_cursor.length > 0);
+      assert.ok(body.meta.total >= 90);
+
+      // Verify zero systemOnly LLMs & zero camelCase keys across all items
+      const page2Res = await fetch(`${baseUrl}/v1/models?cursor=${encodeURIComponent(body.meta.next_cursor)}`);
+      assert.equal(page2Res.status, 200);
+      const page2 = await page2Res.json();
+      assert.equal(page2.meta.has_more, false);
+      assert.equal(page2.meta.next_cursor, null);
+      assert.equal(page2.meta.total, body.meta.total);
+
+      const allModels = [...body.data, ...page2.data];
+      assert.equal(allModels.length, body.meta.total);
+      const uniqueKeys = new Set(allModels.map((m) => m.key));
+      assert.equal(uniqueKeys.size, body.meta.total, "Cursor pagination must not duplicate or drop models");
+
+      for (let i = 1; i < allModels.length; i++) {
+        assert.ok(allModels[i - 1].key < allModels[i].key, "Catalog must be sorted deterministically by key");
+      }
+
+      for (const m of allModels) {
+        assert.notEqual(m.key, "gemini_2_0_flash");
+        assert.notEqual(m.key, "gemini_3_1_flash_lite");
+        assert.equal(m.operations.includes("llm"), false);
+        assert.equal(m.displayName, undefined);
+        assert.equal(m.requiredInputs, undefined);
+        assert.equal(m.replacedBy, undefined);
+        assert.equal(m.providerId, undefined);
+        assert.equal(m.activeProviders, undefined);
+        assert.equal(m.providers, undefined);
+        assert.equal(m.schema_url, `/v1/models/${m.key}/schema`);
+        assert.equal(m.estimate_url, `/v1/models/${m.key}/estimate`);
+      }
+
+      const cinema = allModels.find((m) => m.key === "cinema_studio_4");
+      assert.ok(cinema, "Expected cinema_studio_4 in /v1/models");
+      assert.equal(cinema.modality, "video");
+      assert.deepStrictEqual(cinema.operations, ["cinema_studio"]);
+      assert.deepStrictEqual(cinema.tags, ["pro"]);
+      assert.equal(cinema.replaced_by, null);
+      assert.equal(cinema.pricing.currency, "credits");
+      assert.ok(typeof cinema.pricing.default_credits === "number" && cinema.pricing.default_credits > 0);
+      assert.ok(cinema.capabilities && typeof cinema.capabilities === "object");
+
+      // 3-Axis Filters
+      const audioOutRes = await fetch(`${baseUrl}/v1/models?modality=audio&limit=100`);
+      const audioOut = await audioOutRes.json();
+      assert.ok(audioOut.data.length > 0);
+      assert.ok(audioOut.data.some((m) => m.key === "kling_3_0_pro"));
+      for (const m of audioOut.data) {
+        assert.ok(m.modalities.output.includes("audio"));
+      }
+
+      const videoInRes = await fetch(`${baseUrl}/v1/models?input_modality=video&limit=100`);
+      const videoIn = await videoInRes.json();
+      assert.ok(videoIn.data.some((m) => m.key === "runway_act_two"));
+      for (const m of videoIn.data) {
+        assert.ok(m.modalities.input.includes("video"));
+      }
+
+      const upscaleRes = await fetch(`${baseUrl}/v1/models?operation=video_upscale&limit=100`);
+      const upscale = await upscaleRes.json();
+      assert.ok(upscale.data.length >= 5);
+      for (const m of upscale.data) {
+        assert.ok(m.operations.includes("video_upscale"));
+      }
+      assert.equal(upscale.data.some((m) => m.key === "kling_3_0_pro"), false);
+
+      // Operation=llm returns empty (systemOnly LLMs stay hidden)
+      const llmRes = await fetch(`${baseUrl}/v1/models?operation=llm&status=all`);
+      assert.equal(llmRes.status, 200);
+      const llmBody = await llmRes.json();
+      assert.equal(llmBody.data.length, 0);
+      assert.equal(llmBody.meta.total, 0);
+
+      // Case-insensitive tag filter
+      const tagRes = await fetch(`${baseUrl}/v1/models?tag=PRO&limit=100`);
+      const tagBody = await tagRes.json();
+      assert.ok(tagBody.data.some((m) => m.key === "cinema_studio_4"));
+      for (const m of tagBody.data) {
+        assert.ok(m.tags.includes("pro"));
+      }
+
+      // Case-insensitive substring q search over key, display_name, description
+      const qRes = await fetch(`${baseUrl}/v1/models?q=CINEMA&limit=100`);
+      const qBody = await qRes.json();
+      assert.ok(qBody.data.some((m) => m.key === "cinema_studio_4"));
+      for (const m of qBody.data) {
+        const hay = `${m.key} ${m.display_name} ${m.description}`.toLowerCase();
+        assert.ok(hay.includes("cinema"));
+      }
+    });
+
+    it("GET /v1/models validates status=active|beta|deprecated|all, limit bounds, and tampered cursors (400 invalid_cursor)", async () => {
+      // Multi-page iteration with small limit=15
+      const seen = [];
+      let cursor = null;
+      let totalExpected = null;
+      do {
+        const qs = cursor ? `?limit=15&cursor=${encodeURIComponent(cursor)}` : "?limit=15";
+        const res = await fetch(`${baseUrl}/v1/models${qs}`);
+        assert.equal(res.status, 200);
+        const body = await res.json();
+        if (totalExpected === null) totalExpected = body.meta.total;
+        assert.equal(body.meta.limit, 15);
+        assert.equal(body.meta.total, totalExpected);
+        seen.push(...body.data.map((m) => m.key));
+        cursor = body.meta.next_cursor;
+      } while (cursor);
+      assert.equal(seen.length, totalExpected);
+      assert.equal(new Set(seen).size, totalExpected);
+
+      // Cursor encode/decode round-trip
+      const encoded = encodeModelCursor("nano_banana_2_1");
+      assert.deepStrictEqual(decodeModelCursor(encoded), { v: 1, k: "nano_banana_2_1" });
+
+      // Tampered/malformed cursors -> 400 invalid_cursor
+      const badCursors = [
+        "not-valid-base64!!!",
+        Buffer.from(JSON.stringify({ v: 2, k: "nano_banana_2_1" })).toString("base64url"),
+        Buffer.from(JSON.stringify({ v: 1, k: "nano_banana_2_1", extra: 1 })).toString("base64url"),
+        Buffer.from(JSON.stringify({ v: 1 })).toString("base64url"),
+        Buffer.from(JSON.stringify({ v: 1, k: "" })).toString("base64url"),
+        Buffer.from(JSON.stringify({ v: 1, k: "bad key with spaces" })).toString("base64url"),
+        Buffer.from("not-json").toString("base64url"),
+      ];
+      for (const bad of badCursors) {
+        const res = await fetch(`${baseUrl}/v1/models?cursor=${encodeURIComponent(bad)}`);
+        assert.equal(res.status, 400, `Expected 400 for bad cursor ${bad}`);
+        const body = await res.json();
+        assert.equal(body.error?.type, "validation_error");
+        assert.equal(body.error?.code, "invalid_cursor");
+        assert.equal(body.error?.param, "cursor");
+      }
+
+      // Invalid query filters & limit bounds -> 400 invalid_parameter
+      const badQueries = [
+        "?modality=3d",
+        "?input_modality=smell",
+        "?operation=not_an_operation",
+        "?status=offline",
+        "?limit=0",
+        "?limit=101",
+        "?limit=abc",
+      ];
+      for (const qs of badQueries) {
+        const res = await fetch(`${baseUrl}/v1/models${qs}`);
+        assert.equal(res.status, 400, `Expected 400 for ${qs}`);
+        const body = await res.json();
+        assert.equal(body.error?.type, "validation_error");
+        assert.equal(body.error?.code, "invalid_parameter");
+      }
+
+      // Status filter active vs beta vs deprecated vs all using synthetic multi-status registry
+      const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "models-status-v1-"));
+      try {
+        const providersDir = path.join(tmpRoot, "providers");
+        fs.mkdirSync(providersDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(providersDir, "mock.json"),
+          JSON.stringify({ id: "mock", displayName: "Mock", status: "active" }),
+          "utf8"
+        );
+        const specs = [
+          { id: "m_active", status: "active" },
+          { id: "m_beta", status: "beta" },
+          { id: "m_deprecated", status: "deprecated", replacedBy: "m_active" },
+        ];
+        for (const s of specs) {
+          const mDir = path.join(tmpRoot, "manifests", s.id);
+          fs.mkdirSync(path.join(mDir, "bindings"), { recursive: true });
+          fs.writeFileSync(
+            path.join(mDir, "model.json"),
+            JSON.stringify({
+              id: s.id,
+              displayName: s.id,
+              domain: "image",
+              tasks: ["image_generation"],
+              status: s.status,
+              ...(s.replacedBy ? { replacedBy: s.replacedBy } : {}),
+              canonicalInputs: { prompt: { type: "string", required: true } },
+              retailPricing: { currency: "credits", fixedPrice: 5 },
+            }),
+            "utf8"
+          );
+          fs.writeFileSync(
+            path.join(mDir, "bindings", "mock.json"),
+            JSON.stringify({
+              providerId: "mock",
+              providerModelId: `mock/${s.id}`,
+              status: "active",
+              priority: 1,
+              parameterMap: { prompt: { providerField: "prompt" } },
+              outputMap: { images: "images" },
+            }),
+            "utf8"
+          );
+        }
+
+        initRegistry({ rootDir: tmpRoot, forceReload: true });
+
+        const defaultActive = await (await fetch(`${baseUrl}/v1/models`)).json();
+        assert.deepStrictEqual(defaultActive.data.map((m) => m.key), ["m_active"]);
+
+        const betaOnly = await (await fetch(`${baseUrl}/v1/models?status=beta`)).json();
+        assert.deepStrictEqual(betaOnly.data.map((m) => m.key), ["m_beta"]);
+
+        const depOnly = await (await fetch(`${baseUrl}/v1/models?status=deprecated`)).json();
+        assert.deepStrictEqual(depOnly.data.map((m) => m.key), ["m_deprecated"]);
+        assert.equal(depOnly.data[0].replaced_by, "m_active");
+
+        const allStatuses = await (await fetch(`${baseUrl}/v1/models?status=all`)).json();
+        assert.deepStrictEqual(
+          allStatuses.data.map((m) => m.key),
+          ["m_active", "m_beta", "m_deprecated"]
+        );
+      } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+        initRegistry({ forceReload: true });
+      }
+    });
+
+    it("GET /v1/models/:key resolves canonical IDs & aliases with parameters/rules + ETag/304, and returns 404 model_not_found without available[] for unknown or systemOnly models", async () => {
+      const aliasRes = await fetch(`${baseUrl}/v1/models/gpt-image-2`);
+      assert.equal(aliasRes.status, 200);
+      assert.equal(aliasRes.headers.get("cache-control"), "public, max-age=300");
+      const etag = aliasRes.headers.get("etag");
+      assert.ok(etag && etag.startsWith('W/"'));
+
+      const alias304 = await fetch(`${baseUrl}/v1/models/gpt-image-2`, {
+        headers: { "If-None-Match": etag },
+      });
+      assert.equal(alias304.status, 304);
+
+      const aliasBody = await aliasRes.json();
+      assert.equal(aliasBody.data.key, "gpt_image_2");
+      assert.ok(aliasBody.data.operations.includes("image_generation"));
+      assert.ok(aliasBody.data.modalities.output.includes("image"));
+      assert.ok(Array.isArray(aliasBody.data.required_inputs));
+      assert.ok(aliasBody.data.parameters && aliasBody.data.parameters.prompt);
+      assert.ok(Array.isArray(aliasBody.data.rules));
+      assert.equal(aliasBody.data.providerId, undefined);
+      assert.equal(aliasBody.data.providers, undefined);
+
+      // kling_3_0_pro includes auto-injected conditional rule (last_frame -> input_image)
+      const klingRes = await fetch(`${baseUrl}/v1/models/kling_3_0_pro`);
+      assert.equal(klingRes.status, 200);
+      const klingBody = await klingRes.json();
+      assert.ok(Array.isArray(klingBody.data.rules) && klingBody.data.rules.length > 0);
+
+      // Internal/systemOnly & unknown models -> 404 model_not_found, NO available[] dump
+      for (const missingKey of ["gemini_2_0_flash", "gemini_3_1_flash_lite", "nonexistent_model_xyz", "fal-secret-model"]) {
+        const res = await fetch(`${baseUrl}/v1/models/${missingKey}`);
+        assert.equal(res.status, 404, `Expected 404 for ${missingKey}`);
+        const body = await res.json();
+        assert.equal(body.error?.type, "not_found_error");
+        assert.equal(body.error?.code, "model_not_found");
+        assert.equal(body.available, undefined, "404 must NOT dump available[]");
+        assert.equal(body.error?.details?.available, undefined);
+        assert.equal(/\bfal\b|wavespeed|higgsfield|runwayml/i.test(body.error?.message || ""), false);
+      }
+    });
+
+    it("GET /v1/models/:key/schema returns valid JSON Schema Draft 2020-12 (+ ETag/304) and buildJsonSchema202012 validates all 102 manifests & all conditional rules under Ajv 2020", async () => {
+      const ajv = new Ajv2020({ strict: false });
+
+      // 1. Live HTTP endpoint test with caching & 304
+      const res = await fetch(`${baseUrl}/v1/models/kling_3_0_pro/schema`);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("cache-control"), "public, max-age=300");
+      const etag = res.headers.get("etag");
+      assert.ok(etag && etag.startsWith('W/"'));
+
+      const res304 = await fetch(`${baseUrl}/v1/models/kling_3_0_pro/schema`, {
+        headers: { "If-None-Match": etag },
+      });
+      assert.equal(res304.status, 304);
+
+      const body = await res.json();
+      assert.equal(body.data.model, "kling_3_0_pro");
+      assert.equal(body.data.version, "1.0.0");
+      const klingSchema = body.data.input_schema;
+      assert.equal(klingSchema.$schema, JSON_SCHEMA_DRAFT_2020_12);
+      assert.equal(klingSchema.type, "object");
+      assert.equal(klingSchema.additionalProperties, false);
+      assert.deepStrictEqual(klingSchema.required, ["prompt"]);
+      assert.deepStrictEqual(klingSchema.properties.input_image["x-openart-resource-types"], ["asset", "media"]);
+      assert.deepStrictEqual(klingSchema.properties.last_frame["x-openart-resource-types"], ["asset", "media"]);
+      assert.equal(klingSchema.properties.prompt["x-openart-resource-types"], undefined);
+      assert.deepStrictEqual(klingSchema.properties.duration.enum, [3, 5, 8, 10, 15]);
+      assert.equal(klingSchema.properties.duration.default, 5);
+      assert.deepStrictEqual(klingSchema.allOf, [
+        {
+          if: { required: ["last_frame"] },
+          then: { required: ["input_image"] },
+        },
+      ]);
+
+      const validateKling = ajv.compile(klingSchema);
+      assert.equal(validateKling({ prompt: "Ocean waves", duration: 5 }), true);
+      assert.equal(validateKling({ prompt: "Ocean waves", last_frame: "https://cdn.example.com/end.png" }), false);
       assert.equal(
-        Array.isArray(sysRes.payload.available) && sysRes.payload.available.includes("gemini_2_0_flash"),
-        false,
-        "404 available list must not expose systemOnly models"
+        validateKling({
+          prompt: "Ocean waves",
+          input_image: "https://cdn.example.com/start.png",
+          last_frame: "https://cdn.example.com/end.png",
+        }),
+        true
       );
+      assert.equal(validateKling({ prompt: "Ocean waves", unknown_prop: 1 }), false);
+
+      // Internal systemOnly model -> 404 model_not_found
+      const internalSchemaRes = await fetch(`${baseUrl}/v1/models/gemini_3_1_flash_lite/schema`);
+      assert.equal(internalSchemaRes.status, 404);
+      const internalSchemaBody = await internalSchemaRes.json();
+      assert.equal(internalSchemaBody.error?.code, "model_not_found");
+
+      // 2. Validate ALL 102 registered manifests produce valid Draft 2020-12 JSON Schemas with zero provider/binding leaks
+      const { models: allManifests } = getRegistry();
+      assert.equal(allManifests.size, 102);
+      for (const [id, manifest] of allManifests.entries()) {
+        const schema = buildJsonSchema202012(manifest);
+        assert.equal(schema.$schema, JSON_SCHEMA_DRAFT_2020_12, `${id}: wrong $schema`);
+        assert.equal(schema.type, "object", `${id}: wrong root type`);
+        assert.equal(schema.additionalProperties, false, `${id}: must forbid additionalProperties`);
+        assert.ok(ajv.validateSchema(schema), `${id}: failed Draft 2020-12 meta-schema validation`);
+        ajv.compile(schema);
+        const serialized = JSON.stringify(schema);
+        assert.equal(
+          /\b(wavespeed|higgsfield|runwayml|fal\.ai|fal\.run|fal\.media|providerField|providerId|bindingId|valueMap)\b/i.test(serialized),
+          false,
+          `${id}: JSON Schema leaked internal provider/binding key`
+        );
+      }
+
+      // 3. Validate all 12 media-reference fields & all conditional rule operators (eq, neq, in, nin, exists, always -> require, anyOf, forbid, reject)
+      const mediaInputs = {};
+      for (const field of MEDIA_REFERENCE_FIELDS) {
+        const isArr = field.endsWith("s");
+        mediaInputs[field] = {
+          type: isArr ? "array" : "string",
+          ...(isArr ? { min: 1, max: 4 } : { max: 1 }),
+        };
+      }
+      const syntheticSchema = buildJsonSchema202012({
+        canonicalInputs: {
+          ...mediaInputs,
+          mode: { type: "string", values: ["standard", "inpaint", "edit", "draft"], default: "standard" },
+          aspect_ratio: { type: "string", values: ["1:1", "custom"] },
+          width: { type: "integer", min: 64, max: 2048 },
+          height: { type: "integer", min: 64, max: 2048 },
+          temperature: { type: "number", min: 0, max: 2, default: 1 },
+          enable_hd: { type: "boolean", default: false },
+          extra_pass: { type: "boolean", default: false },
+          metadata: { type: "object", description: "Metadata via fal.ai binding" },
+          secret_leaker: { type: "string", providerField: "fal_secret", bindingId: "b1", description: "Safe param" },
+        },
+        rules: [
+          { if: { always: true }, then: { anyOf: ["input_image", "input_video"] } },
+          { if: { param: "aspect_ratio", eq: "custom" }, then: { require: ["width", "height"] } },
+          { if: { param: "mode", in: ["inpaint", "edit"] }, then: { require: ["mask"] } },
+          { if: { param: "mode", nin: ["draft", "standard"] }, then: { forbid: ["enable_hd", "extra_pass"] } },
+          { if: { param: "temperature", neq: 1 }, then: { reject: "temperature must equal 1 via wavespeed" } },
+          { if: { param: "last_frame", exists: true }, then: { require: ["input_image"] } },
+          { if: { param: "input_video", exists: false }, then: { require: ["input_image"] } },
+        ],
+      });
+
+      assert.ok(ajv.validateSchema(syntheticSchema));
+      for (const field of MEDIA_REFERENCE_FIELDS) {
+        assert.deepStrictEqual(
+          syntheticSchema.properties[field]["x-openart-resource-types"],
+          ["asset", "media"],
+          `Expected x-openart-resource-types on ${field}`
+        );
+        if (field.endsWith("s")) {
+          assert.equal(syntheticSchema.properties[field].minItems, 1);
+          assert.equal(syntheticSchema.properties[field].maxItems, 4);
+          assert.deepStrictEqual(syntheticSchema.properties[field].items, { type: "string" });
+        } else {
+          assert.equal(syntheticSchema.properties[field].maxLength, undefined);
+        }
+      }
+      assert.equal(syntheticSchema.properties.width.type, "integer");
+      assert.equal(syntheticSchema.properties.width.minimum, 64);
+      assert.equal(syntheticSchema.properties.width.maximum, 2048);
+      assert.equal(syntheticSchema.properties.secret_leaker.providerField, undefined);
+      assert.equal(syntheticSchema.properties.secret_leaker.bindingId, undefined);
+      assert.equal(/fal\.ai|wavespeed/i.test(JSON.stringify(syntheticSchema)), false);
+
+      const validateSynthetic = ajv.compile(syntheticSchema);
+      assert.equal(validateSynthetic({ input_image: "https://a.png", mode: "standard", temperature: 1 }), true);
+      assert.equal(validateSynthetic({ mode: "standard", temperature: 1 }), false, "always/anyOf must fail when neither media present");
+      assert.equal(validateSynthetic({ input_image: "https://a.png", mode: "standard", aspect_ratio: "custom", temperature: 1 }), false, "eq -> require width/height");
+      assert.equal(
+        validateSynthetic({ input_image: "https://a.png", mode: "standard", aspect_ratio: "custom", width: 512, height: 512, temperature: 1 }),
+        true
+      );
+      assert.equal(validateSynthetic({ input_image: "https://a.png", mode: "inpaint", temperature: 1 }), false, "in -> require mask");
+      assert.equal(
+        validateSynthetic({ input_image: "https://a.png", mode: "inpaint", mask: "https://m.png", temperature: 1 }),
+        true,
+        "in -> require mask satisfied"
+      );
+      assert.equal(
+        validateSynthetic({ input_image: "https://a.png", mode: "inpaint", mask: "https://m.png", enable_hd: true, temperature: 1 }),
+        false,
+        "nin -> forbid enable_hd"
+      );
+      assert.equal(validateSynthetic({ input_image: "https://a.png", mode: "standard", temperature: 0.5 }), false, "neq -> reject");
+      assert.equal(
+        validateSynthetic({ input_video: "https://v.mp4", last_frame: "https://l.png", mode: "standard", temperature: 1 }),
+        false,
+        "exists: true on last_frame -> require input_image"
+      );
+      assert.equal(
+        validateSynthetic({ input_video: "https://v.mp4", mode: "standard", temperature: 1 }),
+        true,
+        "exists: false skipped when input_video is present"
+      );
+    });
+
+    it("POST /v1/models/:key/estimate quotes with omitted required prompt, validates body/rules, and scrubs provider leaks", async () => {
+      // 1. Omitted required prompt -> internal "<estimate>" substitution, clean normalized_input without "<estimate>"
+      const noPromptRes = await fetch(`${baseUrl}/v1/models/nano_banana_2_1/estimate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input: { resolution: "4k" } }),
+      });
+      assert.equal(noPromptRes.status, 200);
+      const noPromptBody = await noPromptRes.json();
+      assert.equal(noPromptBody.data.model, "nano_banana_2_1");
+      assert.equal(noPromptBody.data.credits, 28);
+      assert.equal(noPromptBody.data.currency, "credits");
+      assert.equal(noPromptBody.data.pricing_version, "fixed_retail");
+      assert.equal(noPromptBody.data.manifest_version, "1.0.0");
+      assert.equal(noPromptBody.data.normalized_input.resolution, "4k");
+      assert.equal(noPromptBody.data.normalized_input.prompt, undefined, "Internal <estimate> prompt must not leak into normalized_input");
+
+      // 2. Explicit prompt preserved in normalized_input & alias resolution (gpt-image-2 -> gpt_image_2)
+      const aliasEstRes = await fetch(`${baseUrl}/v1/models/gpt-image-2/estimate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input: { prompt: "Sunset portrait", resolution: "2k", quality: "high" } }),
+      });
+      assert.equal(aliasEstRes.status, 200);
+      const aliasEstBody = await aliasEstRes.json();
+      assert.equal(aliasEstBody.data.model, "gpt_image_2");
+      assert.equal(aliasEstBody.data.credits, 36);
+      assert.equal(aliasEstBody.data.normalized_input.prompt, "Sunset portrait");
+      assert.equal(aliasEstBody.data.normalized_input.resolution, "2k");
+      assert.equal(aliasEstBody.data.normalized_input.quality, "high");
+
+      // 3. Invalid request body (missing { input } wrapper or non-object input) -> 400 invalid_parameter
+      const badBodyRes = await fetch(`${baseUrl}/v1/models/nano_banana_2_1/estimate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ resolution: "4k" }),
+      });
+      assert.equal(badBodyRes.status, 400);
+      assert.equal((await badBodyRes.json()).error?.code, "invalid_parameter");
+
+      const badInputTypeRes = await fetch(`${baseUrl}/v1/models/nano_banana_2_1/estimate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input: "not-an-object" }),
+      });
+      assert.equal(badInputTypeRes.status, 400);
+      assert.equal((await badInputTypeRes.json()).error?.code, "invalid_parameter");
+
+      // 4. Invalid enum & unknown parameter -> 400 canonical error envelope
+      const badEnumRes = await fetch(`${baseUrl}/v1/models/nano_banana_2_1/estimate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input: { resolution: "8k" } }),
+      });
+      assert.equal(badEnumRes.status, 400);
+      const badEnumBody = await badEnumRes.json();
+      assert.equal(badEnumBody.error?.code, "invalid_enum_value");
+      assert.equal(badEnumBody.error?.param, "resolution");
+
+      // Unknown param named after provider must not leak provider name in message
+      const leakParamRes = await fetch(`${baseUrl}/v1/models/nano_banana_2_1/estimate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input: { fal: "probe" } }),
+      });
+      assert.equal(leakParamRes.status, 400);
+      const leakParamBody = await leakParamRes.json();
+      assert.equal(/\bfal\b/i.test(leakParamBody.error?.message || ""), false);
+
+      // 5. Conditional rule violation during estimate (last_frame without input_image) -> 400
+      const ruleFailRes = await fetch(`${baseUrl}/v1/models/kling_3_0_pro/estimate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input: { last_frame: "https://cdn.example.com/end.png" } }),
+      });
+      assert.equal(ruleFailRes.status, 400);
+      const ruleFailBody = await ruleFailRes.json();
+      assert.equal(ruleFailBody.error?.type, "validation_error");
+      assert.equal(ruleFailBody.error?.param, "input_image");
+
+      // 6. Internal systemOnly model -> 404 model_not_found
+      const internalEstRes = await fetch(`${baseUrl}/v1/models/gemini_3_1_flash_lite/estimate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input: { prompt: "internal probe" } }),
+      });
+      assert.equal(internalEstRes.status, 404);
+      const internalEstBody = await internalEstRes.json();
+      assert.equal(internalEstBody.error?.code, "model_not_found");
     });
 
     it("executeGeneration strips _internal, data.raw, and provider-bearing metadata fields", async () => {
@@ -1892,7 +2406,7 @@ describe("Models Error Classification, Circuit Breaker, Retry-After Fast-Fail, a
       );
     });
 
-    it("exposes lifecycle status (and optional replacedBy) in HTTP formatModelDto, catalog endpoint, and getModelSchema", () => {
+    it("exposes lifecycle status (and replaced_by) in HTTP formatModelDto, catalog endpoint, and getModelSchema", () => {
       const activeDto = formatModelDto({
         id: "kling_3_0_pro",
         displayName: "Kling 3.0 Pro",
@@ -1901,6 +2415,7 @@ describe("Models Error Classification, Circuit Breaker, Retry-After Fast-Fail, a
         status: "active",
       });
       assert.strictEqual(activeDto.status, "active");
+      assert.strictEqual(activeDto.replaced_by, null);
       assert.strictEqual("replacedBy" in activeDto, false);
 
       const deprecatedDto = formatModelDto({
@@ -1912,16 +2427,20 @@ describe("Models Error Classification, Circuit Breaker, Retry-After Fast-Fail, a
         replacedBy: "nano_banana_2_1",
       });
       assert.strictEqual(deprecatedDto.status, "deprecated");
-      assert.strictEqual(deprecatedDto.replacedBy, "nano_banana_2_1");
+      assert.strictEqual(deprecatedDto.replaced_by, "nano_banana_2_1");
 
       let catalogPayload = null;
-      handleGetCatalog(
-        { query: { task: "motion_control" } },
-        { json: (body) => { catalogPayload = body; } },
+      listModels(
+        { query: { operation: "motion_control" }, headers: {} },
+        {
+          setHeader: () => {},
+          status: () => ({ json: (body) => { catalogPayload = body; } }),
+          json: (body) => { catalogPayload = body; },
+        },
         (err) => { throw err; }
       );
-      assert.ok(catalogPayload?.success === true && Array.isArray(catalogPayload.data?.models));
-      const actTwoDto = catalogPayload.data.models.find((m) => m.key === "runway_act_two");
+      assert.ok(Array.isArray(catalogPayload?.data) && catalogPayload?.meta);
+      const actTwoDto = catalogPayload.data.find((m) => m.key === "runway_act_two");
       assert.ok(actTwoDto, "Expected runway_act_two in motion_control HTTP catalog");
       assert.strictEqual(actTwoDto.status, "active");
       assert.ok(actTwoDto.modalities.input.includes("video"));

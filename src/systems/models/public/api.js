@@ -1,30 +1,29 @@
 /**
  * System 2: Models Management — Public HTTP API Gateway (#models/api)
  *
- * Exposes public model catalog presentation, schema introspection, and pricing
- * estimation endpoints.
+ * Sealed /v1/models router exposing ONLY the 4 canonical endpoints:
+ *   - GET  /               (listModels)
+ *   - GET  /:key           (getModelDetail)
+ *   - GET  /:key/schema    (getModelSchema — JSON Schema Draft 2020-12)
+ *   - POST /:key/estimate  (estimateModel)
  *
- * Governed by Rule 13: Express isolated strictly to public/api.js.
+ * Governed by Rule R13: Express isolated strictly to public/api.js.
  */
 
 import { Router } from "express";
 import {
-  handleGetCatalog,
-  handleGetModelDetail,
-  handleGetModelSchema,
-  handleEstimatePrice,
-  handleGetLegacySchema,
-  handleEstimateLegacyPrice,
+  listModels,
+  getModelDetail,
+  getModelSchema,
+  estimateModel,
 } from "../internal/controllers/modelsController.js";
 
 const router = Router();
 
-router.get("/", handleGetCatalog);
-router.get("/:key", handleGetModelDetail);
-router.get("/:key/schema", handleGetModelSchema);
-router.post("/:key/estimate-price", handleEstimatePrice);
-router.get("/:key/:operation/schema", handleGetLegacySchema);
-router.post("/:key/:operation/estimate-price", handleEstimateLegacyPrice);
+router.get("/", listModels);
+router.get("/:key", getModelDetail);
+router.get("/:key/schema", getModelSchema);
+router.post("/:key/estimate", estimateModel);
 
 export const modelsRouter = router;
 export default router;

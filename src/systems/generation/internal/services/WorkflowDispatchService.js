@@ -84,6 +84,10 @@ export class WorkflowDispatchService {
     idempotencyKey = null,
     traceId = null,
     serverContext = null,
+    jobId: explicitJobId = null,
+    generationId = null,
+    billingReferenceId = null,
+    creditsHeld = null,
   } = {}) {
     const workflowOrId = workflow || useCaseId || workflowId;
     const mergedInput = mergeServerContext(input, serverContext);
@@ -109,11 +113,19 @@ export class WorkflowDispatchService {
     }
 
     const resolvedWorkflowId = validation.workflowId;
-    const resolvedRunId = runId || executionId || workflowRunId || randomUUID();
+    const resolvedGenerationId = generationId || serverContext?.generationId || null;
+    const resolvedBillingReferenceId = billingReferenceId || serverContext?.billingReferenceId || null;
+    const resolvedCreditsHeld = creditsHeld ?? serverContext?.creditsHeld ?? null;
+    const resolvedRunId = runId || executionId || workflowRunId || resolvedGenerationId || randomUUID();
     const effectiveTraceId = traceId || resolvedRunId;
     const referenceId = idempotencyKey || `exec:${resolvedWorkflowId}:${userId || "anon"}:${resolvedRunId}`;
     const opaqueServerContext = serverContext ?? null;
-    const jobId = `usecase-${resolvedRunId}`;
+    const jobId =
+      typeof explicitJobId === "string" && explicitJobId.trim()
+        ? explicitJobId.trim()
+        : resolvedGenerationId
+          ? `usecase-${resolvedGenerationId}`
+          : `usecase-${resolvedRunId}`;
 
     const activeContext = getCleanContext();
     const jobContext = {
@@ -142,6 +154,11 @@ export class WorkflowDispatchService {
             idempotencyKey: referenceId,
             traceId: effectiveTraceId,
             serverContext: opaqueServerContext,
+            ...(resolvedGenerationId ? { generationId: resolvedGenerationId } : {}),
+            ...(resolvedBillingReferenceId ? { billingReferenceId: resolvedBillingReferenceId } : {}),
+            ...(resolvedCreditsHeld !== null && resolvedCreditsHeld !== undefined
+              ? { creditsHeld: resolvedCreditsHeld }
+              : {}),
             _context: jobContext,
           },
           { jobId }
@@ -154,6 +171,7 @@ export class WorkflowDispatchService {
             jobId: job?.id || jobId,
             workflowId: resolvedWorkflowId,
             assetId: opaqueServerContext?.assetId || null,
+            generationId: resolvedGenerationId,
             runId: resolvedRunId,
             userId: jobContext.userId,
             attempt,
@@ -198,6 +216,44 @@ export class WorkflowDispatchService {
       `Failed to enqueue workflow "${resolvedWorkflowId}": ${lastErr?.message ?? lastErr}`,
       { attempts: DISPATCH_MAX_ATTEMPTS, cause: lastErr }
     );
+  }
+
+  /**
+   * Best-effort removal of a queued BullMQ job (e.g., on user cancellation).
+   * Non-fatal when the job no longer exists or has already transitioned.
+   *
+   * @param {string} jobId
+   * @returns {Promise<{ removed: boolean, jobId: string|null, reason?: string }>}
+   */
+  async removeJob(jobId) {
+    if (!jobId || typeof jobId !== "string" || !jobId.trim()) {
+      return { removed: false, jobId: null, reason: "invalid_job_id" };
+    }
+    const cleanJobId = jobId.trim();
+    try {
+      const queue = await this.getQueue();
+      if (typeof queue?.getJob === "function") {
+        const job = await queue.getJob(cleanJobId);
+        if (!job) {
+          return { removed: false, jobId: cleanJobId, reason: "not_found" };
+        }
+        if (typeof job.remove === "function") {
+          await job.remove();
+          return { removed: true, jobId: cleanJobId };
+        }
+      }
+      if (typeof queue?.remove === "function") {
+        const res = await queue.remove(cleanJobId);
+        return { removed: res !== 0, jobId: cleanJobId };
+      }
+      return { removed: false, jobId: cleanJobId, reason: "unsupported_queue" };
+    } catch (err) {
+      queueLogger.warn(
+        { jobId: cleanJobId, err: err?.message || String(err) },
+        `[WorkflowDispatchService] Best-effort removeJob("${cleanJobId}") failed`
+      );
+      return { removed: false, jobId: cleanJobId, reason: err?.message || "remove_failed" };
+    }
   }
 }
 

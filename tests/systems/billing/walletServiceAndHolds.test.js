@@ -1,6 +1,7 @@
 import { describe, it, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { createWalletService, WalletError, BillingError } from "#billing/tools";
+import { createWalletService, WalletError, BillingError, BillingNotFoundError, BillingValidationError } from "#billing/tools";
+import { encodeCursor, decodeCursor } from "#shared";
 import { WalletService } from "../../../src/systems/billing/internal/services/WalletService.js";
 import { WalletRepository } from "../../../src/systems/billing/internal/db/WalletRepository.js";
 import { TransactionRepository } from "../../../src/systems/billing/internal/db/TransactionRepository.js";
@@ -1161,6 +1162,338 @@ describe("Billing Business System — Private Repositories (Phase 2.2 & 2.4)", (
             assert.deepEqual(rpcCalls, ["hold_credits_for_user", "hold_credits"]);
             assert.equal(res.walletId, "wallet-fb-1");
             assert.equal(res.status, "HELD");
+        });
+    });
+
+    describe("P2-T4: TransactionRepository & WalletService /v1 Queries (held_credits, keyset cursor, ownership, purchases)", () => {
+        function makeRichMockSupabase(initialRows = []) {
+            const wallets = new Map();
+            const transactions = [...initialRows];
+
+            function matchesOrClause(row, clause) {
+                // Supports `created_at.lt.<t>,and(created_at.eq.<t>,id.lt.<id>)`
+                const match = /^created_at\.lt\.([^,]+),and\(created_at\.eq\.([^,]+),id\.lt\.([^)]+)\)$/.exec(clause);
+                if (!match) return true;
+                const [, t1, t2, idLt] = match;
+                if (row.created_at < t1) return true;
+                if (row.created_at === t2 && row.id < idLt) return true;
+                return false;
+            }
+
+            return {
+                wallets,
+                transactions,
+                from(tableName) {
+                    const state = {
+                        filters: [],
+                        orClause: null,
+                        orders: [],
+                        limitCount: null,
+                        inserted: null,
+                    };
+                    const builder = {
+                        select() { return builder; },
+                        insert(record) { state.inserted = record; return builder; },
+                        eq(field, value) { state.filters.push({ field, value }); return builder; },
+                        or(clause) { state.orClause = clause; return builder; },
+                        order(field, { ascending = true } = {}) { state.orders.push({ field, ascending }); return builder; },
+                        limit(n) { state.limitCount = n; return builder; },
+                        async maybeSingle() {
+                            const { data, error } = await builder._run();
+                            if (error) return { data: null, error };
+                            return { data: Array.isArray(data) ? (data[0] ?? null) : data, error: null };
+                        },
+                        async single() {
+                            const { data, error } = await builder._run();
+                            if (error) return { data: null, error };
+                            return { data: Array.isArray(data) ? (data[0] ?? null) : data, error: null };
+                        },
+                        async then(resolve, reject) {
+                            try { resolve(await builder._run()); } catch (e) { reject(e); }
+                        },
+                        async _run() {
+                            if (tableName === "wallets") {
+                                if (state.inserted) {
+                                    const row = {
+                                        id: `wallet-${wallets.size + 1}`,
+                                        updated_at: "2026-12-18T00:00:00.000Z",
+                                        ...state.inserted,
+                                    };
+                                    wallets.set(row.user_id, row);
+                                    return { data: row, error: null };
+                                }
+                                let rows = [...wallets.values()];
+                                for (const f of state.filters) {
+                                    rows = rows.filter((r) => r[f.field] === f.value);
+                                }
+                                return { data: rows, error: null };
+                            }
+
+                            let rows = [...transactions];
+                            for (const f of state.filters) {
+                                if (f.field === "metadata->>source") {
+                                    rows = rows.filter((r) => r.metadata?.source === f.value);
+                                } else {
+                                    rows = rows.filter((r) => r[f.field] === f.value);
+                                }
+                            }
+                            if (state.orClause) {
+                                rows = rows.filter((r) => matchesOrClause(r, state.orClause));
+                            }
+                            if (state.orders.length > 0) {
+                                rows.sort((a, b) => {
+                                    for (const o of state.orders) {
+                                        const av = String(a[o.field] ?? "");
+                                        const bv = String(b[o.field] ?? "");
+                                        if (av !== bv) {
+                                            return o.ascending ? av.localeCompare(bv) : bv.localeCompare(av);
+                                        }
+                                    }
+                                    return 0;
+                                });
+                            }
+                            if (state.limitCount !== null) {
+                                rows = rows.slice(0, state.limitCount);
+                            }
+                            return { data: rows, error: null };
+                        },
+                    };
+                    return builder;
+                },
+            };
+        }
+
+        const WALLET_A = "11111111-1111-4111-8111-111111111111";
+        const WALLET_B = "22222222-2222-4222-8222-222222222222";
+        const TX_1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+        const TX_2 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
+        const TX_3 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3";
+        const TX_4 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4";
+        const TX_5 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5";
+        const TX_FOREIGN = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
+
+        function seedTransactions() {
+            return [
+                {
+                    id: TX_1,
+                    wallet_id: WALLET_A,
+                    type: "DEBIT",
+                    status: "PENDING",
+                    amount: "12.50",
+                    reference_id: "gen_hold_1",
+                    metadata: { generation_id: "g1" },
+                    expires_at: "2026-12-18T10:10:00.000Z",
+                    created_at: "2026-12-18T10:00:00.000Z",
+                    updated_at: "2026-12-18T10:00:00.000Z",
+                },
+                {
+                    id: TX_2,
+                    wallet_id: WALLET_A,
+                    type: "DEBIT",
+                    status: "PENDING",
+                    amount: "7.50",
+                    reference_id: "gen_hold_2",
+                    metadata: { generation_id: "g2" },
+                    expires_at: "2026-12-18T10:09:00.000Z",
+                    created_at: "2026-12-18T09:59:00.000Z",
+                    updated_at: "2026-12-18T09:59:00.000Z",
+                },
+                {
+                    id: TX_3,
+                    wallet_id: WALLET_A,
+                    type: "DEBIT",
+                    status: "COMPLETED",
+                    amount: "30.00",
+                    reference_id: "gen_done_3",
+                    metadata: { generation_id: "g3" },
+                    expires_at: "2026-12-18T09:55:00.000Z",
+                    created_at: "2026-12-18T09:50:00.000Z",
+                    updated_at: "2026-12-18T09:51:00.000Z",
+                },
+                {
+                    id: TX_4,
+                    wallet_id: WALLET_A,
+                    type: "CREDIT",
+                    status: "COMPLETED",
+                    amount: "100.00",
+                    reference_id: "ls_order_1001",
+                    metadata: { source: "lemon_squeezy", orderId: "1001", packageId: "pack_100" },
+                    expires_at: null,
+                    created_at: "2026-12-18T09:40:00.000Z",
+                    updated_at: "2026-12-18T09:40:00.000Z",
+                },
+                {
+                    id: TX_5,
+                    wallet_id: WALLET_A,
+                    type: "CREDIT",
+                    status: "COMPLETED",
+                    amount: "50.00",
+                    reference_id: "promo_signup_1",
+                    metadata: { source: "promo" },
+                    expires_at: null,
+                    created_at: "2026-12-18T09:30:00.000Z",
+                    updated_at: "2026-12-18T09:30:00.000Z",
+                },
+                {
+                    id: TX_FOREIGN,
+                    wallet_id: WALLET_B,
+                    type: "DEBIT",
+                    status: "PENDING",
+                    amount: "99.00",
+                    reference_id: "foreign_ref_1",
+                    metadata: {},
+                    expires_at: "2026-12-18T11:00:00.000Z",
+                    created_at: "2026-12-18T10:05:00.000Z",
+                    updated_at: "2026-12-18T10:05:00.000Z",
+                },
+            ];
+        }
+
+        it("TransactionRepository.getHeldCreditsByWalletId sums ONLY PENDING DEBIT holds for that wallet", async () => {
+            const mockDb = makeRichMockSupabase(seedTransactions());
+            const txRepo = new TransactionRepository(mockDb);
+
+            const heldA = await txRepo.getHeldCreditsByWalletId(WALLET_A);
+            assert.equal(heldA, 20, "Must sum 12.50 + 7.50 = 20 and ignore COMPLETED DEBIT, CREDIT, and foreign wallets");
+
+            const heldEmpty = await txRepo.getHeldCreditsByWalletId("33333333-3333-4333-8333-333333333333");
+            assert.equal(heldEmpty, 0);
+        });
+
+        it("TransactionRepository.findOwnedByIdOrReference resolves UUID id or reference_id and denies foreign rows", async () => {
+            const mockDb = makeRichMockSupabase(seedTransactions());
+            const txRepo = new TransactionRepository(mockDb);
+
+            const byUuid = await txRepo.findOwnedByIdOrReference(WALLET_A, TX_1);
+            assert.equal(byUuid?.id, TX_1);
+
+            const byRef = await txRepo.findOwnedByIdOrReference(WALLET_A, "ls_order_1001");
+            assert.equal(byRef?.id, TX_4);
+
+            const foreignByUuid = await txRepo.findOwnedByIdOrReference(WALLET_A, TX_FOREIGN);
+            assert.equal(foreignByUuid, null);
+
+            const foreignByRef = await txRepo.findOwnedByIdOrReference(WALLET_A, "foreign_ref_1");
+            assert.equal(foreignByRef, null);
+        });
+
+        it("TransactionRepository.listPaginated filters by type/status/source and paginates via opaque keyset cursor", async () => {
+            const mockDb = makeRichMockSupabase(seedTransactions());
+            const txRepo = new TransactionRepository(mockDb);
+
+            const page1 = await txRepo.listPaginated(WALLET_A, { limit: 2 });
+            assert.equal(page1.items.length, 2);
+            assert.equal(page1.hasMore, true);
+            assert.ok(typeof page1.nextCursor === "string");
+            assert.deepEqual(page1.items.map((r) => r.id), [TX_1, TX_2]);
+
+            const decoded1 = decodeCursor(page1.nextCursor);
+            const page2 = await txRepo.listPaginated({ walletId: WALLET_A, limit: 2, decodedCursor: decoded1 });
+            assert.equal(page2.items.length, 2);
+            assert.equal(page2.hasMore, true);
+            assert.deepEqual(page2.items.map((r) => r.id), [TX_3, TX_4]);
+
+            const decoded2 = decodeCursor(page2.nextCursor);
+            const page3 = await txRepo.listPaginated(WALLET_A, { limit: 2, decodedCursor: decoded2 });
+            assert.equal(page3.items.length, 1);
+            assert.equal(page3.hasMore, false);
+            assert.equal(page3.nextCursor, null);
+            assert.deepEqual(page3.items.map((r) => r.id), [TX_5]);
+
+            const purchases = await txRepo.listPaginated(WALLET_A, {
+                type: "CREDIT",
+                source: "lemon_squeezy",
+                limit: 20,
+            });
+            assert.equal(purchases.items.length, 1);
+            assert.equal(purchases.items[0].id, TX_4);
+            assert.equal(purchases.hasMore, false);
+        });
+
+        it("WalletService.getWalletSummary returns available_credits + held_credits and auto-ensures missing wallet", async () => {
+            const mockDb = makeRichMockSupabase(seedTransactions());
+            mockDb.wallets.set("user-a", {
+                id: WALLET_A,
+                user_id: "user-a",
+                balance: 80,
+                updated_at: "2026-12-18T10:00:00.000Z",
+            });
+            const walletSvc = createWalletService({ supabase: mockDb, defaultInitialBalance: 10 });
+
+            const summary = await walletSvc.getWalletSummary("user-a");
+            assert.deepEqual(summary, {
+                wallet_id: WALLET_A,
+                user_id: "user-a",
+                available_credits: 80,
+                held_credits: 20,
+                currency: "credits",
+                updated_at: "2026-12-18T10:00:00.000Z",
+            });
+
+            // Auto-ensures new user wallet with 0 held_credits
+            const ensured = await walletSvc.getWalletSummary("user-brand-new");
+            assert.equal(ensured.user_id, "user-brand-new");
+            assert.equal(ensured.available_credits, 10);
+            assert.equal(ensured.held_credits, 0);
+            assert.equal(ensured.currency, "credits");
+        });
+
+        it("WalletService.listTransactionsV1, getTransactionV1, and listPurchasesV1 return snake_case DTOs and 404 on foreign lookup", async () => {
+            const mockDb = makeRichMockSupabase(seedTransactions());
+            mockDb.wallets.set("user-a", {
+                id: WALLET_A,
+                user_id: "user-a",
+                balance: 80,
+                updated_at: "2026-12-18T10:00:00.000Z",
+            });
+            const walletSvc = createWalletService({ supabase: mockDb });
+
+            const txPage = await walletSvc.listTransactionsV1({
+                userId: "user-a",
+                type: "debit",
+                status: "pending",
+                limit: 10,
+            });
+            assert.equal(txPage.data.length, 2);
+            assert.equal(txPage.data[0].type, "debit");
+            assert.equal(txPage.data[0].status, "pending");
+            assert.equal(txPage.data[0].amount, 12.5);
+            assert.equal(txPage.data[0].reference_id, "gen_hold_1");
+            assert.deepEqual(txPage.meta, { limit: 10, has_more: false, next_cursor: null });
+
+            const single = await walletSvc.getTransactionV1({ userId: "user-a", idOrReference: "gen_hold_1" });
+            assert.equal(single.id, TX_1);
+            assert.equal(single.type, "debit");
+
+            await assert.rejects(
+                () => walletSvc.getTransactionV1({ userId: "user-a", idOrReference: TX_FOREIGN }),
+                (err) => err instanceof BillingNotFoundError && err.statusCode === 404 && err.code === "transaction_not_found"
+            );
+
+            await assert.rejects(
+                () => walletSvc.listTransactionsV1({ userId: "user-a", type: "invalid" }),
+                (err) => err instanceof BillingValidationError && err.statusCode === 400 && err.param === "type"
+            );
+
+            // listPurchasesV1 fixes the legacy `.filter is not a function` bug
+            const purchases = await walletSvc.listPurchasesV1({ userId: "user-a", limit: 20 });
+            assert.equal(purchases.data.length, 1);
+            assert.deepEqual(purchases.data[0], {
+                id: TX_4,
+                credits: 100,
+                order_id: "1001",
+                package_id: "pack_100",
+                status: "completed",
+                created_at: "2026-12-18T09:40:00.000Z",
+            });
+            assert.deepEqual(purchases.meta, { limit: 20, has_more: false, next_cursor: null });
+
+            // Tampered cursor rejects cleanly
+            const badCursor = encodeCursor({ v: 1, t: "not-a-date", id: TX_1 });
+            await assert.rejects(
+                () => walletSvc.listTransactionsV1({ userId: "user-a", cursor: badCursor }),
+                (err) => err.statusCode === 400 && err.code === "invalid_cursor"
+            );
         });
     });
 });

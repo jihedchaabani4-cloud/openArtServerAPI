@@ -36,7 +36,16 @@ export function verifyWebhookSignature(rawBody, signature) {
         return false;
     }
 
-    if (!signature) {
+    if (!Buffer.isBuffer(rawBody) && typeof rawBody !== "string") {
+        return false;
+    }
+
+    if (!signature || typeof signature !== "string") {
+        return false;
+    }
+
+    const trimmedSig = signature.trim();
+    if (!/^[0-9a-f]+$/i.test(trimmedSig) || trimmedSig.length % 2 !== 0) {
         return false;
     }
 
@@ -46,7 +55,7 @@ export function verifyWebhookSignature(rawBody, signature) {
         .digest("hex");
 
     const hmacBuffer = Buffer.from(hmac, "hex");
-    const sigBuffer = Buffer.from(signature, "hex");
+    const sigBuffer = Buffer.from(trimmedSig, "hex");
 
     if (hmacBuffer.length !== sigBuffer.length) {
         return false;
@@ -119,20 +128,20 @@ export function buildDomainComparison({ domain, defaultParams, defaultCost, unit
 
             return {
                 key: entry.modelFamily,
-                displayName: entry.displayName || entry.modelFamily,
+                display_name: entry.displayName || entry.modelFamily,
                 icon: entry.iconUrl || "",
                 category: domain,
-                creditsPerGeneration,
-                unitLabel,
+                credits_per_generation: creditsPerGeneration,
+                unit_label: unitLabel,
                 basis,
-                packageCounts: safePackages.map((pkg) => ({
-                    packageId: pkg.id,
+                package_counts: safePackages.map((pkg) => ({
+                    package_id: pkg.id,
                     credits: pkg.credits,
                     count: floorMediaCount(pkg.credits, creditsPerGeneration),
                 })),
             };
         })
-        .sort((a, b) => a.creditsPerGeneration - b.creditsPerGeneration);
+        .sort((a, b) => a.credits_per_generation - b.credits_per_generation);
 }
 
 function buildImageComparison(packages) {
@@ -152,7 +161,7 @@ function buildVideoComparison(packages) {
         defaultParams: { duration: 5, resolution: "720p" },
         defaultCost: 20,
         unitLabel: "video",
-        basis: { durationSeconds: 5, resolution: "720p" },
+        basis: { duration_seconds: 5, resolution: "720p" },
         packages,
     });
 }

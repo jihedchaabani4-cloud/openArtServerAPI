@@ -6,12 +6,62 @@
  * Canonical service for user credit balance, two-phase holds (reserve / settle / release),
  * settlements, refunds, and cursor-paginated transaction queries.
  */
-import { createLogger, LogEvents, envConfig } from "#shared";
-import { WalletError, BillingConfigurationError } from "../errors.js";
+import { createLogger, LogEvents, envConfig, parsePaginationParams } from "#shared";
+import {
+  WalletError,
+  BillingConfigurationError,
+  BillingNotFoundError,
+  BillingValidationError,
+} from "../errors.js";
 import { createDefaultBillingRepositories } from "../db/billingRepositoryFactory.js";
 
 const walletLogger = createLogger("wallet");
 const billingLogger = createLogger("billing");
+
+const VALID_V1_TX_TYPES = new Set(["debit", "credit"]);
+const VALID_V1_TX_STATUSES = new Set(["pending", "completed", "failed"]);
+
+/**
+ * Maps a raw `public.transactions` row into the canonical /v1 Transaction DTO (100% snake_case).
+ */
+export function toTransactionV1Dto(row) {
+  if (!row || typeof row !== "object") return null;
+  return {
+    id: row.id,
+    type: typeof row.type === "string" ? row.type.toLowerCase() : null,
+    status: typeof row.status === "string" ? row.status.toLowerCase() : null,
+    amount: Number(row.amount ?? 0),
+    reference_id: row.reference_id ?? null,
+    metadata:
+      row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
+        ? row.metadata
+        : {},
+    expires_at: row.expires_at ?? null,
+    created_at: row.created_at ?? null,
+    updated_at: row.updated_at ?? null,
+  };
+}
+
+/**
+ * Maps a raw Lemon Squeezy CREDIT `public.transactions` row into the canonical /v1 Purchase DTO.
+ */
+export function toPurchaseV1Dto(row) {
+  if (!row || typeof row !== "object") return null;
+  const meta =
+    row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
+      ? row.metadata
+      : {};
+  const rawOrderId = meta.order_id ?? meta.orderId ?? null;
+  const rawPackageId = meta.package_id ?? meta.packageId ?? null;
+  return {
+    id: row.id,
+    credits: Number(row.amount ?? 0),
+    order_id: rawOrderId !== null && rawOrderId !== undefined ? String(rawOrderId) : null,
+    package_id: rawPackageId !== null && rawPackageId !== undefined ? String(rawPackageId) : null,
+    status: typeof row.status === "string" ? row.status.toLowerCase() : null,
+    created_at: row.created_at ?? null,
+  };
+}
 
 export { WalletError, BillingConfigurationError };
 
@@ -448,6 +498,234 @@ export class WalletService {
       : null;
 
     return { transactions: rows, nextCursor };
+  }
+
+  // ─────────────────────────────────────────────
+  // /v1 HEADLESS API QUERIES
+  // ─────────────────────────────────────────────
+
+  /**
+   * Resolves/ensures the user's wallet and computes active held_credits
+   * (sum of PENDING DEBIT holds).
+   *
+   * @param {string} userId
+   * @returns {Promise<{ wallet_id: string, user_id: string, available_credits: number, held_credits: number, currency: "credits", updated_at: string|null }>}
+   */
+  async getWalletSummary(userId) {
+    if (!userId || typeof userId !== "string") {
+      throw new BillingValidationError("user_id is required.", {
+        code: "invalid_parameter",
+        param: "user_id",
+      });
+    }
+    if (!this.walletRepo) {
+      throw new WalletError("WalletRepository is not configured", "DB_ERROR");
+    }
+
+    let wallet = await this.walletRepo.findByUserId(userId);
+    if (!wallet && typeof this.walletRepo.createOrEnsureWallet === "function") {
+      wallet = await this.walletRepo.createOrEnsureWallet(userId, this.defaultInitialBalance);
+    }
+    if (!wallet) {
+      throw new BillingNotFoundError("Wallet not found", {
+        code: "wallet_not_found",
+        context: { userId },
+      });
+    }
+
+    const heldCredits =
+      this.txRepo && typeof this.txRepo.getHeldCreditsByWalletId === "function"
+        ? await this.txRepo.getHeldCreditsByWalletId(wallet.id)
+        : 0;
+
+    return {
+      wallet_id: wallet.id,
+      user_id: wallet.user_id ?? userId,
+      available_credits: Number(wallet.balance ?? 0),
+      held_credits: Number(heldCredits ?? 0),
+      currency: "credits",
+      updated_at: wallet.updated_at ?? null,
+    };
+  }
+
+  /**
+   * Keyset-paginated /v1 transaction ledger with optional type & status filters.
+   *
+   * @param {{ userId: string, type?: string|null, status?: string|null, limit?: number|string, cursor?: string|null }} params
+   * @returns {Promise<{ data: object[], meta: { limit: number, has_more: boolean, next_cursor: string|null } }>}
+   */
+  async listTransactionsV1({ userId, type = null, status = null, limit = 20, cursor = null } = {}) {
+    if (!userId || typeof userId !== "string") {
+      throw new BillingValidationError("user_id is required.", {
+        code: "invalid_parameter",
+        param: "user_id",
+      });
+    }
+
+    const { limit: parsedLimit, decodedCursor } = parsePaginationParams(
+      { limit, cursor },
+      { defaultLimit: 20, maxLimit: 100, mode: "timestamp" }
+    );
+
+    let dbType = null;
+    if (type !== undefined && type !== null && type !== "") {
+      const normalizedType = String(type).trim().toLowerCase();
+      if (!VALID_V1_TX_TYPES.has(normalizedType)) {
+        throw new BillingValidationError("type must be one of: debit, credit.", {
+          code: "invalid_parameter",
+          param: "type",
+        });
+      }
+      dbType = normalizedType.toUpperCase();
+    }
+
+    let dbStatus = null;
+    if (status !== undefined && status !== null && status !== "") {
+      const normalizedStatus = String(status).trim().toLowerCase();
+      if (!VALID_V1_TX_STATUSES.has(normalizedStatus)) {
+        throw new BillingValidationError("status must be one of: pending, completed, failed.", {
+          code: "invalid_parameter",
+          param: "status",
+        });
+      }
+      dbStatus = normalizedStatus.toUpperCase();
+    }
+
+    if (!this.walletRepo) {
+      throw new WalletError("WalletRepository is not configured", "DB_ERROR");
+    }
+    if (!this.txRepo) {
+      throw new WalletError("TransactionRepository is not configured", "DB_ERROR");
+    }
+
+    const wallet = await this.walletRepo.findByUserId(userId);
+    if (!wallet) {
+      return {
+        data: [],
+        meta: {
+          limit: parsedLimit,
+          has_more: false,
+          next_cursor: null,
+        },
+      };
+    }
+
+    const { items, hasMore, nextCursor } = await this.txRepo.listPaginated(wallet.id, {
+      type: dbType,
+      status: dbStatus,
+      limit: parsedLimit,
+      decodedCursor,
+    });
+
+    return {
+      data: (items || []).map(toTransactionV1Dto),
+      meta: {
+        limit: parsedLimit,
+        has_more: Boolean(hasMore),
+        next_cursor: hasMore ? (nextCursor ?? null) : null,
+      },
+    };
+  }
+
+  /**
+   * Fetches a single owned transaction by UUID or reference_id.
+   * Throws BillingNotFoundError (404, code: "transaction_not_found") if missing or foreign.
+   *
+   * @param {{ userId: string, idOrReference: string }} params
+   * @returns {Promise<object>}
+   */
+  async getTransactionV1({ userId, idOrReference } = {}) {
+    if (!userId || typeof userId !== "string") {
+      throw new BillingValidationError("user_id is required.", {
+        code: "invalid_parameter",
+        param: "user_id",
+      });
+    }
+    if (!idOrReference || typeof idOrReference !== "string" || !idOrReference.trim()) {
+      throw new BillingValidationError("Transaction id is required.", {
+        code: "invalid_parameter",
+        param: "id",
+      });
+    }
+    if (!this.walletRepo) {
+      throw new WalletError("WalletRepository is not configured", "DB_ERROR");
+    }
+    if (!this.txRepo) {
+      throw new WalletError("TransactionRepository is not configured", "DB_ERROR");
+    }
+
+    const wallet = await this.walletRepo.findByUserId(userId);
+    if (!wallet) {
+      throw new BillingNotFoundError("Transaction not found", {
+        code: "transaction_not_found",
+        context: { idOrReference },
+      });
+    }
+
+    const tx = await this.txRepo.findOwnedByIdOrReference(wallet.id, idOrReference.trim());
+    if (!tx) {
+      throw new BillingNotFoundError("Transaction not found", {
+        code: "transaction_not_found",
+        context: { idOrReference },
+      });
+    }
+
+    return toTransactionV1Dto(tx);
+  }
+
+  /**
+   * Keyset-paginated /v1 Lemon Squeezy credit purchases (SQL-filtered CREDIT + source=lemon_squeezy).
+   *
+   * @param {{ userId: string, limit?: number|string, cursor?: string|null }} params
+   * @returns {Promise<{ data: object[], meta: { limit: number, has_more: boolean, next_cursor: string|null } }>}
+   */
+  async listPurchasesV1({ userId, limit = 20, cursor = null } = {}) {
+    if (!userId || typeof userId !== "string") {
+      throw new BillingValidationError("user_id is required.", {
+        code: "invalid_parameter",
+        param: "user_id",
+      });
+    }
+
+    const { limit: parsedLimit, decodedCursor } = parsePaginationParams(
+      { limit, cursor },
+      { defaultLimit: 20, maxLimit: 100, mode: "timestamp" }
+    );
+
+    if (!this.walletRepo) {
+      throw new WalletError("WalletRepository is not configured", "DB_ERROR");
+    }
+    if (!this.txRepo) {
+      throw new WalletError("TransactionRepository is not configured", "DB_ERROR");
+    }
+
+    const wallet = await this.walletRepo.findByUserId(userId);
+    if (!wallet) {
+      return {
+        data: [],
+        meta: {
+          limit: parsedLimit,
+          has_more: false,
+          next_cursor: null,
+        },
+      };
+    }
+
+    const { items, hasMore, nextCursor } = await this.txRepo.listPaginated(wallet.id, {
+      type: "CREDIT",
+      source: "lemon_squeezy",
+      limit: parsedLimit,
+      decodedCursor,
+    });
+
+    return {
+      data: (items || []).map(toPurchaseV1Dto),
+      meta: {
+        limit: parsedLimit,
+        has_more: Boolean(hasMore),
+        next_cursor: hasMore ? (nextCursor ?? null) : null,
+      },
+    };
   }
 
   // ─────────────────────────────────────────────

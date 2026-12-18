@@ -28,22 +28,24 @@ export class BillingError extends AppError {
 }
 
 export class BillingValidationError extends BillingError {
-    constructor(message, { context = {} } = {}) {
-        super("BILLING_VALIDATION_ERROR", message, {
+    constructor(message, { code = "BILLING_VALIDATION_ERROR", param = undefined, details = undefined, context = {} } = {}) {
+        super(code, message, {
             type: "OPERATIONAL",
             category: "USER_FAULT",
             statusCode: 400,
             retryable: false,
-            context,
+            context: { ...(param ? { param } : {}), ...context },
         });
         this.name = "BillingValidationError";
         this.safeMessage = message;
+        if (param) this.param = param;
+        if (details !== undefined) this.details = details;
     }
 }
 
 export class BillingNotFoundError extends BillingError {
-    constructor(message = "Resource not found", { context = {} } = {}) {
-        super("NOT_FOUND", message, {
+    constructor(message = "Resource not found", { code = "NOT_FOUND", context = {} } = {}) {
+        super(code, message, {
             type: "OPERATIONAL",
             category: "USER_FAULT",
             statusCode: 404,
@@ -51,7 +53,7 @@ export class BillingNotFoundError extends BillingError {
             context,
         });
         this.name = "BillingNotFoundError";
-        this.safeMessage = "Resource not found";
+        this.safeMessage = message;
     }
 }
 

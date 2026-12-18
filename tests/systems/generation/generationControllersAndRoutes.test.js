@@ -5,7 +5,7 @@ import * as videoController from "../../../src/systems/generation/internal/contr
 import { generateImage } from "../../../src/systems/generation/internal/controllers/imageController.js";
 import { generateVideo } from "../../../src/systems/generation/internal/controllers/videoController.js";
 import { deleteItem, toggleLike } from "../../../src/systems/generation/internal/controllers/generationsMutationController.js";
-import { imagesRouter } from "#generation/api";
+import { requireAuth, rateLimit } from "#identity/tools";
 import v1Router from "../../../src/api/v1/routes.js";
 import { generationRequestService, db, assetService, workflowDispatcher, characterService, folderService, trashService } from "../../../src/container.js";
 import { MediaConflictError } from "#media/tools";
@@ -18,7 +18,6 @@ import { InMemoryWalletService } from "../../helpers/inMemoryWalletService.js";
 import express from "express";
 import http from "node:http";
 import { supabase } from "#shared/db/supabase.js";
-import apiRouter from "../../../src/api/routes.js";
 import { resetLimitersForTest } from "../../../src/systems/identity/internal/middleware/rateLimit.js";
 
 // ─── Source: imageAndVideoControllers.test.js ───
@@ -1014,7 +1013,7 @@ describe("RC1.1-R3 — Count Parameter Current Server Behavior Test", () => {
 
     const app = express();
     app.use(express.json());
-    app.use("/api/images", imagesRouter);
+    app.post("/api/images/generated", requireAuth, rateLimit("imageGeneration"), imageController.generateImage);
     app.use((err, req, res, next) => {
       res.status(err.statusCode || 500).json({
         ok: false,
@@ -1188,7 +1187,8 @@ describe("Generation & Gen-Edit APIs — All Models & Parameters Boundary Suite"
 
     const app = express();
     app.use(express.json());
-    app.use("/api", apiRouter);
+    app.post("/api/images/generated", requireAuth, rateLimit("imageGeneration"), imageController.generateImage);
+    app.post("/api/video/generated", requireAuth, rateLimit("videoGeneration"), videoController.generateVideo);
     app.use((err, req, res, next) => {
       res.status(err.statusCode || 500).json({
         ok: false,
@@ -1906,7 +1906,6 @@ describe("Asset Delete Endpoints — 409 MEDIA_PROCESSING Error Propagation (/v1
     const app = express();
     app.use(express.json());
     app.use("/v1", v1Router);
-    app.use("/api", apiRouter);
 
     server = http.createServer(app);
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));

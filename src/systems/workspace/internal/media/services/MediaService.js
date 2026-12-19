@@ -163,21 +163,8 @@ export class MediaService {
     }
 
     async _assertProjectOwned(projectId, userId) {
-        if (this.assertOwnsFn) {
-            await this.assertOwnsFn("project", projectId, userId);
-            return;
-        }
-        if (typeof this.db?.projects?.findByUser === "function") {
-            const matches = await this.db.projects.findByUser(userId, projectId);
-            if (Array.isArray(matches) && matches.length > 0) return;
-            throw new MediaNotFoundError("Project not found", { resourceId: projectId });
-        }
-        if (typeof this.db?.projects?.findById === "function") {
-            const proj = await this.db.projects.findById(projectId);
-            if (proj && proj.user_id === userId) return;
-            throw new MediaNotFoundError("Project not found", { resourceId: projectId });
-        }
-        await assertOwns("project", projectId, userId);
+        const ownsFn = this.assertOwnsFn || assertOwns;
+        await ownsFn("project", projectId, userId);
     }
 
     async _resolveTargetProjectId({ userId, projectId = null, allowOmitted = false } = {}) {
@@ -188,24 +175,12 @@ export class MediaService {
             if (this.resolveProjectId) {
                 return await this.resolveProjectId({ userId, projectId: null });
             }
-            if (typeof this.db?.projects?.ensureDefaultProject === "function") {
-                const def = await this.db.projects.ensureDefaultProject(userId);
-                if (def?.id) return def.id;
-            }
-            if (typeof this.db?.projects?.findMostRecentForUser === "function") {
-                const latest = await this.db.projects.findMostRecentForUser(userId);
-                if (latest?.id) return latest.id;
-            }
             throw createParamValidationError("project_id is required.", "project_id");
         }
 
         if (rawProjectId === "default") {
             if (this.resolveProjectId) {
                 return await this.resolveProjectId({ userId, projectId: "default" });
-            }
-            if (typeof this.db?.projects?.ensureDefaultProject === "function") {
-                const def = await this.db.projects.ensureDefaultProject(userId);
-                if (def?.id) return def.id;
             }
             throw createParamValidationError("Default project resolver is not configured.", "project_id");
         }
@@ -257,12 +232,6 @@ export class MediaService {
 
         if (!owned && record.user_id && record.user_id === userId) {
             owned = true;
-        }
-        if (!owned && record.project_id && typeof this.db?.projects?.findByUser === "function") {
-            const matches = await this.db.projects.findByUser(userId, record.project_id);
-            if (Array.isArray(matches) && matches.length > 0) {
-                owned = true;
-            }
         }
 
         if (!owned) {

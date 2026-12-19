@@ -13,7 +13,7 @@ import {
   WorkflowDispatchService,
   configureGeneration,
 } from "#generation/tools";
-import { configureMedia, getMediaRepository } from "#workspace/tools";
+import { configureWorkspace, getMediaRepository } from "#workspace/tools";
 import { AppError, encodeCursor } from "#shared";
 import { supabase } from "#shared/db/supabase.js";
 import { redisConnection, workerRedisConnection, rateLimitRedisConnection } from "#shared/redis";
@@ -1461,7 +1461,7 @@ describe("P2-T5 — useCaseWorker Execution Lifecycle, Crash Cleanup & removeJob
     const mediaFailures = [];
     const origMediaRepo = getMediaRepository();
 
-    configureMedia({
+    configureWorkspace({
       mediaRepo: {
         updateFields: async (mediaId, patch) => {
           mediaFailures.push({ mediaId, ...patch });
@@ -1521,7 +1521,7 @@ describe("P2-T5 — useCaseWorker Execution Lifecycle, Crash Cleanup & removeJob
       });
       assert.equal(mediaFailures.length, 1, "Must not double-mark media when errorReport was already handled");
     } finally {
-      configureMedia({ mediaRepo: origMediaRepo });
+      configureWorkspace({ mediaRepo: origMediaRepo });
     }
   });
 
@@ -1531,7 +1531,7 @@ describe("P2-T5 — useCaseWorker Execution Lifecycle, Crash Cleanup & removeJob
     const mediaFailures = [];
     const origMediaRepo = getMediaRepository();
 
-    configureMedia({
+    configureWorkspace({
       mediaRepo: {
         updateFields: async (mediaId, patch) => {
           mediaFailures.push({ mediaId, ...patch });
@@ -1561,7 +1561,7 @@ describe("P2-T5 — useCaseWorker Execution Lifecycle, Crash Cleanup & removeJob
         },
       });
     } finally {
-      configureMedia({ mediaRepo: origMediaRepo });
+      configureWorkspace({ mediaRepo: origMediaRepo });
     }
 
     assert.equal(mediaFailures.length, 1);

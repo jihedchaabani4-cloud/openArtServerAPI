@@ -42,28 +42,29 @@ export function configureWorkspace(services = {}) {
         trashTools.configureTrash(services);
     }
     if (
+        "db" in services ||
         "mediaService" in services ||
         "mediaRepo" in services ||
         "storageService" in services ||
-        "mediaUploadService" in services
+        "mediaUploadService" in services ||
+        "resolveProjectId" in services ||
+        "assertOwnsFn" in services
     ) {
         mediaTools.configureMedia(services);
     }
-    if ("assetService" in services || "assetRepository" in services || "assetMediaRepository" in services) {
+    if (
+        "db" in services ||
+        "assetService" in services ||
+        "assetRepository" in services ||
+        "assetMediaRepository" in services ||
+        "resolveProjectId" in services
+    ) {
         assetsTools.configureAssets(services);
     }
     if ("characterService" in services || "characterMediaService" in services) {
         charactersTools.configureCharacters(services);
     }
     if ("elementService" in services || "elementMediaService" in services) {
-        elementsTools.configureElements(services);
-    }
-}
-
-export function configureMedia(services = {}) {
-    mediaTools.configureMedia(services);
-    assetsTools.configureAssets(services);
-    if (services.elementService || services.elementMediaService) {
         elementsTools.configureElements(services);
     }
 }
@@ -222,7 +223,6 @@ export {
 } from "../internal/media/tools.js";
 
 export {
-    configureAssets,
     getAssetMediaRepository,
     createAsset,
     getAssetById,
@@ -248,7 +248,6 @@ export {
 } from "../internal/assets/tools.js";
 
 export {
-    configureCharacters,
     createCharacter,
     getCharacterById,
     listProjectCharacters,
@@ -262,8 +261,6 @@ export {
     validateCharacterExists,
     CHARACTER_SHEET_UPLOAD_POLICY,
     CHARACTER_DETAIL_UPLOAD_POLICY,
-    formatCharacterMediaItem,
-    resolveCharacterSheetMedia,
     CharacterRepository,
     CharacterMediaRepository,
     CharacterService,
@@ -276,7 +273,6 @@ export {
 } from "../internal/characters/tools.js";
 
 export {
-    configureElements,
     createElement,
     getElementById,
     listProjectElements,
@@ -288,8 +284,6 @@ export {
     getElementPromptContext,
     validateElementsExist,
     ELEMENT_REFERENCE_UPLOAD_POLICY,
-    formatElementMediaItem,
-    resolveElementCoverMedia,
     ElementRepository,
     ElementMediaRepository,
     ElementService,

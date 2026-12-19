@@ -27,8 +27,8 @@ import {
     areAllWorkflowMediaFailed,
     extractOptionalMediaMetadata,
     failWorkflowPendingMedia,
+    getMediaStatusesByWorkflowIds,
 } from "./services/MediaLifecycleService.js";
-import { getMediaStatusesByWorkflowIds } from "./services/workflowMediaStatus.js";
 import { resolveMediaMetadata } from "./services/mediaMetadataResolver.js";
 import {
     saveTypeRegistry,

@@ -716,6 +716,70 @@ export async function deleteMedia({
     return { deleted: true, mediaId };
 }
 
+// ── Asset Soft-Delete / Trash Port Helpers (Consumed by Layer 4 Trash Module) ─
+
+function resolveAssetTrashRepo(assetRepo = null) {
+    if (assetRepo) return assetRepo;
+    const { db } = getAssetsServices();
+    return db?.assets || db?.workflows || null;
+}
+
+export async function softDeleteAsset({ assetId, userId, assetRepo = null } = {}) {
+    const repo = resolveAssetTrashRepo(assetRepo);
+    if (!repo) return null;
+    if (typeof repo.softDeleteAsset === "function") {
+        return repo.softDeleteAsset({ assetId, workflowId: assetId, userId });
+    }
+    if (typeof repo.softDeleteAssets === "function") {
+        const rows = await repo.softDeleteAssets({ assetIds: [assetId], workflowIds: [assetId], userId });
+        return rows?.[0] || null;
+    }
+    return null;
+}
+
+export async function softDeleteAssets({ assetIds = [], userId, assetRepo = null } = {}) {
+    const repo = resolveAssetTrashRepo(assetRepo);
+    if (!repo) return [];
+    if (typeof repo.softDeleteAssets === "function") {
+        return repo.softDeleteAssets({ assetIds, workflowIds: assetIds, userId });
+    }
+    if (typeof repo.softDeleteAsset === "function") {
+        const rows = [];
+        for (const id of assetIds) {
+            const row = await repo.softDeleteAsset({ assetId: id, workflowId: id, userId });
+            if (row) rows.push(row);
+        }
+        return rows;
+    }
+    return [];
+}
+
+export async function restoreAsset({ assetId, userId, assetRepo = null } = {}) {
+    const repo = resolveAssetTrashRepo(assetRepo);
+    if (!repo || typeof repo.restoreAsset !== "function") return null;
+    return repo.restoreAsset({ assetId, workflowId: assetId, userId });
+}
+
+export async function restoreAssets({ assetIds = null, userId, assetRepo = null } = {}) {
+    const repo = resolveAssetTrashRepo(assetRepo);
+    if (!repo || typeof repo.restoreAssets !== "function") return [];
+    return repo.restoreAssets({ assetIds, workflowIds: assetIds, userId });
+}
+
+export async function findTrashedAssetIds({ userId, assetIds = null, assetRepo = null } = {}) {
+    const repo = resolveAssetTrashRepo(assetRepo);
+    if (!repo || typeof repo.findTrashedAssetIds !== "function") return [];
+    return repo.findTrashedAssetIds({ userId, assetIds, workflowIds: assetIds });
+}
+
+export async function listTrashedAssetIdsByProject({ projectId, assetRepo = null } = {}) {
+    const repo = resolveAssetTrashRepo(assetRepo);
+    if (!projectId || !repo || typeof repo.findByProject !== "function") return [];
+    const result = await repo.findByProject(projectId, { partitioned: true });
+    const trashed = result?.trashed || [];
+    return [...new Set(trashed.map((row) => row?.id).filter(Boolean))];
+}
+
 // ── Assets Peer Module Surface Exports ────────────────────────────────────────
 
 export {

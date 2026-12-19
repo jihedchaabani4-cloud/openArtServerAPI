@@ -1,9 +1,10 @@
 /**
  * TrashService
- * @owns System 6: Workspace — Asset trash lifecycle (soft-delete to Trash, restore, and permanent delete)
+ * @owns System 4: Workspace (Trash Module) — Asset trash lifecycle (soft-delete to Trash, restore, and permanent delete)
  *
- * Scoped strictly to `Asset` (`assets.deleted_at`) per ADR-0018.
+ * Scoped strictly to `Asset` (`assets.deleted_at`) per ADR-0018 & ADR-0019.
  * Characters, Elements, Folders, and raw Media delete permanently and never enter Trash.
+ * Routes all asset persistence through Layer 3 `internal/assets/tools.js` (zero raw `db.trash`).
  */
 
 import { randomUUID } from "node:crypto";
@@ -22,7 +23,14 @@ import {
     getMediaStatusesByWorkflowIds,
 } from "../../media/tools.js";
 import { projectRepository } from "../../projects/tools.js";
-import { deleteAsset } from "../../assets/tools.js";
+import {
+    deleteAsset,
+    softDeleteAsset,
+    restoreAsset,
+    restoreAssets,
+    findTrashedAssetIds,
+    listTrashedAssetIdsByProject,
+} from "../../assets/tools.js";
 import { MediaConflictError, WorkspaceError } from "../../errors.js";
 
 const BULK_DELETE_MAX_ITEMS = 100;
@@ -50,7 +58,7 @@ function parseStrictIdArray(rawSnake, rawCamel, fieldName, { stripWorkflowPrefix
         }
         for (const item of value) {
             if (typeof item !== "string") {
-                throw new CrudServiceError(`${label} entries must be non-empty strings`, {
+                throw new CrudServiceError(`Each entry in ${label} must be a non-empty string`, {
                     statusCode: 400,
                     errorCode: "VALIDATION_ERROR",
                     traceId,
@@ -59,7 +67,7 @@ function parseStrictIdArray(rawSnake, rawCamel, fieldName, { stripWorkflowPrefix
             }
             const trimmed = stripWorkflowPrefix ? cleanWorkflowId(item) : item.trim();
             if (!trimmed) {
-                throw new CrudServiceError(`${label} entries must be non-empty strings`, {
+                throw new CrudServiceError(`Each entry in ${label} must be a non-empty string`, {
                     statusCode: 400,
                     errorCode: "VALIDATION_ERROR",
                     traceId,
@@ -96,7 +104,7 @@ export class TrashService {
         authService = null,
     } = {}) {
         const resolvedAssetService = assetService || workflowService;
-        if (!db?.assets && !db?.workflows && !db?.trash) {
+        if (!db?.assets && !db?.workflows) {
             throw new WorkspaceError("WORKSPACE_CONFIGURATION_ERROR", "TrashService requires db.assets (AssetRepository) for soft-delete lifecycle", { statusCode: 500 });
         }
         if (!resolvedAssetService) {
@@ -106,6 +114,54 @@ export class TrashService {
         this.db = db;
         this.assetService = resolvedAssetService;
         this.authService = authService || resolvedAssetService.authService;
+    }
+
+    _assetRepo() {
+        return this.db?.assets || this.db?.workflows || null;
+    }
+
+    _requireUserId(userId, { traceId, operation }) {
+        if (!userId) {
+            throw new CrudServiceError("Authentication required", {
+                statusCode: 401,
+                errorCode: "UNAUTHORIZED",
+                traceId,
+                operation,
+            });
+        }
+    }
+
+    _parseBulkMode({ all, hasExplicitIds, errorCode, idsLabel, traceId, operation }) {
+        if (all !== undefined && typeof all !== "boolean") {
+            throw new CrudServiceError("'all' must be a boolean", {
+                statusCode: 400,
+                errorCode,
+                ...(errorCode === "INVALID_PARAMETER" ? { param: "all" } : {}),
+                traceId,
+                operation,
+            });
+        }
+
+        const isAllMode = all === true;
+        if (isAllMode && hasExplicitIds) {
+            throw new CrudServiceError(`Cannot specify both 'all: true' and ${idsLabel}`, {
+                statusCode: 400,
+                errorCode,
+                ...(errorCode === "INVALID_PARAMETER" ? { param: "asset_ids" } : {}),
+                traceId,
+                operation,
+            });
+        }
+        if (!isAllMode && !hasExplicitIds) {
+            throw new CrudServiceError(`Either 'all: true' or ${idsLabel} is required`, {
+                statusCode: 400,
+                errorCode,
+                ...(errorCode === "INVALID_PARAMETER" ? { param: "asset_ids" } : {}),
+                traceId,
+                operation,
+            });
+        }
+        return isAllMode;
     }
 
     async _verifyAssetOwnership(assetId, userId, req = null) {
@@ -131,13 +187,13 @@ export class TrashService {
         if (typeof this.authService?.verifyWorkflowOwnershipBulk === "function") {
             return this.authService.verifyWorkflowOwnershipBulk(assetIds, userId, req);
         }
-        const owned = [];
+        const verified = [];
         for (const id of assetIds || []) {
             const ok = await this._verifyAssetOwnership(id, userId, req);
             if (!ok) return null;
-            owned.push(id);
+            verified.push(id);
         }
-        return owned;
+        return verified;
     }
 
     async _resolveOptionalProjectId(projectId, userId, { traceId, operation } = {}) {
@@ -154,40 +210,42 @@ export class TrashService {
             });
         }
         const clean = projectId.trim();
+        const projectsRepo = this.db?.projects || projectRepository;
+
         if (clean === "default") {
-            const repo =
-                typeof this.db?.projects?.ensureDefaultProject === "function"
-                    ? this.db.projects
-                    : projectRepository;
-            const defaultProject = await repo.ensureDefaultProject(userId);
+            const defaultProject =
+                typeof projectsRepo?.ensureDefaultProject === "function"
+                    ? await projectsRepo.ensureDefaultProject(userId)
+                    : null;
             if (!defaultProject?.id) {
                 throw new WorkspaceError(
-                    "DEFAULT_PROJECT_RESOLUTION_FAILED",
-                    "Failed to resolve default project.",
+                    "WORKSPACE_CONFIGURATION_ERROR",
+                    "Default project could not be resolved.",
                     { statusCode: 500 }
                 );
             }
             return defaultProject.id;
         }
 
-        if (typeof this.db?.projects?.findOwnedProject === "function") {
-            const owned = await this.db.projects.findOwnedProject(clean, userId);
+        if (typeof projectsRepo?.findOwnedProject === "function") {
+            const owned = await projectsRepo.findOwnedProject(clean, userId);
             if (!owned) {
                 throw new CrudServiceError("Project not found", {
                     statusCode: 404,
-                    errorCode: "PROJECT_NOT_FOUND",
+                    errorCode: "NOT_FOUND",
                     traceId,
                     operation,
                 });
             }
             return clean;
         }
-        if (typeof this.db?.projects?.findByUser === "function") {
-            const matches = await this.db.projects.findByUser(userId, clean);
+
+        if (typeof projectsRepo?.findByUser === "function") {
+            const matches = await projectsRepo.findByUser(userId, clean);
             if (!matches || matches.length === 0) {
                 throw new CrudServiceError("Project not found", {
                     statusCode: 404,
-                    errorCode: "PROJECT_NOT_FOUND",
+                    errorCode: "NOT_FOUND",
                     traceId,
                     operation,
                 });
@@ -210,7 +268,7 @@ export class TrashService {
         if (kind === "asset" || kind === "workflow") {
             const cleanId = cleanWorkflowId(id);
             if (!cleanId) {
-                throw new CrudServiceError("assetId is required", {
+                throw new CrudServiceError("assetId/workflowId is required", {
                     statusCode: 400,
                     errorCode: "VALIDATION_ERROR",
                     traceId,
@@ -241,88 +299,6 @@ export class TrashService {
         return this._deleteAssetDirectly({ assetId: assetId || workflowId, userId, req });
     }
 
-    _getAssetRepo() {
-        return this.db?.assets || this.db?.workflows || null;
-    }
-
-    async _softDeleteOne({ assetId, userId }) {
-        const assetRepo = this._getAssetRepo();
-        if (assetRepo && typeof assetRepo.softDeleteAsset === "function") {
-            return assetRepo.softDeleteAsset({ assetId, workflowId: assetId, userId });
-        }
-        if (assetRepo && typeof assetRepo.softDeleteAssets === "function") {
-            const rows = await assetRepo.softDeleteAssets({ assetIds: [assetId], workflowIds: [assetId], userId });
-            return rows?.[0] || null;
-        }
-        if (this.db?.trash && typeof this.db.trash.insertIfAbsent === "function") {
-            return this.db.trash.insertIfAbsent({ assetId, workflowId: assetId, userId, deletedBy: userId });
-        }
-        return null;
-    }
-
-    async _softDeleteMany({ assetIds, userId }) {
-        const assetRepo = this._getAssetRepo();
-        if (assetRepo && typeof assetRepo.softDeleteAssets === "function") {
-            return assetRepo.softDeleteAssets({ assetIds, workflowIds: assetIds, userId });
-        }
-        if (assetRepo && typeof assetRepo.softDeleteAsset === "function") {
-            const rows = [];
-            for (const id of assetIds) {
-                const row = await assetRepo.softDeleteAsset({ assetId: id, workflowId: id, userId });
-                if (row) rows.push(row);
-            }
-            return rows;
-        }
-        if (this.db?.trash && typeof this.db.trash.insertManyIfAbsent === "function") {
-            return this.db.trash.insertManyIfAbsent({ assetIds, workflowIds: assetIds, userId, deletedBy: userId });
-        }
-        if (this.db?.trash && typeof this.db.trash.insertIfAbsent === "function") {
-            const rows = [];
-            for (const id of assetIds) {
-                const row = await this.db.trash.insertIfAbsent({ assetId: id, workflowId: id, userId, deletedBy: userId });
-                if (row) rows.push(row);
-            }
-            return rows;
-        }
-        return [];
-    }
-
-    async _restoreOne({ assetId, userId }) {
-        const assetRepo = this._getAssetRepo();
-        if (assetRepo && typeof assetRepo.restoreAsset === "function") {
-            return assetRepo.restoreAsset({ assetId, workflowId: assetId, userId });
-        }
-        if (this.db?.trash && typeof this.db.trash.deleteByWorkflowAndUser === "function") {
-            return this.db.trash.deleteByWorkflowAndUser({ assetId, workflowId: assetId, userId });
-        }
-        return null;
-    }
-
-    async _restoreMany({ assetIds, userId }) {
-        const assetRepo = this._getAssetRepo();
-        if (assetRepo && typeof assetRepo.restoreAssets === "function") {
-            return assetRepo.restoreAssets({ assetIds, workflowIds: assetIds, userId });
-        }
-        if (this.db?.trash && typeof this.db.trash.deleteManyByUser === "function") {
-            return this.db.trash.deleteManyByUser({ userId, assetIds, workflowIds: assetIds });
-        }
-        return [];
-    }
-
-    async _findUserTrashedWorkflowIds({ userId, workflowIds = null } = {}) {
-        const assetRepo = this._getAssetRepo();
-        if (assetRepo && typeof assetRepo.findTrashedAssetIds === "function") {
-            return assetRepo.findTrashedAssetIds({ userId, assetIds: workflowIds, workflowIds });
-        }
-        if (this.db?.trash && typeof this.db.trash.findTrashedWorkflowIds === "function") {
-            return this.db.trash.findTrashedWorkflowIds({ userId, assetIds: workflowIds, workflowIds });
-        }
-        if (this.db?.trash && typeof this.db.trash.listWorkflowIds === "function") {
-            return this.db.trash.listWorkflowIds({ userId, assetIds: workflowIds, workflowIds });
-        }
-        return [];
-    }
-
     async _getMediaStatusesByWorkflowIds(workflowIds = []) {
         return getMediaStatusesByWorkflowIds({
             assetIds: workflowIds,
@@ -332,11 +308,61 @@ export class TrashService {
         });
     }
 
-    /**
-     * Explicit-intent Trash Permanent Bulk Delete & Empty Trash.
-     * Permanently destroys ONLY assets currently in Trash (`deleted_at IS NOT NULL`) for userId,
-     * executing cleanup through the configurable bounded-concurrency worker pool.
-     */
+    async _assertNoInFlightMedia(assetIds, { contextKey = "assetIds", operation } = {}) {
+        const mediaStatusMap = await this._getMediaStatusesByWorkflowIds(assetIds);
+        const inFlight = assetIds.filter((id) => hasInFlightMedia(mediaStatusMap.get(id)));
+        if (inFlight.length > 0) {
+            throw new MediaConflictError("Cannot delete while media is still processing", {
+                context: { [contextKey]: inFlight, operation },
+            });
+        }
+    }
+
+    async _resolveAllTrashedIds({ userId, projectId }) {
+        const assetRepo = this._assetRepo();
+        if (projectId) {
+            const projectTrashedIds = await listTrashedAssetIdsByProject({ projectId, assetRepo });
+            if (projectTrashedIds.length === 0) return [];
+            const verified = await findTrashedAssetIds({ userId, assetIds: projectTrashedIds, assetRepo });
+            const verifiedSet = new Set(verified || []);
+            return projectTrashedIds.filter((id) => verifiedSet.has(id));
+        }
+        const userTrashedIds = await findTrashedAssetIds({ userId, assetRepo });
+        return [...new Set((userTrashedIds || []).filter(Boolean))];
+    }
+
+    async _runPermanentDeleteBatch({ targetIds, userId, concurrency, req = null }) {
+        const effectiveConcurrency = clampBulkDeleteConcurrency(
+            concurrency === undefined ? envConfig.bulkDeleteConcurrency : concurrency
+        );
+        const perResults = await runWithConcurrency(
+            targetIds,
+            (id) => this._deleteAssetDirectly({ assetId: id, userId, req }),
+            { concurrency: effectiveConcurrency }
+        );
+
+        const deletedIds = [];
+        let deletedMediaCount = 0;
+        let reapedMediaCount = 0;
+        const storageFailures = [];
+
+        for (let i = 0; i < targetIds.length; i += 1) {
+            const res = perResults[i] || {};
+            deletedIds.push(res.assetId || res.workflowId || targetIds[i]);
+            deletedMediaCount += Number(res.deletedMediaCount || 0);
+            reapedMediaCount += Number(
+                res.reaped_media_count ?? res.deletedOrphanCount ?? res.deletedMediaCount ?? 0
+            );
+            if (Array.isArray(res.storageFailures) && res.storageFailures.length > 0) {
+                storageFailures.push(...res.storageFailures);
+            }
+        }
+
+        return { deletedIds, deletedMediaCount, reapedMediaCount, storageFailures, effectiveConcurrency };
+    }
+
+    // ── Legacy / Internal Trash Operations ───────────────────────────────────
+
     async deleteTrashed({
         userId,
         asset_ids,
@@ -356,64 +382,32 @@ export class TrashService {
         const operation = "trash.deleteTrashed";
 
         try {
-            if (!userId) {
-                throw new CrudServiceError("Authentication required", {
-                    statusCode: 401,
-                    errorCode: "UNAUTHORIZED",
-                    traceId,
-                    operation,
-                });
-            }
+            this._requireUserId(userId, { traceId, operation });
 
-            // Reject non-empty (or invalid) folder_ids/folderIds: folders never live in Trash
             for (const rawFolders of [folder_ids, folderIds]) {
                 if (rawFolders === undefined) continue;
                 if (!Array.isArray(rawFolders) || rawFolders.length > 0) {
                     throw new CrudServiceError(
                         "Folders do not live in Trash and cannot be permanently deleted via /api/trash/delete",
-                        {
-                            statusCode: 400,
-                            errorCode: "VALIDATION_ERROR",
-                            traceId,
-                            operation,
-                        }
+                        { statusCode: 400, errorCode: "VALIDATION_ERROR", traceId, operation }
                     );
                 }
             }
 
-            if (all !== undefined && typeof all !== "boolean") {
-                throw new CrudServiceError("'all' must be a boolean", {
-                    statusCode: 400,
-                    errorCode: "VALIDATION_ERROR",
-                    traceId,
-                    operation,
-                });
-            }
-
-            const isAllMode = all === true;
             const hasWorkflowIds =
                 asset_ids !== undefined ||
                 assetIds !== undefined ||
                 workflow_ids !== undefined ||
                 workflowIds !== undefined;
 
-            if (isAllMode && hasWorkflowIds) {
-                throw new CrudServiceError("Cannot specify both 'all: true' and 'asset_ids'/'workflow_ids'", {
-                    statusCode: 400,
-                    errorCode: "VALIDATION_ERROR",
-                    traceId,
-                    operation,
-                });
-            }
-
-            if (!isAllMode && !hasWorkflowIds) {
-                throw new CrudServiceError("Either 'all: true' or 'asset_ids'/'workflow_ids' is required", {
-                    statusCode: 400,
-                    errorCode: "VALIDATION_ERROR",
-                    traceId,
-                    operation,
-                });
-            }
+            const isAllMode = this._parseBulkMode({
+                all,
+                hasExplicitIds: hasWorkflowIds,
+                errorCode: "VALIDATION_ERROR",
+                idsLabel: "'asset_ids'/'workflow_ids'",
+                traceId,
+                operation,
+            });
 
             let targetWorkflowIds = [];
 
@@ -431,28 +425,13 @@ export class TrashService {
                         });
                     }
                     normalizedProjectId = rawProjectId.trim();
+                    await assertOwns("project", normalizedProjectId, userId);
                 }
 
-                if (normalizedProjectId) {
-                    await assertOwns("project", normalizedProjectId, userId);
-                    const assetsRepo = this.db.assets || this.db.workflows;
-                    const workflowsResult = await assetsRepo.findByProject(normalizedProjectId, {
-                        partitioned: true,
-                    });
-                    const trashedWfs = workflowsResult?.trashed || [];
-                    const projectTrashedIds = [...new Set(trashedWfs.map((w) => w.id).filter(Boolean))];
-                    if (projectTrashedIds.length > 0) {
-                        const verifiedUserTrashedIds = await this._findUserTrashedWorkflowIds({
-                            userId,
-                            workflowIds: projectTrashedIds,
-                        });
-                        const verifiedSet = new Set(verifiedUserTrashedIds || []);
-                        targetWorkflowIds = projectTrashedIds.filter((id) => verifiedSet.has(id));
-                    }
-                } else {
-                    const userTrashedIds = await this._findUserTrashedWorkflowIds({ userId });
-                    targetWorkflowIds = [...new Set((userTrashedIds || []).filter(Boolean))];
-                }
+                targetWorkflowIds = await this._resolveAllTrashedIds({
+                    userId,
+                    projectId: normalizedProjectId,
+                });
 
                 if (targetWorkflowIds.length === 0) {
                     crudOperationLog({
@@ -497,24 +476,14 @@ export class TrashService {
                         operation,
                     });
                 }
-
                 if (parsed.rawCount > BULK_DELETE_MAX_ITEMS) {
                     throw new CrudServiceError(
                         `Cannot permanently delete more than ${BULK_DELETE_MAX_ITEMS} workflows per request`,
-                        {
-                            statusCode: 400,
-                            errorCode: "VALIDATION_ERROR",
-                            traceId,
-                            operation,
-                        }
+                        { statusCode: 400, errorCode: "VALIDATION_ERROR", traceId, operation }
                     );
                 }
 
-                const ownedIds = await this._verifyAssetOwnershipBulk(
-                    parsed.uniqueIds,
-                    userId,
-                    req
-                );
+                const ownedIds = await this._verifyAssetOwnershipBulk(parsed.uniqueIds, userId, req);
                 if (!ownedIds || ownedIds.length !== parsed.uniqueIds.length) {
                     throw new CrudServiceError("Workflow not found", {
                         statusCode: 404,
@@ -524,60 +493,33 @@ export class TrashService {
                     });
                 }
 
-                const trashedIds = await this._findUserTrashedWorkflowIds({
+                const trashedIds = await findTrashedAssetIds({
                     userId,
-                    workflowIds: ownedIds,
+                    assetIds: ownedIds,
+                    assetRepo: this._assetRepo(),
                 });
                 const trashedSet = new Set(trashedIds || []);
-                const nonTrashedIds = ownedIds.filter((id) => !trashedSet.has(id));
-                if (nonTrashedIds.length > 0) {
+                if (ownedIds.some((id) => !trashedSet.has(id))) {
                     throw new CrudServiceError(
                         "One or more workflows are not in Trash and cannot be permanently deleted",
-                        {
-                            statusCode: 400,
-                            errorCode: "WORKFLOW_NOT_IN_TRASH",
-                            traceId,
-                            operation,
-                        }
+                        { statusCode: 400, errorCode: "WORKFLOW_NOT_IN_TRASH", traceId, operation }
                     );
                 }
-
                 targetWorkflowIds = ownedIds;
             }
 
-            // Defense-in-depth: reject if any targeted workflow still has in-flight media
-            const mediaStatusMap = await this._getMediaStatusesByWorkflowIds(targetWorkflowIds);
-            const inFlightWorkflowIds = targetWorkflowIds.filter((wfId) =>
-                hasInFlightMedia(mediaStatusMap.get(wfId))
-            );
-            if (inFlightWorkflowIds.length > 0) {
-                throw new MediaConflictError("Cannot delete while media is still processing", {
-                    context: { workflowIds: inFlightWorkflowIds, operation },
+            await this._assertNoInFlightMedia(targetWorkflowIds, {
+                contextKey: "workflowIds",
+                operation,
+            });
+
+            const { deletedIds, deletedMediaCount, storageFailures, effectiveConcurrency } =
+                await this._runPermanentDeleteBatch({
+                    targetIds: targetWorkflowIds,
+                    userId,
+                    concurrency,
+                    req,
                 });
-            }
-
-            const effectiveConcurrency = clampBulkDeleteConcurrency(
-                concurrency === undefined ? envConfig.bulkDeleteConcurrency : concurrency
-            );
-
-            const perWorkflowResults = await runWithConcurrency(
-                targetWorkflowIds,
-                (workflowId) => this._deleteAssetDirectly({ assetId: workflowId, userId, req }),
-                { concurrency: effectiveConcurrency }
-            );
-
-            const deletedWorkflowIds = [];
-            let deletedMediaCount = 0;
-            const storageFailures = [];
-
-            for (let i = 0; i < targetWorkflowIds.length; i += 1) {
-                const res = perWorkflowResults[i] || {};
-                deletedWorkflowIds.push(res.workflowId || targetWorkflowIds[i]);
-                deletedMediaCount += Number(res.deletedMediaCount || 0);
-                if (Array.isArray(res.storageFailures) && res.storageFailures.length > 0) {
-                    storageFailures.push(...res.storageFailures);
-                }
-            }
 
             crudOperationLog({
                 traceId,
@@ -585,7 +527,7 @@ export class TrashService {
                 status: "ok",
                 durationMs: Date.now() - start,
                 mode: isAllMode ? "all" : "selected",
-                count: deletedWorkflowIds.length,
+                count: deletedIds.length,
                 deletedMediaCount,
                 storageFailureCount: storageFailures.length,
                 concurrency: effectiveConcurrency,
@@ -593,9 +535,9 @@ export class TrashService {
 
             return {
                 ok: true,
-                deleted_asset_ids: deletedWorkflowIds,
-                deleted_workflow_ids: deletedWorkflowIds,
-                count: deletedWorkflowIds.length,
+                deleted_asset_ids: deletedIds,
+                deleted_workflow_ids: deletedIds,
+                count: deletedIds.length,
                 deleted_media_count: deletedMediaCount,
                 storage_failures: storageFailures,
             };
@@ -638,9 +580,10 @@ export class TrashService {
             const isFailedOnlyWorkflow = areAllWorkflowMediaFailed(workflowMedia);
 
             if (shouldMoveToTrash === true && !isFailedOnlyWorkflow) {
-                const inserted = await this._softDeleteOne({
+                const inserted = await softDeleteAsset({
                     assetId: workflowId,
                     userId,
+                    assetRepo: this._assetRepo(),
                 });
 
                 if (inserted) {
@@ -682,8 +625,7 @@ export class TrashService {
     async requestDeleteMany({ ids = null, asset_ids = null, assetIds = null, workflow_ids = null, workflowIds = null, userId, trash = true, req = null } = {}) {
         const traceId = randomUUID();
         const start = Date.now();
-        const rawIds = ids || asset_ids || assetIds || workflow_ids || workflowIds || [];
-        const cleanIds = normalizeWorkflowIds(rawIds);
+        const cleanIds = normalizeWorkflowIds(ids || asset_ids || assetIds || workflow_ids || workflowIds || []);
 
         try {
             if (!cleanIds.length) {
@@ -705,15 +647,10 @@ export class TrashService {
                 });
             }
 
-            const mediaStatusMap = await this._getMediaStatusesByWorkflowIds(ownedIds);
-            const inFlightWorkflowIds = ownedIds.filter((wfId) =>
-                hasInFlightMedia(mediaStatusMap.get(wfId))
-            );
-            if (inFlightWorkflowIds.length > 0) {
-                throw new MediaConflictError("Cannot delete while media is still processing", {
-                    context: { workflowIds: inFlightWorkflowIds, operation: "requestDeleteMany" },
-                });
-            }
+            await this._assertNoInFlightMedia(ownedIds, {
+                contextKey: "workflowIds",
+                operation: "requestDeleteMany",
+            });
 
             const settled = await Promise.allSettled(
                 ownedIds.map((id) => this.requestDelete({ kind: "workflow", id, userId, trash, req }))
@@ -734,11 +671,8 @@ export class TrashService {
                     status: r.status,
                     ...(r.status === "fulfilled" ? r.value : { error: r.reason?.message }),
                 })),
+                ...(anyTrashed ? { trashed: true } : {}),
             };
-
-            if (anyTrashed) {
-                response.trashed = true;
-            }
 
             crudOperationLog({
                 traceId,
@@ -771,20 +705,14 @@ export class TrashService {
                 operation: "trash.restore",
             });
         }
-        if (!userId) {
-            throw new CrudServiceError("Authentication required", {
-                statusCode: 401,
-                errorCode: "UNAUTHORIZED",
-                operation: "trash.restore",
-            });
-        }
+        this._requireUserId(userId, { operation: "trash.restore" });
 
-        const deleted = await this._restoreOne({
+        const restored = await restoreAsset({
             assetId: cleanId,
             userId,
+            assetRepo: this._assetRepo(),
         });
-
-        if (!deleted) {
+        if (!restored) {
             throw new CrudServiceError("Workflow not found in trash", {
                 statusCode: 404,
                 errorCode: "NOT_FOUND",
@@ -792,25 +720,13 @@ export class TrashService {
             });
         }
 
-        return {
-            asset_id: cleanId,
-            workflow_id: cleanId,
-            restored: true,
-        };
+        return { asset_id: cleanId, workflow_id: cleanId, restored: true };
     }
 
     async restoreAll({ userId, projectId = null, assetIds = null, workflowIds = null } = {}) {
         const start = Date.now();
         const traceId = randomUUID();
-
-        if (!userId) {
-            throw new CrudServiceError("Authentication required", {
-                statusCode: 401,
-                errorCode: "UNAUTHORIZED",
-                traceId,
-                operation: "trash.restoreAll",
-            });
-        }
+        this._requireUserId(userId, { traceId, operation: "trash.restoreAll" });
 
         const requestedIds = Array.isArray(assetIds)
             ? assetIds
@@ -819,41 +735,26 @@ export class TrashService {
 
         if (projectId) {
             await assertOwns("project", projectId, userId);
-            const assetsRepo = this.db.assets || this.db.workflows;
-            const workflowsResult = await assetsRepo.findByProject(projectId, {
-                partitioned: true,
-            });
-            const trashedWfs = workflowsResult?.trashed || [];
-            targetIds = trashedWfs.map((w) => w.id).filter(Boolean);
+            targetIds = await listTrashedAssetIdsByProject({ projectId, assetRepo: this._assetRepo() });
 
             if (Array.isArray(requestedIds) && requestedIds.length > 0) {
                 const passedIds = normalizeWorkflowIds(requestedIds);
                 targetIds = targetIds.filter((id) => passedIds.includes(id));
             }
-
             if (targetIds.length === 0) {
-                return {
-                    restored: true,
-                    count: 0,
-                    asset_ids: [],
-                    workflow_ids: [],
-                };
+                return { restored: true, count: 0, asset_ids: [], workflow_ids: [] };
             }
         } else if (Array.isArray(requestedIds)) {
             targetIds = normalizeWorkflowIds(requestedIds);
             if (targetIds.length === 0) {
-                return {
-                    restored: true,
-                    count: 0,
-                    asset_ids: [],
-                    workflow_ids: [],
-                };
+                return { restored: true, count: 0, asset_ids: [], workflow_ids: [] };
             }
         }
 
-        const restoredIds = await this._restoreMany({
+        const restoredIds = await restoreAssets({
             userId,
             assetIds: targetIds,
+            assetRepo: this._assetRepo(),
         });
 
         crudOperationLog({
@@ -875,24 +776,12 @@ export class TrashService {
 
     // ── Canonical /v1/trash Operations ───────────────────────────────────────
 
-    /**
-     * Lists trashed assets for userId with keyset cursor pagination.
-     * Resolves optional `projectId` (`"default"` -> default project; UUID -> owned check or 404; omitted -> user-wide)
-     * and delegates to `assetService.listTrashedAssets(...)` (shared contract with System 4 Media).
-     */
     async listTrashed({ userId, projectId = null, limit = 20, cursor = null } = {}) {
         const start = Date.now();
         const traceId = randomUUID();
         const operation = "trash.listTrashed";
 
-        if (!userId) {
-            throw new CrudServiceError("Authentication required", {
-                statusCode: 401,
-                errorCode: "UNAUTHORIZED",
-                traceId,
-                operation,
-            });
-        }
+        this._requireUserId(userId, { traceId, operation });
 
         const { limit: parsedLimit, cursor: parsedCursor } = parsePaginationParams(
             { limit, cursor },
@@ -944,24 +833,12 @@ export class TrashService {
         };
     }
 
-    /**
-     * Restores a single trashed asset owned by userId.
-     * Throws 404 if missing/foreign, 400 `asset_not_in_trash` if the asset is active (not in trash).
-     * Returns the restored Asset DTO.
-     */
     async restoreOne({ assetId, userId } = {}) {
         const start = Date.now();
         const traceId = randomUUID();
         const operation = "trash.restoreOne";
 
-        if (!userId) {
-            throw new CrudServiceError("Authentication required", {
-                statusCode: 401,
-                errorCode: "UNAUTHORIZED",
-                traceId,
-                operation,
-            });
-        }
+        this._requireUserId(userId, { traceId, operation });
 
         const cleanId = cleanWorkflowId(assetId);
         if (!cleanId) {
@@ -984,9 +861,10 @@ export class TrashService {
             });
         }
 
-        const restoredRow = await this._restoreOne({
+        const restoredRow = await restoreAsset({
             assetId: cleanId,
             userId,
+            assetRepo: this._assetRepo(),
         });
 
         if (!restoredRow) {
@@ -1001,30 +879,22 @@ export class TrashService {
 
         let restoredDto = null;
         if (typeof this.assetService?.getAsset === "function") {
-            restoredDto = await this.assetService.getAsset({ assetId: cleanId, userId });
-        } else {
-            const assetRepo = this._getAssetRepo();
-            const fetched =
-                typeof assetRepo?.findById === "function"
-                    ? await assetRepo.findById(cleanId).catch(() => null)
-                    : null;
-            const row = fetched || restoredRow || {};
-            restoredDto = {
-                id: row.id || cleanId,
-                project_id: row.project_id ?? null,
-                folder_id: row.folder_id ?? null,
-                name: row.display_name ?? row.name ?? "Untitled Asset",
-                source_type: row.source_type ?? "generation",
-                source_asset_id: row.source_asset_id ?? null,
-                favorited: Boolean(row.favorited),
-                metadata:
-                    row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
-                        ? row.metadata
-                        : {},
-                deleted_at: null,
-                created_at: row.create_time ?? row.created_at ?? null,
-            };
+            restoredDto = await this.assetService.getAsset({ assetId: cleanId, userId }).catch(() => null);
         }
+
+        const data = restoredDto || {
+            id: restoredRow.id || cleanId,
+            project_id: restoredRow.project_id ?? null,
+            folder_id: restoredRow.folder_id ?? null,
+            name: restoredRow.display_name ?? restoredRow.name ?? "Untitled Asset",
+            source_type: restoredRow.source_type ?? "generation",
+            favorited: Boolean(restoredRow.favorited),
+            primary_media_id: restoredRow.primary_media_id ?? null,
+            primary_media_url: restoredRow.primary_media_url ?? null,
+            version_count: restoredRow.version_count ?? 0,
+            metadata: restoredRow.metadata ?? {},
+            created_at: restoredRow.create_time ?? restoredRow.created_at ?? null,
+        };
 
         crudOperationLog({
             traceId,
@@ -1034,60 +904,24 @@ export class TrashService {
             assetId: cleanId,
         });
 
-        return restoredDto;
+        return data;
     }
 
-    /**
-     * Bulk restores trashed assets for userId.
-     * Enforces strict XOR between `assetIds` (non-empty array <= 100) and `all: true` (with optional `projectId`).
-     * Returns `{ restored_count, asset_ids }`.
-     */
     async restoreBulk({ userId, assetIds, all, projectId = null } = {}) {
         const start = Date.now();
         const traceId = randomUUID();
         const operation = "trash.restoreBulk";
 
-        if (!userId) {
-            throw new CrudServiceError("Authentication required", {
-                statusCode: 401,
-                errorCode: "UNAUTHORIZED",
-                traceId,
-                operation,
-            });
-        }
+        this._requireUserId(userId, { traceId, operation });
 
-        if (all !== undefined && typeof all !== "boolean") {
-            throw new CrudServiceError("'all' must be a boolean", {
-                statusCode: 400,
-                errorCode: "INVALID_PARAMETER",
-                param: "all",
-                traceId,
-                operation,
-            });
-        }
-
-        const isAllMode = all === true;
-        const hasAssetIds = assetIds !== undefined;
-
-        if (isAllMode && hasAssetIds) {
-            throw new CrudServiceError("Cannot specify both 'all: true' and 'asset_ids'", {
-                statusCode: 400,
-                errorCode: "INVALID_PARAMETER",
-                param: "asset_ids",
-                traceId,
-                operation,
-            });
-        }
-
-        if (!isAllMode && !hasAssetIds) {
-            throw new CrudServiceError("Either 'all: true' or 'asset_ids' is required", {
-                statusCode: 400,
-                errorCode: "INVALID_PARAMETER",
-                param: "asset_ids",
-                traceId,
-                operation,
-            });
-        }
+        const isAllMode = this._parseBulkMode({
+            all,
+            hasExplicitIds: assetIds !== undefined,
+            errorCode: "INVALID_PARAMETER",
+            idsLabel: "'asset_ids'",
+            traceId,
+            operation,
+        });
 
         let targetIds = null;
 
@@ -1098,12 +932,10 @@ export class TrashService {
             });
 
             if (resolvedProjectId) {
-                const assetsRepo = this._getAssetRepo();
-                const assetsResult = await assetsRepo.findByProject(resolvedProjectId, {
-                    partitioned: true,
+                targetIds = await listTrashedAssetIdsByProject({
+                    projectId: resolvedProjectId,
+                    assetRepo: this._assetRepo(),
                 });
-                const trashedAssets = assetsResult?.trashed || [];
-                targetIds = [...new Set(trashedAssets.map((a) => a.id).filter(Boolean))];
                 if (targetIds.length === 0) {
                     return { restored_count: 0, asset_ids: [] };
                 }
@@ -1149,9 +981,10 @@ export class TrashService {
             targetIds = ownedIds;
         }
 
-        const restoredIds = await this._restoreMany({
+        const restoredIds = await restoreAssets({
             userId,
             assetIds: targetIds,
+            assetRepo: this._assetRepo(),
         });
 
         crudOperationLog({
@@ -1169,24 +1002,12 @@ export class TrashService {
         };
     }
 
-    /**
-     * Permanently deletes a single trashed asset owned by userId.
-     * Throws 404 if missing/foreign, 400 `asset_not_in_trash` if active, 409 `media_processing` if in-flight.
-     * Returns `{ id, deleted: true, reaped_media_count }`.
-     */
     async deleteOne({ assetId, userId } = {}) {
         const start = Date.now();
         const traceId = randomUUID();
         const operation = "trash.deleteOne";
 
-        if (!userId) {
-            throw new CrudServiceError("Authentication required", {
-                statusCode: 401,
-                errorCode: "UNAUTHORIZED",
-                traceId,
-                operation,
-            });
-        }
+        this._requireUserId(userId, { traceId, operation });
 
         const cleanId = cleanWorkflowId(assetId);
         if (!cleanId) {
@@ -1209,36 +1030,26 @@ export class TrashService {
             });
         }
 
-        const trashedIds = await this._findUserTrashedWorkflowIds({
+        const trashedIds = await findTrashedAssetIds({
             userId,
-            workflowIds: [cleanId],
+            assetIds: [cleanId],
+            assetRepo: this._assetRepo(),
         });
         if (!Array.isArray(trashedIds) || !trashedIds.includes(cleanId)) {
-            throw new CrudServiceError(
-                "Asset is not in trash and cannot be permanently deleted.",
-                {
-                    statusCode: 400,
-                    errorCode: "ASSET_NOT_IN_TRASH",
-                    code: "asset_not_in_trash",
-                    traceId,
-                    operation,
-                }
-            );
-        }
-
-        const mediaStatusMap = await this._getMediaStatusesByWorkflowIds([cleanId]);
-        if (hasInFlightMedia(mediaStatusMap.get(cleanId))) {
-            throw new MediaConflictError("Cannot delete while media is still processing", {
-                context: { assetId: cleanId, operation },
+            throw new CrudServiceError("Asset is not in trash and cannot be permanently deleted.", {
+                statusCode: 400,
+                errorCode: "ASSET_NOT_IN_TRASH",
+                code: "asset_not_in_trash",
+                traceId,
+                operation,
             });
         }
 
+        await this._assertNoInFlightMedia([cleanId], { contextKey: "assetId", operation });
+
         const deleteRes = await this._deleteAssetDirectly({ assetId: cleanId, userId });
         const reapedMediaCount = Number(
-            deleteRes?.reaped_media_count ??
-                deleteRes?.deletedOrphanCount ??
-                deleteRes?.deletedMediaCount ??
-                0
+            deleteRes?.reaped_media_count ?? deleteRes?.deletedOrphanCount ?? deleteRes?.deletedMediaCount ?? 0
         );
 
         crudOperationLog({
@@ -1257,57 +1068,21 @@ export class TrashService {
         };
     }
 
-    /**
-     * Permanently deletes multiple trashed assets or empties trash (`all: true`, optional `projectId`).
-     * Enforces strict XOR between `assetIds` (1..100) and `all: true`.
-     * Returns `{ deleted_count, asset_ids, reaped_media_count }`.
-     */
     async deleteBulk({ userId, assetIds, all, projectId = null, concurrency } = {}) {
         const start = Date.now();
         const traceId = randomUUID();
         const operation = "trash.deleteBulk";
 
-        if (!userId) {
-            throw new CrudServiceError("Authentication required", {
-                statusCode: 401,
-                errorCode: "UNAUTHORIZED",
-                traceId,
-                operation,
-            });
-        }
+        this._requireUserId(userId, { traceId, operation });
 
-        if (all !== undefined && typeof all !== "boolean") {
-            throw new CrudServiceError("'all' must be a boolean", {
-                statusCode: 400,
-                errorCode: "INVALID_PARAMETER",
-                param: "all",
-                traceId,
-                operation,
-            });
-        }
-
-        const isAllMode = all === true;
-        const hasAssetIds = assetIds !== undefined;
-
-        if (isAllMode && hasAssetIds) {
-            throw new CrudServiceError("Cannot specify both 'all: true' and 'asset_ids'", {
-                statusCode: 400,
-                errorCode: "INVALID_PARAMETER",
-                param: "asset_ids",
-                traceId,
-                operation,
-            });
-        }
-
-        if (!isAllMode && !hasAssetIds) {
-            throw new CrudServiceError("Either 'all: true' or 'asset_ids' is required", {
-                statusCode: 400,
-                errorCode: "INVALID_PARAMETER",
-                param: "asset_ids",
-                traceId,
-                operation,
-            });
-        }
+        const isAllMode = this._parseBulkMode({
+            all,
+            hasExplicitIds: assetIds !== undefined,
+            errorCode: "INVALID_PARAMETER",
+            idsLabel: "'asset_ids'",
+            traceId,
+            operation,
+        });
 
         let targetAssetIds = [];
 
@@ -1317,32 +1092,13 @@ export class TrashService {
                 operation,
             });
 
-            if (resolvedProjectId) {
-                const assetsRepo = this._getAssetRepo();
-                const assetsResult = await assetsRepo.findByProject(resolvedProjectId, {
-                    partitioned: true,
-                });
-                const trashedAssets = assetsResult?.trashed || [];
-                const projectTrashedIds = [...new Set(trashedAssets.map((a) => a.id).filter(Boolean))];
-                if (projectTrashedIds.length > 0) {
-                    const verifiedUserTrashedIds = await this._findUserTrashedWorkflowIds({
-                        userId,
-                        workflowIds: projectTrashedIds,
-                    });
-                    const verifiedSet = new Set(verifiedUserTrashedIds || []);
-                    targetAssetIds = projectTrashedIds.filter((id) => verifiedSet.has(id));
-                }
-            } else {
-                const userTrashedIds = await this._findUserTrashedWorkflowIds({ userId });
-                targetAssetIds = [...new Set((userTrashedIds || []).filter(Boolean))];
-            }
+            targetAssetIds = await this._resolveAllTrashedIds({
+                userId,
+                projectId: resolvedProjectId,
+            });
 
             if (targetAssetIds.length === 0) {
-                return {
-                    deleted_count: 0,
-                    asset_ids: [],
-                    reaped_media_count: 0,
-                };
+                return { deleted_count: 0, asset_ids: [], reaped_media_count: 0 };
             }
         } else {
             const parsed = parseStrictIdArray(assetIds, undefined, "asset_ids", {
@@ -1360,7 +1116,6 @@ export class TrashService {
                     operation,
                 });
             }
-
             if (parsed.rawCount > BULK_DELETE_MAX_ITEMS) {
                 throw new CrudServiceError(
                     `Cannot permanently delete more than ${BULK_DELETE_MAX_ITEMS} assets per request`,
@@ -1385,13 +1140,13 @@ export class TrashService {
                 });
             }
 
-            const trashedIds = await this._findUserTrashedWorkflowIds({
+            const trashedIds = await findTrashedAssetIds({
                 userId,
-                workflowIds: ownedIds,
+                assetIds: ownedIds,
+                assetRepo: this._assetRepo(),
             });
             const trashedSet = new Set(trashedIds || []);
-            const nonTrashedIds = ownedIds.filter((id) => !trashedSet.has(id));
-            if (nonTrashedIds.length > 0) {
+            if (ownedIds.some((id) => !trashedSet.has(id))) {
                 throw new CrudServiceError(
                     "One or more assets are not in trash and cannot be permanently deleted.",
                     {
@@ -1407,39 +1162,14 @@ export class TrashService {
             targetAssetIds = ownedIds;
         }
 
-        const mediaStatusMap = await this._getMediaStatusesByWorkflowIds(targetAssetIds);
-        const inFlightAssetIds = targetAssetIds.filter((id) =>
-            hasInFlightMedia(mediaStatusMap.get(id))
-        );
-        if (inFlightAssetIds.length > 0) {
-            throw new MediaConflictError("Cannot delete while media is still processing", {
-                context: { assetIds: inFlightAssetIds, operation },
+        await this._assertNoInFlightMedia(targetAssetIds, { contextKey: "assetIds", operation });
+
+        const { deletedIds, reapedMediaCount, effectiveConcurrency } =
+            await this._runPermanentDeleteBatch({
+                targetIds: targetAssetIds,
+                userId,
+                concurrency,
             });
-        }
-
-        const effectiveConcurrency = clampBulkDeleteConcurrency(
-            concurrency === undefined ? envConfig.bulkDeleteConcurrency : concurrency
-        );
-
-        const perAssetResults = await runWithConcurrency(
-            targetAssetIds,
-            (id) => this._deleteAssetDirectly({ assetId: id, userId }),
-            { concurrency: effectiveConcurrency }
-        );
-
-        const deletedIds = [];
-        let reapedMediaCount = 0;
-
-        for (let i = 0; i < targetAssetIds.length; i += 1) {
-            const res = perAssetResults[i] || {};
-            deletedIds.push(res.assetId || res.workflowId || targetAssetIds[i]);
-            reapedMediaCount += Number(
-                res.reaped_media_count ??
-                    res.deletedOrphanCount ??
-                    res.deletedMediaCount ??
-                    0
-            );
-        }
 
         crudOperationLog({
             traceId,

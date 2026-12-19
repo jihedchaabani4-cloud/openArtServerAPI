@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as mediaToolsNamespace from "#workspace/tools";
 import * as mediaApiNamespace from "#workspace/api";
 import {
-    configureCharacters,
+    configureWorkspace,
     getCharacterPromptContext,
     validateCharacterExists,
     CharacterRepository,
@@ -64,7 +64,7 @@ describe("Media Characters Module (#workspace/tools & #workspace/api)", () => {
             }
         });
 
-        it("exposes the 14 canonical character exports on #workspace/tools with zero leaked character internals or default export", () => {
+        it("exposes the canonical character exports on #workspace/tools with zero leaked character internals or default export", () => {
             const expectedCharacterExports = [
                 "CharacterMediaRepository",
                 "CharacterMediaService",
@@ -75,10 +75,7 @@ describe("Media Characters Module (#workspace/tools & #workspace/api)", () => {
                 "CharactersNotFoundError",
                 "CharactersUnauthorizedError",
                 "CharactersValidationError",
-                "configureCharacters",
-                "formatCharacterMediaItem",
                 "getCharacterPromptContext",
-                "resolveCharacterSheetMedia",
                 "validateCharacterExists",
             ].sort();
 
@@ -91,6 +88,9 @@ describe("Media Characters Module (#workspace/tools & #workspace/api)", () => {
             }
 
             const forbiddenToolsExports = [
+                "configureCharacters",
+                "formatCharacterMediaItem",
+                "resolveCharacterSheetMedia",
                 "CharacterGenerationService",
                 "CHARACTER_MAX_DETAIL_MEDIA",
                 "characterRepository",
@@ -273,7 +273,7 @@ describe("Media Characters Module (#workspace/tools & #workspace/api)", () => {
         });
 
         it("exports canonical service classes and configuration hook while internal helpers stay private", () => {
-            assert.equal(typeof configureCharacters, "function");
+            assert.equal(typeof configureWorkspace, "function");
             assert.ok(CharacterService);
             assert.ok(CharacterMediaService);
             assert.ok(CharacterRepository);

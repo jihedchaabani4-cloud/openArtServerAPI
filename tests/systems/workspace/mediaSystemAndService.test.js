@@ -12,7 +12,7 @@ import {
     QuotaError,
     MediaRepository,
     AssetMediaRepository,
-    configureMedia,
+    configureWorkspace,
     getMediaRepository,
     getAssetMediaRepository,
     getStorageService,
@@ -298,10 +298,7 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "assertAllowedMediaType",
                 "assertMediaUsable",
                 "completeMedia",
-                "configureAssets",
-                "configureCharacters",
-                "configureElements",
-                "configureMedia",
+                "configureWorkspace",
                 "createAsset",
                 "createAssetPlaceholderAtomic",
                 "createCharacter",
@@ -313,8 +310,6 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "deleteCharacter",
                 "deleteElement",
                 "deleteMedia",
-                "formatCharacterMediaItem",
-                "formatElementMediaItem",
                 "getAssetById",
                 "getAssetMediaRepository",
                 "getAssetPrimaryMedia",
@@ -338,8 +333,6 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "persistExternalMedia",
                 "removeCharacterMedia",
                 "removeElementMedia",
-                "resolveCharacterSheetMedia",
-                "resolveElementCoverMedia",
                 "resolveMediaMetadata",
                 "setAssetPrimaryMedia",
                 "setCharacterSheetMedia",
@@ -1152,7 +1145,7 @@ describe("Media Deletion Status Predicates, MediaConflictError & deleteMedia Gua
 
         // Verify HTTP controller error forwarding via v1DeleteMedia
         const previousMediaService = getMediaService();
-        configureMedia({
+        configureWorkspace({
             mediaService: {
                 deleteOrphanMedia: async () => {
                     throw new MediaConflictError();
@@ -1169,7 +1162,7 @@ describe("Media Deletion Status Predicates, MediaConflictError & deleteMedia Gua
             assert.equal(forwardedErr.statusCode, 409);
             assert.equal(forwardedErr.errorCode, "MEDIA_PROCESSING");
         } finally {
-            configureMedia({ mediaService: previousMediaService });
+            configureWorkspace({ mediaService: previousMediaService });
         }
     });
 
@@ -1185,7 +1178,7 @@ describe("Media Deletion Status Predicates, MediaConflictError & deleteMedia Gua
             ["m-minimal", { id: "m-minimal" }],
         ]);
 
-        configureMedia({
+        configureWorkspace({
             mediaRepo: {
                 findById: async (id) => records.get(id) ?? null,
                 deleteByIdAndAsset: async (mediaId, assetId) => {
@@ -1213,7 +1206,7 @@ describe("Media Deletion Status Predicates, MediaConflictError & deleteMedia Gua
             );
 
             // Preserved shared media returns { deleted: false, preserved: true, mediaId, remainingLinks }
-            configureMedia({
+            configureWorkspace({
                 mediaRepo: {
                     findById: async () => ({ id: "m-shared", status: "success", url: "https://cdn/shared.png" }),
                     deleteByIdAndAsset: async () => ({ deleted: false, remainingLinks: 1 }),
@@ -1227,7 +1220,7 @@ describe("Media Deletion Status Predicates, MediaConflictError & deleteMedia Gua
                 remainingLinks: 1,
             });
         } finally {
-            configureMedia({ mediaRepo: previousRepo });
+            configureWorkspace({ mediaRepo: previousRepo });
         }
     });
 
@@ -1908,7 +1901,7 @@ describe("Ticket #36 (T4) — Pure /v1/media Service, Repository, DTO, Orphan De
                 return { id: args.mediaId, deleted: true };
             },
         };
-        configureMedia({ mediaService: stubService });
+        configureWorkspace({ mediaService: stubService });
 
         const invokeCtrl = async (handler, req) => {
             let status = 200;
@@ -1973,7 +1966,7 @@ describe("Ticket #36 (T4) — Pure /v1/media Service, Repository, DTO, Orphan De
             assert.equal(delRes.status, 200);
             assert.deepEqual(delRes.body, { data: { id: "m-1", deleted: true } });
         } finally {
-            configureMedia({ mediaService: previousMediaService });
+            configureWorkspace({ mediaService: previousMediaService });
         }
     });
 });

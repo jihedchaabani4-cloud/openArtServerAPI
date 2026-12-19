@@ -283,4 +283,88 @@ export class MediaWorkflowLifecycleService {
   }
 }
 
+function normalizeStatusEntityId(rawId) {
+  return String(rawId || "").replace(/^(?:workflows|assets)\//, "").trim();
+}
+
+function groupStatusResult(entityIds, rawResult) {
+  const grouped = new Map(entityIds.map((id) => [id, []]));
+  if (rawResult instanceof Map) {
+    for (const [id, list] of rawResult.entries()) {
+      const clean = normalizeStatusEntityId(id);
+      if (clean) grouped.set(clean, Array.isArray(list) ? list : []);
+    }
+    return grouped;
+  }
+  if (Array.isArray(rawResult)) {
+    for (const row of rawResult) {
+      const id = normalizeStatusEntityId(row?.asset_id || row?.assetId || row?.workflow_id || row?.workflowId);
+      if (!id) continue;
+      if (!grouped.has(id)) grouped.set(id, []);
+      grouped.get(id).push(row);
+    }
+    return grouped;
+  }
+  if (rawResult && typeof rawResult === "object") {
+    for (const [id, list] of Object.entries(rawResult)) {
+      const clean = normalizeStatusEntityId(id);
+      if (clean) grouped.set(clean, Array.isArray(list) ? list : []);
+    }
+  }
+  return grouped;
+}
+
+/**
+ * Batch-fetches lightweight media status records grouped by asset/entity ID using
+ * the provided repository handle (degrades to empty arrays when omitted in unit tests).
+ */
+export async function getMediaStatusesByWorkflowIds({
+  assetIds = null,
+  workflowIds = [],
+  mediaRepo = null,
+  assetMediaRepo = null,
+  workflowMediaRepo = null,
+} = {}) {
+  const rawIds = Array.isArray(assetIds) ? assetIds : workflowIds;
+  const uniqueIds = [...new Set((rawIds || []).map(normalizeStatusEntityId).filter(Boolean))];
+  const emptyMap = new Map(uniqueIds.map((id) => [id, []]));
+  if (uniqueIds.length === 0) return emptyMap;
+
+  const repo = assetMediaRepo || workflowMediaRepo;
+  const batchFn =
+    repo?.findMediaStatusesByAssetIds ||
+    repo?.findByAssetIds ||
+    repo?.findMediaStatusesByWorkflowIds ||
+    repo?.findByWorkflowIds;
+  if (typeof batchFn === "function") {
+    return groupStatusResult(uniqueIds, await batchFn.call(repo, uniqueIds));
+  }
+
+  const singleFn = repo?.findByAsset || repo?.findByWorkflow;
+  if (typeof singleFn === "function") {
+    const pairs = await Promise.all(
+      uniqueIds.map(async (id) => {
+        const items = await singleFn.call(repo, id);
+        return [id, Array.isArray(items) ? items : []];
+      })
+    );
+    return new Map(pairs);
+  }
+
+  if (typeof mediaRepo?.findMediaStatusesByWorkflowIds === "function") {
+    return groupStatusResult(uniqueIds, await mediaRepo.findMediaStatusesByWorkflowIds(uniqueIds));
+  }
+  if (typeof mediaRepo?.findByWorkflow === "function") {
+    const pairs = await Promise.all(
+      uniqueIds.map(async (id) => {
+        const items = await mediaRepo.findByWorkflow(id);
+        return [id, Array.isArray(items) ? items : []];
+      })
+    );
+    return new Map(pairs);
+  }
+
+  return emptyMap;
+}
+
 export default MediaWorkflowLifecycleService;

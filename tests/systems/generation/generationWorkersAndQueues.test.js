@@ -19,7 +19,7 @@ import {
   getUseCaseQueue,
 } from "../../../src/systems/generation/internal/services/WorkflowDispatchService.js";
 import "../../../src/container.js";
-import { configureMedia, getMediaRepository } from "#workspace/tools";
+import { configureWorkspace, getMediaRepository } from "#workspace/tools";
 import { baseLogger, LogEvents } from "#shared";
 import { redisConnection } from "#shared/redis";
 import { walletMaintenanceQueue } from "../../../src/systems/billing/internal/workers/walletQueue.js";
@@ -34,14 +34,14 @@ describe("RC1.4-D3(3) — UseCaseWorker Failure Handler Idempotency, Crash Clean
   });
 
   afterEach(() => {
-    configureMedia({ mediaRepo: originalMediaRepo });
+    configureWorkspace({ mediaRepo: originalMediaRepo });
   });
 
   it("TEST 1: useCaseWorker failure handler marks ONLY explicit serverContext.mediaIds (never generic input.media_id)", async () => {
     const workflowId = "wf-idem-test-123";
 
     const updatedMedia = [];
-    configureMedia({
+    configureWorkspace({
       mediaRepo: {
         updateFields: async (mediaId, patch) => {
           updatedMedia.push({ mediaId, ...patch });

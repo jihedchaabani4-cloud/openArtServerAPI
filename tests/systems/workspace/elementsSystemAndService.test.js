@@ -3,11 +3,9 @@ import assert from "node:assert/strict";
 import * as mediaToolsNamespace from "#workspace/tools";
 import * as mediaApiNamespace from "#workspace/api";
 import {
-    configureElements,
+    configureWorkspace,
     getElementPromptContext,
     validateElementsExist,
-    formatElementMediaItem,
-    resolveElementCoverMedia,
     ElementRepository,
     ElementMediaRepository,
     ElementService,
@@ -20,6 +18,10 @@ import {
     ElementsUnauthorizedError,
 } from "#workspace/tools";
 import { elementsRouter } from "#workspace/api";
+import {
+    formatElementMediaItem,
+    resolveElementCoverMedia,
+} from "../../../src/systems/workspace/internal/elements/services/elementMediaDto.js";
 import { elementRepository } from "../../../src/systems/workspace/internal/elements/db/ElementRepository.js";
 import { getElementContextForPrompt } from "../../../src/systems/workspace/internal/elements/services/ElementService.js";
 import {
@@ -233,7 +235,7 @@ describe("Media Elements Module (#workspace/tools & #workspace/api)", () => {
             }
         });
 
-        it("exposes elementsRouter on #workspace/api and 15 canonical element exports on #workspace/tools with zero controller, singleton, prompt-builder, or default leaks", () => {
+        it("exposes elementsRouter on #workspace/api and canonical element exports on #workspace/tools with zero controller, singleton, formatter, prompt-builder, or default leaks", () => {
             assert.equal(typeof mediaApiNamespace.elementsRouter, "function");
             assert.equal(mediaApiNamespace.elementsRouter, elementsRouter);
 
@@ -248,10 +250,7 @@ describe("Media Elements Module (#workspace/tools & #workspace/api)", () => {
                 "ElementsNotFoundError",
                 "ElementsUnauthorizedError",
                 "ElementsValidationError",
-                "configureElements",
-                "formatElementMediaItem",
                 "getElementPromptContext",
-                "resolveElementCoverMedia",
                 "validateElementsExist",
             ].sort();
 
@@ -283,6 +282,9 @@ describe("Media Elements Module (#workspace/tools & #workspace/api)", () => {
             for (const forbiddenTool of [
                 "elementRepository",
                 "elementMediaRepository",
+                "configureElements",
+                "formatElementMediaItem",
+                "resolveElementCoverMedia",
                 "extractElementTokens",
                 "stripElementTokens",
                 "PromptBuilderProService",
@@ -296,7 +298,7 @@ describe("Media Elements Module (#workspace/tools & #workspace/api)", () => {
         });
 
         it("exports sealed element services/classes on #workspace/tools and keeps internal helpers accessible internally", () => {
-            assert.equal(typeof configureElements, "function");
+            assert.equal(typeof configureWorkspace, "function");
             assert.ok(ElementService);
             assert.ok(ElementMediaService);
             assert.ok(ElementAnalysisService);

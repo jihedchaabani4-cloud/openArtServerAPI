@@ -9,7 +9,7 @@ import {
     ElementsValidationError,
     ElementsNotFoundError,
     ElementsUnauthorizedError,
-    configureElements,
+    configureWorkspace,
 } from "#workspace/tools";
 
 const PROJECT_ID = "10000000-0000-4000-8000-000000000001";
@@ -338,14 +338,14 @@ describe("Elements Basic CRUD & Cover-Media Tools (Ticket #31)", () => {
 
     beforeEach(() => {
         harness = createInMemoryElementHarness();
-        configureElements({
+        configureWorkspace({
             elementService: harness.elementService,
             elementMediaService: harness.elementMediaService,
         });
     });
 
     afterEach(() => {
-        configureElements({ elementService: null, elementMediaService: null });
+        configureWorkspace({ elementService: null, elementMediaService: null });
         configureWorkspaceOwnership({ resolvers: null });
     });
 

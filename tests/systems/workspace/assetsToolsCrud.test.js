@@ -1,7 +1,7 @@
 import { describe, it, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import {
-    configureAssets,
+    configureWorkspace,
     createAsset,
     getAssetById,
     listProjectAssets,
@@ -247,7 +247,7 @@ describe("System 4 (Media / Assets) — Basic CRUD & Primary-Media Tools", () =>
             ],
         });
         configureOwnershipResolvers(createOwnershipResolvers(store.db));
-        configureAssets({
+        configureWorkspace({
             db: store.db,
             assetRepository: store.assetRepo,
             assetMediaRepository: store.assetMediaRepo,
@@ -256,7 +256,7 @@ describe("System 4 (Media / Assets) — Basic CRUD & Primary-Media Tools", () =>
     });
 
     after(() => {
-        configureAssets({
+        configureWorkspace({
             db: null,
             assetRepository: null,
             assetMediaRepository: null,
@@ -380,7 +380,7 @@ describe("System 4 (Media / Assets) — Basic CRUD & Primary-Media Tools", () =>
                 ],
             });
             configureOwnershipResolvers(createOwnershipResolvers(store.db));
-            configureAssets({ db: store.db, assetRepository: store.assetRepo, assetMediaRepository: store.assetMediaRepo });
+            configureWorkspace({ db: store.db, assetRepository: store.assetRepo, assetMediaRepository: store.assetMediaRepo });
 
             await assert.rejects(
                 () => getAssetById({ assetId: "asset-foreign", userId: "user-1" }),
@@ -452,7 +452,7 @@ describe("System 4 (Media / Assets) — Basic CRUD & Primary-Media Tools", () =>
                 ],
             });
             configureOwnershipResolvers(createOwnershipResolvers(store.db));
-            configureAssets({ db: store.db, assetRepository: store.assetRepo, assetMediaRepository: store.assetMediaRepo });
+            configureWorkspace({ db: store.db, assetRepository: store.assetRepo, assetMediaRepository: store.assetMediaRepo });
 
             const dto = await getAssetById({ assetId: "asset-1", userId: "user-1" });
 
@@ -583,7 +583,7 @@ describe("System 4 (Media / Assets) — Basic CRUD & Primary-Media Tools", () =>
                 ],
             });
             configureOwnershipResolvers(createOwnershipResolvers(store.db));
-            configureAssets({ db: store.db, assetRepository: store.assetRepo, assetMediaRepository: store.assetMediaRepo });
+            configureWorkspace({ db: store.db, assetRepository: store.assetRepo, assetMediaRepository: store.assetMediaRepo });
 
             const result = await listProjectAssets({ projectId: "proj-1", userId: "user-1" });
 
@@ -609,7 +609,7 @@ describe("System 4 (Media / Assets) — Basic CRUD & Primary-Media Tools", () =>
                 ],
             });
             configureOwnershipResolvers(createOwnershipResolvers(store.db));
-            configureAssets({ db: store.db, assetRepository: store.assetRepo, assetMediaRepository: store.assetMediaRepo });
+            configureWorkspace({ db: store.db, assetRepository: store.assetRepo, assetMediaRepository: store.assetMediaRepo });
 
             const paged = await listProjectAssets({ projectId: "proj-1", limit: 2, offset: 1 });
             assert.deepEqual(paged.map((a) => a.id), ["a-2", "a-3"]);
@@ -725,7 +725,7 @@ describe("System 4 (Media / Assets) — Basic CRUD & Primary-Media Tools", () =>
                 ],
             });
             const service = createWiredAssetService(store);
-            configureAssets({ db: store.db, assetService: service });
+            configureWorkspace({ db: store.db, assetService: service });
 
             const updated = await updateAsset({
                 assetId: "asset-1",
@@ -771,7 +771,7 @@ describe("System 4 (Media / Assets) — Basic CRUD & Primary-Media Tools", () =>
             });
             configureOwnershipResolvers(createOwnershipResolvers(store.db));
             const service = createWiredAssetService(store);
-            configureAssets({ db: store.db, assetService: service });
+            configureWorkspace({ db: store.db, assetService: service });
 
             // 1. Folder-only update (camelCase folderId)
             const movedToA = await updateAsset({
@@ -894,7 +894,7 @@ describe("System 4 (Media / Assets) — Basic CRUD & Primary-Media Tools", () =>
                 ],
             });
             const service = createWiredAssetService(store);
-            configureAssets({
+            configureWorkspace({
                 db: store.db,
                 assetRepository: store.assetRepo,
                 assetMediaRepository: store.assetMediaRepo,
@@ -996,7 +996,7 @@ describe("System 4 (Media / Assets) — Basic CRUD & Primary-Media Tools", () =>
             });
             const service = createWiredAssetService(store);
             configureOwnershipResolvers(createOwnershipResolvers(store.db));
-            configureAssets({
+            configureWorkspace({
                 db: store.db,
                 assetRepository: store.assetRepo,
                 assetMediaRepository: store.assetMediaRepo,
@@ -1894,7 +1894,7 @@ describe("Ticket #36 (T4) — /v1/assets Repositories, DTOs, Services & v1 Contr
             async detachVersion({ assetId, mediaId }) { return { id: "a-detached", source_asset_id: assetId, primary_media_id: mediaId }; },
         };
 
-        configureAssets({ assetService: stubAssetService });
+        configureWorkspace({ assetService: stubAssetService });
 
         const invoke = async (handler, req) => {
             let status = 200;
@@ -1991,7 +1991,7 @@ describe("Ticket #36 (T4) — /v1/assets Repositories, DTOs, Services & v1 Contr
             assert.equal(detachVer.status, 201);
             assert.equal(detachVer.body.data.id, "a-detached");
         } finally {
-            configureAssets({ assetService: null });
+            configureWorkspace({ assetService: null });
         }
     });
 });

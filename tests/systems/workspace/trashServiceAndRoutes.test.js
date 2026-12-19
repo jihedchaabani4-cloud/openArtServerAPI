@@ -148,30 +148,28 @@ describe("T1: AssetRepository Soft-Delete (assets.deleted_at) and TrashService",
         ]);
 
         const fakeDb = {
-            trash: {
-                insertIfAbsent: async ({ workflowId, userId, deletedBy = userId }) => {
-                    if (trashRows.has(workflowId)) return null;
-                    const row = {
-                        id: `trash-${workflowId}`,
-                        workflow_id: workflowId,
-                        user_id: userId,
-                        deleted_at: new Date().toISOString(),
-                        deleted_by: deletedBy,
-                    };
-                    trashRows.set(workflowId, row);
-                    return row;
-                },
-                listByUser: async (userId) =>
-                    [...trashRows.values()].filter((r) => r.user_id === userId),
-                deleteByWorkflowAndUser: async ({ workflowId, userId }) => {
-                    const row = trashRows.get(workflowId);
-                    if (!row || row.user_id !== userId) return false;
-                    trashRows.delete(workflowId);
-                    return true;
-                },
-            },
             assets: {
                 findById: async (id) => mockWorkflows.get(id) || null,
+                softDeleteAsset: async ({ assetId, workflowId, userId }) => {
+                    const id = assetId || workflowId;
+                    if (trashRows.has(id)) return null;
+                    const row = {
+                        id: `trash-${id}`,
+                        workflow_id: id,
+                        user_id: userId,
+                        deleted_at: new Date().toISOString(),
+                        deleted_by: userId,
+                    };
+                    trashRows.set(id, row);
+                    return row;
+                },
+                restoreAsset: async ({ assetId, workflowId, userId }) => {
+                    const id = assetId || workflowId;
+                    const row = trashRows.get(id);
+                    if (!row || row.user_id !== userId) return null;
+                    trashRows.delete(id);
+                    return row;
+                },
             },
             elements: {
                 resolveRecord: async (id) =>
@@ -344,11 +342,12 @@ describe("T1: AssetRepository Soft-Delete (assets.deleted_at) and TrashService",
 
         const trashService = new TrashService({
             db: {
-                trash: {
-                    insertIfAbsent: async ({ workflowId, userId }) => {
-                        if (trashSet.has(workflowId)) return null;
-                        trashSet.add(workflowId);
-                        return { id: `t-${workflowId}`, workflow_id: workflowId, user_id: userId };
+                assets: {
+                    softDeleteAsset: async ({ assetId, workflowId, userId }) => {
+                        const id = assetId || workflowId;
+                        if (trashSet.has(id)) return null;
+                        trashSet.add(id);
+                        return { id: `t-${id}`, workflow_id: id, user_id: userId };
                     },
                 },
                 elements: { findByWorkflowId: async () => null },
@@ -421,21 +420,13 @@ describe("T1: AssetRepository Soft-Delete (assets.deleted_at) and TrashService",
 
         const trashService = new TrashService({
             db: {
-                trash: {
-                    listByUser: async (userId) =>
-                        [...trashRows.values()]
-                            .filter((r) => r.user_id === userId)
-                            .map(({ workflow_id, display_name, workflow_type, deleted_at }) => ({
-                                workflow_id,
-                                display_name,
-                                workflow_type,
-                                deleted_at,
-                            })),
-                    deleteByWorkflowAndUser: async ({ workflowId, userId }) => {
-                        const row = trashRows.get(workflowId);
-                        if (!row || row.user_id !== userId) return false;
-                        trashRows.delete(workflowId);
-                        return true;
+                assets: {
+                    restoreAsset: async ({ assetId, workflowId, userId }) => {
+                        const id = assetId || workflowId;
+                        const row = trashRows.get(id);
+                        if (!row || row.user_id !== userId) return null;
+                        trashRows.delete(id);
+                        return row;
                     },
                 },
             },
@@ -478,12 +469,13 @@ describe("T1: AssetRepository Soft-Delete (assets.deleted_at) and TrashService",
 
         const trashService = new TrashService({
             db: {
-                trash: {
-                    deleteManyByUser: async ({ userId, workflowIds }) => {
+                assets: {
+                    restoreAssets: async ({ userId, assetIds, workflowIds }) => {
+                        const ids = assetIds || workflowIds;
                         const restored = [];
                         for (const [id, row] of trashRows.entries()) {
                             if (row.user_id === userId) {
-                                if (!workflowIds || workflowIds.includes(id)) {
+                                if (!ids || ids.includes(id)) {
                                     restored.push(id);
                                     trashRows.delete(id);
                                 }
@@ -491,8 +483,6 @@ describe("T1: AssetRepository Soft-Delete (assets.deleted_at) and TrashService",
                         }
                         return restored;
                     },
-                },
-                assets: {
                     findByProject: async (projectId, { partitioned } = {}) => {
                         if (projectId === "proj-1") {
                             return {
@@ -557,23 +547,22 @@ describe("T1: AssetRepository Soft-Delete (assets.deleted_at) and TrashService",
         ]);
 
         const fakeDb = {
-            trash: {
-                insertIfAbsent: async ({ workflowId, userId, deletedBy = userId }) => {
-                    insertTrashCalls.push(workflowId);
-                    if (trashRows.has(workflowId)) return null;
-                    const row = {
-                        id: `trash-${workflowId}`,
-                        workflow_id: workflowId,
-                        user_id: userId,
-                        deleted_at: new Date().toISOString(),
-                        deleted_by: deletedBy,
-                    };
-                    trashRows.set(workflowId, row);
-                    return row;
-                },
-            },
             assets: {
                 findById: async (id) => mockWorkflows.get(id) || null,
+                softDeleteAsset: async ({ assetId, workflowId, userId }) => {
+                    const id = assetId || workflowId;
+                    insertTrashCalls.push(id);
+                    if (trashRows.has(id)) return null;
+                    const row = {
+                        id: `trash-${id}`,
+                        workflow_id: id,
+                        user_id: userId,
+                        deleted_at: new Date().toISOString(),
+                        deleted_by: userId,
+                    };
+                    trashRows.set(id, row);
+                    return row;
+                },
             },
             elements: {
                 resolveRecord: async (id) =>
@@ -2354,9 +2343,9 @@ describe("ADR-0002: Explicit-Intent Bulk Delete (POST /api/workspace/bulk-delete
 
                 const svc = new TrashService({
                     db: {
-                        trash: {
-                            findTrashedWorkflowIds: async ({ userId, workflowIds }) =>
-                                userId === USER_A ? (workflowIds || ids) : [],
+                        assets: {
+                            findTrashedAssetIds: async ({ userId, assetIds, workflowIds }) =>
+                                userId === USER_A ? (assetIds || workflowIds || ids) : [],
                         },
                         elements: { findByWorkflowId: async () => null },
                         characters: { findByCharacterId: async () => null },
@@ -2441,11 +2430,12 @@ describe("Media Status Deletion Guard: TrashService.requestDelete & requestDelet
 
         const trashService = new TrashService({
             db: {
-                trash: {
-                    insertIfAbsent: async ({ workflowId, userId }) => {
-                        if (trashRows.has(workflowId)) return null;
-                        const row = { workflow_id: workflowId, user_id: userId };
-                        trashRows.set(workflowId, row);
+                assets: {
+                    softDeleteAsset: async ({ assetId, workflowId, userId }) => {
+                        const id = assetId || workflowId;
+                        if (trashRows.has(id)) return null;
+                        const row = { workflow_id: id, user_id: userId };
+                        trashRows.set(id, row);
                         return row;
                     },
                 },
@@ -2530,11 +2520,12 @@ describe("Media Status Deletion Guard: TrashService.requestDelete & requestDelet
 
         const trashService = new TrashService({
             db: {
-                trash: {
-                    insertIfAbsent: async ({ workflowId, userId }) => {
-                        if (trashRows.has(workflowId)) return null;
-                        const row = { workflow_id: workflowId, user_id: userId };
-                        trashRows.set(workflowId, row);
+                assets: {
+                    softDeleteAsset: async ({ assetId, workflowId, userId }) => {
+                        const id = assetId || workflowId;
+                        if (trashRows.has(id)) return null;
+                        const row = { workflow_id: id, user_id: userId };
+                        trashRows.set(id, row);
                         return row;
                     },
                 },
@@ -2601,8 +2592,8 @@ describe("Media Status Deletion Guard: TrashService.requestDelete & requestDelet
         const deletedIds = [];
         const trashService = new TrashService({
             db: {
-                trash: {
-                    findTrashedWorkflowIds: async ({ userId, assetIds, workflowIds }) => {
+                assets: {
+                    findTrashedAssetIds: async ({ userId, assetIds, workflowIds }) => {
                         const ids = assetIds || workflowIds;
                         return [...trashRows.values()]
                             .filter((r) => r.user_id === userId && (!ids || ids.includes(r.asset_id)))

@@ -9,11 +9,13 @@ import {
     CHARACTER_SHEET_UPLOAD_POLICY,
     CHARACTER_DETAIL_UPLOAD_POLICY,
     AssetMediaRepository,
-    configureMedia,
+    configureWorkspace,
     getMediaRepository,
+} from "#workspace/tools";
+import {
     formatCharacterMediaItem,
     resolveCharacterSheetMedia,
-} from "#workspace/tools";
+} from "../../../src/systems/workspace/internal/characters/services/characterMediaDto.js";
 import { CHARACTER_MAX_DETAIL_MEDIA } from "../../../src/systems/workspace/internal/characters/services/CharacterMediaService.js";
 import { CrudServiceError } from "#shared";
 import { WorkflowDispatchService } from "#generation/tools";
@@ -1255,7 +1257,7 @@ describe("Sheet Generation real service layer tests — workflow_media integrity
         return updated;
       },
     };
-    configureMedia({ mediaRepo: mockMediaRepo });
+    configureWorkspace({ mediaRepo: mockMediaRepo });
 
     const mockMultiMediaJob = {
       id: "job-crash-multi-1",
@@ -1272,7 +1274,7 @@ describe("Sheet Generation real service layer tests — workflow_media integrity
       assert.equal(mediaTable.get(targetMediaId).status, "failed", "First media must be marked failed");
       assert.equal(mediaTable.get(targetMediaId2).status, "failed", "ALL direct media in mediaIds must be marked failed");
     } finally {
-      configureMedia({ mediaRepo: origMediaRepo });
+      configureWorkspace({ mediaRepo: origMediaRepo });
       await useCaseWorker?.close?.().catch(() => {});
       await redisConnection?.quit().catch(() => redisConnection?.disconnect());
       await workerRedisConnection?.quit().catch(() => workerRedisConnection?.disconnect());

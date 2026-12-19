@@ -4,7 +4,7 @@ import { configureWorkspaceOwnership } from "#workspace/tools";
 import * as charTools from "#workspace/tools";
 
 const {
-    configureCharacters,
+    configureWorkspace,
     CharacterService,
     CharacterMediaService,
     CharactersError,
@@ -13,7 +13,7 @@ const {
 
 describe("Characters Peer Module — Basic CRUD & Role-Media Tools (T2 / #30)", () => {
     afterEach(() => {
-        configureCharacters({ characterService: null, characterMediaService: null });
+        configureWorkspace({ characterService: null, characterMediaService: null });
         configureWorkspaceOwnership({ resolvers: {} });
     });
 
@@ -58,7 +58,7 @@ describe("Characters Peer Module — Basic CRUD & Role-Media Tools (T2 / #30)", 
                     };
                 },
             };
-            configureCharacters({ characterService: fakeService });
+            configureWorkspace({ characterService: fakeService });
 
             const result = await charTools.createCharacter({
                 projectId: "proj-1",
@@ -624,7 +624,7 @@ describe("Characters Peer Module — Basic CRUD & Role-Media Tools (T2 / #30)", 
 
         it("delegates cleanly to configured CharacterService.updateCharacter", async () => {
             const calls = [];
-            configureCharacters({
+            configureWorkspace({
                 characterService: {
                     async updateCharacter(args) {
                         calls.push(args);
@@ -753,7 +753,7 @@ describe("Characters Peer Module — Basic CRUD & Role-Media Tools (T2 / #30)", 
         it("delegates detail role (default) to addMediaToCharacter and sheet role to setCharacterSheetMedia", async () => {
             const detailCalls = [];
             const sheetCalls = [];
-            configureCharacters({
+            configureWorkspace({
                 characterService: {
                     async addMediaToCharacter(args) {
                         detailCalls.push(args);

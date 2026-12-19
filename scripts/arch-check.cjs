@@ -555,7 +555,6 @@ function checkRuleR19(f) {
 
 const R20_PENDING_SYSTEMS = new Set([
   'workspace',
-  'generation',
   'identity',
 ]);
 

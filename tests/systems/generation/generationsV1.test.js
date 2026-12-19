@@ -66,7 +66,9 @@ describe("P2-T5 — Sealed #generation/api & #generation/tools Gateways", () => 
         "GenerationV1Service",
         "WorkflowDispatchService",
         "configureGeneration",
+        "processGenerationJob",
         "startGenerationWorker",
+        "sweepStalePlaceholders",
       ]
     );
   });

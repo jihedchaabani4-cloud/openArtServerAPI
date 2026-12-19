@@ -489,23 +489,21 @@ export class ExecutionEngine {
       jobCtx.markRunning();
 
       const plan = this.compiler.compile(workflow);
-      if (this.executor instanceof WorkflowExecutor) {
-        const validation = this.verifyInput(workflow, safeInput);
-        if (!validation.valid) {
-          const firstErr =
-            validation.errors.find((e) => e.code !== "COMPILATION_ERROR") || validation.errors[0];
-          throw new WorkflowValidationError(
-            firstErr?.message || `Workflow "${workflow.id}" input validation failed`,
-            {
-              field: firstErr?.field || null,
-              code: firstErr?.code || "WORKFLOW_VALIDATION_ERROR",
-              context: {
-                workflowId: workflow.id,
-                errors: validation.errors,
-              },
-            }
-          );
-        }
+      const validation = this.verifyInput(workflow, safeInput);
+      if (!validation.valid) {
+        const firstErr =
+          validation.errors.find((e) => e.code !== "COMPILATION_ERROR") || validation.errors[0];
+        throw new WorkflowValidationError(
+          firstErr?.message || `Workflow "${workflow.id}" input validation failed`,
+          {
+            field: firstErr?.field || null,
+            code: firstErr?.code || "WORKFLOW_VALIDATION_ERROR",
+            context: {
+              workflowId: workflow.id,
+              errors: validation.errors,
+            },
+          }
+        );
       }
       this.#assertRequiredAdaptersBeforeWave1(plan, safeInput, effectiveAdaptersAndContext);
 

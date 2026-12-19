@@ -50,7 +50,9 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
             "GenerationV1Service",
             "WorkflowDispatchService",
             "configureGeneration",
+            "processGenerationJob",
             "startGenerationWorker",
+            "sweepStalePlaceholders",
         ].sort();
 
         assert.deepEqual(Object.keys(generationApiNamespace).sort(), expectedApiExports);

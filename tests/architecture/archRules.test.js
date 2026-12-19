@@ -282,6 +282,7 @@ const {
   checkRuleR15,
   checkRuleR16,
   checkRuleR18,
+  checkRuleR19,
   findImportCycles,
   collect,
 } = require("../../scripts/arch-check.cjs");
@@ -328,30 +329,44 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
       assert.equal(checkRuleR10(engineFile).length, 1);
     });
 
-    it("enforces peer-module black-box isolation inside src/systems/media/internal/", () => {
+    it("enforces 7-module 5-layer DAG & root-aggregator seal inside src/systems/workspace/", () => {
+      // Layer 2 peer modules cannot cross-import each other
       const crossSibling = makeFile(
-        "src/systems/media/internal/characters/services/CharacterService.js",
+        "src/systems/workspace/internal/characters/services/CharacterService.js",
         `import { ElementService } from "../../elements/services/ElementService.js";\n`
       );
       assert.equal(checkRuleR10(crossSibling).length, 1);
 
-      const crossSiblingDirect = makeFile(
-        "src/systems/media/internal/characters/CharacterService.js",
-        `import { ElementService } from "../elements/ElementService.js";\n`
+      const crossSiblingTools = makeFile(
+        "src/systems/workspace/internal/characters/services/CharacterService.js",
+        `import { getElementById } from "../../elements/tools.js";\n`
       );
-      assert.equal(checkRuleR10(crossSiblingDirect).length, 1);
+      assert.equal(checkRuleR10(crossSiblingTools).length, 1);
 
+      // Layer 0 (media) cannot import any sibling module
       const mediaToFeature = makeFile(
-        "src/systems/media/internal/media/services/MediaService.js",
+        "src/systems/workspace/internal/media/services/MediaService.js",
         [
           `import { CharacterService } from "../../characters/services/CharacterService.js";`,
           `import { getAssetMediaRepository } from "../../assets/tools.js";`,
+          `import { ProjectRepository } from "../../projects/tools.js";`,
         ].join("\n")
       );
-      assert.equal(checkRuleR10(mediaToFeature).length, 2);
+      assert.equal(checkRuleR10(mediaToFeature).length, 3);
 
+      // Layer 2 (folders) cannot import Layer 3 (assets) or Layer 4 (trash)
+      const folderUpward = makeFile(
+        "src/systems/workspace/internal/folders/services/FolderService.js",
+        [
+          `import { deleteAsset } from "../../assets/tools.js";`,
+          `import { TrashService } from "../../trash/tools.js";`,
+        ].join("\n")
+      );
+      assert.equal(checkRuleR10(folderUpward).length, 2);
+
+      // Deep imports into allowed lower-layer siblings are forbidden
       const forbiddenDeepMedia = makeFile(
-        "src/systems/media/internal/characters/services/CharacterService.js",
+        "src/systems/workspace/internal/characters/services/CharacterService.js",
         [
           `import { MediaUploadService } from "../../media/services/MediaUploadService.js";`,
           `import { MediaRepository } from "../../media/db/MediaRepository.js";`,
@@ -362,50 +377,62 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
       );
       assert.equal(checkRuleR10(forbiddenDeepMedia).length, 5);
 
-      const forbiddenLegacyCore = makeFile(
-        "src/systems/media/internal/assets/services/AssetService.js",
-        `import { MediaUploadService } from "../../core/services/MediaUploadService.js";\n`
-      );
-      assert.equal(checkRuleR10(forbiddenLegacyCore).length, 1);
-
-      const allowedMediaToolsAndOwnAndGateways = makeFile(
-        "src/systems/media/internal/characters/services/CharacterService.js",
+      // Peer modules are blocked from importing root aggregators (bootstrap.js, ownershipResolvers.js, httpAuth.js)
+      const peerImportsAggregator = makeFile(
+        "src/systems/workspace/internal/assets/services/AssetService.js",
         [
-          `import { MediaUploadService } from "../../media/tools.js";`,
-          `import { CharacterRepository } from "../db/CharacterRepository.js";`,
-          `import { MediaValidationError } from "../../errors.js";`,
-          `import { createLogger } from "#shared";`,
-          `import { getProjectById } from "#workspace/tools";`,
+          `import { createWorkspaceSystem } from "../../bootstrap.js";`,
+          `import { createWorkspaceOwnershipResolvers } from "../../ownershipResolvers.js";`,
+          `import { requireAuth } from "../../httpAuth.js";`,
         ].join("\n")
       );
-      assert.equal(checkRuleR10(allowedMediaToolsAndOwnAndGateways).length, 0);
+      assert.equal(checkRuleR10(peerImportsAggregator).length, 3);
 
-      const allowedDirectToMediaTools = makeFile(
-        "src/systems/media/internal/characters/CharacterService.js",
-        `import { MediaUploadService } from "../media/tools.js";\n`
+      // Allowed lower-layer tools + leaf root files (errors.js, ownership.js) + own files
+      const allowedPeerImports = makeFile(
+        "src/systems/workspace/internal/assets/services/AssetService.js",
+        [
+          `import { MediaUploadService } from "../../media/tools.js";`,
+          `import { resolveProjectId } from "../../projects/tools.js";`,
+          `import { createFolderQueryPort } from "../../folders/tools.js";`,
+          `import { AssetRepository } from "../db/AssetRepository.js";`,
+          `import { MediaValidationError } from "../../errors.js";`,
+          `import { assertWorkspaceOwns } from "../../ownership.js";`,
+          `import { createLogger } from "#shared";`,
+        ].join("\n")
       );
-      assert.equal(checkRuleR10(allowedDirectToMediaTools).length, 0);
+      assert.equal(checkRuleR10(allowedPeerImports).length, 0);
 
+      // Root aggregators & public/tools.js: allowed tools.js, blocked deep subpaths
       const allowedPublicGateway = makeFile(
-        "src/systems/media/public/tools.js",
+        "src/systems/workspace/public/tools.js",
         [
           `import { MediaRepository } from "../internal/media/tools.js";`,
           `import { CharacterService } from "../internal/characters/tools.js";`,
-          `import { ElementService } from "../internal/elements/tools.js";`,
+          `import { createWorkspaceSystem } from "../internal/bootstrap.js";`,
         ].join("\n")
       );
       assert.equal(checkRuleR10(allowedPublicGateway).length, 0);
+
+      const forbiddenBootstrapDeep = makeFile(
+        "src/systems/workspace/internal/bootstrap.js",
+        [
+          `import { AssetService } from "./assets/services/AssetService.js";`,
+          `import { FolderRepository } from "./folders/db/FolderRepository.js";`,
+        ].join("\n")
+      );
+      assert.equal(checkRuleR10(forbiddenBootstrapDeep).length, 2);
     });
 
     it("allows #shared/db/supabase.js inside nested internal/<module>/db/ and blocks it in internal/<module>/services/", () => {
       const nestedDb = makeFile(
-        "src/systems/media/internal/media/db/mediaClient.js",
+        "src/systems/workspace/internal/media/db/mediaClient.js",
         `import { supabase } from "#shared/db/supabase.js";\n`
       );
       assert.equal(checkRuleR10(nestedDb).length, 0);
 
       const nestedService = makeFile(
-        "src/systems/media/internal/characters/services/CharacterService.js",
+        "src/systems/workspace/internal/characters/services/CharacterService.js",
         `import { supabase } from "#shared/db/supabase.js";\n`
       );
       assert.equal(checkRuleR10(nestedService).length, 1);
@@ -463,13 +490,13 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
 
     it("allows supabase and storage SDK imports inside nested internal/<module>/db/ and internal/<module>/storage/", () => {
       const nestedDb = makeFile(
-        "src/systems/media/internal/characters/db/CharacterRepository.js",
+        "src/systems/workspace/internal/characters/db/CharacterRepository.js",
         `import { supabase } from "#shared/db/supabase.js";\nimport { createClient } from "@supabase/supabase-js";\n`
       );
       assert.equal(checkRuleR12(nestedDb).length, 0);
 
       const nestedStorage = makeFile(
-        "src/systems/media/internal/media/storage/providers/SupabaseStorageProvider.js",
+        "src/systems/workspace/internal/media/storage/providers/SupabaseStorageProvider.js",
         `import { createClient } from "@supabase/supabase-js";\n`
       );
       assert.equal(checkRuleR12(nestedStorage).length, 0);
@@ -477,19 +504,19 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
 
     it("flags supabase/DB client imports inside nested internal/<module>/services/ and controllers/", () => {
       const nestedService = makeFile(
-        "src/systems/media/internal/characters/services/CharacterService.js",
+        "src/systems/workspace/internal/characters/services/CharacterService.js",
         `import { supabase } from "#shared/db/supabase.js";\n`
       );
       assert.equal(checkRuleR12(nestedService).length, 1);
 
       const nestedController = makeFile(
-        "src/systems/media/internal/media/controllers/mediaController.js",
+        "src/systems/workspace/internal/media/controllers/mediaController.js",
         `import { mediaClient } from "../db/mediaClient.js";\n`
       );
       assert.equal(checkRuleR12(nestedController).length, 1);
 
       const sneakyServicesDb = makeFile(
-        "src/systems/media/internal/services/db/sneakyRepo.js",
+        "src/systems/workspace/internal/services/db/sneakyRepo.js",
         `import { supabase } from "#shared/db/supabase.js";\n`
       );
       assert.equal(checkRuleR12(sneakyServicesDb).length, 1);
@@ -517,7 +544,7 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
 
     it("allows multer/express in internal/(<module>/)?middleware/ and blocks them in tools.js and services/", () => {
       const nestedMiddleware = makeFile(
-        "src/systems/media/internal/media/middleware/uploadMiddleware.js",
+        "src/systems/workspace/internal/media/middleware/uploadMiddleware.js",
         `import multer from "multer";\n`
       );
       assert.equal(checkRuleR13(nestedMiddleware).length, 0);
@@ -529,13 +556,13 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
       assert.equal(checkRuleR13(directMiddleware).length, 0);
 
       const peerTools = makeFile(
-        "src/systems/media/internal/media/tools.js",
+        "src/systems/workspace/internal/media/tools.js",
         `import multer from "multer";\n`
       );
       assert.equal(checkRuleR13(peerTools).length, 1);
 
       const peerService = makeFile(
-        "src/systems/media/internal/media/services/MediaUploadService.js",
+        "src/systems/workspace/internal/media/services/MediaUploadService.js",
         `import multer from "multer";\n`
       );
       assert.equal(checkRuleR13(peerService).length, 1);
@@ -600,7 +627,7 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
       assert.ok(!workflowExec.text.includes("workflowRunner.js"));
 
       // Pair 2: promptBuilderProService retired in ADR-0018 (must not exist)
-      const promptBuilder = files.find((f) => f.rel === "src/systems/media/internal/elements/services/promptBuilderProService.js");
+      const promptBuilder = files.find((f) => f.rel === "src/systems/workspace/internal/elements/services/promptBuilderProService.js");
       assert.equal(promptBuilder, undefined);
 
       // Pair 3: catalogPresentation -> models/index.js (must not exist)
@@ -627,7 +654,7 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
           `import { redisConnection } from "#shared/redis";`,
           `import { Queue } from "bullmq";`,
           `import Redis from "ioredis";`,
-          `import { markMediaFailed } from "#media/tools";`,
+          `import { markMediaFailed } from "#workspace/tools";`,
         ].join("\n")
       );
       assert.equal(checkRuleR18(file).length, 5);
@@ -643,7 +670,7 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
       const badNode = makeFile(
         "src/systems/workflow-engine/internal/nodes/base/resolveRefsNode.js",
         [
-          `import { getCharacterPromptContext } from "#media/tools";`,
+          `import { getCharacterPromptContext } from "#workspace/tools";`,
           `import { Redis } from "@upstash/redis";`,
           `import OpenAI from "openai";`,
         ].join("\n")
@@ -663,6 +690,61 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
         `import { parse } from "yaml";\n`
       );
       assert.equal(checkRuleR18(badYamlInCore).length, 1);
+    });
+  });
+
+  describe("Rule R19: Standalone workspace closed allowlist (ADR-0019)", () => {
+    it("allows node:*, intra-system relative paths, #shared, db supabase, express in public/api.js, multer in media/middleware, and sharp in media/ingestion", () => {
+      const okApi = makeFile(
+        "src/systems/workspace/public/api.js",
+        `import express from "express";\nimport { requireAuth } from "../internal/httpAuth.js";\n`
+      );
+      assert.equal(checkRuleR19(okApi).length, 0);
+
+      const okDb = makeFile(
+        "src/systems/workspace/internal/projects/db/projectClient.js",
+        `import { supabase, supabaseAdmin } from "#shared/db/supabase.js";\n`
+      );
+      assert.equal(checkRuleR19(okDb).length, 0);
+
+      const okMiddleware = makeFile(
+        "src/systems/workspace/internal/media/middleware/uploadMiddleware.js",
+        `import multer from "multer";\nimport { createLogger } from "#shared";\n`
+      );
+      assert.equal(checkRuleR19(okMiddleware).length, 0);
+
+      const okIngestion = makeFile(
+        "src/systems/workspace/internal/media/ingestion/MediaInspector.js",
+        `import sharp from "sharp";\nimport { randomUUID } from "node:crypto";\n`
+      );
+      assert.equal(checkRuleR19(okIngestion).length, 0);
+    });
+
+    it("forbids #identity/*, #models/*, #generation/*, #billing/*, #workflow-engine/*, #shared/redis, and external SDKs inside src/systems/workspace/**", () => {
+      const badService = makeFile(
+        "src/systems/workspace/internal/elements/services/ElementAnalysisService.js",
+        [
+          `import { executeLLM } from "#models/tools";`,
+          `import { assertOwns } from "#identity/tools";`,
+          `import { redisConnection } from "#shared/redis";`,
+          `import { supabase } from "#shared/db/supabase.js";`,
+          `import { Queue } from "bullmq";`,
+          `import OpenAI from "openai";`,
+        ].join("\n")
+      );
+      assert.equal(checkRuleR19(badService).length, 6);
+
+      const badApi = makeFile(
+        "src/systems/workspace/public/api.js",
+        `import { requireAuth } from "#identity/tools";\n`
+      );
+      assert.equal(checkRuleR19(badApi).length, 1);
+
+      const badExpressInService = makeFile(
+        "src/systems/workspace/internal/projects/services/ProjectService.js",
+        `import express from "express";\nimport sharp from "sharp";\n`
+      );
+      assert.equal(checkRuleR19(badExpressInService).length, 2);
     });
   });
 });

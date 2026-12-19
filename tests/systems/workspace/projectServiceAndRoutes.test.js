@@ -8,8 +8,8 @@ import {
     getProject,
     updateProject,
     deleteProject,
-} from "../../../src/systems/workspace/internal/controllers/projectsController.js";
-import { MediaConflictError } from "#media/tools";
+} from "../../../src/systems/workspace/internal/projects/controllers/projectsController.js";
+import { MediaConflictError } from "#workspace/tools";
 import { projectService, db } from "../../../src/container.js";
 import { v1ErrorHandler, v1NotFoundHandler } from "../../../src/api/v1/middleware/v1ErrorHandler.js";
 import { AppError, encodeCursor } from "#shared";

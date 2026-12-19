@@ -13,7 +13,7 @@ import {
   WorkflowDispatchService,
   configureGeneration,
 } from "#generation/tools";
-import { configureMedia, getMediaRepository } from "#media/tools";
+import { configureMedia, getMediaRepository } from "#workspace/tools";
 import { AppError, encodeCursor } from "#shared";
 import { supabase } from "#shared/db/supabase.js";
 import { redisConnection, workerRedisConnection, rateLimitRedisConnection } from "#shared/redis";

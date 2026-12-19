@@ -15,8 +15,8 @@ import {
     CharacterService,
     CharacterMediaService,
     CharacterMediaRepository,
-} from "#media/tools";
-import { TrashService } from "#workspace/tools";
+    TrashService,
+} from "#workspace/tools";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -318,7 +318,8 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
     it("TrashService & AssetRepository wiring: container exposes db.assets and trashService with shared domain services and zero circular references", () => {
         assert.equal(container.db.trash, undefined, "container.db.trash must be removed (soft-delete lives on assets.deleted_at)");
         assert.ok(container.trashService instanceof TrashService, "container.trashService must be instance of TrashService");
-        assert.equal(container.trashService.db, container.db, "trashService.db must hold container.db");
+        assert.equal(container.trashService.db.assets, container.db.assets, "trashService.db.assets must hold container.db.assets");
+        assert.equal(container.trashService.db.generations, undefined, "workspace trashService.db must stay isolated from generations");
         assert.equal(
             container.trashService.assetService,
             container.assetService,

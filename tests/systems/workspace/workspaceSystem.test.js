@@ -9,6 +9,7 @@ import {
     ensureDefaultProject,
     resolveProjectId,
     configureWorkspace,
+    createWorkspaceSystem,
     ProjectService,
     FolderService,
     TrashService,
@@ -21,13 +22,25 @@ import {
     WorkspaceUnauthorizedError,
     FolderError,
 } from "#workspace/tools";
-import { projectsRouter, foldersRouter, trashRouter } from "#workspace/api";
-import * as folderTree from "../../../src/systems/workspace/internal/services/folderTree.js";
-import { indexById, indexChildren, getDepth, wouldCreateCycle } from "../../../src/systems/workspace/internal/services/folderTree.js";
-import { createFolder } from "../../../src/systems/workspace/internal/controllers/foldersController.js";
-import { listProjects } from "../../../src/systems/workspace/internal/controllers/projectsController.js";
-import { restoreTrashOne } from "../../../src/systems/workspace/internal/controllers/trashController.js";
-import { setWorkspaceServices, getProjectService, getFolderService, getTrashService } from "../../../src/systems/workspace/internal/services/serviceAccessor.js";
+import {
+    projectsRouter,
+    foldersRouter,
+    trashRouter,
+    mediaRouter,
+    assetsRouter,
+    charactersRouter,
+    elementsRouter,
+} from "#workspace/api";
+import * as folderTree from "../../../src/systems/workspace/internal/folders/services/folderTree.js";
+import { indexById, indexChildren, getDepth, wouldCreateCycle } from "../../../src/systems/workspace/internal/folders/services/folderTree.js";
+import { createFolder } from "../../../src/systems/workspace/internal/folders/controllers/foldersController.js";
+import { listProjects } from "../../../src/systems/workspace/internal/projects/controllers/projectsController.js";
+import { restoreTrashOne } from "../../../src/systems/workspace/internal/trash/controllers/trashController.js";
+import { getProjectService } from "../../../src/systems/workspace/internal/projects/services/serviceAccessor.js";
+import { getFolderService } from "../../../src/systems/workspace/internal/folders/services/serviceAccessor.js";
+import { getTrashService } from "../../../src/systems/workspace/internal/trash/services/serviceAccessor.js";
+
+const setWorkspaceServices = (services) => configureWorkspace(services);
 
 // ─── Source: workspaceSystem.test.js ───
 {
@@ -39,10 +52,15 @@ import { setWorkspaceServices, getProjectService, getFolderService, getTrashServ
  * default project resolution, and project/folder/trash operations.
  */
 
-describe("System 8: Workspace — Sealed Public Surface Contract", () => {
-    it("seals #workspace/api to ONLY the 3 canonical /v1 Express routers (workspaceBulkRouter deleted)", () => {
+describe("Unified Workspace System — Sealed Public Surface Contract (ADR-0019)", () => {
+    it("seals #workspace/api to ONLY the 7 canonical /v1 Express routers, createUploadMiddleware, and v1OpenApiRoutes", () => {
         const expectedApiExports = [
+            "assetsRouter",
+            "charactersRouter",
+            "createUploadMiddleware",
+            "elementsRouter",
             "foldersRouter",
+            "mediaRouter",
             "projectsRouter",
             "trashRouter",
             "v1OpenApiRoutes",
@@ -62,26 +80,135 @@ describe("System 8: Workspace — Sealed Public Surface Contract", () => {
         }
     });
 
-    it("seals #workspace/tools to exact production surface (including ensureDefaultProject & resolveProjectId)", () => {
+    it("seals #workspace/tools to exact unified production surface (including createWorkspaceSystem)", () => {
         const expectedToolsExports = [
+            "AssetAuthorizationService",
+            "AssetMediaRepository",
+            "AssetMediaService",
+            "AssetRepository",
+            "AssetService",
+            "CHARACTER_DETAIL_UPLOAD_POLICY",
+            "CHARACTER_SHEET_UPLOAD_POLICY",
+            "CharacterMediaRepository",
+            "CharacterMediaService",
+            "CharacterRepository",
+            "CharacterService",
+            "CharactersConflictError",
+            "CharactersError",
+            "CharactersNotFoundError",
+            "CharactersUnauthorizedError",
+            "CharactersValidationError",
+            "ELEMENT_REFERENCE_UPLOAD_POLICY",
+            "ElementAnalysisService",
+            "ElementMediaRepository",
+            "ElementMediaService",
+            "ElementRepository",
+            "ElementService",
+            "ElementsConflictError",
+            "ElementsError",
+            "ElementsNotFoundError",
+            "ElementsUnauthorizedError",
+            "ElementsValidationError",
             "FolderError",
             "FolderRepository",
             "FolderService",
+            "MEDIA_WORKFLOW_STATUS",
+            "MediaConflictError",
+            "MediaError",
+            "MediaNotFoundError",
+            "MediaQuotaError",
+            "MediaRepository",
+            "MediaService",
+            "MediaStorageError",
+            "MediaUploadError",
+            "MediaUploadService",
+            "MediaValidationError",
+            "MediaWorkflowLifecycleService",
             "ProjectRepository",
             "ProjectService",
+            "QuotaError",
             "TrashService",
+            "UploadError",
+            "ValidationError",
             "WorkspaceConflictError",
             "WorkspaceError",
             "WorkspaceNotFoundError",
             "WorkspaceUnauthorizedError",
             "WorkspaceValidationError",
+            "addCharacterMedia",
+            "addElementMedia",
+            "appendMediaToAsset",
+            "areAllWorkflowMediaFailed",
+            "assertAllowedMediaType",
+            "assertMediaUsable",
             "assertProjectAccess",
+            "assertWorkspaceOwns",
+            "assertWorkspaceOwnsAny",
+            "completeMedia",
+            "configureAssets",
+            "configureCharacters",
+            "configureElements",
+            "configureMedia",
             "configureWorkspace",
+            "configureWorkspaceHttpAuth",
+            "configureWorkspaceOwnership",
+            "createAsset",
+            "createAssetPlaceholderAtomic",
+            "createCharacter",
+            "createCharacterSheetPlaceholderAtomic",
+            "createElement",
             "createFolderQueryPort",
+            "createMediaInAsset",
+            "createPendingMedia",
+            "createWorkspaceOwnershipResolvers",
+            "createWorkspaceSystem",
+            "deleteAsset",
+            "deleteCharacter",
+            "deleteElement",
+            "deleteMedia",
             "ensureDefaultProject",
+            "formatCharacterMediaItem",
+            "formatElementMediaItem",
+            "getAssetById",
+            "getAssetMediaRepository",
+            "getAssetPrimaryMedia",
+            "getAssetVisualMedia",
+            "getCharacterById",
+            "getCharacterPromptContext",
+            "getElementById",
+            "getElementPromptContext",
+            "getMediaById",
+            "getMediaRepository",
+            "getMediaUrls",
+            "getStorageService",
+            "getSubtreeFolderIds",
+            "hasInFlightMedia",
+            "isMediaInFlight",
+            "isWorkflowReferenceQuotaError",
+            "linkMediaToEntity",
+            "listProjectAssets",
+            "listProjectCharacters",
+            "listProjectElements",
+            "markMediaFailed",
             "moveItemToTrash",
+            "persistExternalMedia",
+            "removeCharacterMedia",
+            "removeElementMedia",
+            "resolveCharacterSheetMedia",
+            "resolveElementCoverMedia",
+            "resolveMediaMetadata",
             "resolveProjectId",
-        ];
+            "setAssetPrimaryMedia",
+            "setCharacterSheetMedia",
+            "setElementCover",
+            "toAssetDto",
+            "updateAsset",
+            "updateCharacter",
+            "updateElement",
+            "validateCharacterExists",
+            "validateElementsExist",
+            "validateFolderUsable",
+        ].sort();
         assert.deepEqual(Object.keys(workspaceToolsNamespace).sort(), expectedToolsExports);
 
         for (const forbidden of [
@@ -101,6 +228,35 @@ describe("System 8: Workspace — Sealed Public Surface Contract", () => {
         ]) {
             assert.equal(workspaceToolsNamespace[forbidden], undefined, `#workspace/tools must not export ${forbidden}`);
         }
+    });
+
+    it("boots standalone via createWorkspaceSystem without #identity/tools or #models/tools (501 on vision analysis)", async () => {
+        const standalone = createWorkspaceSystem({
+            auth: null,
+            executeVisionLLM: null,
+            configureSingletons: false,
+            db: {
+                projects: {
+                    findByUser: async (uid, pid) => (uid === "u1" && pid === "p1" ? [{ id: "p1", user_id: "u1" }] : []),
+                },
+            },
+        });
+        assert.ok(standalone.projectService instanceof ProjectService);
+        assert.ok(standalone.folderService instanceof FolderService);
+        assert.ok(standalone.trashService instanceof TrashService);
+        assert.equal(typeof standalone.ownershipResolvers.project, "function");
+        const owned = await standalone.ownershipResolvers.project("p1", "u1");
+        assert.equal(owned?.id, "p1");
+        assert.equal(await standalone.ownershipResolvers.project("p1", "u2"), null);
+        await assert.rejects(
+            () =>
+                standalone.elementAnalysisService.analyzeElement({
+                    imageUrls: ["https://cdn.example.com/item.png"],
+                    elementType: "object",
+                    userId: "u1",
+                }),
+            (err) => err?.statusCode === 501 && err?.code === "VISION_ANALYSIS_UNAVAILABLE"
+        );
     });
 });
 

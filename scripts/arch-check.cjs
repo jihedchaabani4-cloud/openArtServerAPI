@@ -134,25 +134,99 @@ function isSystemInternalStorage(relPath) {
   return Boolean(nested && !NON_MODULE_INTERNAL_DIRS.has(nested[1]));
 }
 
-function isMediaSiblingModuleViolation(fromRel, targetRel) {
+const WORKSPACE_MODULE_ALLOWLIST = {
+  media: new Set([]),
+  projects: new Set(['media']),
+  folders: new Set(['media', 'projects']),
+  characters: new Set(['media', 'projects']),
+  elements: new Set(['media', 'projects']),
+  assets: new Set(['media', 'projects', 'folders']),
+  trash: new Set(['media', 'projects', 'assets']),
+};
+
+const WORKSPACE_LEAF_ROOT_FILES = new Set([
+  'src/systems/workspace/internal/errors.js',
+  'src/systems/workspace/internal/errors',
+  'src/systems/workspace/internal/ownership.js',
+  'src/systems/workspace/internal/ownership',
+]);
+
+const WORKSPACE_ROOT_AGGREGATOR_ALLOWED = new Set([
+  ...WORKSPACE_LEAF_ROOT_FILES,
+  'src/systems/workspace/internal/httpAuth.js',
+  'src/systems/workspace/internal/httpAuth',
+  'src/systems/workspace/internal/ownershipResolvers.js',
+  'src/systems/workspace/internal/ownershipResolvers',
+  'src/systems/workspace/internal/bootstrap.js',
+  'src/systems/workspace/internal/bootstrap',
+]);
+
+function isWorkspaceModuleTools(targetRel) {
+  const m = targetRel.match(/^src\/systems\/workspace\/internal\/([^/]+)\/tools(?:\.js)?$/);
+  return Boolean(m && Object.prototype.hasOwnProperty.call(WORKSPACE_MODULE_ALLOWLIST, m[1]));
+}
+
+function isWorkspaceInternalViolation(fromRel, targetRel) {
   if (!fromRel || !targetRel) return false;
-  const fromMatch = fromRel.match(/^src\/systems\/media\/internal\/([^/]+)\//);
-  if (!fromMatch) return false;
-  const fromMod = fromMatch[1];
+  if (!fromRel.startsWith('src/systems/workspace/')) return false;
+  if (!targetRel.startsWith('src/systems/workspace/internal/')) return false;
 
-  const toMatch = targetRel.match(/^src\/systems\/media\/internal\/([^/]+)(?:\/|$)/);
-  if (!toMatch) return false;
-  const toMod = toMatch[1];
-  const hasSubpath = targetRel.length > `src/systems/media/internal/${toMod}`.length;
-  if (!hasSubpath && (/\.(c|m)?js$/i.test(toMod) || toMod === 'errors')) return false;
+  // 1. Peer module file: src/systems/workspace/internal/<mod>/**
+  const fromModMatch = fromRel.match(/^src\/systems\/workspace\/internal\/([^/]+)\//);
+  if (fromModMatch && Object.prototype.hasOwnProperty.call(WORKSPACE_MODULE_ALLOWLIST, fromModMatch[1])) {
+    const fromMod = fromModMatch[1];
 
-  if (toMod === fromMod) return false;
-  if (fromMod === 'media') return true;
-  if (toMod === 'media') {
-    return targetRel !== 'src/systems/media/internal/media/tools.js' &&
-           targetRel !== 'src/systems/media/internal/media/tools';
+    // Check target under internal/<toMod>/... vs root file internal/<file>.js
+    const toSubMatch = targetRel.match(/^src\/systems\/workspace\/internal\/([^/]+)\//);
+    if (!toSubMatch) {
+      // Root file inside internal/: peer modules may ONLY import leaf files (errors.js, ownership.js)
+      return !WORKSPACE_LEAF_ROOT_FILES.has(targetRel);
+    }
+
+    const toMod = toSubMatch[1];
+    if (toMod === fromMod) return false;
+    if (!WORKSPACE_MODULE_ALLOWLIST[fromMod].has(toMod)) return true;
+
+    // Allowed lower-layer sibling: ONLY internal/<toMod>/tools.js is permitted
+    return targetRel !== `src/systems/workspace/internal/${toMod}/tools.js` &&
+           targetRel !== `src/systems/workspace/internal/${toMod}/tools`;
   }
-  return true;
+
+  // 2. Public HTTP gateway: public/api.js
+  if (fromRel === 'src/systems/workspace/public/api.js') {
+    if (
+      targetRel === 'src/systems/workspace/internal/httpAuth.js' ||
+      targetRel === 'src/systems/workspace/internal/httpAuth' ||
+      WORKSPACE_LEAF_ROOT_FILES.has(targetRel)
+    ) {
+      return false;
+    }
+    if (isWorkspaceModuleTools(targetRel)) return false;
+    if (/^src\/systems\/workspace\/internal\/([^/]+)\/(?:controllers|middleware)\//.test(targetRel)) return false;
+    if (/^src\/systems\/workspace\/internal\/([^/]+)\/schemas(?:\.js)?$/.test(targetRel)) return false;
+    return true;
+  }
+
+  // 3. Public tools gateway & root aggregators (public/tools.js, internal/bootstrap.js, internal/ownershipResolvers.js)
+  if (
+    fromRel === 'src/systems/workspace/public/tools.js' ||
+    fromRel === 'src/systems/workspace/internal/bootstrap.js' ||
+    fromRel === 'src/systems/workspace/internal/ownershipResolvers.js'
+  ) {
+    if (WORKSPACE_ROOT_AGGREGATOR_ALLOWED.has(targetRel)) return false;
+    if (isWorkspaceModuleTools(targetRel)) return false;
+    return true;
+  }
+
+  // 4. Leaf root files (internal/errors.js, internal/ownership.js, internal/httpAuth.js)
+  if (
+    WORKSPACE_LEAF_ROOT_FILES.has(fromRel) ||
+    fromRel === 'src/systems/workspace/internal/httpAuth.js'
+  ) {
+    return !WORKSPACE_LEAF_ROOT_FILES.has(targetRel);
+  }
+
+  return false;
 }
 
 function checkRuleR10(f, exceptions = loadExceptions()) {
@@ -188,9 +262,9 @@ function checkRuleR10(f, exceptions = loadExceptions()) {
                            subpath === '' || subpath === 'index' || subpath === 'index.js';
           if (!isPublic && fromSys !== targetSys) {
             isDeep = true;
-          } else if (fromSys === 'media' && targetSys === 'media' && subpath) {
-            targetRel = `src/systems/media/${subpath}`;
-            if (isMediaSiblingModuleViolation(f.rel, targetRel)) {
+          } else if (fromSys === 'workspace' && targetSys === 'workspace' && subpath) {
+            targetRel = `src/systems/workspace/${subpath}`;
+            if (isWorkspaceInternalViolation(f.rel, targetRel)) {
               isDeep = true;
             }
           }
@@ -217,7 +291,7 @@ function checkRuleR10(f, exceptions = loadExceptions()) {
                            subpath === '' || subpath === 'index' || subpath === 'index.js';
           if (!isPublic && fromSys !== targetSys) {
             isDeep = true;
-          } else if (fromSys === 'media' && targetSys === 'media' && isMediaSiblingModuleViolation(f.rel, targetRel)) {
+          } else if (fromSys === 'workspace' && targetSys === 'workspace' && isWorkspaceInternalViolation(f.rel, targetRel)) {
             isDeep = true;
           }
         }
@@ -424,6 +498,55 @@ function checkRuleR18(f) {
     }
 
     if (isSkills && spec === 'yaml') continue;
+
+    hits.push({ line: s.line, text: s.text });
+  }
+  return hits;
+}
+
+function checkRuleR19(f) {
+  // R19: Standalone workspace system isolation — closed positive allowlist (ADR-0019).
+  // Permits ONLY:
+  //   - node:* built-ins
+  //   - intra-system relative paths inside src/systems/workspace/** (governed by R10/R11/R14)
+  //   - #shared (and #shared/db/supabase.js ONLY inside internal/<mod>/db/**)
+  //   - express ONLY inside public/api.js
+  //   - multer ONLY inside internal/media/middleware/**
+  //   - sharp ONLY inside internal/media/{ingestion,services}/**
+  // Forbids #identity/*, #models/*, #generation/*, #billing/*, #workflow-engine/*, #shared/redis, Redis/BullMQ/AI SDKs.
+  if (!f.rel.startsWith('src/systems/workspace/')) return [];
+
+  const isPublicApi = f.rel === 'src/systems/workspace/public/api.js';
+  const isInternalDb = isSystemInternalDb(f.rel);
+  const isMediaMiddleware = f.rel.startsWith('src/systems/workspace/internal/media/middleware/');
+  const isMediaSharpOwner =
+    f.rel.startsWith('src/systems/workspace/internal/media/ingestion/') ||
+    f.rel.startsWith('src/systems/workspace/internal/media/services/');
+
+  const hits = [];
+  for (const s of specifiers(f)) {
+    const spec = s.spec;
+
+    if (spec.startsWith('node:')) continue;
+
+    if (spec.startsWith('.')) {
+      const abs = path.resolve(ROOT, path.dirname(f.rel), spec);
+      const resolved = path.relative(ROOT, abs).split(path.sep).join('/');
+      if (resolved.startsWith('src/systems/workspace/')) continue;
+      hits.push({ line: s.line, text: s.text });
+      continue;
+    }
+
+    if (spec.startsWith('#')) {
+      if (spec === '#shared') continue;
+      if (isInternalDb && spec === '#shared/db/supabase.js') continue;
+      hits.push({ line: s.line, text: s.text });
+      continue;
+    }
+
+    if (isPublicApi && spec === 'express') continue;
+    if (isMediaMiddleware && spec === 'multer') continue;
+    if (isMediaSharpOwner && spec === 'sharp') continue;
 
     hits.push({ line: s.line, text: s.text });
   }
@@ -688,7 +811,7 @@ const RULES = [
   },
   {
     id: 'R10',
-    desc: 'outside src/systems/<name>/, only public/api.js, public/tools.js, or index.js may be imported; media peer modules (assets, characters, elements) cannot cross-import and may only import internal/media/tools.js & internal/errors.js; internal/media/** cannot import peer modules',
+    desc: 'outside src/systems/<name>/, only public/api.js, public/tools.js, or index.js may be imported; workspace 7-module DAG (media L0 <- projects L1 <- {folders,characters,elements} L2 <- assets L3 <- trash L4) and root-aggregator seal strictly enforced',
     run: (f) => checkRuleR10(f),
   },
   {
@@ -715,6 +838,11 @@ const RULES = [
     id: 'R18',
     desc: 'workflow-engine closed allowlist: zero Redis/BullMQ/DB/peer systems (core: #shared only; skills: +yaml; nodes: +#models/tools)',
     run: (f) => checkRuleR18(f),
+  },
+  {
+    id: 'R19',
+    desc: 'workspace standalone portability closed allowlist: zero peer systems (#identity/#models/#generation/#billing/#workflow-engine), zero #shared/redis, zero AI/queue SDKs',
+    run: (f) => checkRuleR19(f),
   },
 ];
 
@@ -809,7 +937,7 @@ function layerReport(files) {
 }
 
 function summary(violations, baseline, fresh) {
-  const allRuleIds = ['R1', 'R2', 'R3', 'R4', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14', 'R15', 'R16', 'R17', 'R18'];
+  const allRuleIds = ['R1', 'R2', 'R3', 'R4', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14', 'R15', 'R16', 'R17', 'R18', 'R19'];
   const ids = allRuleIds.sort((a, b) => {
     const numA = parseInt(a.replace(/\D/g, ''), 10);
     const numB = parseInt(b.replace(/\D/g, ''), 10);
@@ -905,7 +1033,7 @@ if (require.main === module) {
     isExempt,
     isSystemInternalDb,
     isSystemInternalStorage,
-    isMediaSiblingModuleViolation,
+    isWorkspaceInternalViolation,
     checkRuleR10,
     checkRuleR11,
     checkRuleR12,
@@ -914,6 +1042,7 @@ if (require.main === module) {
     checkRuleR16,
     checkRuleR17,
     checkRuleR18,
+    checkRuleR19,
     findImportCycles,
     collect,
   };

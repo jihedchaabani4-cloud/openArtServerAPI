@@ -1,9 +1,9 @@
 import { describe, it, beforeEach, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { FolderService, FolderError, FolderRepository } from "#workspace/tools";
-import { indexById, indexChildren, getAncestorIds, getDepth, getSubtreeHeight, collectDescendantIds, wouldCreateCycle, wouldExceedDepth, depthForNewChild } from "../../../src/systems/workspace/internal/services/folderTree.js";
-import { MediaConflictError, AssetRepository } from "#media/tools";
-import { assetsRouter } from "#media/api";
+import { indexById, indexChildren, getAncestorIds, getDepth, getSubtreeHeight, collectDescendantIds, wouldCreateCycle, wouldExceedDepth, depthForNewChild } from "../../../src/systems/workspace/internal/folders/services/folderTree.js";
+import { MediaConflictError, AssetRepository } from "#workspace/tools";
+import { assetsRouter } from "#workspace/api";
 import { foldersRouter, projectsRouter } from "#workspace/api";
 import { v1ErrorHandler, v1NotFoundHandler } from "../../../src/api/v1/middleware/v1ErrorHandler.js";
 import { encodeCursor } from "#shared";
@@ -2636,8 +2636,8 @@ describe("Asset Folder Move Route & Mass-Assignment Defense (Task F-T6)", () => 
     });
   });
 
-  describe("Wave 1A: FolderService failed-only asset deletion via #media/tools deleteAsset", () => {
-    it("delegates failed-only asset cleanup through #media/tools deleteAsset and supports legacy deleteWorkflow mock fallback", async () => {
+  describe("Wave 1A: FolderService failed-only asset deletion via #workspace/tools deleteAsset", () => {
+    it("delegates failed-only asset cleanup through #workspace/tools deleteAsset and supports legacy deleteWorkflow mock fallback", async () => {
       const folderRow = { id: "f-wave1a", project_id: "proj-1", user_id: "user-1", parent_id: null, name: "Cleanup" };
       const deleteAssetCalls = [];
 

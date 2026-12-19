@@ -1,6 +1,6 @@
 import { describe, it, beforeEach, afterEach, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { AssetRepository, AssetAuthorizationService } from "#media/tools";
+import { AssetRepository, AssetAuthorizationService } from "#workspace/tools";
 import { ResolveRefsNode } from "../../../src/systems/workflow-engine/internal/nodes/index.js";
 import express from "express";
 import http from "node:http";

@@ -12,7 +12,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { generationsRouter } from "#generation/api";
 import { getEditableImageModels } from "../../../src/systems/generation/internal/services/imageEditContract.js";
-import { appendMediaToAsset, completeMedia, AssetMediaRepository } from "#media/tools";
+import { appendMediaToAsset, completeMedia, AssetMediaRepository } from "#workspace/tools";
 import { WorkflowExecutor } from "../../../src/systems/workflow-engine/internal/core/WorkflowExecutor.js";
 import { createDefaultV3NodeRegistry } from "../../../src/systems/workflow-engine/internal/nodes/index.js";
 import { imageEditV3 } from "../../../src/systems/workflow-engine/internal/workflows/imageEditV3.js";

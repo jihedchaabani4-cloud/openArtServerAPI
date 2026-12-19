@@ -14,13 +14,15 @@ import express from "express";
 
 import { requireAuth } from "#identity/tools";
 import { authRouter } from "#identity/api";
-import { projectsRouter, foldersRouter, trashRouter } from "#workspace/api";
 import {
+    projectsRouter,
+    foldersRouter,
+    trashRouter,
     mediaRouter,
     assetsRouter,
     charactersRouter,
     elementsRouter,
-} from "#media/api";
+} from "#workspace/api";
 import { generationsRouter } from "#generation/api";
 import { modelsRouter } from "#models/api";
 
@@ -46,12 +48,10 @@ v1Router.use(v1Headers);
 // ── System 5: Identity (/v1/auth) ────────────────────────────────────────────
 v1Router.use("/auth",        authRouter);
 
-// ── System 6: Workspace (/v1/projects, /v1/folders, /v1/trash) ───────────────
+// ── Unified Workspace System (/v1/projects, /v1/folders, /v1/trash, /v1/media, /v1/assets, /v1/characters, /v1/elements) ──
 v1Router.use("/projects",    projectsRouter);
 v1Router.use("/folders",     foldersRouter);
 v1Router.use("/trash",       trashRouter);
-
-// ── System 4: Media & Media-Bearing Entities ─────────────────────────────────
 v1Router.use("/media",       mediaRouter);
 v1Router.use("/assets",      assetsRouter);
 v1Router.use("/characters",  charactersRouter);

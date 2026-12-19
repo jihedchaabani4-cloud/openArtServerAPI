@@ -8,7 +8,7 @@ import {
     configureGeneration,
     startGenerationWorker,
 } from "#generation/tools";
-import { AssetService, AssetRepository, MediaValidationError } from "#media/tools";
+import { AssetService, AssetRepository, MediaValidationError } from "#workspace/tools";
 import { JobExecutionContext, createJobExecutionContext } from "../../../src/systems/workflow-engine/internal/core/JobExecutionContext.js";
 import { GraphCompiler } from "../../../src/systems/workflow-engine/internal/core/GraphCompiler.js";
 import { WorkflowExecutor } from "../../../src/systems/workflow-engine/internal/core/WorkflowExecutor.js";
@@ -310,7 +310,7 @@ describe("System 1: Generation & Workflows — Gateways & Public Tools Contract"
     });
 
     it("T7: toAssetDto exposes ordered version history and lineage fields", async () => {
-        const { toAssetDto } = await import("../../../src/systems/media/internal/assets/services/assetDto.js");
+        const { toAssetDto } = await import("../../../src/systems/workspace/internal/assets/services/assetDto.js");
         const dto = toAssetDto({
             id: "asset-dto-1",
             project_id: "proj-1",

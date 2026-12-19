@@ -19,7 +19,7 @@ import {
   getUseCaseQueue,
 } from "../../../src/systems/generation/internal/services/WorkflowDispatchService.js";
 import "../../../src/container.js";
-import { configureMedia, getMediaRepository } from "#media/tools";
+import { configureMedia, getMediaRepository } from "#workspace/tools";
 import { baseLogger, LogEvents } from "#shared";
 import { redisConnection } from "#shared/redis";
 import { walletMaintenanceQueue } from "../../../src/systems/billing/internal/workers/walletQueue.js";
@@ -190,7 +190,7 @@ describe("RC1.4-D3(3) — UseCaseWorker Failure Handler Idempotency, Crash Clean
       const { getMarkMediaFailed, getSweepStalePlaceholders, getWorkflowAdapters } = await import("./src/systems/generation/internal/services/serviceAccessor.js");
       const { assertWorkerConfigured } = await import("./src/systems/generation/internal/workers/useCaseWorker.js");
       const { getDefaultWalletService } = await import("./src/systems/billing/internal/services/serviceAccessor.js");
-      const { getMediaRepository } = await import("#media/tools");
+      const { getMediaRepository } = await import("#workspace/tools");
       const cfg = assertWorkerConfigured();
       if (!worker) throw new Error("root worker.js did not export worker");
       if (typeof cfg.markMediaFailed !== "function") throw new Error("markMediaFailed not wired");

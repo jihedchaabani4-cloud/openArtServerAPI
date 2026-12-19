@@ -43,7 +43,7 @@ import {
   decodeModelCursor,
 } from "../../../src/systems/models/internal/services/catalogQueries.js";
 import { VideoGenerateNode } from "../../../src/systems/workflow-engine/internal/nodes/index.js";
-import { resolveMediaMetadata } from "#media/tools";
+import { resolveMediaMetadata } from "#workspace/tools";
 
 // ─── Source: modelsSystem.test.js ───
 {

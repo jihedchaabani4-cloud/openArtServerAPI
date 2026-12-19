@@ -13,7 +13,6 @@ import crypto from "node:crypto";
 import { z, envConfig } from "#shared";
 import { v1OpenApiRoutes as identityRoutes } from "#identity/api";
 import { v1OpenApiRoutes as workspaceRoutes } from "#workspace/api";
-import { v1OpenApiRoutes as mediaRoutes } from "#media/api";
 import { v1OpenApiRoutes as generationRoutes } from "#generation/api";
 import { v1OpenApiRoutes as modelsRoutes } from "#models/api";
 
@@ -238,7 +237,6 @@ export function getAllV1OpenApiRoutes() {
   return [
     ...identityRoutes,
     ...workspaceRoutes,
-    ...mediaRoutes,
     ...generationRoutes,
     ...modelsRoutes,
   ];

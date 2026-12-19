@@ -1,7 +1,7 @@
 import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { sanitizeStoragePath } from "../../../src/systems/media/internal/assets/services/AssetMediaService.js";
+import { sanitizeStoragePath } from "../../../src/systems/workspace/internal/assets/services/AssetMediaService.js";
 import {
     AssetService,
     AssetMediaService,
@@ -16,10 +16,10 @@ import {
     ElementRepository,
     CharacterService,
     CharacterMediaService,
-} from "#media/tools";
-import { formatWorkflowReferenceQuotaMessage } from "../../../src/systems/media/internal/errors.js";
+} from "#workspace/tools";
+import { formatWorkflowReferenceQuotaMessage } from "../../../src/systems/workspace/internal/errors.js";
 import { CrudServiceError, baseLogger } from "#shared";
-import { deleteAssetVersion } from "../../../src/systems/media/internal/assets/controllers/assetsController.js";
+import { deleteAssetVersion } from "../../../src/systems/workspace/internal/assets/controllers/assetsController.js";
 import { assetService } from "../../../src/container.js";
 
 // ─── Source: workflowMediaServiceAttachAndRollback.test.js ───

@@ -8,7 +8,7 @@ import { reconcileExpiredHolds, handleExpireStaleHolds } from "../../../src/syst
 import { walletWorker } from "../../../src/systems/billing/internal/workers/walletWorker.js";
 import { SaveMediaNode } from "../../../src/systems/workflow-engine/internal/nodes/index.js";
 import { db, mediaWorkflowLifecycleService } from "../../../src/container.js";
-import { MediaWorkflowLifecycleService, AssetMediaRepository, AssetMediaService } from "#media/tools";
+import { MediaWorkflowLifecycleService, AssetMediaRepository, AssetMediaService } from "#workspace/tools";
 
 // ─── Source: reaperRaceHeartbeatBoundary.test.js ───
 {

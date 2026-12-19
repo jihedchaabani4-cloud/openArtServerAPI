@@ -10,8 +10,6 @@
         "#shared/*": "./src/shared/*",
         "#identity/api": "./src/systems/identity/public/api.js",
         "#identity/tools": "./src/systems/identity/public/tools.js",
-        "#media/api": "./src/systems/media/public/api.js",
-        "#media/tools": "./src/systems/media/public/tools.js",
         "#billing/api": "./src/systems/billing/public/api.js",
         "#billing/tools": "./src/systems/billing/public/tools.js",
         "#models/api": "./src/systems/models/public/api.js",

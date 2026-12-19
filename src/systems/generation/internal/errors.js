@@ -5,7 +5,7 @@
  * Standard code, statusCode, category, and safe public messages.
  */
 import { AppError, scrubSensitiveText, sanitizePublicError } from "#shared";
-import { MediaValidationError, MediaNotFoundError } from "#media/tools";
+import { MediaValidationError, MediaNotFoundError } from "#workspace/tools";
 
 // ─── Error codes ─────────────────────────────────────────────────────────────
 export const ERROR_CODES = {

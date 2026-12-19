@@ -8,7 +8,7 @@ import {
     AssetAuthorizationService,
     ElementRepository,
     CharacterRepository,
-} from "#media/tools";
+} from "#workspace/tools";
 import { assertOwns, configureOwnershipResolvers } from "#identity/tools";
 import { resetLimitersForTest } from "../../../src/systems/identity/internal/middleware/rateLimit.js";
 import { supabase, supabaseAdmin } from "#shared/db/supabase.js";
@@ -20,7 +20,7 @@ import { encodeCursor } from "#shared";
 import { db, createOwnershipResolvers, assetService, trashService as containerTrashService } from "../../../src/container.js";
 const setDb = (targetDb) => configureOwnershipResolvers(createOwnershipResolvers(targetDb));
 import { rateLimitRedisConnection, redisConnection, workerRedisConnection } from "#shared/redis";
-import { assetsRouter, elementsRouter, charactersRouter } from "#media/api";
+import { assetsRouter, elementsRouter, charactersRouter } from "#workspace/api";
 
 // ─── Source: trashMigrationAndService.test.js ───
 {
@@ -2638,7 +2638,7 @@ describe("Media Status Deletion Guard: TrashService.requestDelete & requestDelet
         assert.deepEqual(deletedIds, ["asset-1"]);
     });
 
-    it("Wave 1A: delegates permanent asset deletes through #media/tools with zero req leakage and legacy deleteWorkflow fallback", async () => {
+    it("Wave 1A: delegates permanent asset deletes through #workspace/tools with zero req leakage and legacy deleteWorkflow fallback", async () => {
         const assetDeleteArgs = [];
         const mockReq = { headers: { authorization: "Bearer secret" } };
 

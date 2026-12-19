@@ -32,10 +32,10 @@ import {
   registerProviderRunner,
   unregisterProviderRunner,
 } from "../../../src/systems/models/internal/runtime/providerRuntimeRegistry.js";
-import { AssetMediaRepository, getAssetPrimaryMedia, persistExternalMedia, completeMedia, MediaUploadService } from "#media/tools";
+import { AssetMediaRepository, getAssetPrimaryMedia, persistExternalMedia, completeMedia, MediaUploadService } from "#workspace/tools";
 import { configureWorkflowAdapters } from "#workflow-engine/tools";
 configureWorkflowAdapters({ completeMedia, persistExternalMedia });
-import { GENERATED_OUTPUT_UPLOAD_POLICY } from "../../../src/systems/media/internal/media/ingestion/UploadPolicy.js";
+import { GENERATED_OUTPUT_UPLOAD_POLICY } from "../../../src/systems/workspace/internal/media/ingestion/UploadPolicy.js";
 
 describe("V3 Base Nodes Suite", () => {
   it("registers the 7 pure base.* nodes and 0 custom.* nodes into a frozen registry", () => {
@@ -2016,7 +2016,7 @@ describe("V3 Base Nodes Suite", () => {
     );
   });
 
-  it("base.save_media persists terminal outputs and character_description cleanly via #media/tools", async () => {
+  it("base.save_media persists terminal outputs and character_description cleanly via #workspace/tools", async () => {
     const dbRecords = new Map([
       ["media-out-1", { id: "media-out-1", status: "processing", url: null }],
       [

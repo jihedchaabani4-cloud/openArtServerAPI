@@ -2,7 +2,7 @@ import { describe, it, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
 import http from "node:http";
-import { charactersRouter, elementsRouter } from "#media/api";
+import { charactersRouter, elementsRouter } from "#workspace/api";
 import { v1NotFoundHandler, v1ErrorHandler } from "../../../src/api/v1/middleware/v1ErrorHandler.js";
 import { db, characterService, elementService, workflowDispatcher, generationV1Service, createOwnershipResolvers } from "../../../src/container.js";
 import { AppError } from "#shared";

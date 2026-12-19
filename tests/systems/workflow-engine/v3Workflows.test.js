@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { completeMedia, persistExternalMedia } from "#media/tools";
+import { completeMedia, persistExternalMedia } from "#workspace/tools";
 import { configureWorkflowAdapters, verifyInput, WorkflowValidationError } from "#workflow-engine/tools";
 configureWorkflowAdapters({ completeMedia, persistExternalMedia });
 import { NodeRegistry } from "../../../src/systems/workflow-engine/internal/core/NodeRegistry.js";

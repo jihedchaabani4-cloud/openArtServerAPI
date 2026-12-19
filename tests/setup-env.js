@@ -20,7 +20,7 @@ process.env.HUGGINGFACE_API_KEY = process.env.HUGGINGFACE_API_KEY || "placeholde
 
 // Hermetic In-Memory Storage & AssetMedia Mocking
 const { supabase, supabaseAdmin } = await import("#shared/db/supabase.js");
-const { AssetMediaRepository } = await import("#media/tools");
+const { AssetMediaRepository } = await import("#workspace/tools");
 
 AssetMediaRepository.enableTestMemoryFallback();
 

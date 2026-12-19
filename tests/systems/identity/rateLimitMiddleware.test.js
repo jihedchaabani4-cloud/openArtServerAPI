@@ -11,7 +11,7 @@ import { redisConnection, workerRedisConnection } from "#shared/redis";
 import { requireAuth, rateLimit, walletRateLimit } from "#identity/tools";
 import { resetLimitersForTest, setLimiterForTest } from "../../../src/systems/identity/internal/middleware/rateLimit.js";
 import { billingRouter } from "#billing/api";
-import { charactersRouter as characterRouter, elementsRouter as elementRouter } from "#media/api";
+import { charactersRouter as characterRouter, elementsRouter as elementRouter } from "#workspace/api";
 import { v1Headers } from "../../../src/api/v1/middleware/v1Headers.js";
 import { v1NotFoundHandler, v1ErrorHandler } from "../../../src/api/v1/middleware/v1ErrorHandler.js";
 

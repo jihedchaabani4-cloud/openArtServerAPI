@@ -40,7 +40,7 @@ import {
   assertAllowedMediaType,
   getAssetById,
   getAssetPrimaryMedia,
-} from "#media/tools";
+} from "#workspace/tools";
 import {
   IMAGE_EDIT_MODELS,
   DEFAULT_REMOVE_BACKGROUND_MODEL,

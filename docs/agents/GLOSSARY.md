@@ -1,13 +1,13 @@
 # apiOpenArt — Canonical Domain & Architectural Glossary
 
-Canonical domain and architectural vocabulary for all 7 isolated Business Systems in `apiOpenArt` (a headless `/v1` developer API platform).
+Canonical domain and architectural vocabulary for all 6 isolated Business Systems in `apiOpenArt` (a headless `/v1` developer API platform).
 
 ---
 
 ## Architecture & Boundaries
 
 **Business System**:
-A self-contained black-box module in `src/systems/<system>/` (`generation`, `models`, `billing`, `media`, `identity`, `workspace`, `workflow-engine`) that exposes HTTP routes only through `public/api.js` and cross-system functions only through `public/tools.js`.
+A self-contained black-box module in `src/systems/<system>/` (`generation`, `models`, `billing`, `workspace`, `identity`, `workflow-engine`) that exposes HTTP routes only through `public/api.js` and cross-system functions only through `public/tools.js`.
 _Avoid_: Domain, service layer, microservice
 
 **Web Gateway (`public/api.js`)**:
@@ -27,15 +27,19 @@ Pure technical utilities (`#shared` and lazy `#shared/redis`) with zero domain l
 _Avoid_: Common, core domain
 
 **Main API Router (`src/api/v1/routes.js`)**:
-The single `/v1/*` HTTP entry point mounting active Business System Web Gateways alongside root `/health` and `/ready` infrastructure probes.
+The single `/v1/*` HTTP entry point mounting active Business System Web Gateways alongside the OpenAPI 3.1 endpoint (`GET /v1/openapi.json`), interactive Scalar docs (`/v1/docs`), and root `/health` and `/ready` infrastructure probes.
 _Avoid_: Legacy `/api` router
 
 ---
 
 ## Core Domain Language
 
+**Workspace System (`workspace`)**:
+System 4 (`src/systems/workspace/`), the unified standalone-portable data, media, and organization black-box system governed by `Rule R10` (7-module 5-layer DAG: `media` L0 ← `projects` L1 ← `{folders, characters, elements}` L2 ← `assets` L3 ← `trash` L4) and `Rule R19` (zero `#identity/*`, `#models/*`, `#shared/redis`, or peer-system imports; host auth and vision LLM injected via `createWorkspaceSystem`).
+_Avoid_: Separate media system, media+workspace split
+
 **Media**:
-A raw multimodal file primitive (`image`, `video`, or `audio`) with stored binary/URL and technical metadata, carrying no versioning, folder, or container state of its own.
+A raw multimodal file primitive (`image`, `video`, or `audio`) owned by the `media` Layer 0 peer module inside `workspace`, with stored binary/URL and technical metadata, carrying no versioning, folder, or container state of its own.
 _Avoid_: Asset, attachment, upload item
 
 **Asset**:
@@ -55,20 +59,20 @@ A single ephemeral execution instance of a `Workflow` inside the stateless `work
 _Avoid_: Asset, generation history
 
 **Standalone Workflow Engine (`workflow-engine`)**:
-System 7 (`src/systems/workflow-engine/`), a queue-free, database-free, domain-agnostic DAG executor governed by `Rule R18` that receives external capabilities solely through injected adapters.
+System 6 (`src/systems/workflow-engine/`), a queue-free, database-free, domain-agnostic DAG executor governed by `Rule R18` that receives external capabilities solely through injected adapters.
 _Avoid_: Job runner, generation service
 
 **Character**:
-A standalone persistent AI persona belonging to a Project with typed media relations (`sheet` or `detail`) managed purely by System 4 (`media`), with zero queue-dispatch coupling; generating a new sheet runs through `Generation` (`POST /v1/generations`).
+A standalone persistent AI persona belonging to a Project with typed media relations (`sheet` or `detail`) managed purely by the `characters` Layer 2 peer module inside `workspace`, with zero queue-dispatch coupling; generating a new sheet runs through `Generation` (`POST /v1/generations`).
 _Avoid_: Asset, actor, profile
 
 **Element**:
-A standalone reusable visual reference (outfit, prop, style, background) holding up to 6 flat reference images with an optional single cover flag (`is_cover`) and optional synchronous Vision LLM description enrichment (`POST /v1/elements/:id/analyze`).
+A standalone reusable visual reference (outfit, prop, style, background) holding up to 6 flat reference images with an optional single cover flag (`is_cover`) and optional synchronous Vision LLM description enrichment (`POST /v1/elements/:id/analyze`) powered by an injected vision port.
 _Avoid_: Asset, preset, template
 
 **Project**:
 The top-level ownership container inside `workspace` grouping a user's `Asset`, `Folder`, `Character`, `Element`, `Media`, and `Generation` records; every user has one protected default Project that cannot be deleted.
-_Avoid_: Workspace, organization
+_Avoid_: Organization
 
 **Folder**:
 A cycle-safe hierarchical container inside a `Project` used to organize `Asset` records; deleting a Folder permanently removes the Folder subtree and moves its contained `Asset` records into `Trash`.
@@ -87,5 +91,5 @@ The three-axis stateless model classification in System 2 (`models`) categorizin
 _Avoid_: Frontend model registry
 
 **Dormant Billing System (`billing`)**:
-System 3 (`src/systems/billing/`), the standalone wallet, credit-ledger, and checkout subsystem intentionally kept intact in the repository but completely unwired from HTTP routes, workers, `identity`, and `generation` while core domain architecture is consolidated; no credit holds, settlements, or rollbacks execute on active requests.
+System 3 (`src/systems/billing/`), the standalone wallet, credit-ledger, and checkout subsystem intentionally kept intact in the repository but completely unwired from HTTP routes, workers, `identity`, `workspace`, and `generation` while core domain architecture is consolidated; no credit holds, settlements, or rollbacks execute on active requests.
 _Avoid_: Deleted billing, active credit hold

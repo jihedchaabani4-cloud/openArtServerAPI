@@ -32,13 +32,13 @@ import {
 import healthRouter from "../../../src/api/probes/health.js";
 import readyRouter, { _resetReadinessCacheForTest } from "../../../src/api/probes/ready.js";
 import { rateLimitRedisConnection, redisConnection, workerRedisConnection } from "#shared/redis";
-import { StorageService } from "../../../src/systems/media/internal/media/storage/StorageService.js";
+import { StorageService } from "../../../src/systems/workspace/internal/media/storage/StorageService.js";
 import http from "node:http";
 import express from "express";
-import { assetsRouter, mediaRouter } from "#media/api";
+import { assetsRouter, mediaRouter } from "#workspace/api";
 import { projectsRouter } from "#workspace/api";
 import { v1NotFoundHandler, v1ErrorHandler } from "../../../src/api/v1/middleware/v1ErrorHandler.js";
-import { AssetAuthorizationService } from "#media/tools";
+import { AssetAuthorizationService } from "#workspace/tools";
 import {
   assertSecurityConfiguredForEnvironment,
   assetService,

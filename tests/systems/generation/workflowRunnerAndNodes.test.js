@@ -23,7 +23,7 @@ import {
 } from "../../../src/systems/models/internal/runtime/providerRuntimeRegistry.js";
 import { getModelBindings } from "../../../src/systems/models/internal/registry/modelRegistry.js";
 import { randomUUID } from "node:crypto";
-import { failWorkflowPendingMedia } from "../../../src/systems/media/internal/media/services/MediaLifecycleService.js";
+import { failWorkflowPendingMedia } from "../../../src/systems/workspace/internal/media/services/MediaLifecycleService.js";
 
 after(async () => {
   try {

@@ -2,6 +2,7 @@ import {
   ModelsSystemError,
   ProviderRequestError,
   ProviderTransientError,
+  ProviderContentPolicyError,
   UnsupportedCapabilityError,
   OutputContractViolationError,
 } from "../errors.js";
@@ -172,15 +173,16 @@ export function normalizeError(err, context = {}) {
   // 1. Check if already one of our typed errors or circuit breaker open
   if (
     err instanceof UnsupportedCapabilityError ||
-    err instanceof OutputContractViolationError
+    err instanceof OutputContractViolationError ||
+    err instanceof ProviderContentPolicyError
   ) {
     return err;
   }
 
-  if (err.code === StandardErrorCodes.CIRCUIT_BREAKER_OPEN) {
+  if (err.code === StandardErrorCodes.CIRCUIT_BREAKER_OPEN || err.code === "MISSING_CREDENTIAL") {
     err.retryable = false;
-    err.statusCode = 503;
-    err.category = err.category || "UPSTREAM_FAULT";
+    err.statusCode = err.code === "MISSING_CREDENTIAL" ? 401 : 503;
+    err.category = err.category || (err.code === "MISSING_CREDENTIAL" ? "CONFIGURATION_ERROR" : "UPSTREAM_FAULT");
     return err;
   }
 

@@ -57,8 +57,17 @@ export async function run({ binding, payload = {}, credential, timeoutMs, option
     });
   }
 
-  const controller = resolvedTimeoutMs ? new AbortController() : null;
+  const controller = resolvedTimeoutMs || options.abortSignal ? new AbortController() : null;
+  let onExternalAbort = null;
   if (controller) {
+    if (options.abortSignal) {
+      if (options.abortSignal.aborted) {
+        controller.abort();
+      } else {
+        onExternalAbort = () => controller.abort();
+        options.abortSignal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+    }
     sdkPayload.config = {
       ...(sdkPayload.config || {}),
       abortSignal: controller.signal,
@@ -104,6 +113,9 @@ export async function run({ binding, payload = {}, credential, timeoutMs, option
       throw err;
     } finally {
       if (timer) clearTimeout(timer);
+      if (onExternalAbort && options.abortSignal) {
+        options.abortSignal.removeEventListener("abort", onExternalAbort);
+      }
     }
   };
 

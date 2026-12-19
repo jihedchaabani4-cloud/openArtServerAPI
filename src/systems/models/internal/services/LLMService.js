@@ -17,7 +17,7 @@ function run(modelFamily, semanticParams = {}, options = {}) {
   return runInternal(modelFamily, semanticParams, { ...options, model });
 }
 
-async function runWithTimeout(promiseFactory, timeoutMs, model) {
+async function runWithTimeout(promiseFactory, timeoutMs, model, abortController = null) {
   if (!(typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0)) {
     return await promiseFactory();
   }
@@ -27,6 +27,7 @@ async function runWithTimeout(promiseFactory, timeoutMs, model) {
 
   const timeoutPromise = new Promise((_, reject) => {
     timer = setTimeout(() => {
+      abortController?.abort();
       const err = new ProviderTransientError(
         `LLM request for model "${model}" timed out after ${timeoutMs}ms`
       );
@@ -168,6 +169,11 @@ export class LLMService {
             reason: internalReason,
           };
 
+      const abortController = resolvedTimeoutMs !== null ? new AbortController() : null;
+      const runOptionsWithSignal = abortController
+        ? { ...runOptions, abortSignal: runOptions.abortSignal || abortController.signal }
+        : runOptions;
+
       result = await runWithTimeout(
         () =>
           run(
@@ -177,10 +183,11 @@ export class LLMService {
               images,
               temperature,
             },
-            runOptions
+            runOptionsWithSignal
           ),
         resolvedTimeoutMs,
-        model
+        model,
+        abortController
       );
     } catch (err) {
       const durationMs = Math.round(performance.now() - startTime);

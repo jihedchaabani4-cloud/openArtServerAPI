@@ -35,6 +35,7 @@ import {
 import {
   createAssetPlaceholderAtomic,
   appendMediaToAsset,
+  createCharacterSheetPlaceholderAtomic,
   resolveMediaMetadata,
   assertAllowedMediaType,
   getAssetById,
@@ -917,6 +918,7 @@ export class GenerationV1Service {
     validateModelInputs = defaultValidateModelInputs,
     createPlaceholder = createAssetPlaceholderAtomic,
     appendMedia = appendMediaToAsset,
+    createCharacterSheetPlaceholder = createCharacterSheetPlaceholderAtomic,
     redis = undefined,
   } = {}) {
     this.db = db;
@@ -931,6 +933,7 @@ export class GenerationV1Service {
     this.validateModelInputs = validateModelInputs;
     this.createPlaceholder = createPlaceholder;
     this.appendMedia = appendMedia;
+    this.createCharacterSheetPlaceholder = createCharacterSheetPlaceholder;
     this.redis = redis !== undefined ? redis : (envConfig.isTest ? null : redisConnection);
     this._inFlightEditAssets = new Set();
   }
@@ -1965,27 +1968,18 @@ export class GenerationV1Service {
       try {
         if (resolvedOperation === "character_sheet") {
           const requestedMediaId = randomUUID();
-          const createdMedia = await this.db.media.createMedia({
-            id: requestedMediaId,
-            project_id: resolvedProjectId,
-            user_id: userId,
-            step_id: resolvedStepId,
-            media_type: "image",
-            status: "processing",
-            url: null,
+          const created = await this.createCharacterSheetPlaceholder(this.db, {
+            characterId: cleanCharacterId,
+            mediaId: requestedMediaId,
+            projectId: resolvedProjectId,
+            userId,
+            stepId: resolvedStepId,
             width,
             height,
-            generation_config: initialGenerationConfig,
+            generationConfig: initialGenerationConfig,
           });
-          persistedMediaId = createdMedia?.id || requestedMediaId;
+          persistedMediaId = created?.mediaId || requestedMediaId;
           persistedMediaIds = [persistedMediaId];
-          if (typeof this.db?.characterMedia?.attachMedia === "function") {
-            await this.db.characterMedia.attachMedia({
-              characterId: cleanCharacterId,
-              mediaId: persistedMediaId,
-              role: "sheet",
-            });
-          }
         } else if (cleanAssetId) {
           const requestedMediaId = randomUUID();
           const appended = await this.appendMedia(this.db, {

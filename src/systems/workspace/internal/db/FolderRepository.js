@@ -269,60 +269,6 @@ export class FolderRepository {
   }
 
   /**
-   * Returns a map of folderId -> direct active asset count for all folders in a project.
-   */
-  async countAssetsByFolder(projectId) {
-    if (!projectId) return {};
-
-    const { data, error } = await this.client()
-      .from("assets")
-      .select("id, folder_id")
-      .eq("project_id", projectId)
-      .not("folder_id", "is", null)
-      .is("deleted_at", null);
-
-    if (error) throw error;
-
-    const counts = {};
-    for (const row of data || []) {
-      if (row.folder_id) {
-        counts[row.folder_id] = (counts[row.folder_id] || 0) + 1;
-      }
-    }
-    return counts;
-  }
-
-  /**
-   * Returns a map of folderId -> direct active (non-trashed) asset count for the specified folder IDs.
-   * Used by user-wide /v1/folders pagination and GET /v1/folders/:id hydration.
-   */
-  async countAssetsByFolderIds(folderIds = [], userId = null) {
-    const cleanIds = [...new Set((Array.isArray(folderIds) ? folderIds : []).filter(Boolean))];
-    if (cleanIds.length === 0) return {};
-
-    let query = this.client()
-      .from("assets")
-      .select("id, folder_id")
-      .in("folder_id", cleanIds)
-      .is("deleted_at", null);
-
-    if (userId) {
-      query = query.eq("user_id", userId);
-    }
-
-    const { data, error } = await query;
-    if (error) throw error;
-
-    const counts = {};
-    for (const row of data || []) {
-      if (row.folder_id) {
-        counts[row.folder_id] = (counts[row.folder_id] || 0) + 1;
-      }
-    }
-    return counts;
-  }
-
-  /**
    * Counts child folders directly under the given parentId.
    */
   async countChildren(folderId, userId) {
@@ -331,25 +277,6 @@ export class FolderRepository {
       .from(this.tableName)
       .select("id", { count: "exact", head: true })
       .eq("parent_id", folderId);
-
-    if (userId) {
-      query = query.eq("user_id", userId);
-    }
-
-    const { count, error } = await query;
-    if (error) throw error;
-    return count || 0;
-  }
-
-  /**
-   * Counts assets directly assigned to the given folderId.
-   */
-  async countAssetsIn(folderId, userId = null) {
-    if (!folderId) return 0;
-    let query = this.client()
-      .from("assets")
-      .select("id", { count: "exact", head: true })
-      .eq("folder_id", folderId);
 
     if (userId) {
       query = query.eq("user_id", userId);

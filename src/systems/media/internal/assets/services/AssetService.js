@@ -90,32 +90,6 @@ function createV1ParamError(message, param) {
     return err;
 }
 
-function collectFolderSubtreeIds(allProjectFolders, rootFolderId) {
-    const childrenByParent = new Map();
-    for (const folder of allProjectFolders || []) {
-        if (!folder?.id) continue;
-        const parentId = folder.parent_id ?? folder.parentId ?? null;
-        if (!parentId) continue;
-        if (!childrenByParent.has(parentId)) {
-            childrenByParent.set(parentId, []);
-        }
-        childrenByParent.get(parentId).push(folder.id);
-    }
-
-    const visited = new Set();
-    const queue = [rootFolderId];
-    while (queue.length > 0) {
-        const current = queue.shift();
-        if (!current || visited.has(current)) continue;
-        visited.add(current);
-        const kids = childrenByParent.get(current) || [];
-        for (const kid of kids) {
-            if (!visited.has(kid)) queue.push(kid);
-        }
-    }
-    return [...visited];
-}
-
 function buildUploadedMediaRowPayload({ uploadedItem, userId, projectId }) {
     const optionalMeta = extractOptionalMediaMetadata(uploadedItem);
     const mediaType =
@@ -1114,15 +1088,15 @@ export class AssetService {
 
                 if (includeDescendants === true) {
                     const targetFolderProjectId = resolvedProjectId || folderRecord?.project_id || null;
-                    const listFoldersByProject =
-                        typeof this.db?.folders?.listByProject === "function"
-                            ? this.db.folders.listByProject.bind(this.db.folders)
-                            : typeof this.folderService?.folderRepo?.listByProject === "function"
-                                ? this.folderService.folderRepo.listByProject.bind(this.folderService.folderRepo)
-                                : null;
-                    if (targetFolderProjectId && listFoldersByProject) {
-                        const allProjectFolders = await listFoldersByProject(targetFolderProjectId, userId);
-                        folderIds = collectFolderSubtreeIds(allProjectFolders, cleanFolderId);
+                    if (
+                        targetFolderProjectId &&
+                        typeof this.folderService?.getSubtreeFolderIds === "function"
+                    ) {
+                        folderIds = await this.folderService.getSubtreeFolderIds({
+                            folderId: cleanFolderId,
+                            projectId: targetFolderProjectId,
+                            userId,
+                        });
                     } else {
                         folderIds = [cleanFolderId];
                     }

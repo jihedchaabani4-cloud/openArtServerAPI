@@ -20,6 +20,7 @@ import {
   collectDescendantIds,
   getDepth,
 } from "./folderTree.js";
+import { createFolderQueryPort } from "./folderQuery.js";
 
 export { FolderError };
 
@@ -40,6 +41,8 @@ export class FolderService {
     assetMediaRepo = null,
     workflowMediaRepo = null,
     permanentDeleteWorkflow = null,
+    countAssetsByFolder = null,
+    countAssetsByFolderIds = null,
     resolveProjectId = null,
     maxDepth = envConfig.folderMaxDepth,
     maxFoldersPerProject = envConfig.folderMaxPerProject,
@@ -52,28 +55,15 @@ export class FolderService {
     this.mediaRepo = mediaRepo;
     this.assetMediaRepo = assetMediaRepo || workflowMediaRepo;
     this.permanentDeleteWorkflow = permanentDeleteWorkflow;
+    this.countAssetsByFolderFn = typeof countAssetsByFolder === "function" ? countAssetsByFolder : null;
+    this.countAssetsByFolderIdsFn = typeof countAssetsByFolderIds === "function" ? countAssetsByFolderIds : null;
     this.resolveProjectIdFn = typeof resolveProjectId === "function" ? resolveProjectId : null;
     this.maxDepth = Number.isFinite(maxDepth) && maxDepth > 0 ? maxDepth : 3;
     this.maxFoldersPerProject =
       Number.isFinite(maxFoldersPerProject) && maxFoldersPerProject > 0
         ? maxFoldersPerProject
         : 50;
-  }
-
-  /**
-   * Late-bind AssetService to avoid a constructor cycle
-   * (AssetService already depends on FolderService for moveToFolder).
-   */
-  setAssetService(assetService) {
-    this.assetService = assetService || null;
-  }
-
-  /**
-   * Late-bind owner-aware permanent workflow deletion handler (e.g. TrashService.permanentlyDeleteByWorkflowOwner)
-   * so failed-only character/element workflows inside deleted folders clean up their sidecar rows without cycles.
-   */
-  setPermanentDeleteWorkflow(handler) {
-    this.permanentDeleteWorkflow = typeof handler === "function" ? handler : null;
+    this._folderQuery = createFolderQueryPort({ folderRepo: this.folderRepo });
   }
 
   /**
@@ -194,11 +184,25 @@ export class FolderService {
     const folderIds = (folders || []).map((f) => f.id).filter(Boolean);
     if (folderIds.length === 0) return {};
 
+    if (this.countAssetsByFolderIdsFn) {
+      return this.countAssetsByFolderIdsFn(folderIds, userId);
+    }
+    if (typeof this.assetRepo?.countAssetsByFolderIds === "function") {
+      return this.assetRepo.countAssetsByFolderIds(folderIds, userId);
+    }
     if (typeof this.folderRepo?.countAssetsByFolderIds === "function") {
       return this.folderRepo.countAssetsByFolderIds(folderIds, userId);
     }
-    if (projectId && typeof this.folderRepo?.countAssetsByFolder === "function") {
-      return this.folderRepo.countAssetsByFolder(projectId, userId);
+    if (projectId) {
+      if (this.countAssetsByFolderFn) {
+        return this.countAssetsByFolderFn(projectId, userId);
+      }
+      if (typeof this.assetRepo?.countAssetsByFolder === "function") {
+        return this.assetRepo.countAssetsByFolder(projectId, userId);
+      }
+      if (typeof this.folderRepo?.countAssetsByFolder === "function") {
+        return this.folderRepo.countAssetsByFolder(projectId, userId);
+      }
     }
     return {};
   }
@@ -286,9 +290,17 @@ export class FolderService {
 
     await this._assertProjectOwned(projectId, userId);
 
+    const countByProjectFn = this.countAssetsByFolderFn
+      ? () => this.countAssetsByFolderFn(projectId, userId)
+      : typeof this.assetRepo?.countAssetsByFolder === "function"
+        ? () => this.assetRepo.countAssetsByFolder(projectId, userId)
+        : typeof this.folderRepo?.countAssetsByFolder === "function"
+          ? () => this.folderRepo.countAssetsByFolder(projectId, userId)
+          : async () => ({});
+
     const [folders, counts] = await Promise.all([
       this.folderRepo.listByProject(projectId, userId),
-      this.folderRepo.countAssetsByFolder(projectId, userId),
+      countByProjectFn(),
     ]);
 
     const items = folders.map((f) => this._toFolderDto(f, counts[f.id] || 0));
@@ -767,41 +779,21 @@ export class FolderService {
    * Validates that a folder exists, belongs to the user, and belongs to the specified project.
    */
   async assertFolderUsable(folderId, userId, projectId) {
-    if (folderId === null || folderId === undefined || folderId === "none") {
-      return null;
-    }
-
-    const folder = await this.folderRepo.findOwnedInProject(folderId.trim(), projectId, userId);
-    if (!folder) {
-      throw new FolderError(
-        `Folder ${folderId} not found in project ${projectId}`,
-        404,
-        "NOT_FOUND"
-      );
-    }
-
-    return folder;
+    return this._folderQuery.assertFolderUsable(folderId, userId, projectId);
   }
 
   /**
    * Validates that a folderId is a valid UUID and usable within a project.
    */
   async validateAndAssertUsable(folderId, userId, projectId) {
-    if (folderId === null || folderId === undefined) {
-      return null;
-    }
-    const trimmed = typeof folderId === "string" ? folderId.trim() : String(folderId);
-    if (!trimmed || ["none", "null", "undefined"].includes(trimmed.toLowerCase())) {
-      return null;
-    }
+    return this._folderQuery.validateAndAssertUsable(folderId, userId, projectId);
+  }
 
-    const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    if (!UUID_REGEX.test(trimmed)) {
-      throw new FolderError("folderId must be a valid UUID", 400, "VALIDATION_ERROR");
-    }
-
-    await this.assertFolderUsable(trimmed, userId, projectId);
-    return trimmed;
+  /**
+   * Resolves a folder ID plus every descendant folder ID in the same project.
+   */
+  async getSubtreeFolderIds({ folderId, projectId, userId } = {}) {
+    return this._folderQuery.getSubtreeFolderIds({ folderId, projectId, userId });
   }
 }
 export default FolderService;

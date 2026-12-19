@@ -2,6 +2,7 @@ import { describe, it, before, beforeEach, afterEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { LLMService, llmService } from "../../../src/systems/models/internal/services/LLMService.js";
 import { LlmNode } from "../../../src/systems/workflow-engine/internal/nodes/index.js";
+import { executeLLM } from "#models/tools";
 import { ElementAnalysisService } from "#media/tools";
 import { createElement, analyzeElement } from "../../../src/systems/media/internal/elements/controllers/elementController.js";
 import { elementService, db } from "../../../src/container.js";
@@ -64,7 +65,7 @@ describe("F1 — Element Analysis & LLMService Billing Context Boundary Tests", 
 
   // ── TEST 2: ElementAnalysisService throws BILLING_CONTEXT_MISSING when userId is omitted ──
   it("TEST 2: ElementAnalysisService propagates BILLING_CONTEXT_MISSING when userId is missing", async () => {
-    const analysisService = new ElementAnalysisService();
+    const analysisService = new ElementAnalysisService({ executeLLM });
     try {
       await analysisService.analyzeElement({
         imageUrls: ["https://cdn.example.com/item.png"],
@@ -77,6 +78,24 @@ describe("F1 — Element Analysis & LLMService Billing Context Boundary Tests", 
       assert.strictEqual(err.statusCode, 500);
       assert.strictEqual(err.category, "SERVER_FAULT");
     }
+  });
+
+  // ── TEST 2b: ElementAnalysisService fails closed with 501 when executeLLM port is omitted ──
+  it("TEST 2b: ElementAnalysisService fails closed with 501 VISION_ANALYSIS_UNAVAILABLE when unconfigured", async () => {
+    const analysisService = new ElementAnalysisService();
+    await assert.rejects(
+      () =>
+        analysisService.analyzeElement({
+          imageUrls: ["https://cdn.example.com/item.png"],
+          elementType: "object",
+          userId: "user-1",
+        }),
+      (err) => {
+        assert.strictEqual(err.code, "VISION_ANALYSIS_UNAVAILABLE");
+        assert.strictEqual(err.statusCode, 501);
+        return true;
+      }
+    );
   });
 
   // ── TEST 3: Element creation defaults auto_analyze=false (no surprise LLM charge) and forwards userId when auto_analyze=true ──

@@ -1018,7 +1018,7 @@ describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID
         }
     });
 
-    it("4. FolderRepository.countAssetsByFolder queries assets & excludes trashed assets while listIdsByFolderIds and countAssetsIn still include trashed assets", async () => {
+    it("4. AssetRepository.countAssetsByFolder excludes trashed assets while listIdsByFolderIds and countAssetsIn still include trashed assets (FolderRepository has zero assets queries)", async () => {
         const assetRows = [
             { id: "wf-f1-active", project_id: "proj-1", folder_id: "folder-1", user_id: "user-1", deleted_at: null },
             { id: "wf-f1-trashed", project_id: "proj-1", folder_id: "folder-1", user_id: "user-1", deleted_at: "2026-10-25T14:00:00.000Z" },
@@ -1040,13 +1040,17 @@ describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID
 
         try {
             const folderRepo = new FolderRepository(mockClient);
-            const wfRepo = new AssetRepository();
+            const wfRepo = new AssetRepository(mockClient);
 
-            const badgeCounts = await folderRepo.countAssetsByFolder("proj-1", "user-1");
+            assert.equal(folderRepo.countAssetsByFolder, undefined, "FolderRepository must not query public.assets");
+            assert.equal(folderRepo.countAssetsByFolderIds, undefined, "FolderRepository must not query public.assets");
+            assert.equal(folderRepo.countAssetsIn, undefined, "FolderRepository must not query public.assets");
+
+            const badgeCounts = await wfRepo.countAssetsByFolder("proj-1");
             assert.deepEqual(
                 badgeCounts,
                 { "folder-1": 1 },
-                "countAssetsByFolder must exclude trashed workflows from UI folder badge counts"
+                "AssetRepository.countAssetsByFolder must exclude trashed assets from UI folder badge counts"
             );
 
             const cascadeIds = await wfRepo.listIdsByFolderIds({
@@ -1057,14 +1061,14 @@ describe("T2: Reader Filtering Excludes Trashed Workflows While Preserving By-ID
             assert.deepEqual(
                 cascadeIds.sort(),
                 ["wf-f1-active", "wf-f1-trashed", "wf-f2-trashed"].sort(),
-                "WorkflowRepository.listIdsByFolderIds must still include trashed workflows for folder tree deletion"
+                "AssetRepository.listIdsByFolderIds must still include trashed assets for folder tree deletion"
             );
 
-            const directCount = await folderRepo.countAssetsIn("folder-1", "user-1");
+            const directCount = await wfRepo.countAssetsIn("folder-1", "user-1");
             assert.equal(
                 directCount,
                 2,
-                "FolderRepository.countAssetsIn must still include trashed workflows"
+                "AssetRepository.countAssetsIn must still include trashed assets"
             );
         } finally {
             supabase.from = origSupabaseFrom;

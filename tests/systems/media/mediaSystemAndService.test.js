@@ -295,6 +295,7 @@ describe("System 4: Media & Storage — System Unit Tests", () => {
                 "createAsset",
                 "createAssetPlaceholderAtomic",
                 "createCharacter",
+                "createCharacterSheetPlaceholderAtomic",
                 "createElement",
                 "createMediaInAsset",
                 "createPendingMedia",

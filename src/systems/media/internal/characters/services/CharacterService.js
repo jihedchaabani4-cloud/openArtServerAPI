@@ -16,6 +16,7 @@ import {
     ValidationError as SharedValidationError,
     createLogger,
     parsePaginationParams,
+    toMediaIdList,
 } from "#shared";
 import { characterMediaRepository } from "../db/CharacterMediaRepository.js";
 import { hasInFlightMedia } from "../../media/tools.js";
@@ -25,7 +26,6 @@ import { CharactersError } from "../errors.js";
 import {
     assertOwns as defaultAssertOwns,
     assertOwnsAny as defaultAssertOwnsAny,
-    toMediaIdList,
 } from "#identity/tools";
 
 export { toV1CharacterDto, toV1CharacterMediaItem };

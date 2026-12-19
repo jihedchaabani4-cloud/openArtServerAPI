@@ -77,6 +77,7 @@ describe("System 8: Workspace — Sealed Public Surface Contract", () => {
             "WorkspaceValidationError",
             "assertProjectAccess",
             "configureWorkspace",
+            "createFolderQueryPort",
             "ensureDefaultProject",
             "moveItemToTrash",
             "resolveProjectId",

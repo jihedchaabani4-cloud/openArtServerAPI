@@ -183,6 +183,7 @@ export {
     addCharacterMedia,
     removeCharacterMedia,
     setCharacterSheetMedia,
+    createCharacterSheetPlaceholderAtomic,
     getCharacterPromptContext,
     validateCharacterExists,
     CHARACTER_SHEET_UPLOAD_POLICY,

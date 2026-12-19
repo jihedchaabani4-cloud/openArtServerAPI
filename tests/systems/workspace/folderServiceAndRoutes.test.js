@@ -2,7 +2,7 @@ import { describe, it, beforeEach, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { FolderService, FolderError, FolderRepository } from "#workspace/tools";
 import { indexById, indexChildren, getAncestorIds, getDepth, getSubtreeHeight, collectDescendantIds, wouldCreateCycle, wouldExceedDepth, depthForNewChild } from "../../../src/systems/workspace/internal/services/folderTree.js";
-import { MediaConflictError } from "#media/tools";
+import { MediaConflictError, AssetRepository } from "#media/tools";
 import { assetsRouter } from "#media/api";
 import { foldersRouter, projectsRouter } from "#workspace/api";
 import { v1ErrorHandler, v1NotFoundHandler } from "../../../src/api/v1/middleware/v1ErrorHandler.js";
@@ -1514,8 +1514,12 @@ describe("FolderRepository Integration & Isolation (Task F-T3)", () => {
   });
 
   describe("Counting Helpers", () => {
-    it("countAssetsByFolder returns grouped folder counts for project workflows", async () => {
-      const counts = await repo.countAssetsByFolder("proj-A", "user-A");
+    it("AssetRepository.countAssetsByFolder returns grouped folder counts for project assets (FolderRepository has zero assets queries)", async () => {
+      assert.equal(repo.countAssetsByFolder, undefined);
+      assert.equal(repo.countAssetsByFolderIds, undefined);
+      assert.equal(repo.countAssetsIn, undefined);
+      const assetRepo = new AssetRepository(createMockClient());
+      const counts = await assetRepo.countAssetsByFolder("proj-A");
       assert.deepEqual(counts, {
         "folder-A1": 2,
         "folder-A2": 1,
@@ -1527,8 +1531,9 @@ describe("FolderRepository Integration & Isolation (Task F-T3)", () => {
       assert.equal(count, 1);
     });
 
-    it("countAssetsIn returns count of assets directly in folder", async () => {
-      const count = await repo.countAssetsIn("folder-A1", "user-A");
+    it("AssetRepository.countAssetsIn returns count of assets directly in folder", async () => {
+      const assetRepo = new AssetRepository(createMockClient());
+      const count = await assetRepo.countAssetsIn("folder-A1", "user-A");
       assert.equal(count, 2);
     });
 
@@ -1598,10 +1603,10 @@ describe("Folder Routes HTTP Acceptance & Security (/v1/folders)", () => {
     origCreate = db.folders.create;
     origUpdateOwned = db.folders.updateOwned;
     origDeleteOwned = db.folders.deleteOwned;
-    origCountAssetsByFolder = db.folders.countAssetsByFolder;
-    origCountAssetsByFolderIds = db.folders.countAssetsByFolderIds;
+    origCountAssetsByFolder = db.assets.countAssetsByFolder;
+    origCountAssetsByFolderIds = db.assets.countAssetsByFolderIds;
     origCountChildren = db.folders.countChildren;
-    origCountAssetsIn = db.folders.countAssetsIn;
+    origCountAssetsIn = db.assets.countAssetsIn;
 
     origGetUser = supabase.auth.getUser;
     supabase.auth.getUser = async (token) => {
@@ -1624,7 +1629,7 @@ describe("Folder Routes HTTP Acceptance & Security (/v1/folders)", () => {
   });
 
   after(async () => {
-    folderService.setAssetService(origAssetService);
+    folderService.assetService = origAssetService;
     db.assets.softDeleteAssets = origSoftDeleteAssets;
     db.projects.findByUser = origFindByUser;
     db.projects.findOwnedProject = origFindOwnedProject;
@@ -1638,10 +1643,10 @@ describe("Folder Routes HTTP Acceptance & Security (/v1/folders)", () => {
     db.folders.create = origCreate;
     db.folders.updateOwned = origUpdateOwned;
     db.folders.deleteOwned = origDeleteOwned;
-    db.folders.countAssetsByFolder = origCountAssetsByFolder;
-    db.folders.countAssetsByFolderIds = origCountAssetsByFolderIds;
+    db.assets.countAssetsByFolder = origCountAssetsByFolder;
+    db.assets.countAssetsByFolderIds = origCountAssetsByFolderIds;
     db.folders.countChildren = origCountChildren;
-    db.folders.countAssetsIn = origCountAssetsIn;
+    db.assets.countAssetsIn = origCountAssetsIn;
     supabase.auth.getUser = origGetUser;
     try {
       await redisConnection?.quit().catch(() => redisConnection?.disconnect());
@@ -1799,7 +1804,7 @@ describe("Folder Routes HTTP Acceptance & Security (/v1/folders)", () => {
       }
       return inserted;
     };
-    db.folders.countAssetsByFolder = async (projectId) => {
+    db.assets.countAssetsByFolder = async (projectId) => {
       const map = {};
       for (const wf of workflows) {
         if (wf.project_id === projectId && wf.folder_id) {
@@ -1808,7 +1813,7 @@ describe("Folder Routes HTTP Acceptance & Security (/v1/folders)", () => {
       }
       return map;
     };
-    db.folders.countAssetsByFolderIds = async (folderIds, userId) => {
+    db.assets.countAssetsByFolderIds = async (folderIds, userId) => {
       const map = {};
       for (const wf of workflows) {
         if (wf.folder_id && folderIds.includes(wf.folder_id) && (!userId || wf.user_id === userId)) {
@@ -1819,10 +1824,10 @@ describe("Folder Routes HTTP Acceptance & Security (/v1/folders)", () => {
     };
     db.folders.countChildren = async (folderId, userId) =>
       folders.filter((f) => f.parent_id === folderId && f.user_id === userId).length;
-    db.folders.countAssetsIn = async (folderId) =>
+    db.assets.countAssetsIn = async (folderId) =>
       workflows.filter((wf) => wf.folder_id === folderId).length;
 
-    folderService.setAssetService({
+    folderService.assetService = {
       listOwnedAssetIdsInFolders: async ({ folderIds, projectId }) =>
         workflows.filter((wf) => wf.project_id === projectId && folderIds.includes(wf.folder_id)).map((wf) => wf.id),
       unlinkAssetsFromFolders: async ({ assetIds, folderIds, projectId }) => {
@@ -1835,7 +1840,7 @@ describe("Folder Routes HTTP Acceptance & Security (/v1/folders)", () => {
         }
         return { asset_ids: unlinked, workflow_ids: unlinked, count: unlinked.length };
       },
-    });
+    };
   });
 
   describe("Authentication & Boundary Hardening", () => {

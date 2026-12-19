@@ -476,6 +476,78 @@ export class AssetRepository {
         return (data || []).map((row) => row.id).filter(Boolean);
     }
 
+    /**
+     * Returns a map of folderId -> direct active (non-trashed) asset count for all folders in a project.
+     */
+    async countAssetsByFolder(projectId) {
+        if (!projectId) return {};
+
+        const { data, error } = await this.client()
+            .from(this.tableName)
+            .select("id, folder_id")
+            .eq("project_id", projectId)
+            .not("folder_id", "is", null)
+            .is("deleted_at", null);
+
+        if (error) throw error;
+
+        const counts = {};
+        for (const row of data || []) {
+            if (row.folder_id) {
+                counts[row.folder_id] = (counts[row.folder_id] || 0) + 1;
+            }
+        }
+        return counts;
+    }
+
+    /**
+     * Returns a map of folderId -> direct active (non-trashed) asset count for the specified folder IDs.
+     */
+    async countAssetsByFolderIds(folderIds = [], userId = null) {
+        const cleanIds = [...new Set((Array.isArray(folderIds) ? folderIds : []).filter(Boolean))];
+        if (cleanIds.length === 0) return {};
+
+        let query = this.client()
+            .from(this.tableName)
+            .select("id, folder_id")
+            .in("folder_id", cleanIds)
+            .is("deleted_at", null);
+
+        if (userId) {
+            query = query.eq("user_id", userId);
+        }
+
+        const { data, error } = await query;
+        if (error) throw error;
+
+        const counts = {};
+        for (const row of data || []) {
+            if (row.folder_id) {
+                counts[row.folder_id] = (counts[row.folder_id] || 0) + 1;
+            }
+        }
+        return counts;
+    }
+
+    /**
+     * Counts assets directly assigned to the given folderId (including trashed assets).
+     */
+    async countAssetsIn(folderId, userId = null) {
+        if (!folderId) return 0;
+        let query = this.client()
+            .from(this.tableName)
+            .select("id", { count: "exact", head: true })
+            .eq("folder_id", folderId);
+
+        if (userId) {
+            query = query.eq("user_id", userId);
+        }
+
+        const { count, error } = await query;
+        if (error) throw error;
+        return count || 0;
+    }
+
     async listProjectAssets(projectId, { folderIds = null, folderIdNull = false, limit = 50, cursor = null } = {}) {
         let query = this.client()
             .from(this.tableName)

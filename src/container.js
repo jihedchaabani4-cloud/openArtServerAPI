@@ -9,6 +9,7 @@ import {
     FolderRepository,
     ProjectService,
     FolderService,
+    createFolderQueryPort,
     TrashService,
     configureWorkspace,
     ensureDefaultProject,
@@ -21,6 +22,7 @@ import {
     configureGeneration,
 } from "#generation/tools";
 import { configureWorkflowAdapters } from "#workflow-engine/tools";
+import { executeLLM } from "#models/tools";
 import * as mediaTools from "#media/tools";
 const {
     MediaRepository,
@@ -388,21 +390,15 @@ export const workflowDispatcher = new WorkflowDispatchService();
 // ─── Domain & Platform Services ──────────────────────────────────────────────
 export const mediaUploadService = new MediaUploadService({ storageService });
 
-export const folderService = new FolderService({
-    folderRepo: db.folders,
-    projectRepo: db.projects,
-    assetRepo: db.assets,
-    mediaRepo: db.media,
-    assetMediaRepo: db.assetMedia,
-});
+const folderQueryPort = createFolderQueryPort({ folderRepo: db.folders });
+
 export const assetService = new AssetService({
     db,
     storageService,
-    folderService,
+    folderService: folderQueryPort,
     mediaUploadService,
     resolveProjectId: resolveProjectIdHook,
 });
-folderService.setAssetService(assetService);
 export const assetMediaService = assetService.mediaService;
 export const mediaService = new MediaService({
     db,
@@ -439,6 +435,7 @@ export const elementService = new ElementService({
         elementRepo: db.elements,
         elementMediaRepo: db.elementMedia,
         mediaRepo: db.media,
+        executeLLM,
     }),
 });
 configureElements({ elementService, elementMediaService });
@@ -447,9 +444,17 @@ export const trashService = new TrashService({
     db,
     assetService,
 });
-folderService.setPermanentDeleteWorkflow(({ assetId, workflowId, userId, req = null }) =>
-    trashService.permanentlyDeleteByWorkflowOwner({ workflowId: assetId || workflowId, userId, req })
-);
+
+export const folderService = new FolderService({
+    folderRepo: db.folders,
+    projectRepo: db.projects,
+    assetRepo: db.assets,
+    assetService,
+    mediaRepo: db.media,
+    assetMediaRepo: db.assetMedia,
+    permanentDeleteWorkflow: ({ assetId, workflowId, userId, req = null }) =>
+        trashService.permanentlyDeleteByWorkflowOwner({ workflowId: assetId || workflowId, userId, req }),
+});
 
 export const projectService = new ProjectService({
     projectRepo: db.projects,
@@ -467,13 +472,11 @@ configureCharacters({ characterService, characterMediaService });
 configureAssets({
     db,
     assetService,
-    trashService,
     resolveProjectId: resolveProjectIdHook,
 });
 configureMedia({
     db,
     assetService,
-    trashService,
     storageService,
     mediaUploadService,
     mediaService,

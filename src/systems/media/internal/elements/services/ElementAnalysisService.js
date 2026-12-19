@@ -3,15 +3,14 @@
  * ElementAnalysisService.js
  * Standalone AI Vision Analysis & Taste Profile Service.
  * Handles element media retrieval directly from `element_media`, multimodal LLM vision
- * inspection via #models/tools `executeLLM`, JSON schema extraction, and `element` persistence.
- * Zero dependency on `public.workflow` or `public.workflow_media`.
+ * inspection via injected `executeLLM` / `executeVisionLLM` port, JSON schema extraction, and `element` persistence.
+ * Zero dependency on `public.workflow`, `public.workflow_media`, or `#models/tools`.
  */
 
 import elementRepository from "../db/ElementRepository.js";
 import elementMediaRepository from "../db/ElementMediaRepository.js";
-import { executeLLM } from "#models/tools";
 import { createLogger } from "#shared";
-import { ElementsValidationError } from "../errors.js";
+import { ElementsError, ElementsValidationError } from "../errors.js";
 
 const logger = createLogger("elements:analysis");
 
@@ -61,10 +60,14 @@ export class ElementAnalysisService {
     elementRepo = elementRepository,
     elementMediaRepo = elementMediaRepository,
     mediaRepo = null,
+    executeLLM = null,
+    executeVisionLLM = null,
   } = {}) {
     this.elementRepo = elementRepo || elementRepository;
     this.elementMediaRepo = elementMediaRepo || elementMediaRepository;
     this.mediaRepo = mediaRepo;
+    const resolvedExecutor = executeVisionLLM || executeLLM || null;
+    this.executeLLM = typeof resolvedExecutor === "function" ? resolvedExecutor : null;
   }
 
   /**
@@ -226,13 +229,26 @@ export class ElementAnalysisService {
   }
 
   /**
-   * Delegates Vision LLM analysis to general LLMService
+   * Delegates Vision LLM analysis to injected vision executor port (fails closed with 501 when unconfigured).
    */
   async runVisionLLMAnalysis(imageUrls, mode, userId = null) {
+    if (typeof this.executeLLM !== "function") {
+      throw new ElementsError(
+        "VISION_ANALYSIS_UNAVAILABLE",
+        "Element vision analysis is not configured in this host environment.",
+        {
+          type: "OPERATIONAL",
+          category: "SERVER_FAULT",
+          statusCode: 501,
+          retryable: false,
+        }
+      );
+    }
+
     const systemInstructions = ELEMENT_TYPE_PROMPTS[mode] || DEFAULT_TYPE_PROMPT;
     const promptText = "Analyze the attached reference images and return the requested JSON object matching the schema.";
 
-    const result = await executeLLM({
+    const result = await this.executeLLM({
       images: imageUrls,
       prompt: promptText,
       systemInstruction: systemInstructions,

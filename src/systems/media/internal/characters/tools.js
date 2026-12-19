@@ -721,6 +721,100 @@ export async function validateCharacterExists({ characterId, userId = null } = {
     return true;
 }
 
+/**
+ * Atomically creates a processing `public.media` placeholder row and attaches it to
+ * `public.character_media` with `role: "sheet"`. If attachment fails, deletes the
+ * placeholder media row so no orphan row remains.
+ *
+ * @param {object} db - Optional db handle (`{ media, characterMedia }`) for tests/container
+ * @param {object} params
+ * @param {string} params.characterId
+ * @param {string} [params.mediaId]
+ * @param {string} params.projectId
+ * @param {string} params.userId
+ * @param {string} [params.stepId="character_sheet"]
+ * @param {number|null} [params.width=null]
+ * @param {number|null} [params.height=null]
+ * @param {object|null} [params.generationConfig=null]
+ * @returns {Promise<{ mediaId: string, characterId: string, media: object|null }>}
+ */
+export async function createCharacterSheetPlaceholderAtomic(
+    db = {},
+    {
+        characterId,
+        mediaId = null,
+        projectId,
+        userId,
+        stepId = "character_sheet",
+        width = null,
+        height = null,
+        generationConfig = null,
+    } = {}
+) {
+    if (!isNonEmptyString(characterId)) {
+        throw new CharactersValidationError("characterId is required to create a character sheet placeholder", {
+            field: "characterId",
+        });
+    }
+    if (!isNonEmptyString(projectId)) {
+        throw new CharactersValidationError("projectId is required to create a character sheet placeholder", {
+            field: "projectId",
+        });
+    }
+    if (!isNonEmptyString(userId)) {
+        throw new CharactersValidationError("userId is required to create a character sheet placeholder", {
+            field: "userId",
+        });
+    }
+
+    const mediaRepo = db?.media || getMediaRepositorySafe();
+    if (!mediaRepo || typeof mediaRepo.createMedia !== "function") {
+        throw new CharactersError(
+            "CHARACTERS_CONFIGURATION_ERROR",
+            "MediaRepository is required to create a character sheet placeholder",
+            { type: "PROGRAMMER", category: "SERVER_FAULT", statusCode: 500 }
+        );
+    }
+
+    const charMediaRepo = db?.characterMedia || characterMediaRepository;
+    const payload = {
+        ...(mediaId ? { id: mediaId } : {}),
+        project_id: projectId,
+        user_id: userId,
+        step_id: stepId,
+        media_type: "image",
+        status: "processing",
+        url: null,
+        width,
+        height,
+        generation_config: generationConfig,
+    };
+
+    const createdMedia = await mediaRepo.createMedia(payload);
+    const persistedMediaId = createdMedia?.id || mediaId;
+
+    if (charMediaRepo && typeof charMediaRepo.attachMedia === "function") {
+        try {
+            await charMediaRepo.attachMedia({
+                characterId,
+                mediaId: persistedMediaId,
+                role: "sheet",
+            });
+        } catch (attachErr) {
+            if (persistedMediaId && typeof mediaRepo.deleteById === "function") {
+                await mediaRepo.deleteById(persistedMediaId).catch(() => {});
+            }
+            throw attachErr;
+        }
+    }
+
+    return {
+        mediaId: persistedMediaId,
+        characterId,
+        media: createdMedia || null,
+    };
+}
+
 export {
     CHARACTER_SHEET_UPLOAD_POLICY,
     CHARACTER_DETAIL_UPLOAD_POLICY,

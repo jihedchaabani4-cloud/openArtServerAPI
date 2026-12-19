@@ -18,6 +18,7 @@ import {
 import { toV1AssetDto, toV1AssetVersionDto } from "../../../src/systems/media/internal/assets/tools.js";
 import * as assetsController from "../../../src/systems/media/internal/assets/controllers/assetsController.js";
 import { encodeCursor, decodeCursor } from "#shared";
+import { createFolderQueryPort } from "#workspace/tools";
 import { configureOwnershipResolvers } from "#identity/tools";
 import { createOwnershipResolvers } from "../../../src/container.js";
 
@@ -1389,6 +1390,7 @@ describe("Ticket #36 (T4) — /v1/assets Repositories, DTOs, Services & v1 Contr
         const service = new AssetService({
             db,
             storageService,
+            folderService: createFolderQueryPort({ folderRepo: db.folders }),
             mediaUploadService,
             resolveProjectId: async ({ userId, projectId, folderId }) => {
                 if (projectId === "default" || (!projectId && !folderId)) {

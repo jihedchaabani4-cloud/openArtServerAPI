@@ -10,6 +10,7 @@ import { ProjectRepository, projectRepository } from "../internal/db/ProjectRepo
 import { FolderRepository } from "../internal/db/FolderRepository.js";
 import { ProjectService } from "../internal/services/ProjectService.js";
 import { FolderService } from "../internal/services/FolderService.js";
+import { createFolderQueryPort } from "../internal/services/folderQuery.js";
 import { TrashService } from "../internal/services/TrashService.js";
 
 import {
@@ -144,6 +145,7 @@ export async function moveItemToTrash({ userId, itemType = "asset", itemId, tras
 export {
     ProjectService,
     FolderService,
+    createFolderQueryPort,
     TrashService,
     ProjectRepository,
     FolderRepository,

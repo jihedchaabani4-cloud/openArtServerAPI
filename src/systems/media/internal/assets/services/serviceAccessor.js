@@ -5,7 +5,6 @@
  */
 const _services = {
     assetService: null,
-    trashService: null,
     resolveProjectId: null,
     db: null,
 };

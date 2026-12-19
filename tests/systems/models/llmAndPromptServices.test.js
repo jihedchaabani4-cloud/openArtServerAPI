@@ -168,7 +168,7 @@ describe("LLMService NoCharge Defense & UserId Enforcement (Task T5)", () => {
     };
 
     try {
-      const service = new ElementAnalysisService();
+      const service = new ElementAnalysisService({ executeLLM });
       await service.analyzeElement({
         imageUrls: ["https://cdn.example.com/ref.png"],
         elementType: "style",

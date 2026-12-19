@@ -553,6 +553,99 @@ function checkRuleR19(f) {
   return hits;
 }
 
+const R20_PENDING_SYSTEMS = new Set([
+  'workspace',
+  'generation',
+  'workflow-engine',
+  'models',
+  'identity',
+]);
+
+function loadTestFiles(rootDir = ROOT) {
+  const testSystemsDir = path.join(rootDir, 'tests', 'systems');
+  const files = [];
+  function walkTests(dir) {
+    if (!fs.existsSync(dir)) return;
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (e.name !== 'node_modules' && e.name !== '.git') walkTests(full);
+      } else if (/\.(c|m)?js$/.test(e.name)) {
+        const text = fs.readFileSync(full, 'utf8');
+        files.push({
+          rel: path.relative(rootDir, full).split(path.sep).join('/'),
+          text,
+          lines: text.split(/\r?\n/),
+        });
+      }
+    }
+  }
+  walkTests(testSystemsDir);
+  return files.sort((a, b) => a.rel.localeCompare(b.rel));
+}
+
+function checkRuleR20(files, opts = {}) {
+  // R20: Public-seam-only tests inside tests/systems/<sys>/** (ADR-0020).
+  // Dormant billing is skipped per ADR-0018; systems in R20_PENDING_SYSTEMS are skipped until Waves 2-5 migrate them.
+  const pendingSystems = opts.pendingSystems || R20_PENDING_SYSTEMS;
+  const violations = [];
+
+  for (const f of files) {
+    const match = f.rel.match(/^tests\/systems\/([^/]+)\//);
+    if (!match) continue;
+    const sys = match[1];
+    if (sys === 'billing' || pendingSystems.has(sys)) continue;
+
+    const specs = [...specifiers(f)];
+    const seenLines = new Set(specs.map((s) => `${s.line}:${s.spec}`));
+    const multilineRe = /(?:import|require)\(\s*\r?\n\s*['"]([^'"]+)['"]/g;
+    let mm;
+    while ((mm = multilineRe.exec(f.text))) {
+      const line = f.text.slice(0, mm.index).split(/\r?\n/).length;
+      const key = `${line}:${mm[1]}`;
+      if (!seenLines.has(key)) {
+        seenLines.add(key);
+        specs.push({ spec: mm[1], line, text: mm[0].replace(/\s+/g, ' ') });
+      }
+    }
+
+    for (const s of specs) {
+      const resolved = s.spec.startsWith('.')
+        ? path.posix.normalize(path.posix.join(path.posix.dirname(f.rel), s.spec))
+        : null;
+      const isInternalImport =
+        /^#[^/]+\/internal(?:\/|$)/.test(s.spec) ||
+        /(?:^|\/)src\/systems\/[^/]+\/internal(?:\/|$)/.test(s.spec) ||
+        Boolean(resolved && /^src\/systems\/[^/]+\/internal(?:\/|$)/.test(resolved));
+      const isContainerImport =
+        /^#container(?:\.js)?$/.test(s.spec) ||
+        /(?:^|\/)src\/container(?:\.c?js)?$/.test(s.spec) ||
+        Boolean(resolved && /^src\/container(?:\.c?js)?$/.test(resolved));
+
+      if (isInternalImport || isContainerImport) {
+        violations.push({
+          rule: 'R20',
+          key: `R20|${f.rel}`,
+          detail: `${f.rel}:${s.line}  ${s.text.trim().slice(0, 110)}`,
+        });
+      }
+    }
+
+    f.lines.forEach((line, i) => {
+      if (isComment(line)) return;
+      if (/\breadFileSync\b|\breadFile\s*\(/.test(line) || /\bprocess\.exit\s*\(/.test(line)) {
+        violations.push({
+          rule: 'R20',
+          key: `R20|${f.rel}`,
+          detail: `${f.rel}:${i + 1}  ${line.trim().slice(0, 110)}`,
+        });
+      }
+    });
+  }
+
+  return violations;
+}
+
 /**
  * Finds static import cycles across codebase files.
  */
@@ -920,6 +1013,9 @@ function collect() {
     });
   }
 
+  // R20: Public-seam-only system tests (ADR-0020)
+  violations.push(...checkRuleR20(loadTestFiles()));
+
   return { files, violations, note: mig.note };
 }
 
@@ -937,7 +1033,7 @@ function layerReport(files) {
 }
 
 function summary(violations, baseline, fresh) {
-  const allRuleIds = ['R1', 'R2', 'R3', 'R4', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14', 'R15', 'R16', 'R17', 'R18', 'R19'];
+  const allRuleIds = ['R1', 'R2', 'R3', 'R4', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14', 'R15', 'R16', 'R17', 'R18', 'R19', 'R20'];
   const ids = allRuleIds.sort((a, b) => {
     const numA = parseInt(a.replace(/\D/g, ''), 10);
     const numB = parseInt(b.replace(/\D/g, ''), 10);
@@ -948,6 +1044,7 @@ function summary(violations, baseline, fresh) {
   desc.R14 = 'zero static circular dependencies across codebase modules';
   desc.R15 = 'package.json #imports must map systems directly to public/api.js or public/tools.js';
   desc.R17 = 'canonical directory boundary lock (only src/{api,shared,systems,container.js}, no legacy root folders)';
+  desc.R20 = 'tests/systems/<active>/** must test public seams only (zero internal/**, container.js, readFileSync/readFile, or process.exit)';
 
   const now = {}; const base = {}; const neu = {};
   for (const v of violations) now[v.rule] = (now[v.rule] || 0) + 1;
@@ -1043,6 +1140,8 @@ if (require.main === module) {
     checkRuleR17,
     checkRuleR18,
     checkRuleR19,
+    checkRuleR20,
+    R20_PENDING_SYSTEMS,
     findImportCycles,
     collect,
   };

@@ -3,9 +3,8 @@
  */
 import { randomUUID } from "node:crypto";
 import { createLogger, getCleanContext } from "#shared";
-import { parseFlowDocument } from "../schema/flowSchema.js";
+import { validateFlow } from "../schema/flowValidator.js";
 import {
-  FlowForbiddenNodeError,
   FlowInfrastructureError,
   FlowNotFoundError,
   FlowValidationError,
@@ -80,22 +79,10 @@ export class FlowManagerService {
 
     this._requirePortsForStart();
 
-    const parsedFlow = parseFlowDocument(flow);
-    for (const node of parsedFlow.nodes) {
-      const def = this._registry.get(node.type, node.typeVersion);
-      if (!def) {
-        throw new FlowValidationError(`Unknown node type "${node.type}@${node.typeVersion}"`, {
-          code: "FLOW_UNKNOWN_NODE_TYPE",
-          nodeId: node.id,
-        });
-      }
-      if (def.description.visibility === "system" && allowSystemNodes !== true) {
-        throw new FlowForbiddenNodeError(
-          `Node "${node.id}" uses system node "${node.type}@${node.typeVersion}" which requires allowSystemNodes: true`,
-          { nodeId: node.id }
-        );
-      }
-    }
+    const { flow: parsedFlow } = validateFlow(flow, {
+      registry: this._registry,
+      allowSystemNodes: allowSystemNodes === true,
+    });
 
     const runId = randomUUID();
     const nowIso = new Date(this._clock.now()).toISOString();
@@ -133,6 +120,7 @@ export class FlowManagerService {
         flowId: null,
         snapshot: frozenSnapshot,
         input: frozenInput,
+        allowSystemNodes: allowSystemNodes === true,
         idempotencyKey: idempotencyKey ?? null,
         enqueuedAt: nowIso,
         traceContext: getCleanContext(),

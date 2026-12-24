@@ -36,7 +36,16 @@ export function createFlowWorkerController({ registry, queue = null, activeRuns 
   let running = false;
 
   async function processJob(job) {
-    const { runId, userId, flowId = null, snapshot, input = {}, idempotencyKey = null, traceContext = {} } = job;
+    const {
+      runId,
+      userId,
+      flowId = null,
+      snapshot,
+      input = {},
+      allowSystemNodes = false,
+      idempotencyKey = null,
+      traceContext = {},
+    } = job;
     const run = async () => {
       const startedAt = new Date(clock.now()).toISOString();
       if (activeRuns) {
@@ -65,6 +74,7 @@ export function createFlowWorkerController({ registry, queue = null, activeRuns 
         flowId,
         snapshot,
         input,
+        allowSystemNodes: allowSystemNodes === true,
         idempotencyKey,
       });
 

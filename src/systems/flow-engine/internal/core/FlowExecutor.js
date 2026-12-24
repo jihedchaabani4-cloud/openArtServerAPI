@@ -7,9 +7,12 @@
  */
 import { createLogger } from "#shared";
 import { createNodeExecutionContext } from "./NodeExecutionContext.js";
+import { computeTopologicalOrder } from "../schema/flowValidator.js";
+import { resolveNodeParams } from "../schema/expressionResolver.js";
 import {
   FlowEngineError,
   FlowExecutionError,
+  FlowForbiddenNodeError,
   FlowTimeoutError,
   FlowValidationError,
   serializeFlowError,
@@ -32,19 +35,6 @@ function computeTerminalNodeIds(nodes, connections) {
   return terminals;
 }
 
-function getDirectUpstreamNodeId(nodeId, connections) {
-  for (const [sourceId, channels] of Object.entries(connections || {})) {
-    const mainPorts = channels?.main;
-    if (!Array.isArray(mainPorts)) continue;
-    for (const targets of mainPorts) {
-      if (Array.isArray(targets) && targets.some((t) => t?.node === nodeId)) {
-        return sourceId;
-      }
-    }
-  }
-  return null;
-}
-
 export class FlowExecutor {
   constructor({ registry, models = null, clock = { now: () => Date.now() }, history, onNodeStart = null, shouldStop = null }) {
     this._registry = registry;
@@ -64,7 +54,16 @@ export class FlowExecutor {
     return this._stopRequested || (typeof this._shouldStop === "function" && this._shouldStop() === true);
   }
 
-  async execute({ runId, userId, flowId = null, snapshot, input = {}, idempotencyKey = null, signal = null }) {
+  async execute({
+    runId,
+    userId,
+    flowId = null,
+    snapshot,
+    input = {},
+    allowSystemNodes = false,
+    idempotencyKey = null,
+    signal = null,
+  }) {
     const runData = new Map();
     const nodeSummaries = {};
     const startedMs = this._clock.now();
@@ -98,8 +97,10 @@ export class FlowExecutor {
 
       const nodes = snapshot.nodes || [];
       const connections = snapshot.connections || {};
+      const { orderedIds, nodeById, directUpstream } = computeTopologicalOrder(nodes, connections);
+      const orderedNodes = orderedIds.map((id) => nodeById.get(id));
 
-      for (const node of nodes) {
+      for (const node of orderedNodes) {
         if (this._isStopRequested()) {
           throw new FlowExecutionError("Flow run stop requested", {
             code: "FLOW_STOP_REQUESTED",
@@ -132,8 +133,25 @@ export class FlowExecutor {
             nodeId: node.id,
           });
         }
+        if (nodeDef.description.visibility === "system" && allowSystemNodes !== true) {
+          throw new FlowForbiddenNodeError(
+            `Node "${node.id}" uses system node "${node.type}@${node.typeVersion}" which requires allowSystemNodes: true`,
+            { nodeId: node.id }
+          );
+        }
 
-        const parsedParams = nodeDef.paramsSchema.safeParse(node.params ?? {});
+        const upstreamId = directUpstream.get(node.id) ?? null;
+        const triggerPayload = input && typeof input === "object" ? input : {};
+        const inputItems = upstreamId ? runData.get(upstreamId) || [] : [{ json: triggerPayload }];
+
+        const resolvedRawParams = resolveNodeParams(node.params ?? {}, {
+          trigger: triggerPayload,
+          json: inputItems[0]?.json,
+          runData,
+          nodeId: node.id,
+        });
+
+        const parsedParams = nodeDef.paramsSchema.safeParse(resolvedRawParams);
         if (!parsedParams.success) {
           const first = parsedParams.error?.issues?.[0];
           throw new FlowValidationError(
@@ -141,11 +159,6 @@ export class FlowExecutor {
             { code: "FLOW_NODE_PARAMS_INVALID", nodeId: node.id }
           );
         }
-
-        const upstreamId = getDirectUpstreamNodeId(node.id, connections);
-        const inputItems = upstreamId
-          ? runData.get(upstreamId) || []
-          : [{ json: input && typeof input === "object" ? input : {} }];
 
         const remainingMs = Math.max(1, deadlineMs - this._clock.now());
         const ctx = createNodeExecutionContext({

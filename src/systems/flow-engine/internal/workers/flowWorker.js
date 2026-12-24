@@ -6,6 +6,7 @@
 import { createLogger, runWithContext } from "#shared";
 import { FlowExecutor } from "../core/FlowExecutor.js";
 import { FlowInfrastructureError, FlowValidationError } from "../errors.js";
+import { sanitizeErrorSummary } from "../services/RunHistoryService.js";
 
 const logger = createLogger("flow-engine");
 export const DEFAULT_FLOW_WORKER_CONCURRENCY = 4;
@@ -86,7 +87,7 @@ export function createFlowWorkerController({ registry, queue = null, activeRuns 
             logger.warn({ runId, userId, err }, "FLOW_LIVE_STATUS_DELETE_FAILED");
           }
         } else {
-          // Only write short-TTL terminal status record when DB finishRun failed transiently (zero prompts/outputs).
+          // Only write short-TTL terminal status record when DB finishRun failed transiently (zero prompts/inputs/outputs).
           try {
             await activeRuns.setLiveStatus(
               runId,
@@ -99,7 +100,7 @@ export function createFlowWorkerController({ registry, queue = null, activeRuns 
                 startedAt: outcome.startedAt,
                 finishedAt: outcome.finishedAt,
                 createdAt: job.enqueuedAt ?? outcome.startedAt,
-                errorSummary: outcome.errorSummary,
+                errorSummary: sanitizeErrorSummary(outcome.errorSummary),
               },
               TERMINAL_FALLBACK_TTL_SECONDS
             );

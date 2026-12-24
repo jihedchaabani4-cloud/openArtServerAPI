@@ -1,5 +1,5 @@
 /**
- * @owns Flow run intake, start-time snapshot freezing, queue dispatch, and live-to-history status lookup.
+ * @owns Flow run intake, start-time snapshot freezing, dual-layer idempotency deduplication, queue dispatch, and live-to-history status lookup.
  */
 import { randomUUID } from "node:crypto";
 import { createLogger, getCleanContext } from "#shared";
@@ -13,6 +13,8 @@ import {
 
 const logger = createLogger("flow-engine");
 const LIVE_STATUS_TTL_SECONDS = 3600;
+const IDEMPOTENCY_TTL_SECONDS = 86_400;
+const MAX_IDEMPOTENCY_KEY_LENGTH = 255;
 
 function deepFreeze(value) {
   if (!value || typeof value !== "object") return value;
@@ -21,6 +23,17 @@ function deepFreeze(value) {
     deepFreeze(child);
   }
   return value;
+}
+
+function normalizeIdempotencyKey(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== "string" || raw.trim().length === 0 || raw.length > MAX_IDEMPOTENCY_KEY_LENGTH) {
+    throw new FlowValidationError(
+      `idempotencyKey must be a non-empty string up to ${MAX_IDEMPOTENCY_KEY_LENGTH} characters`,
+      { code: "FLOW_INVALID_IDEMPOTENCY_KEY" }
+    );
+  }
+  return raw;
 }
 
 function normalizeLiveToView(live) {
@@ -69,6 +82,64 @@ export class FlowManagerService {
     this._history.assertConfigured();
   }
 
+  async _deleteLiveStatusBestEffort(runId, userId) {
+    try {
+      await this._activeRuns.deleteLiveStatus(runId);
+    } catch (cleanupErr) {
+      logger.warn({ runId, userId, err: cleanupErr }, "FLOW_LIVE_STATUS_COMPENSATION_DELETE_FAILED");
+    }
+  }
+
+  async _releaseIdempotencyBestEffort(userId, idempotencyKey) {
+    try {
+      await this._activeRuns.releaseIdempotency(userId, idempotencyKey);
+    } catch (cleanupErr) {
+      logger.warn({ userId, err: cleanupErr }, "FLOW_IDEMPOTENCY_COMPENSATION_RELEASE_FAILED");
+    }
+  }
+
+  async _rebindIdempotencyBestEffort(userId, idempotencyKey, existingRunId) {
+    try {
+      await this._activeRuns.releaseIdempotency(userId, idempotencyKey);
+      await this._activeRuns.claimIdempotency(userId, idempotencyKey, existingRunId, IDEMPOTENCY_TTL_SECONDS);
+    } catch (err) {
+      logger.warn({ userId, runId: existingRunId, err }, "FLOW_IDEMPOTENCY_REBIND_FAILED");
+    }
+  }
+
+  async _resolveExistingRunStatus(userId, existingRunId) {
+    let live = null;
+    try {
+      live = await this._activeRuns.getLiveStatus(existingRunId);
+    } catch (err) {
+      logger.warn({ runId: existingRunId, userId, err }, "FLOW_IDEMPOTENCY_LIVE_STATUS_READ_FAILED");
+    }
+
+    if (live && live.userId === userId) {
+      if (live.status === "pending" || live.status === "running") {
+        return live.status;
+      }
+      try {
+        const historical = await this._history.getRun({ userId, runId: existingRunId });
+        return historical.isTerminal === true ? historical.status : live.status;
+      } catch {
+        return live.status;
+      }
+    }
+
+    try {
+      const historical = await this._history.getRun({ userId, runId: existingRunId });
+      return historical.status;
+    } catch (err) {
+      // Concurrent caller won Redis claim microseconds ago and has not yet written live/history state.
+      if (err instanceof FlowNotFoundError) {
+        return "pending";
+      }
+      logger.warn({ runId: existingRunId, userId, err }, "FLOW_IDEMPOTENCY_HISTORY_STATUS_READ_FAILED");
+      return "pending";
+    }
+  }
+
   async startRun({ userId, flow, input = {}, idempotencyKey = null, allowSystemNodes = false } = {}) {
     if (typeof userId !== "string" || !userId.trim()) {
       throw new FlowValidationError("userId must be a non-empty string", { code: "FLOW_INVALID_USER_ID" });
@@ -76,6 +147,7 @@ export class FlowManagerService {
     if (input !== null && (typeof input !== "object" || Array.isArray(input))) {
       throw new FlowValidationError("input must be a plain JSON object", { code: "FLOW_INVALID_INPUT" });
     }
+    const normalizedIdempotencyKey = normalizeIdempotencyKey(idempotencyKey);
 
     this._requirePortsForStart();
 
@@ -89,29 +161,117 @@ export class FlowManagerService {
     const frozenSnapshot = deepFreeze(structuredClone(parsedFlow));
     const frozenInput = deepFreeze(structuredClone(input ?? {}));
 
-    await this._activeRuns.setLiveStatus(
-      runId,
-      {
-        runId,
-        userId,
-        flowId: null,
-        status: "pending",
-        currentNode: null,
-        startedAt: null,
-        finishedAt: null,
-        createdAt: nowIso,
-        errorSummary: null,
-      },
-      LIVE_STATUS_TTL_SECONDS
-    );
+    let claimedIdempotency = false;
+    if (normalizedIdempotencyKey !== null) {
+      let claim;
+      try {
+        claim = await this._activeRuns.claimIdempotency(
+          userId,
+          normalizedIdempotencyKey,
+          runId,
+          IDEMPOTENCY_TTL_SECONDS
+        );
+      } catch (err) {
+        logger.error({ runId, userId, err }, "FLOW_IDEMPOTENCY_CLAIM_FAILED");
+        throw new FlowInfrastructureError("Failed to claim flow run idempotency key", {
+          code: "FLOW_IDEMPOTENCY_CLAIM_FAILED",
+          kind: "transient",
+          statusCode: 503,
+          cause: err,
+        });
+      }
 
-    await this._history.createPendingRun({
+      if (claim?.claimed !== true) {
+        const existingRunId = claim.existingRunId;
+        const existingStatus = await this._resolveExistingRunStatus(userId, existingRunId);
+        return { runId: existingRunId, status: existingStatus, deduplicated: true };
+      }
+      claimedIdempotency = true;
+
+      // Durable layer check: catches replays after Redis idempotency TTL expiry.
+      let existingHistory = null;
+      try {
+        existingHistory = await this._history.findByIdempotencyKey({
+          userId,
+          idempotencyKey: normalizedIdempotencyKey,
+        });
+      } catch (err) {
+        logger.warn({ runId, userId, err }, "FLOW_HISTORY_IDEMPOTENCY_LOOKUP_FAILED");
+      }
+
+      if (existingHistory) {
+        await this._rebindIdempotencyBestEffort(userId, normalizedIdempotencyKey, existingHistory.runId);
+        return {
+          runId: existingHistory.runId,
+          status: existingHistory.status,
+          deduplicated: true,
+        };
+      }
+    }
+
+    try {
+      await this._activeRuns.setLiveStatus(
+        runId,
+        {
+          runId,
+          userId,
+          flowId: null,
+          status: "pending",
+          currentNode: null,
+          startedAt: null,
+          finishedAt: null,
+          createdAt: nowIso,
+          errorSummary: null,
+        },
+        LIVE_STATUS_TTL_SECONDS
+      );
+    } catch (err) {
+      if (claimedIdempotency) {
+        await this._releaseIdempotencyBestEffort(userId, normalizedIdempotencyKey);
+      }
+      logger.error({ runId, userId, err }, "FLOW_LIVE_STATUS_WRITE_FAILED");
+      throw new FlowInfrastructureError("Failed to write live flow run status", {
+        code: "FLOW_LIVE_STATUS_WRITE_FAILED",
+        kind: "transient",
+        statusCode: 503,
+        cause: err,
+      });
+    }
+
+    const createRes = await this._history.startRun({
       runId,
       userId,
       flowId: null,
-      idempotencyKey: idempotencyKey ?? null,
+      idempotencyKey: normalizedIdempotencyKey,
+      status: "pending",
       createdAt: nowIso,
     });
+
+    if (createRes?.duplicate === true && normalizedIdempotencyKey !== null) {
+      await this._deleteLiveStatusBestEffort(runId, userId);
+      if (claimedIdempotency) {
+        await this._releaseIdempotencyBestEffort(userId, normalizedIdempotencyKey);
+      }
+
+      const existing = await this._history.findByIdempotencyKey({
+        userId,
+        idempotencyKey: normalizedIdempotencyKey,
+      });
+      if (existing) {
+        await this._rebindIdempotencyBestEffort(userId, normalizedIdempotencyKey, existing.runId);
+        return {
+          runId: existing.runId,
+          status: existing.status,
+          deduplicated: true,
+        };
+      }
+
+      throw new FlowInfrastructureError("Idempotency race conflict could not be resolved", {
+        code: "FLOW_IDEMPOTENCY_RACE_UNRESOLVED",
+        kind: "transient",
+        statusCode: 503,
+      });
+    }
 
     try {
       await this._queue.enqueue({
@@ -121,17 +281,16 @@ export class FlowManagerService {
         snapshot: frozenSnapshot,
         input: frozenInput,
         allowSystemNodes: allowSystemNodes === true,
-        idempotencyKey: idempotencyKey ?? null,
+        idempotencyKey: normalizedIdempotencyKey,
         enqueuedAt: nowIso,
         traceContext: getCleanContext(),
       });
     } catch (err) {
-      // Compensate immediately so caller can safely retry without dangling live state.
-      try {
-        await this._activeRuns.deleteLiveStatus(runId);
-      } catch (cleanupErr) {
-        logger.warn({ runId, userId, err: cleanupErr }, "FLOW_ENQUEUE_COMPENSATION_LIVE_DELETE_FAILED");
+      // Compensate immediately so retrying with the same idempotencyKey succeeds cleanly.
+      if (claimedIdempotency) {
+        await this._releaseIdempotencyBestEffort(userId, normalizedIdempotencyKey);
       }
+      await this._deleteLiveStatusBestEffort(runId, userId);
 
       const enqueueErr = new FlowInfrastructureError("Failed to enqueue flow run", {
         code: "FLOW_ENQUEUE_FAILED",
@@ -144,6 +303,7 @@ export class FlowManagerService {
         runId,
         errorSummary: serializeFlowError(enqueueErr),
         finishedAt: new Date(this._clock.now()).toISOString(),
+        clearIdempotencyKey: true,
       });
 
       logger.error({ runId, userId, err }, "FLOW_RUN_ENQUEUE_FAILED");
@@ -181,9 +341,18 @@ export class FlowManagerService {
         throw new FlowNotFoundError(`Flow run "${runId}" not found`, { context: { runId } });
       }
       if (live.status === "completed" || live.status === "failed") {
-        // Terminal Redis record exists only when DB finishRun failed transiently; prefer durable history first.
+        // Terminal Redis record exists only when DB finishRun failed transiently; prefer durable terminal history first.
         try {
-          return await this._history.getRun({ userId, runId });
+          const historical = await this._history.getRun({ userId, runId });
+          if (historical.isTerminal === true) {
+            return historical;
+          }
+          // DB row is still non-terminal because finishRun failed; degrade to Redis terminal status
+          // while preserving any persisted nodeSummaries from earlier nodes.
+          return {
+            ...normalizeLiveToView(live),
+            nodeSummaries: historical.nodeSummaries ?? {},
+          };
         } catch (err) {
           if (err instanceof FlowNotFoundError) {
             return normalizeLiveToView(live);
@@ -196,5 +365,17 @@ export class FlowManagerService {
     }
 
     return this._history.getRun({ userId, runId });
+  }
+
+  async getRun(args = {}) {
+    return this._history.getRun(args);
+  }
+
+  async listRuns(args = {}) {
+    return this._history.listRuns(args);
+  }
+
+  async deleteOldRuns(args = {}) {
+    return this._history.deleteOldRuns(args);
   }
 }

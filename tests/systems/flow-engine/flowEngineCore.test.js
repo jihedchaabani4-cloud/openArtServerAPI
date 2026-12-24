@@ -6,6 +6,9 @@ import {
   createFlowEngineSystem,
   startRun,
   getStatus,
+  getRun,
+  listRuns,
+  deleteOldRuns,
   startFlowWorker,
   stopFlowWorker,
   FlowEngineError,
@@ -29,9 +32,12 @@ const EXPECTED_EXPORTS = [
   "FlowTimeoutError",
   "FlowValidationError",
   "createFlowEngineSystem",
+  "deleteOldRuns",
+  "getRun",
   "getStatus",
   "isFlowEngineError",
   "isTransientFlowError",
+  "listRuns",
   "startFlowWorker",
   "startRun",
   "stopFlowWorker",
@@ -54,7 +60,7 @@ function makeTextFlow(text = "Hello Flow Engine", nodeId = "n_text") {
 }
 
 describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract", () => {
-  it("seals #flow-engine/tools to exact Ticket #49 exports with zero internal leaks", () => {
+  it("seals #flow-engine/tools to exact ADR-0021 exports with zero internal leaks", () => {
     assert.deepEqual(Object.keys(flowEngineTools).sort(), EXPECTED_EXPORTS);
 
     for (const forbidden of [
@@ -99,7 +105,15 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
     const payload = JSON.parse(resultLine.slice("RESULT:".length));
     assert.deepEqual(payload, {
       frozen: true,
-      keys: ["getStatus", "startFlowWorker", "startRun", "stopFlowWorker"],
+      keys: [
+        "deleteOldRuns",
+        "getRun",
+        "getStatus",
+        "listRuns",
+        "startFlowWorker",
+        "startRun",
+        "stopFlowWorker",
+      ],
     });
   });
 
@@ -107,6 +121,9 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
     for (const call of [
       () => startRun({ userId: "u-1", flow: makeTextFlow() }),
       () => getStatus({ userId: "u-1", runId: "r-1" }),
+      () => getRun({ userId: "u-1", runId: "r-1" }),
+      () => listRuns({ userId: "u-1" }),
+      () => deleteOldRuns({ olderThan: "2026-01-01T00:00:00.000Z" }),
       () => startFlowWorker(),
       () => stopFlowWorker(),
     ]) {

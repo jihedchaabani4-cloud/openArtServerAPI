@@ -17,6 +17,7 @@ import {
 } from "../internal/errors.js";
 import { NodeRegistry } from "../internal/core/NodeRegistry.js";
 import { BUILTIN_NODES } from "../internal/nodes/index.js";
+import { SupabaseFlowRunRepository } from "../internal/db/flowRunRepository.js";
 import { RunHistoryService } from "../internal/services/RunHistoryService.js";
 import { FlowManagerService } from "../internal/services/FlowManagerService.js";
 import { createFlowWorkerController } from "../internal/workers/flowWorker.js";
@@ -40,7 +41,7 @@ export function createFlowEngineSystem(config = {}) {
     models = null,
     queue = null,
     activeRuns = null,
-    history = null,
+    history = undefined,
     clock = SYSTEM_CLOCK,
     extraNodes = [],
     bindDefault = false,
@@ -55,7 +56,9 @@ export function createFlowEngineSystem(config = {}) {
   }
 
   const registry = new NodeRegistry([...BUILTIN_NODES, ...extraNodes]);
-  const runHistoryService = new RunHistoryService({ repository: history });
+  // Lazy default repository performs zero eager DB I/O; explicit `history: null` fails closed.
+  const resolvedHistory = history === undefined ? new SupabaseFlowRunRepository() : history;
+  const runHistoryService = new RunHistoryService({ repository: resolvedHistory });
   const manager = new FlowManagerService({
     registry,
     queue,
@@ -75,6 +78,9 @@ export function createFlowEngineSystem(config = {}) {
   const handle = Object.freeze({
     startRun: (args) => manager.startRun(args),
     getStatus: (args) => manager.getStatus(args),
+    getRun: (args) => manager.getRun(args),
+    listRuns: (args) => manager.listRuns(args),
+    deleteOldRuns: (args) => manager.deleteOldRuns(args),
     startFlowWorker: (opts) => worker.start(opts),
     stopFlowWorker: () => worker.stop(),
   });
@@ -92,6 +98,18 @@ export async function startRun(args) {
 
 export async function getStatus(args) {
   return requireDefaultSystem().getStatus(args);
+}
+
+export async function getRun(args) {
+  return requireDefaultSystem().getRun(args);
+}
+
+export async function listRuns(args) {
+  return requireDefaultSystem().listRuns(args);
+}
+
+export async function deleteOldRuns(args) {
+  return requireDefaultSystem().deleteOldRuns(args);
 }
 
 export async function startFlowWorker(opts) {

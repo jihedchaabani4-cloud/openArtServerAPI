@@ -9,7 +9,7 @@
  */
 import { getModel } from "../registry/modelRegistry.js";
 import { run as runInternal } from "../execution/modelRunner.js";
-import { ProviderTransientError } from "../errors.js";
+import { ProviderTransientError, ValidationError } from "../errors.js";
 import { createLogger, LogEvents } from "#shared";
 
 function run(modelFamily, semanticParams = {}, options = {}) {
@@ -82,6 +82,7 @@ export class LLMService {
    * @param {string} [params.model] - Model override (defaults to this.defaultModel)
    * @param {number} [params.temperature=0.4] - Sampling temperature
    * @param {string} [params.userId] - Authenticated user identifier (mandatory unless explicit internal reason)
+   * @param {number|null} [params.maxTokens=null] - Optional output token limit forwarded as canonical max_tokens
    * @param {Object} [params.options={}] - Extra runner options (e.g. sdkClient for testing)
    * @returns {Promise<{ raw: string, content: string, json?: object, model: string, durationMs: number }>}
    */
@@ -94,6 +95,7 @@ export class LLMService {
     temperature = 0.4,
     userId = null,
     timeoutMs = null,
+    maxTokens = undefined,
     options = {},
   }) {
     const startTime = performance.now();
@@ -102,6 +104,7 @@ export class LLMService {
     const isInternal = Boolean(options.internal || options.isInternal);
     const internalReason = options.reason || null;
     const rawTimeoutMs = timeoutMs ?? options.timeoutMs ?? null;
+    const rawMaxTokens = maxTokens !== undefined ? maxTokens : options.maxTokens;
     const resolvedTimeoutMs =
       typeof rawTimeoutMs === "number" && Number.isFinite(rawTimeoutMs) && rawTimeoutMs > 0
         ? rawTimeoutMs
@@ -123,6 +126,16 @@ export class LLMService {
         );
         throw new BillingContextMissingError();
       }
+    }
+
+    if (
+      rawMaxTokens !== undefined &&
+      rawMaxTokens !== null &&
+      (typeof rawMaxTokens !== "number" || !Number.isInteger(rawMaxTokens) || rawMaxTokens <= 0)
+    ) {
+      throw new ValidationError('Parameter "max_tokens" must be a positive integer', {
+        field: "max_tokens",
+      });
     }
 
     const fullPrompt = systemInstruction
@@ -152,6 +165,7 @@ export class LLMService {
         internal: _ignoredInternal,
         isInternal: _ignoredIsInternal,
         reason: _ignoredReason,
+        maxTokens: _ignoredMaxTokens,
         ...cleanOptions
       } = options;
 
@@ -182,6 +196,7 @@ export class LLMService {
               messages,
               images,
               temperature,
+              ...(rawMaxTokens !== undefined && rawMaxTokens !== null ? { max_tokens: rawMaxTokens } : {}),
             },
             runOptionsWithSignal
           ),

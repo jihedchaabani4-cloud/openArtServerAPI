@@ -1378,5 +1378,172 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
         if (googleTimer) clearTimeout(googleTimer);
       }
     });
+
+    it("forwards explicit maxTokens to Google config.maxOutputTokens without leaking maxTokens into runner options", async () => {
+      const capturedPayloads = [];
+      const fakeGoogleClient = {
+        models: {
+          generateContent: async (sdkPayload) => {
+            capturedPayloads.push(sdkPayload);
+            return { text: "Bounded output" };
+          },
+        },
+      };
+
+      const res = await executeLLM({
+        model: "gemini-3.1-flash-lite",
+        prompt: "Keep this concise",
+        userId: "u-max-tokens-explicit",
+        maxTokens: 256,
+        sdkClient: fakeGoogleClient,
+      });
+
+      assert.strictEqual(res.content, "Bounded output");
+      assert.strictEqual(capturedPayloads.length, 1);
+      assert.strictEqual(capturedPayloads[0].config?.maxOutputTokens, 256);
+
+      const capturedOptions = [];
+      const mockExecutor = makeMockExecutor(capturedOptions);
+      await executeLLM({
+        model: "gemini-3.1-flash-lite",
+        prompt: "Check runner options isolation",
+        userId: "u-max-tokens-opts",
+        maxTokens: 256,
+        runtimeExecutor: mockExecutor,
+      });
+
+      assert.strictEqual(capturedOptions.length, 1);
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(capturedOptions[0], "maxTokens"), false);
+      assert.strictEqual(capturedOptions[0].maxTokens, undefined);
+    });
+
+    it("preserves manifest default 2048 when maxTokens is omitted/null/undefined and supports options.maxTokens fallback without leaking", async () => {
+      const capturedPayloads = [];
+      const fakeGoogleClient = {
+        models: {
+          generateContent: async (sdkPayload) => {
+            capturedPayloads.push(sdkPayload);
+            return { text: "Default output" };
+          },
+        },
+      };
+
+      // Omitted, undefined, and null must all keep manifest default 2048
+      await executeLLM({
+        model: "gemini-3.1-flash-lite",
+        prompt: "Omitted maxTokens",
+        userId: "u-max-tokens-default",
+        sdkClient: fakeGoogleClient,
+      });
+      await executeLLM({
+        model: "gemini-3.1-flash-lite",
+        prompt: "Undefined maxTokens",
+        userId: "u-max-tokens-default",
+        maxTokens: undefined,
+        sdkClient: fakeGoogleClient,
+      });
+      await executeLLM({
+        model: "gemini-3.1-flash-lite",
+        prompt: "Null maxTokens",
+        userId: "u-max-tokens-default",
+        maxTokens: null,
+        sdkClient: fakeGoogleClient,
+      });
+
+      assert.strictEqual(capturedPayloads.length, 3);
+      for (const payload of capturedPayloads) {
+        assert.strictEqual(payload.config?.maxOutputTokens, 2048);
+      }
+
+      // options.maxTokens fallback when top-level maxTokens is omitted
+      const callerNestedOptions = { maxTokens: 128, caller: "flow-engine" };
+      await executeLLM({
+        model: "gemini-3.1-flash-lite",
+        prompt: "Nested options maxTokens",
+        userId: "u-max-tokens-nested",
+        options: callerNestedOptions,
+        sdkClient: fakeGoogleClient,
+      });
+      assert.strictEqual(capturedPayloads[3].config?.maxOutputTokens, 128);
+      assert.strictEqual(callerNestedOptions.maxTokens, 128, "Must not mutate caller-supplied options object");
+
+      // Top-level maxTokens takes precedence over options.maxTokens
+      await executeLLM({
+        model: "gemini-3.1-flash-lite",
+        prompt: "Top-level wins over nested",
+        userId: "u-max-tokens-precedence",
+        maxTokens: 512,
+        options: { maxTokens: 128 },
+        sdkClient: fakeGoogleClient,
+      });
+      assert.strictEqual(capturedPayloads[4].config?.maxOutputTokens, 512);
+
+      // Verify options.maxTokens does not leak into runner options
+      const capturedOptions = [];
+      const mockExecutor = makeMockExecutor(capturedOptions);
+      await executeLLM({
+        model: "gemini-3.1-flash-lite",
+        prompt: "Nested options leak check",
+        userId: "u-max-tokens-nested-leak",
+        options: { maxTokens: 128, caller: "flow-engine" },
+        runtimeExecutor: mockExecutor,
+      });
+      assert.strictEqual(capturedOptions.length, 1);
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(capturedOptions[0], "maxTokens"), false);
+      assert.strictEqual(
+        Object.prototype.hasOwnProperty.call(capturedOptions[0].options || {}, "maxTokens"),
+        false
+      );
+    });
+
+    it("rejects invalid maxTokens values cleanly without calling the provider SDK", async () => {
+      let sdkCalls = 0;
+      const fakeGoogleClient = {
+        models: {
+          generateContent: async () => {
+            sdkCalls += 1;
+            return { text: "Should not run" };
+          },
+        },
+      };
+
+      for (const invalidValue of [0, -5, 1.5, "abc", "", Number.NaN, Number.POSITIVE_INFINITY]) {
+        await assert.rejects(
+          () =>
+            executeLLM({
+              model: "gemini-3.1-flash-lite",
+              prompt: "Invalid maxTokens",
+              userId: "u-max-tokens-invalid",
+              maxTokens: invalidValue,
+              sdkClient: fakeGoogleClient,
+            }),
+          (err) =>
+            err.name === "ValidationError" &&
+            err.code === "VALIDATION_ERROR" &&
+            err.statusCode === 400 &&
+            err.field === "max_tokens",
+          `Expected ValidationError for maxTokens=${String(invalidValue)}`
+        );
+      }
+
+      // Also reject invalid maxTokens passed through options.maxTokens
+      await assert.rejects(
+        () =>
+          executeLLM({
+            model: "gemini-3.1-flash-lite",
+            prompt: "Invalid nested maxTokens",
+            userId: "u-max-tokens-invalid-nested",
+            options: { maxTokens: -10 },
+            sdkClient: fakeGoogleClient,
+          }),
+        (err) =>
+          err.name === "ValidationError" &&
+          err.code === "VALIDATION_ERROR" &&
+          err.statusCode === 400 &&
+          err.field === "max_tokens"
+      );
+
+      assert.strictEqual(sdkCalls, 0);
+    });
   });
 });

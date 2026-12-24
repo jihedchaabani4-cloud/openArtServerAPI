@@ -1,13 +1,13 @@
 # apiOpenArt — Canonical Domain & Architectural Glossary
 
-Canonical domain and architectural vocabulary for all 6 isolated Business Systems in `apiOpenArt` (a headless `/v1` developer API platform).
+Canonical domain and architectural vocabulary for all 7 isolated Business Systems in `apiOpenArt` (a headless `/v1` developer API platform).
 
 ---
 
 ## Architecture & Boundaries
 
 **Business System**:
-A self-contained black-box module in `src/systems/<system>/` (`generation`, `models`, `billing`, `workspace`, `identity`, `workflow-engine`) that exposes HTTP routes only through `public/api.js` and cross-system functions only through `public/tools.js`.
+A self-contained black-box module in `src/systems/<system>/` (`generation`, `models`, `billing`, `workspace`, `identity`, `workflow-engine`, `flow-engine`) that exposes HTTP routes only through `public/api.js` (HTTP-facing systems only) and cross-system functions only through `public/tools.js`.
 _Avoid_: Domain, service layer, microservice
 
 **Web Gateway (`public/api.js`)**:
@@ -93,3 +93,39 @@ _Avoid_: Frontend model registry
 **Dormant Billing System (`billing`)**:
 System 3 (`src/systems/billing/`), the standalone wallet, credit-ledger, and checkout subsystem intentionally kept intact in the repository but completely unwired from HTTP routes, workers, `identity`, `workspace`, and `generation` while core domain architecture is consolidated; no credit holds, settlements, or rollbacks execute on active requests.
 _Avoid_: Deleted billing, active credit hold
+
+---
+
+## Flow Engine Domain Language
+
+**Flow Engine**:
+The isolated, transport-agnostic Business System (`flow-engine`) that executes declarative node graphs through pure tool contracts, independently of HTTP layers, frontends, user quotas, or legacy `workflow-engine`.
+_Avoid_: Legacy workflow-engine, job runner, HTTP workflow service
+
+**Flow**:
+A user- or system-authored declarative execution graph of typed nodes, directional connections, and run settings without workflow versioning.
+_Avoid_: Legacy Workflow, Asset, Generation
+
+**Flow Run**:
+A single isolated execution instance of a `Flow` running against a start-time snapshot of that graph with temporary runtime state and strict fail-fast semantics.
+_Avoid_: Legacy Workflow Run, Generation, job
+
+**Run History**:
+The append-and-finalize persistence record of a `Flow Run` capturing run status, cost, final output references, error summary, timestamps, and per-node outcome summaries without storing raw prompts or payloads.
+_Avoid_: Live run state, checkpoint store, prompt log
+
+**Text Node**:
+A `Public Node` that evaluates a text parameter (with optional expressions) and outputs a structured text value for downstream nodes.
+_Avoid_: Code node, template engine
+
+**System Node**:
+A restricted node usable exclusively inside internal platform flows and future team-authored composites, rejected by the backend whenever referenced in a user-authored `Flow`.
+_Avoid_: Hidden UI node, private node
+
+**Public Node**:
+A node permitted inside user-authored `Flow` graphs and exposed in the public node catalog.
+_Avoid_: Custom node, user script
+
+**Save Node**:
+A dedicated destination node that persists an external or generated output into a chosen storage target and returns a permanent reference, keeping the `Flow Engine` itself agnostic to where outputs are saved.
+_Avoid_: Auto-save, generation node

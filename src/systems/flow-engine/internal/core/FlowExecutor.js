@@ -21,6 +21,79 @@ import {
 const logger = createLogger("flow-engine");
 const DEFAULT_RUN_TIMEOUT_MS = 30 * 60 * 1000;
 
+const TIMEOUT_ERROR_CODES = new Set([
+  "PROVIDER_TIMEOUT",
+  "FLOW_TIMEOUT",
+  "FLOW_NODE_TIMEOUT",
+  "FLOW_RUN_TIMEOUT",
+  "TIMEOUT",
+]);
+
+const TRANSIENT_ERROR_CODES = new Set([
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "EPIPE",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "RATE_LIMITED",
+  "PROVIDER_UNAVAILABLE",
+  "PROVIDER_TRANSIENT_ERROR",
+  "PROVIDER_REQUEST_ERROR",
+  "RESOURCE_EXHAUSTED",
+  "UNAVAILABLE",
+  "ABORT_ERR",
+]);
+
+function classifyNodeError(err, nodeId) {
+  if (err instanceof FlowEngineError) {
+    return err;
+  }
+
+  const rawCode =
+    typeof err?.code === "string" && err.code
+      ? err.code
+      : typeof err?.cause?.code === "string" && err.cause.code
+        ? err.cause.code
+        : "";
+  const status = err?.statusCode ?? err?.status ?? err?.response?.status ?? null;
+  const message = err instanceof Error && err.message ? err.message : "Flow node execution failed";
+
+  if (TIMEOUT_ERROR_CODES.has(rawCode) || status === 504 || err?.name === "TimeoutError") {
+    return new FlowTimeoutError(message, {
+      code: "FLOW_NODE_TIMEOUT",
+      nodeId,
+      cause: err,
+    });
+  }
+
+  let isTransient = false;
+  if (err?.retryable === false) {
+    isTransient = false;
+  } else if (err?.retryable === true) {
+    isTransient = true;
+  } else if (status === 429 || (typeof status === "number" && status >= 500 && status <= 599)) {
+    isTransient = true;
+  } else if (TRANSIENT_ERROR_CODES.has(rawCode) || err?.name === "AbortError") {
+    isTransient = true;
+  }
+
+  return new FlowExecutionError(message, {
+    code: "FLOW_EXECUTION_ERROR",
+    kind: isTransient ? "transient" : "permanent",
+    statusCode: isTransient ? 502 : 422,
+    nodeId,
+    context: {
+      ...(rawCode ? { upstreamCode: rawCode } : {}),
+      ...(typeof status === "number" ? { upstreamStatus: status } : {}),
+    },
+    cause: err,
+  });
+}
+
 function computeTerminalNodeIds(nodes, connections) {
   const terminals = [];
   for (const node of nodes) {
@@ -88,6 +161,7 @@ export class FlowExecutor {
     }, timeoutMs);
     timeoutTimer.unref?.();
 
+    let orderedNodes = [];
     let currentNodeId = null;
     let currentNodeStartedAt = null;
 
@@ -98,9 +172,12 @@ export class FlowExecutor {
       const nodes = snapshot.nodes || [];
       const connections = snapshot.connections || {};
       const { orderedIds, nodeById, directUpstream } = computeTopologicalOrder(nodes, connections);
-      const orderedNodes = orderedIds.map((id) => nodeById.get(id));
+      orderedNodes = orderedIds.map((id) => nodeById.get(id));
 
       for (const node of orderedNodes) {
+        currentNodeId = node.id;
+        currentNodeStartedAt = new Date(this._clock.now()).toISOString();
+
         if (this._isStopRequested()) {
           throw new FlowExecutionError("Flow run stop requested", {
             code: "FLOW_STOP_REQUESTED",
@@ -109,14 +186,14 @@ export class FlowExecutor {
           });
         }
 
-        if (runController.signal.aborted) {
-          throw runController.signal.reason instanceof FlowEngineError
-            ? runController.signal.reason
+        if (runController.signal.aborted || this._clock.now() >= deadlineMs) {
+          const reason = runController.signal.reason;
+          throw reason instanceof FlowEngineError
+            ? reason.nodeId
+              ? reason
+              : new FlowTimeoutError(reason.message, { code: reason.code, nodeId: node.id, cause: reason })
             : new FlowTimeoutError("Flow run aborted or timed out", { code: "FLOW_RUN_TIMEOUT", nodeId: node.id });
         }
-
-        currentNodeId = node.id;
-        currentNodeStartedAt = new Date(this._clock.now()).toISOString();
 
         if (typeof this._onNodeStart === "function") {
           try {
@@ -161,18 +238,109 @@ export class FlowExecutor {
         }
 
         const remainingMs = Math.max(1, deadlineMs - this._clock.now());
+        const rawDefaultTimeout = nodeDef.defaultTimeoutMs ?? nodeDef.description?.defaultTimeoutMs;
+        const nodeDefaultTimeoutMs =
+          typeof rawDefaultTimeout === "number" && Number.isFinite(rawDefaultTimeout) && rawDefaultTimeout > 0
+            ? rawDefaultTimeout
+            : null;
+        const rawParamTimeout = resolvedRawParams?.timeoutMs;
+        const paramTimeoutMs =
+          typeof rawParamTimeout === "number" && Number.isFinite(rawParamTimeout) && rawParamTimeout > 0
+            ? rawParamTimeout
+            : null;
+
+        let nodeTimeoutMs = remainingMs;
+        if (nodeDefaultTimeoutMs !== null) {
+          nodeTimeoutMs = Math.min(nodeTimeoutMs, nodeDefaultTimeoutMs);
+        }
+        if (paramTimeoutMs !== null) {
+          nodeTimeoutMs = Math.min(nodeTimeoutMs, paramTimeoutMs);
+        }
+        const hasPerNodeTimer = nodeDefaultTimeoutMs !== null || paramTimeoutMs !== null;
+
+        const nodeController = new AbortController();
+        let nodeTimer = null;
+        let nodeTimedOut = false;
+        let rejectOnAbort;
+        const abortPromise = new Promise((_, reject) => {
+          rejectOnAbort = reject;
+        });
+        abortPromise.catch(() => {});
+
+        const onRunAbort = () => {
+          const reason = runController.signal.reason;
+          const abortErr =
+            reason instanceof FlowEngineError
+              ? reason.nodeId
+                ? reason
+                : new FlowTimeoutError(reason.message, { code: reason.code, nodeId: node.id, cause: reason })
+              : new FlowTimeoutError("Flow run aborted or timed out", {
+                  code: "FLOW_RUN_TIMEOUT",
+                  nodeId: node.id,
+                  cause: reason,
+                });
+          nodeController.abort(abortErr);
+          rejectOnAbort(abortErr);
+        };
+
+        if (runController.signal.aborted) {
+          onRunAbort();
+        } else {
+          runController.signal.addEventListener("abort", onRunAbort, { once: true });
+        }
+
+        if (hasPerNodeTimer) {
+          nodeTimer = setTimeout(() => {
+            nodeTimedOut = true;
+            const timeoutErr = new FlowTimeoutError(
+              `Node "${node.id}" timed out after ${nodeTimeoutMs}ms`,
+              { code: "FLOW_NODE_TIMEOUT", nodeId: node.id }
+            );
+            nodeController.abort(timeoutErr);
+            rejectOnAbort(timeoutErr);
+          }, nodeTimeoutMs);
+          nodeTimer.unref?.();
+        }
+
         const ctx = createNodeExecutionContext({
           runId,
           userId,
           nodeId: node.id,
           params: parsedParams.data,
           inputItems,
-          signal: runController.signal,
-          timeoutMs: remainingMs,
+          signal: nodeController.signal,
+          timeoutMs: nodeTimeoutMs,
           models: this._models,
         });
 
-        const result = await nodeDef.execute(ctx);
+        const nodeStartPerf = performance.now();
+        let result;
+        try {
+          const execPromise = Promise.resolve().then(() => nodeDef.execute(ctx));
+          execPromise.catch(() => {});
+          result = await Promise.race([execPromise, abortPromise]);
+        } catch (nodeErr) {
+          if (nodeTimedOut) {
+            throw nodeController.signal.reason instanceof FlowTimeoutError
+              ? nodeController.signal.reason
+              : new FlowTimeoutError(`Node "${node.id}" timed out after ${nodeTimeoutMs}ms`, {
+                  code: "FLOW_NODE_TIMEOUT",
+                  nodeId: node.id,
+                  cause: nodeErr,
+                });
+          }
+          throw nodeErr;
+        } finally {
+          if (nodeTimer) clearTimeout(nodeTimer);
+          runController.signal.removeEventListener("abort", onRunAbort);
+        }
+
+        const durationMs = Math.max(0, Math.round(performance.now() - nodeStartPerf));
+        const providerDurationMs =
+          typeof result?.providerDurationMs === "number" && Number.isFinite(result.providerDurationMs)
+            ? result.providerDurationMs
+            : undefined;
+
         const outputItems = Array.isArray(result?.outputs?.[0]) ? result.outputs[0] : [];
         runData.set(node.id, outputItems);
 
@@ -185,6 +353,18 @@ export class FlowExecutor {
           finishedAt: nodeFinishedAt,
         };
         nodeSummaries[node.id] = summary;
+
+        logger.info(
+          {
+            runId,
+            userId,
+            nodeId: node.id,
+            nodeType: node.type,
+            durationMs,
+            ...(providerDurationMs !== undefined ? { providerDurationMs } : {}),
+          },
+          "FLOW_NODE_COMPLETED"
+        );
 
         await this._history.finishNode({ runId, nodeId: node.id, ...summary });
         currentNodeId = null;
@@ -224,7 +404,8 @@ export class FlowExecutor {
       };
     } catch (err) {
       const finishedAt = new Date(this._clock.now()).toISOString();
-      const errorSummary = serializeFlowError(err, currentNodeId);
+      const classifiedErr = classifyNodeError(err, currentNodeId);
+      const errorSummary = serializeFlowError(classifiedErr, currentNodeId);
 
       if (currentNodeId) {
         const failedNodeSummary = {
@@ -238,6 +419,20 @@ export class FlowExecutor {
         await this._history.finishNode({ runId, nodeId: currentNodeId, ...failedNodeSummary });
       }
 
+      for (const remainingNode of orderedNodes) {
+        if (!Object.prototype.hasOwnProperty.call(nodeSummaries, remainingNode.id)) {
+          const skippedSummary = {
+            status: "skipped",
+            cost: 0,
+            error: null,
+            startedAt: null,
+            finishedAt: null,
+          };
+          nodeSummaries[remainingNode.id] = skippedSummary;
+          await this._history.finishNode({ runId, nodeId: remainingNode.id, ...skippedSummary });
+        }
+      }
+
       const finishRes = await this._history.finishRun({
         runId,
         status: "failed",
@@ -247,7 +442,10 @@ export class FlowExecutor {
         finishedAt,
       });
 
-      logger.warn({ runId, userId, nodeId: currentNodeId, errorCode: errorSummary.code }, "FLOW_RUN_FAILED");
+      logger.warn(
+        { runId, userId, nodeId: currentNodeId, errorCode: errorSummary.code, errorKind: errorSummary.kind },
+        "FLOW_RUN_FAILED"
+      );
       return {
         runId,
         status: "failed",

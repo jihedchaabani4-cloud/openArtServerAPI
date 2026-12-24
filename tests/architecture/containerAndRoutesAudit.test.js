@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import * as container from "../../src/container.js";
 import { db, assetService } from "../../src/container.js";
 import { WorkflowDispatchService } from "#generation/tools";
+import { startFlowWorker, FlowValidationError } from "#flow-engine/tools";
 import {
     AssetService,
     AssetMediaService,
@@ -378,6 +379,26 @@ describe("Container Service Graph & Dependency Wiring Boundary", () => {
             container.characterService.generationService,
             undefined,
             "characterService must be decoupled from queue dispatch (sheet generation runs via POST /v1/generations)"
+        );
+    });
+
+    it("Flow Engine default runtime wiring: container binds #flow-engine/tools with bindDefault: true without eager sockets or worker startup", async () => {
+        assert.ok(container.flowEngine, "container.flowEngine must be instantiated");
+        assert.equal(Object.isFrozen(container.flowEngine), true);
+        assert.deepEqual(Object.keys(container.flowEngine).sort(), [
+            "deleteOldRuns",
+            "getRun",
+            "getStatus",
+            "listRuns",
+            "startFlowWorker",
+            "startRun",
+            "stopFlowWorker",
+        ]);
+
+        // Top-level #flow-engine/tools delegator is bound (reaches concurrency validation rather than FLOW_ENGINE_NOT_CONFIGURED)
+        await assert.rejects(
+            () => startFlowWorker({ concurrency: 99 }),
+            (err) => err instanceof FlowValidationError && err.code === "FLOW_INVALID_CONCURRENCY"
         );
     });
 });

@@ -46,7 +46,15 @@ export function createFlowEngineSystem(config = {}) {
     bindDefault = false,
   } = config || {};
 
-  const registry = new NodeRegistry([...BUILTIN_NODES, ...(Array.isArray(extraNodes) ? extraNodes : [])]);
+  if (!Array.isArray(extraNodes)) {
+    throw new FlowInfrastructureError("extraNodes must be an array of node definitions", {
+      code: "FLOW_INVALID_NODE_DEFINITION",
+      kind: "permanent",
+      statusCode: 500,
+    });
+  }
+
+  const registry = new NodeRegistry([...BUILTIN_NODES, ...extraNodes]);
   const runHistoryService = new RunHistoryService({ repository: history });
   const manager = new FlowManagerService({
     registry,

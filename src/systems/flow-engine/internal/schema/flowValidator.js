@@ -1,0 +1,183 @@
+/**
+ * Pure V1 Flow Graph Compiler & Validator (Rule R21 compliant).
+ *
+ * Enforces:
+ * - Zod v4 Flow Document v1 schema (`schemaVersion: 1`, `1..50` nodes, `timeoutSeconds` `1..1800`)
+ * - Registered `(type, typeVersion)` lookup & fail-closed `System Node` gate (`allowSystemNodes === true`)
+ * - Deterministic Kahn topological ordering (rejects cycles with `CYCLE_DETECTED`)
+ * - Max 1 incoming `main` edge per node (rejects fan-in with `FAN_IN_UNSUPPORTED`)
+ * - Static pre-enqueue expression AST validation (syntax, roots, prototype safety, limits,
+ *   unknown node refs `UNKNOWN_NODE_REFERENCE`, forward/self refs `FORWARD_REFERENCE_FORBIDDEN`)
+ */
+import { parseFlowDocument } from "./flowSchema.js";
+import { collectParamExpressions } from "./expressionResolver.js";
+import { FlowForbiddenNodeError, FlowValidationError } from "../errors.js";
+
+export function computeTopologicalOrder(nodes, connections = {}) {
+  const nodeById = new Map();
+  const declarationIndex = new Map();
+  const inDegree = new Map();
+  const originalInDegree = new Map();
+  const adjacency = new Map();
+  const directUpstream = new Map();
+
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    nodeById.set(node.id, node);
+    declarationIndex.set(node.id, i);
+    inDegree.set(node.id, 0);
+    originalInDegree.set(node.id, 0);
+    adjacency.set(node.id, []);
+  }
+
+  for (const [sourceId, channels] of Object.entries(connections || {})) {
+    if (!nodeById.has(sourceId)) {
+      throw new FlowValidationError(`Connection references unknown source node "${sourceId}"`, {
+        code: "FLOW_UNKNOWN_CONNECTION_SOURCE",
+        context: { sourceId },
+      });
+    }
+    const mainPorts = channels?.main;
+    if (!Array.isArray(mainPorts)) continue;
+
+    for (const portTargets of mainPorts) {
+      if (!Array.isArray(portTargets)) continue;
+      for (const target of portTargets) {
+        const targetId = target?.node;
+        if (!nodeById.has(targetId)) {
+          throw new FlowValidationError(`Connection from "${sourceId}" references unknown target node "${targetId}"`, {
+            code: "FLOW_UNKNOWN_CONNECTION_TARGET",
+            nodeId: sourceId,
+            context: { sourceId, targetId },
+          });
+        }
+        adjacency.get(sourceId).push(targetId);
+        inDegree.set(targetId, inDegree.get(targetId) + 1);
+        originalInDegree.set(targetId, originalInDegree.get(targetId) + 1);
+        if (!directUpstream.has(targetId)) {
+          directUpstream.set(targetId, sourceId);
+        }
+      }
+    }
+  }
+
+  // Kahn's topological sort with deterministic declaration-order tie breaking.
+  // Checking cycles before fan-in ensures lasso cycles report CYCLE_DETECTED.
+  const ready = [];
+  for (const node of nodes) {
+    if (inDegree.get(node.id) === 0) {
+      ready.push(node.id);
+    }
+  }
+
+  const orderedIds = [];
+  while (ready.length > 0) {
+    let bestPos = 0;
+    let bestDecl = declarationIndex.get(ready[0]);
+    for (let i = 1; i < ready.length; i += 1) {
+      const decl = declarationIndex.get(ready[i]);
+      if (decl < bestDecl) {
+        bestDecl = decl;
+        bestPos = i;
+      }
+    }
+    const currentId = ready.splice(bestPos, 1)[0];
+    orderedIds.push(currentId);
+
+    for (const nextId of adjacency.get(currentId)) {
+      const remaining = inDegree.get(nextId) - 1;
+      inDegree.set(nextId, remaining);
+      if (remaining === 0) {
+        ready.push(nextId);
+      }
+    }
+  }
+
+  if (orderedIds.length < nodes.length) {
+    const cycleNodes = nodes.filter((n) => inDegree.get(n.id) > 0).map((n) => n.id);
+    throw new FlowValidationError(
+      `Flow graph contains a cycle involving node(s): ${cycleNodes.join(", ")}`,
+      {
+        code: "CYCLE_DETECTED",
+        nodeId: cycleNodes[0] ?? null,
+        context: { cycleNodes },
+      }
+    );
+  }
+
+  for (const node of nodes) {
+    const incoming = originalInDegree.get(node.id);
+    if (incoming > 1) {
+      throw new FlowValidationError(
+        `Node "${node.id}" has ${incoming} incoming main edges; V1 supports at most 1 incoming main edge per node`,
+        {
+          code: "FAN_IN_UNSUPPORTED",
+          nodeId: node.id,
+          context: { incomingEdges: incoming },
+        }
+      );
+    }
+  }
+
+  return { orderedIds, nodeById, directUpstream };
+}
+
+export function validateFlow(rawFlow, { registry, allowSystemNodes = false } = {}) {
+  const flow = parseFlowDocument(rawFlow);
+
+  for (const node of flow.nodes) {
+    const def = registry.get(node.type, node.typeVersion);
+    if (!def) {
+      throw new FlowValidationError(`Unknown node type "${node.type}@${node.typeVersion}"`, {
+        code: "FLOW_UNKNOWN_NODE_TYPE",
+        nodeId: node.id,
+      });
+    }
+    if (def.description.visibility === "system" && allowSystemNodes !== true) {
+      throw new FlowForbiddenNodeError(
+        `Node "${node.id}" uses system node "${node.type}@${node.typeVersion}" which requires allowSystemNodes: true`,
+        { nodeId: node.id }
+      );
+    }
+  }
+
+  const { orderedIds, nodeById, directUpstream } = computeTopologicalOrder(flow.nodes, flow.connections);
+
+  const topoIndex = new Map();
+  for (let i = 0; i < orderedIds.length; i += 1) {
+    topoIndex.set(orderedIds[i], i);
+  }
+
+  for (const nodeId of orderedIds) {
+    const node = nodeById.get(nodeId);
+    const currentIndex = topoIndex.get(nodeId);
+    const expressions = collectParamExpressions(node.params, { nodeId });
+
+    for (const expr of expressions) {
+      if (expr.referencedNodeId === null) continue;
+      if (!nodeById.has(expr.referencedNodeId)) {
+        throw new FlowValidationError(
+          `Node "${nodeId}" references unknown node "${expr.referencedNodeId}" in ${expr.raw}`,
+          {
+            code: "UNKNOWN_NODE_REFERENCE",
+            nodeId,
+            context: { referencedNodeId: expr.referencedNodeId, expression: expr.raw },
+          }
+        );
+      }
+      const refIndex = topoIndex.get(expr.referencedNodeId);
+      if (refIndex >= currentIndex) {
+        throw new FlowValidationError(
+          `Node "${nodeId}" cannot reference node "${expr.referencedNodeId}" at or after its topological position in ${expr.raw}`,
+          {
+            code: "FORWARD_REFERENCE_FORBIDDEN",
+            nodeId,
+            context: { referencedNodeId: expr.referencedNodeId, expression: expr.raw },
+          }
+        );
+      }
+    }
+  }
+
+  return { flow, executionOrder: orderedIds, nodeById, directUpstream };
+}

@@ -1,5 +1,5 @@
 /**
- * Flow Document v1 Zod Schema (Ticket #49 baseline; expanded with full DAG & expression checks in #51).
+ * Flow Document v1 Zod Schema (ADR-0021 / ADR-0022).
  */
 import { z } from "#shared";
 import { FlowValidationError } from "../errors.js";
@@ -14,7 +14,7 @@ export const FlowConnectionTargetSchema = z.object({
 });
 
 export const FlowNodeSchema = z.object({
-  id: z.string().min(1),
+  id: z.string().min(1).refine((v) => v.trim().length > 0, "Node id must not be blank"),
   type: z.string().min(1),
   typeVersion: z.number().int().min(1),
   params: z.record(z.string(), z.unknown()).default({}),
@@ -33,14 +33,28 @@ export const FlowDocumentSchema = z.object({
   connections: z
     .record(
       z.string(),
-      z.object({
-        main: z.array(z.array(FlowConnectionTargetSchema)).optional(),
-      })
+      z
+        .object({
+          main: z.array(z.array(FlowConnectionTargetSchema)).optional(),
+        })
+        .strict()
     )
     .default({}),
 });
 
 export function parseFlowDocument(rawFlow) {
+  if (rawFlow && typeof rawFlow === "object" && !Array.isArray(rawFlow) && Array.isArray(rawFlow.nodes)) {
+    if (rawFlow.nodes.length > MAX_FLOW_NODES) {
+      throw new FlowValidationError(
+        `Flow exceeds maximum allowed node limit of ${MAX_FLOW_NODES} (got ${rawFlow.nodes.length})`,
+        {
+          code: "FLOW_LIMIT_EXCEEDED",
+          context: { maxNodes: MAX_FLOW_NODES, nodeCount: rawFlow.nodes.length },
+        }
+      );
+    }
+  }
+
   const result = FlowDocumentSchema.safeParse(rawFlow);
   if (!result.success) {
     const issues = (result.error?.issues || []).map((issue) => ({

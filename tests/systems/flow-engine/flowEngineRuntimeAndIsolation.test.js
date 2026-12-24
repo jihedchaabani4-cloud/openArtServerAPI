@@ -404,6 +404,182 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         }
       }
     });
+
+    it("deduplicates concurrent startFlowWorker() calls and cancels/tears down cleanly when stopFlowWorker() is called mid-start", async () => {
+      const origReaper = process.env.DISABLE_IN_PROCESS_REAPER;
+      try {
+        delete process.env.DISABLE_IN_PROCESS_REAPER;
+
+        // 1. Concurrent Promise.all([startFlowWorker(), startFlowWorker()]) must only start 1 consumer and 1 sweep timer
+        let startConsumerCalls = 0;
+        let stopConsumerCalls = 0;
+        let sweepCalls = 0;
+        const base1 = createTestFlowEngine();
+        const slowQueue1 = {
+          ...base1.queue,
+          async startConsumer(proc, opts) {
+            startConsumerCalls += 1;
+            await new Promise((r) => setTimeout(r, 20));
+            return base1.queue.startConsumer(proc, opts);
+          },
+          async stopConsumer() {
+            stopConsumerCalls += 1;
+            return base1.queue.stopConsumer();
+          },
+        };
+        const slowHistory1 = {
+          ...base1.history,
+          async markStuckRunningAsFailed(args) {
+            sweepCalls += 1;
+            await new Promise((r) => setTimeout(r, 15));
+            return base1.history.markStuckRunningAsFailed(args);
+          },
+        };
+
+        const hConc = createTestFlowEngine({ queue: slowQueue1, history: slowHistory1 });
+        const [w1, w2] = await Promise.all([
+          hConc.engine.startFlowWorker({ concurrency: 4, sweepIntervalMs: 25, runInitialSweep: true }),
+          hConc.engine.startFlowWorker({ concurrency: 5, sweepIntervalMs: 25, runInitialSweep: true }),
+        ]);
+
+        assert.strictEqual(w1, w2, "Concurrent startFlowWorker() calls must return the same active handle");
+        assert.equal(startConsumerCalls, 1, "Must invoke queue.startConsumer exactly once");
+        assert.equal(w1.concurrency, 4);
+        assert.equal(w1.isRunning, true);
+
+        await hConc.engine.stopFlowWorker();
+        const sweepCountAfterStop = sweepCalls;
+        await new Promise((r) => setTimeout(r, 70));
+        assert.equal(
+          sweepCalls,
+          sweepCountAfterStop,
+          "Zero leaked setInterval timers may fire after stopFlowWorker()"
+        );
+        assert.equal(stopConsumerCalls, 1);
+
+        // 2. stopFlowWorker() called mid-start while boot sweep is awaiting
+        let bootEntered;
+        let releaseBoot;
+        const bootStarted = new Promise((r) => {
+          bootEntered = r;
+        });
+        const bootGate = new Promise((r) => {
+          releaseBoot = r;
+        });
+        let midStartConsumerCalls = 0;
+        let midSweepCount = 0;
+
+        const base2 = createTestFlowEngine();
+        const queue2 = {
+          ...base2.queue,
+          async startConsumer(proc, opts) {
+            midStartConsumerCalls += 1;
+            return base2.queue.startConsumer(proc, opts);
+          },
+        };
+        const history2 = {
+          ...base2.history,
+          async markStuckRunningAsFailed(args) {
+            midSweepCount += 1;
+            if (midSweepCount === 1) {
+              bootEntered();
+              await bootGate;
+            }
+            return base2.history.markStuckRunningAsFailed(args);
+          },
+        };
+
+        const hMidBoot = createTestFlowEngine({ queue: queue2, history: history2 });
+        const startPromise2 = hMidBoot.engine.startFlowWorker({
+          concurrency: 4,
+          sweepIntervalMs: 15,
+          runInitialSweep: true,
+        });
+        await bootStarted;
+
+        let stopDone2 = false;
+        const stopPromise2 = hMidBoot.engine.stopFlowWorker().then(() => {
+          stopDone2 = true;
+        });
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(stopDone2, false, "stopFlowWorker() must await in-flight startFlowWorker()");
+
+        releaseBoot();
+        const [handle2] = await Promise.all([startPromise2, stopPromise2]);
+        assert.equal(stopDone2, true);
+        assert.equal(handle2.isRunning, false, "Cancelled startup must not leave worker running");
+        assert.equal(midStartConsumerCalls, 0, "Consumer must not start when stop was requested during boot sweep");
+        assert.equal(base2.queue.isConsumerRunning(), false);
+
+        const sweepsAfterMidBootStop = midSweepCount;
+        await new Promise((r) => setTimeout(r, 50));
+        assert.equal(midSweepCount, sweepsAfterMidBootStop, "No sweep timer may leak after mid-boot stop");
+
+        // 3. stopFlowWorker() called mid-start while queue.startConsumer is awaiting
+        let consumerEntered;
+        let releaseConsumer;
+        const consumerStarted = new Promise((r) => {
+          consumerEntered = r;
+        });
+        const consumerGate = new Promise((r) => {
+          releaseConsumer = r;
+        });
+        let consumerStops3 = 0;
+        let sweeps3 = 0;
+
+        const base3 = createTestFlowEngine();
+        const queue3 = {
+          ...base3.queue,
+          async startConsumer(proc, opts) {
+            consumerEntered();
+            await consumerGate;
+            return base3.queue.startConsumer(proc, opts);
+          },
+          async stopConsumer() {
+            consumerStops3 += 1;
+            return base3.queue.stopConsumer();
+          },
+        };
+        const history3 = {
+          ...base3.history,
+          async markStuckRunningAsFailed(args) {
+            sweeps3 += 1;
+            return base3.history.markStuckRunningAsFailed(args);
+          },
+        };
+
+        const hMidConsumer = createTestFlowEngine({ queue: queue3, history: history3 });
+        const startPromise3 = hMidConsumer.engine.startFlowWorker({
+          concurrency: 4,
+          sweepIntervalMs: 15,
+          runInitialSweep: false,
+        });
+        await consumerStarted;
+
+        let stopDone3 = false;
+        const stopPromise3 = hMidConsumer.engine.stopFlowWorker().then(() => {
+          stopDone3 = true;
+        });
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(stopDone3, false, "stopFlowWorker() must await in-flight queue.startConsumer()");
+
+        releaseConsumer();
+        const [handle3] = await Promise.all([startPromise3, stopPromise3]);
+        assert.equal(stopDone3, true);
+        assert.equal(handle3.isRunning, false);
+        assert.equal(base3.queue.isConsumerRunning(), false, "Consumer started right before stop must be closed");
+        assert.ok(consumerStops3 >= 1);
+
+        await new Promise((r) => setTimeout(r, 50));
+        assert.equal(sweeps3, 0, "No sweep timer may start or fire after mid-consumer stop");
+      } finally {
+        if (origReaper === undefined) {
+          delete process.env.DISABLE_IN_PROCESS_REAPER;
+        } else {
+          process.env.DISABLE_IN_PROCESS_REAPER = origReaper;
+        }
+      }
+    });
   });
 
   describe("Slice 3 — Run-level wall-clock timeout enforcement (settings.timeoutSeconds <= 1800s)", () => {

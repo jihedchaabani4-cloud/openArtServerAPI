@@ -95,10 +95,22 @@ function classifyNodeError(err, nodeId) {
   });
 }
 
+function setOwnProp(target, key, value) {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 function computeTerminalNodeIds(nodes, connections) {
   const terminals = [];
+  const safeConnections = connections && typeof connections === "object" ? connections : {};
   for (const node of nodes) {
-    const mainOuts = connections?.[node.id]?.main;
+    const mainOuts = Object.prototype.hasOwnProperty.call(safeConnections, node.id)
+      ? safeConnections[node.id]?.main
+      : undefined;
     const hasOutgoing =
       Array.isArray(mainOuts) &&
       mainOuts.some((portTargets) => Array.isArray(portTargets) && portTargets.length > 0);
@@ -373,7 +385,7 @@ export class FlowExecutor {
           startedAt: currentNodeStartedAt,
           finishedAt: nodeFinishedAt,
         };
-        nodeSummaries[node.id] = summary;
+        setOwnProp(nodeSummaries, node.id, summary);
 
         logger.info(
           {
@@ -397,7 +409,7 @@ export class FlowExecutor {
       for (const tid of terminalIds) {
         const items = runData.get(tid);
         if (Array.isArray(items) && items.length > 0 && items[0]?.json !== undefined) {
-          finalOutput[tid] = structuredClone(items[0].json);
+          setOwnProp(finalOutput, tid, structuredClone(items[0].json));
         }
       }
 
@@ -436,7 +448,7 @@ export class FlowExecutor {
           startedAt: currentNodeStartedAt,
           finishedAt,
         };
-        nodeSummaries[currentNodeId] = failedNodeSummary;
+        setOwnProp(nodeSummaries, currentNodeId, failedNodeSummary);
         await this._history.finishNode({ runId, nodeId: currentNodeId, ...failedNodeSummary });
       }
 
@@ -449,7 +461,7 @@ export class FlowExecutor {
             startedAt: null,
             finishedAt: null,
           };
-          nodeSummaries[remainingNode.id] = skippedSummary;
+          setOwnProp(nodeSummaries, remainingNode.id, skippedSummary);
           await this._history.finishNode({ runId, nodeId: remainingNode.id, ...skippedSummary });
         }
       }

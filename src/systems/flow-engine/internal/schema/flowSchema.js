@@ -6,6 +6,17 @@ import { FlowValidationError } from "../errors.js";
 
 export const MAX_FLOW_NODES = 50;
 export const MAX_TIMEOUT_SECONDS = 1800;
+export const FORBIDDEN_PROTOTYPE_KEYS = Object.freeze(
+  new Set([
+    "__proto__",
+    "constructor",
+    "prototype",
+    "__defineGetter__",
+    "__lookupGetter__",
+    "__defineSetter__",
+    "__lookupSetter__",
+  ])
+);
 
 export const FlowConnectionTargetSchema = z.object({
   node: z.string().min(1),
@@ -14,7 +25,11 @@ export const FlowConnectionTargetSchema = z.object({
 });
 
 export const FlowNodeSchema = z.object({
-  id: z.string().min(1).refine((v) => v.trim().length > 0, "Node id must not be blank"),
+  id: z
+    .string()
+    .min(1)
+    .refine((v) => v.trim().length > 0, "Node id must not be blank")
+    .refine((v) => !FORBIDDEN_PROTOTYPE_KEYS.has(v), "Node id must not use a forbidden prototype key"),
   type: z.string().min(1),
   typeVersion: z.number().int().min(1),
   params: z.record(z.string(), z.unknown()).default({}),

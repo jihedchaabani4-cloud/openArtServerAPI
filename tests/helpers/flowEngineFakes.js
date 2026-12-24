@@ -172,14 +172,28 @@ export function createInMemoryActiveRunsStore({ clock = createFakeClock() } = {}
       const entry = pruneLive(runId);
       if (!entry) return;
       entry.data = { ...entry.data, ...clone(patch) };
-      if (ttlSeconds != null) {
-        entry.expiresAtMs = ttlSeconds > 0 ? clock.now() + ttlSeconds * 1000 : null;
+      if (Number.isInteger(ttlSeconds) && ttlSeconds > 0) {
+        entry.expiresAtMs = clock.now() + ttlSeconds * 1000;
       }
     },
 
     async deleteLiveStatus(runId) {
       if (failWrites) throw new Error("Simulated Redis delete failure");
       live.delete(runId);
+    },
+
+    async getIdempotency(userId, key) {
+      if (failReads) throw new Error("Simulated Redis idempotency read failure");
+      const existing = pruneIdem(`${userId}:${key}`);
+      return existing ? existing.runId : null;
+    },
+
+    async setIdempotency(userId, key, runId, ttlSeconds = 86400) {
+      if (failWrites) throw new Error("Simulated Redis idempotency write failure");
+      idem.set(`${userId}:${key}`, {
+        runId,
+        expiresAtMs: ttlSeconds > 0 ? clock.now() + ttlSeconds * 1000 : null,
+      });
     },
 
     async claimIdempotency(userId, key, runId, ttlSeconds = 86400) {
@@ -387,7 +401,7 @@ export function createInMemoryFlowRunRepository({ clock = createFakeClock() } = 
     }) {
       checkWriteFault("finalizeRun");
       const existing = rows.get(runId);
-      if (!existing) return null;
+      if (!existing || (existing.status !== "pending" && existing.status !== "running")) return null;
       const ts = finishedAt || new Date(clock.now()).toISOString();
       existing.status = status;
       existing.final_output = clone(finalOutput);

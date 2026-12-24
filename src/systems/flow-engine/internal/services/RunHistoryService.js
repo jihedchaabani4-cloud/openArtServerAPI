@@ -2,7 +2,8 @@
  * @owns Isolated 4-op CRUD and write-only execution persistence for public.flow_runs run history.
  */
 import { createLogger, parsePaginationParams } from "#shared";
-import { FlowInfrastructureError, FlowNotFoundError, FlowValidationError } from "../errors.js";
+import { FlowEngineError, FlowInfrastructureError, FlowNotFoundError, FlowValidationError } from "../errors.js";
+import { FORBIDDEN_PROTOTYPE_KEYS } from "../schema/flowSchema.js";
 
 const logger = createLogger("flow-engine");
 export const MAX_FINAL_OUTPUT_BYTES = 65_536;
@@ -17,6 +18,18 @@ const DISALLOWED_PERSISTED_KEYS = new Set([
   "params",
   "rawPayload",
 ]);
+
+function wrapRepositoryError(err, message, code) {
+  if (err instanceof FlowEngineError) {
+    return err;
+  }
+  return new FlowInfrastructureError(message, {
+    code,
+    kind: "transient",
+    statusCode: 503,
+    cause: err,
+  });
+}
 
 function assertNonEmptyString(value, fieldName, code) {
   if (typeof value !== "string" || !value.trim()) {
@@ -67,6 +80,15 @@ function sanitizeNodeSummary(summary = {}) {
   };
 }
 
+function setOwnProp(target, key, value) {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 function stripDisallowedKeys(value, seen = new WeakSet()) {
   if (value === null || value === undefined || typeof value !== "object") {
     return value;
@@ -75,17 +97,20 @@ function stripDisallowedKeys(value, seen = new WeakSet()) {
     return null;
   }
   seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => stripDisallowedKeys(item, seen));
+    }
 
-  if (Array.isArray(value)) {
-    return value.map((item) => stripDisallowedKeys(item, seen));
+    const out = {};
+    for (const [key, child] of Object.entries(value)) {
+      if (DISALLOWED_PERSISTED_KEYS.has(key) || FORBIDDEN_PROTOTYPE_KEYS.has(key)) continue;
+      setOwnProp(out, key, stripDisallowedKeys(child, seen));
+    }
+    return out;
+  } finally {
+    seen.delete(value);
   }
-
-  const out = {};
-  for (const [key, child] of Object.entries(value)) {
-    if (DISALLOWED_PERSISTED_KEYS.has(key)) continue;
-    out[key] = stripDisallowedKeys(child, seen);
-  }
-  return out;
 }
 
 function sanitizeAndCapFinalOutput(finalOutput) {
@@ -109,7 +134,8 @@ export function normalizeRunRowToView(row) {
   const rawSummaries = row.node_summaries && typeof row.node_summaries === "object" ? row.node_summaries : {};
   const nodeSummaries = {};
   for (const [nodeId, s] of Object.entries(rawSummaries)) {
-    nodeSummaries[nodeId] = sanitizeNodeSummary(s);
+    if (FORBIDDEN_PROTOTYPE_KEYS.has(nodeId)) continue;
+    setOwnProp(nodeSummaries, nodeId, sanitizeNodeSummary(s));
   }
   return {
     runId: row.id,
@@ -217,7 +243,7 @@ export class RunHistoryService {
     clearIdempotencyKey = false,
   }) {
     const repo = this._requireRepository();
-    await repo.finalizeRun({
+    const updated = await repo.finalizeRun({
       runId,
       status,
       finalOutput: sanitizeAndCapFinalOutput(finalOutput),
@@ -226,13 +252,17 @@ export class RunHistoryService {
       finishedAt,
       clearIdempotencyKey: clearIdempotencyKey === true,
     });
+    if (!updated) {
+      logger.error({ runId, status }, "FLOW_HISTORY_FINISH_RUN_NOT_UPDATED");
+      return { persisted: false };
+    }
     return { persisted: true };
   }
 
   async markPendingFailedBestEffort({ runId, errorSummary, finishedAt, clearIdempotencyKey = true }) {
     if (!this._repo) return { persisted: false };
     try {
-      await this._repo.finalizeRun({
+      const updated = await this._repo.finalizeRun({
         runId,
         status: "failed",
         finalOutput: null,
@@ -241,7 +271,7 @@ export class RunHistoryService {
         finishedAt,
         clearIdempotencyKey: clearIdempotencyKey === true,
       });
-      return { persisted: true };
+      return { persisted: Boolean(updated) };
     } catch (err) {
       logger.warn({ runId, err }, "FLOW_HISTORY_COMPENSATION_FAILED");
       return { persisted: false };
@@ -250,11 +280,16 @@ export class RunHistoryService {
 
   async markStuckFailed({ cutoffIso, finishedAt, errorSummary }) {
     const repo = this._requireRepository();
-    const res = await repo.markStuckRunningAsFailed({
-      cutoffIso,
-      finishedAt,
-      errorSummary: sanitizeErrorSummary(errorSummary),
-    });
+    let res;
+    try {
+      res = await repo.markStuckRunningAsFailed({
+        cutoffIso,
+        finishedAt,
+        errorSummary: sanitizeErrorSummary(errorSummary),
+      });
+    } catch (err) {
+      throw wrapRepositoryError(err, "Failed to mark stuck flow runs as failed", "FLOW_HISTORY_SWEEP_FAILED");
+    }
     const runIds = Array.isArray(res?.runIds) ? res.runIds : [];
     return { sweptCount: runIds.length, runIds };
   }
@@ -265,7 +300,12 @@ export class RunHistoryService {
     assertNonEmptyString(userId, "userId", "FLOW_INVALID_USER_ID");
     assertNonEmptyString(runId, "runId", "FLOW_INVALID_RUN_ID");
     const repo = this._requireRepository();
-    const row = await repo.findById({ userId, runId });
+    let row;
+    try {
+      row = await repo.findById({ userId, runId });
+    } catch (err) {
+      throw wrapRepositoryError(err, "Failed to read flow run history", "FLOW_HISTORY_READ_FAILED");
+    }
     if (!row) {
       throw new FlowNotFoundError(`Flow run "${runId}" not found`, { context: { runId } });
     }
@@ -310,11 +350,16 @@ export class RunHistoryService {
       });
     }
 
-    const result = await repo.listByUser({
-      userId,
-      cursor: parsed.decodedCursor,
-      limit: parsed.limit,
-    });
+    let result;
+    try {
+      result = await repo.listByUser({
+        userId,
+        cursor: parsed.decodedCursor,
+        limit: parsed.limit,
+      });
+    } catch (err) {
+      throw wrapRepositoryError(err, "Failed to list flow run history", "FLOW_HISTORY_LIST_FAILED");
+    }
 
     return {
       items: (result?.items || []).map(normalizeRunRowToSummary),
@@ -327,10 +372,15 @@ export class RunHistoryService {
     assertNonEmptyString(userId, "userId", "FLOW_INVALID_USER_ID");
     if (idempotencyKey == null) return null;
     const repo = this._requireRepository();
-    const row = await repo.findByIdempotencyKey({
-      userId,
-      clientIdempotencyKey: idempotencyKey,
-    });
+    let row;
+    try {
+      row = await repo.findByIdempotencyKey({
+        userId,
+        clientIdempotencyKey: idempotencyKey,
+      });
+    } catch (err) {
+      throw wrapRepositoryError(err, "Failed to look up flow run by idempotency key", "FLOW_HISTORY_READ_FAILED");
+    }
     return row ? normalizeRunRowToView(row) : null;
   }
 
@@ -341,7 +391,12 @@ export class RunHistoryService {
     assertNonEmptyString(runId, "runId", "FLOW_INVALID_RUN_ID");
     const repo = this._requireRepository();
 
-    const row = await repo.findById({ userId, runId });
+    let row;
+    try {
+      row = await repo.findById({ userId, runId });
+    } catch (err) {
+      throw wrapRepositoryError(err, "Failed to read flow run before deletion", "FLOW_HISTORY_DELETE_FAILED");
+    }
     if (!row) {
       throw new FlowNotFoundError(`Flow run "${runId}" not found`, { context: { runId } });
     }
@@ -352,7 +407,12 @@ export class RunHistoryService {
       );
     }
 
-    const res = await repo.deleteById({ userId, runId });
+    let res;
+    try {
+      res = await repo.deleteById({ userId, runId });
+    } catch (err) {
+      throw wrapRepositoryError(err, "Failed to delete flow run", "FLOW_HISTORY_DELETE_FAILED");
+    }
     if (res?.deleted === true) {
       return { deleted: true, runId };
     }
@@ -365,21 +425,25 @@ export class RunHistoryService {
   async deleteOldRuns({ olderThan } = {}) {
     const olderThanIso = normalizeOlderThanIso(olderThan);
     const repo = this._requireRepository();
-    const res = await repo.deleteTerminalOlderThan({ olderThan: olderThanIso });
+    let res;
+    try {
+      res = await repo.deleteTerminalOlderThan({ olderThan: olderThanIso });
+    } catch (err) {
+      throw wrapRepositoryError(err, "Failed to delete old flow runs", "FLOW_HISTORY_DELETE_FAILED");
+    }
     return { deletedCount: Number(res?.deletedCount || 0) };
   }
 
   // --- Narrow Write-Only Projection for FlowExecutor ---
 
   asWriteOnlyPort() {
-    const getRepo = () => this._repo;
+    const self = this;
 
     return Object.freeze({
       async startRun({ runId, userId, flowId = null, startedAt, idempotencyKey = null }) {
-        const repo = getRepo();
-        if (!repo) return { persisted: false };
+        if (!self._repo) return { persisted: false };
         try {
-          await repo.markRunning({
+          await self._repo.markRunning({
             runId,
             userId,
             flowId,
@@ -393,37 +457,22 @@ export class RunHistoryService {
         }
       },
 
-      async finishNode({ runId, nodeId, status, cost = 0, error = null, startedAt = null, finishedAt = null }) {
-        const repo = getRepo();
-        if (!repo) return { persisted: false };
+      async finishNode(args) {
+        if (!self._repo) return { persisted: false };
         try {
-          await repo.updateNodeSummary({
-            runId,
-            nodeId,
-            summary: sanitizeNodeSummary({ status, cost, error, startedAt, finishedAt }),
-          });
-          return { persisted: true };
+          return await self.finishNode(args);
         } catch (err) {
-          logger.error({ runId, nodeId, err }, "FLOW_HISTORY_FINISH_NODE_FAILED");
+          logger.error({ runId: args?.runId, nodeId: args?.nodeId, err }, "FLOW_HISTORY_FINISH_NODE_FAILED");
           return { persisted: false };
         }
       },
 
-      async finishRun({ runId, status, finalOutput = null, totalCostCredits = 0, errorSummary = null, finishedAt }) {
-        const repo = getRepo();
-        if (!repo) return { persisted: false };
+      async finishRun(args) {
+        if (!self._repo) return { persisted: false };
         try {
-          await repo.finalizeRun({
-            runId,
-            status,
-            finalOutput: sanitizeAndCapFinalOutput(finalOutput),
-            totalCostCredits: Number(totalCostCredits || 0),
-            errorSummary: sanitizeErrorSummary(errorSummary),
-            finishedAt,
-          });
-          return { persisted: true };
+          return await self.finishRun(args);
         } catch (err) {
-          logger.error({ runId, status, err }, "FLOW_HISTORY_FINISH_RUN_FAILED");
+          logger.error({ runId: args?.runId, status: args?.status, err }, "FLOW_HISTORY_FINISH_RUN_FAILED");
           return { persisted: false };
         }
       },

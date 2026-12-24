@@ -100,6 +100,10 @@ export class FlowManagerService {
 
   async _rebindIdempotencyBestEffort(userId, idempotencyKey, existingRunId) {
     try {
+      if (typeof this._activeRuns.setIdempotency === "function") {
+        await this._activeRuns.setIdempotency(userId, idempotencyKey, existingRunId, IDEMPOTENCY_TTL_SECONDS);
+        return;
+      }
       await this._activeRuns.releaseIdempotency(userId, idempotencyKey);
       await this._activeRuns.claimIdempotency(userId, idempotencyKey, existingRunId, IDEMPOTENCY_TTL_SECONDS);
     } catch (err) {
@@ -163,6 +167,41 @@ export class FlowManagerService {
 
     let claimedIdempotency = false;
     if (normalizedIdempotencyKey !== null) {
+      // 1. Fast path: check Redis idempotency key before touching Postgres or claiming a speculative runId.
+      if (typeof this._activeRuns.getIdempotency === "function") {
+        let existingRedisRunId = null;
+        try {
+          existingRedisRunId = await this._activeRuns.getIdempotency(userId, normalizedIdempotencyKey);
+        } catch (err) {
+          logger.warn({ runId, userId, err }, "FLOW_IDEMPOTENCY_GET_FAILED");
+        }
+        if (existingRedisRunId) {
+          const existingStatus = await this._resolveExistingRunStatus(userId, existingRedisRunId);
+          return { runId: existingRedisRunId, status: existingStatus, deduplicated: true };
+        }
+      }
+
+      // 2. Durable layer check BEFORE SET NX: catches post-TTL replays without ever publishing a phantom runId in Redis.
+      let existingHistory = null;
+      try {
+        existingHistory = await this._history.findByIdempotencyKey({
+          userId,
+          idempotencyKey: normalizedIdempotencyKey,
+        });
+      } catch (err) {
+        logger.warn({ runId, userId, err }, "FLOW_HISTORY_IDEMPOTENCY_LOOKUP_FAILED");
+      }
+
+      if (existingHistory) {
+        await this._rebindIdempotencyBestEffort(userId, normalizedIdempotencyKey, existingHistory.runId);
+        return {
+          runId: existingHistory.runId,
+          status: existingHistory.status,
+          deduplicated: true,
+        };
+      }
+
+      // 3. Atomic SET NX EX claim for brand-new keys.
       let claim;
       try {
         claim = await this._activeRuns.claimIdempotency(
@@ -182,31 +221,38 @@ export class FlowManagerService {
       }
 
       if (claim?.claimed !== true) {
-        const existingRunId = claim.existingRunId;
+        const existingRunId = claim?.existingRunId || null;
+        if (!existingRunId) {
+          let fallbackHistory = null;
+          try {
+            fallbackHistory = await this._history.findByIdempotencyKey({
+              userId,
+              idempotencyKey: normalizedIdempotencyKey,
+            });
+          } catch (err) {
+            logger.warn({ runId, userId, err }, "FLOW_IDEMPOTENCY_FALLBACK_LOOKUP_FAILED");
+          }
+
+          if (fallbackHistory) {
+            await this._rebindIdempotencyBestEffort(userId, normalizedIdempotencyKey, fallbackHistory.runId);
+            return {
+              runId: fallbackHistory.runId,
+              status: fallbackHistory.status,
+              deduplicated: true,
+            };
+          }
+
+          throw new FlowInfrastructureError("Idempotency race conflict could not be resolved", {
+            code: "FLOW_IDEMPOTENCY_RACE_UNRESOLVED",
+            kind: "transient",
+            statusCode: 503,
+          });
+        }
+
         const existingStatus = await this._resolveExistingRunStatus(userId, existingRunId);
         return { runId: existingRunId, status: existingStatus, deduplicated: true };
       }
       claimedIdempotency = true;
-
-      // Durable layer check: catches replays after Redis idempotency TTL expiry.
-      let existingHistory = null;
-      try {
-        existingHistory = await this._history.findByIdempotencyKey({
-          userId,
-          idempotencyKey: normalizedIdempotencyKey,
-        });
-      } catch (err) {
-        logger.warn({ runId, userId, err }, "FLOW_HISTORY_IDEMPOTENCY_LOOKUP_FAILED");
-      }
-
-      if (existingHistory) {
-        await this._rebindIdempotencyBestEffort(userId, normalizedIdempotencyKey, existingHistory.runId);
-        return {
-          runId: existingHistory.runId,
-          status: existingHistory.status,
-          deduplicated: true,
-        };
-      }
     }
 
     try {
@@ -249,9 +295,6 @@ export class FlowManagerService {
 
     if (createRes?.duplicate === true && normalizedIdempotencyKey !== null) {
       await this._deleteLiveStatusBestEffort(runId, userId);
-      if (claimedIdempotency) {
-        await this._releaseIdempotencyBestEffort(userId, normalizedIdempotencyKey);
-      }
 
       const existing = await this._history.findByIdempotencyKey({
         userId,
@@ -264,6 +307,10 @@ export class FlowManagerService {
           status: existing.status,
           deduplicated: true,
         };
+      }
+
+      if (claimedIdempotency) {
+        await this._releaseIdempotencyBestEffort(userId, normalizedIdempotencyKey);
       }
 
       throw new FlowInfrastructureError("Idempotency race conflict could not be resolved", {

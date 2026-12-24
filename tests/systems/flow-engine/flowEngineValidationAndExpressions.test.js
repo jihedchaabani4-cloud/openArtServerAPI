@@ -69,6 +69,40 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
       }
     });
 
+    it("rejects forbidden prototype keys as node.id (__proto__, constructor, prototype, getter/setter hooks) before touching ports", async () => {
+      const forbiddenIds = [
+        "__proto__",
+        "constructor",
+        "prototype",
+        "__defineGetter__",
+        "__lookupGetter__",
+        "__defineSetter__",
+        "__lookupSetter__",
+      ];
+
+      for (const badId of forbiddenIds) {
+        const harness = createTestFlowEngine();
+        await assert.rejects(
+          () =>
+            harness.engine.startRun({
+              userId: "u-proto-id",
+              flow: {
+                schemaVersion: 1,
+                nodes: [{ id: badId, type: "core.text", typeVersion: 1, params: { text: "hello" } }],
+                connections: {},
+              },
+            }),
+          (err) =>
+            err instanceof FlowValidationError &&
+            err.code === "FLOW_SCHEMA_INVALID" &&
+            err.kind === "permanent" &&
+            !isTransientFlowError(err),
+          `Expected FlowValidationError for forbidden node.id="${badId}"`
+        );
+        assertPortsUntouched(harness);
+      }
+    });
+
     it("rejects graphs exceeding 50 nodes with FLOW_LIMIT_EXCEEDED and accepts exactly 50 nodes", async () => {
       const makeChain = (count) => {
         const nodes = [];

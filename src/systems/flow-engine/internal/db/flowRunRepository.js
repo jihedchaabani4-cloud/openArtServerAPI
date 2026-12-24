@@ -217,6 +217,7 @@ export class SupabaseFlowRunRepository {
       .from(this.tableName)
       .update(updatePayload)
       .eq("id", runId)
+      .in("status", ["pending", "running"])
       .select()
       .maybeSingle();
 
@@ -242,7 +243,7 @@ export class SupabaseFlowRunRepository {
   }
 
   async findById({ userId, runId }) {
-    if (!userId || !runId) return null;
+    if (!userId || !runId || !UUID_RE.test(String(runId))) return null;
     const db = await this._getClient();
     const { data, error } = await db
       .from(this.tableName)
@@ -251,7 +252,10 @@ export class SupabaseFlowRunRepository {
       .eq("user_id", userId)
       .maybeSingle();
 
-    if (error) throw error;
+    if (error) {
+      if (String(error?.code) === "22P02") return null;
+      throw error;
+    }
     if (!data || data.user_id !== userId) return null;
     return data;
   }
@@ -313,7 +317,7 @@ export class SupabaseFlowRunRepository {
   }
 
   async deleteById({ userId = null, runId }) {
-    if (!runId) return { deleted: false, status: null };
+    if (!runId || !UUID_RE.test(String(runId))) return { deleted: false, status: null };
     const db = await this._getClient();
     let query = db
       .from(this.tableName)
@@ -326,7 +330,10 @@ export class SupabaseFlowRunRepository {
     }
 
     const { data, error } = await query.select("id, status").maybeSingle();
-    if (error) throw error;
+    if (error) {
+      if (String(error?.code) === "22P02") return { deleted: false, status: null };
+      throw error;
+    }
     return {
       deleted: Boolean(data),
       status: data?.status ?? null,

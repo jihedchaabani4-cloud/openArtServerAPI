@@ -150,8 +150,8 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
     );
   });
 
-  it("fails closed when queue, activeRuns, or history ports are omitted (zero throwaway RAM production stores)", async () => {
-    const bare = createFlowEngineSystem();
+  it("fails closed when queue, activeRuns, or history ports are explicitly null (zero throwaway RAM production stores)", async () => {
+    const bare = createFlowEngineSystem({ queue: null, activeRuns: null, history: null });
 
     await assert.rejects(
       () => bare.startRun({ userId: "u-1", flow: makeTextFlow() }),

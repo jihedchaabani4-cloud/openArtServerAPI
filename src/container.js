@@ -25,6 +25,7 @@ import {
     configureGeneration,
 } from "#generation/tools";
 import { configureWorkflowAdapters } from "#workflow-engine/tools";
+import { createFlowEngineSystem } from "#flow-engine/tools";
 import { executeLLM } from "#models/tools";
 import {
     requireAuth,
@@ -188,3 +189,6 @@ configureGeneration({
     workflowAdapters,
     db,
 });
+
+// ─── Flow Engine Default Runtime Binding (ADR-0021 / ADR-0022) ───────────────
+export const flowEngine = createFlowEngineSystem({ models: { executeLLM }, bindDefault: true });

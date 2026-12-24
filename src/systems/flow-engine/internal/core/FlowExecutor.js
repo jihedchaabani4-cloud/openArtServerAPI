@@ -19,7 +19,8 @@ import {
 } from "../errors.js";
 
 const logger = createLogger("flow-engine");
-const DEFAULT_RUN_TIMEOUT_MS = 30 * 60 * 1000;
+const MAX_RUN_TIMEOUT_SECONDS = 1800;
+const DEFAULT_RUN_TIMEOUT_MS = MAX_RUN_TIMEOUT_SECONDS * 1000;
 
 const TIMEOUT_ERROR_CODES = new Set([
   "PROVIDER_TIMEOUT",
@@ -141,7 +142,12 @@ export class FlowExecutor {
     const nodeSummaries = {};
     const startedMs = this._clock.now();
     const startedAt = new Date(startedMs).toISOString();
-    const timeoutMs = (snapshot?.settings?.timeoutSeconds ?? 1800) * 1000 || DEFAULT_RUN_TIMEOUT_MS;
+    const rawTimeoutSeconds = snapshot?.settings?.timeoutSeconds;
+    const boundedTimeoutSeconds =
+      typeof rawTimeoutSeconds === "number" && Number.isFinite(rawTimeoutSeconds) && rawTimeoutSeconds > 0
+        ? Math.min(rawTimeoutSeconds, MAX_RUN_TIMEOUT_SECONDS)
+        : MAX_RUN_TIMEOUT_SECONDS;
+    const timeoutMs = boundedTimeoutSeconds * 1000 || DEFAULT_RUN_TIMEOUT_MS;
     const deadlineMs = startedMs + timeoutMs;
 
     const runController = new AbortController();
@@ -249,14 +255,13 @@ export class FlowExecutor {
             ? rawParamTimeout
             : null;
 
-        let nodeTimeoutMs = remainingMs;
-        if (nodeDefaultTimeoutMs !== null) {
-          nodeTimeoutMs = Math.min(nodeTimeoutMs, nodeDefaultTimeoutMs);
-        }
-        if (paramTimeoutMs !== null) {
-          nodeTimeoutMs = Math.min(nodeTimeoutMs, paramTimeoutMs);
-        }
-        const hasPerNodeTimer = nodeDefaultTimeoutMs !== null || paramTimeoutMs !== null;
+        const perNodeLimitMs =
+          nodeDefaultTimeoutMs !== null && paramTimeoutMs !== null
+            ? Math.min(nodeDefaultTimeoutMs, paramTimeoutMs)
+            : (nodeDefaultTimeoutMs ?? paramTimeoutMs);
+        const clampedToRunBudget = perNodeLimitMs !== null && remainingMs <= perNodeLimitMs;
+        const nodeTimeoutMs = perNodeLimitMs !== null ? Math.min(remainingMs, perNodeLimitMs) : remainingMs;
+        const hasPerNodeTimer = perNodeLimitMs !== null;
 
         const nodeController = new AbortController();
         let nodeTimer = null;
@@ -292,10 +297,15 @@ export class FlowExecutor {
         if (hasPerNodeTimer) {
           nodeTimer = setTimeout(() => {
             nodeTimedOut = true;
-            const timeoutErr = new FlowTimeoutError(
-              `Node "${node.id}" timed out after ${nodeTimeoutMs}ms`,
-              { code: "FLOW_NODE_TIMEOUT", nodeId: node.id }
-            );
+            const timeoutErr = clampedToRunBudget
+              ? new FlowTimeoutError("Flow run exceeded maximum timeout", {
+                  code: "FLOW_RUN_TIMEOUT",
+                  nodeId: node.id,
+                })
+              : new FlowTimeoutError(`Node "${node.id}" timed out after ${nodeTimeoutMs}ms`, {
+                  code: "FLOW_NODE_TIMEOUT",
+                  nodeId: node.id,
+                });
             nodeController.abort(timeoutErr);
             rejectOnAbort(timeoutErr);
           }, nodeTimeoutMs);
@@ -320,14 +330,25 @@ export class FlowExecutor {
           execPromise.catch(() => {});
           result = await Promise.race([execPromise, abortPromise]);
         } catch (nodeErr) {
+          if (runController.signal.aborted && runController.signal.reason instanceof FlowEngineError) {
+            const reason = runController.signal.reason;
+            throw reason.nodeId
+              ? reason
+              : new FlowTimeoutError(reason.message, { code: reason.code, nodeId: node.id, cause: nodeErr });
+          }
           if (nodeTimedOut) {
             throw nodeController.signal.reason instanceof FlowTimeoutError
               ? nodeController.signal.reason
-              : new FlowTimeoutError(`Node "${node.id}" timed out after ${nodeTimeoutMs}ms`, {
-                  code: "FLOW_NODE_TIMEOUT",
-                  nodeId: node.id,
-                  cause: nodeErr,
-                });
+              : new FlowTimeoutError(
+                  clampedToRunBudget
+                    ? "Flow run exceeded maximum timeout"
+                    : `Node "${node.id}" timed out after ${nodeTimeoutMs}ms`,
+                  {
+                    code: clampedToRunBudget ? "FLOW_RUN_TIMEOUT" : "FLOW_NODE_TIMEOUT",
+                    nodeId: node.id,
+                    cause: nodeErr,
+                  }
+                );
           }
           throw nodeErr;
         } finally {

@@ -18,9 +18,11 @@ import {
 import { NodeRegistry } from "../internal/core/NodeRegistry.js";
 import { BUILTIN_NODES } from "../internal/nodes/index.js";
 import { SupabaseFlowRunRepository } from "../internal/db/flowRunRepository.js";
+import { RedisActiveRunsAdapter } from "../internal/services/ActiveRunsStore.js";
 import { RunHistoryService } from "../internal/services/RunHistoryService.js";
 import { FlowManagerService } from "../internal/services/FlowManagerService.js";
-import { createFlowWorkerController } from "../internal/workers/flowWorker.js";
+import { StuckRunSweeperService } from "../internal/services/StuckRunSweeperService.js";
+import { BullMQFlowQueueAdapter, createFlowWorkerController } from "../internal/workers/flowWorker.js";
 
 const SYSTEM_CLOCK = Object.freeze({ now: () => Date.now() });
 
@@ -39,8 +41,8 @@ function requireDefaultSystem() {
 export function createFlowEngineSystem(config = {}) {
   const {
     models = null,
-    queue = null,
-    activeRuns = null,
+    queue = undefined,
+    activeRuns = undefined,
     history = undefined,
     clock = SYSTEM_CLOCK,
     extraNodes = [],
@@ -56,21 +58,29 @@ export function createFlowEngineSystem(config = {}) {
   }
 
   const registry = new NodeRegistry([...BUILTIN_NODES, ...extraNodes]);
-  // Lazy default repository performs zero eager DB I/O; explicit `history: null` fails closed.
+  // Lazy production defaults perform zero eager Redis/BullMQ/DB I/O; explicit `null` fails closed cleanly.
+  const resolvedQueue = queue === undefined ? new BullMQFlowQueueAdapter() : queue;
+  const resolvedActiveRuns = activeRuns === undefined ? new RedisActiveRunsAdapter() : activeRuns;
   const resolvedHistory = history === undefined ? new SupabaseFlowRunRepository() : history;
   const runHistoryService = new RunHistoryService({ repository: resolvedHistory });
   const manager = new FlowManagerService({
     registry,
-    queue,
-    activeRuns,
+    queue: resolvedQueue,
+    activeRuns: resolvedActiveRuns,
     runHistoryService,
+    clock,
+  });
+  const sweeper = new StuckRunSweeperService({
+    runHistoryService,
+    activeRuns: resolvedActiveRuns,
     clock,
   });
   const worker = createFlowWorkerController({
     registry,
-    queue,
-    activeRuns,
+    queue: resolvedQueue,
+    activeRuns: resolvedActiveRuns,
     runHistoryService,
+    sweeper,
     models,
     clock,
   });

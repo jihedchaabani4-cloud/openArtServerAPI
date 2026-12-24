@@ -15,6 +15,7 @@ export const DEFAULT_FLOW_WORKER_CONCURRENCY = 4;
 const MIN_CONCURRENCY = 3;
 const MAX_CONCURRENCY = 6;
 const DEFAULT_SWEEP_INTERVAL_MS = 60_000;
+const LIVE_STATUS_TTL_SECONDS = 3600;
 const TERMINAL_FALLBACK_TTL_SECONDS = 300;
 const WORKER_LOCK_DURATION_MS = 300_000;
 const WORKER_LOCK_RENEW_MS = 60_000;
@@ -38,6 +39,8 @@ export class BullMQFlowQueueAdapter {
     this._queue = null;
     this._queuePromise = null;
     this._worker = null;
+    this._workerPromise = null;
+    this._stopRequested = false;
   }
 
   async _getQueue() {
@@ -50,7 +53,7 @@ export class BullMQFlowQueueAdapter {
             defaultJobOptions: {
               attempts: 1, // Single-attempt fail-fast: never auto-retry flow execution (ADR-0022)
               removeOnComplete: true,
-              removeOnFail: { count: 500 },
+              removeOnFail: true, // Never retain raw $trigger input/prompts in Redis on stalled/failed jobs
             },
           });
           queue.on("error", (err) => {
@@ -86,48 +89,74 @@ export class BullMQFlowQueueAdapter {
         jobId: job?.runId,
         attempts: 1,
         removeOnComplete: true,
+        removeOnFail: true,
       }
     );
   }
 
   async startConsumer(processor, { concurrency = DEFAULT_FLOW_WORKER_CONCURRENCY } = {}) {
     if (this._worker) return;
-    const [{ Worker }, { workerRedisConnection }] = await Promise.all([
-      import("bullmq"),
-      import("#shared/redis"),
-    ]);
+    if (this._workerPromise) return this._workerPromise;
 
-    // Worker concurrency (3..6) is the sole execution cap; zero per-user throttling inside flow-engine.
-    const wrappedProcessor = wrapWorkerJob("flow-worker", async (bullJob) => processor(bullJob.data));
-    const worker = new Worker(this._queueName, wrappedProcessor, {
-      connection: workerRedisConnection,
-      concurrency,
-      lockDuration: WORKER_LOCK_DURATION_MS,
-      lockRenewTime: WORKER_LOCK_RENEW_MS,
-      stalledInterval: WORKER_STALLED_INTERVAL_MS,
-      maxStalledCount: 0, // ADR-0021/0022: never replay a stalled/crashed run
-      removeOnComplete: true,
-      removeOnFail: { count: 500 },
+    this._stopRequested = false;
+    const promise = (async () => {
+      const [{ Worker }, { workerRedisConnection }] = await Promise.all([
+        import("bullmq"),
+        import("#shared/redis"),
+      ]);
+      if (this._stopRequested) return;
+
+      // Worker concurrency (3..6) is the sole execution cap; zero per-user throttling inside flow-engine.
+      const wrappedProcessor = wrapWorkerJob("flow-worker", async (bullJob) => processor(bullJob.data));
+      const worker = new Worker(this._queueName, wrappedProcessor, {
+        connection: workerRedisConnection,
+        concurrency,
+        lockDuration: WORKER_LOCK_DURATION_MS,
+        lockRenewTime: WORKER_LOCK_RENEW_MS,
+        stalledInterval: WORKER_STALLED_INTERVAL_MS,
+        maxStalledCount: 0, // ADR-0021/0022: never replay a stalled/crashed run
+        removeOnComplete: true,
+        removeOnFail: true,
+      });
+
+      worker.on("error", (err) => {
+        logger.error(
+          { event: "flow_worker.error", queue: this._queueName, err: err?.message || String(err) },
+          "FLOW_WORKER_ERROR"
+        );
+      });
+
+      worker.on("stalled", (jobId) => {
+        logger.warn(
+          { event: "flow_worker.stalled", queue: this._queueName, jobId },
+          "FLOW_WORKER_JOB_STALLED_NO_REPLAY"
+        );
+      });
+
+      if (this._stopRequested) {
+        await worker.close();
+        return;
+      }
+      this._worker = worker;
+    })().finally(() => {
+      if (this._workerPromise === promise) {
+        this._workerPromise = null;
+      }
     });
 
-    worker.on("error", (err) => {
-      logger.error(
-        { event: "flow_worker.error", queue: this._queueName, err: err?.message || String(err) },
-        "FLOW_WORKER_ERROR"
-      );
-    });
-
-    worker.on("stalled", (jobId) => {
-      logger.warn(
-        { event: "flow_worker.stalled", queue: this._queueName, jobId },
-        "FLOW_WORKER_JOB_STALLED_NO_REPLAY"
-      );
-    });
-
-    this._worker = worker;
+    this._workerPromise = promise;
+    return promise;
   }
 
   async stopConsumer() {
+    this._stopRequested = true;
+    if (this._workerPromise) {
+      try {
+        await this._workerPromise;
+      } catch {
+        // Ignore startup error during shutdown teardown.
+      }
+    }
     if (!this._worker) return;
     const activeWorker = this._worker;
     this._worker = null;
@@ -186,6 +215,8 @@ export function createFlowWorkerController({
   let activeHandle = null;
   let running = false;
   let sweepTimer = null;
+  let startPromise = null;
+  let activeStartCancel = null;
   let stopPromise = null;
 
   async function processJob(job) {
@@ -203,7 +234,11 @@ export function createFlowWorkerController({
       const startedAt = new Date(clock.now()).toISOString();
       if (activeRuns) {
         try {
-          await activeRuns.updateLiveStatus(runId, { status: "running", startedAt });
+          await activeRuns.updateLiveStatus(
+            runId,
+            { status: "running", startedAt },
+            LIVE_STATUS_TTL_SECONDS
+          );
         } catch (err) {
           logger.warn({ runId, userId, err }, "FLOW_LIVE_STATUS_MARK_RUNNING_FAILED");
         }
@@ -216,7 +251,11 @@ export function createFlowWorkerController({
         history: runHistoryService.asWriteOnlyPort(),
         onNodeStart: activeRuns
           ? async (nodeId) => {
-              await activeRuns.updateLiveStatus(runId, { status: "running", currentNode: nodeId });
+              await activeRuns.updateLiveStatus(
+                runId,
+                { status: "running", currentNode: nodeId },
+                LIVE_STATUS_TTL_SECONDS
+              );
             }
           : null,
       });
@@ -270,9 +309,20 @@ export function createFlowWorkerController({
     if (stopPromise) {
       return stopPromise;
     }
-    if (!running && !sweepTimer) return;
+    if (!running && !sweepTimer && !startPromise) return;
 
     stopPromise = (async () => {
+      if (activeStartCancel) {
+        activeStartCancel();
+      }
+      const inflightStart = startPromise;
+      if (inflightStart) {
+        try {
+          await inflightStart;
+        } catch {
+          // Ignore startup failure while tearing down.
+        }
+      }
       running = false;
       activeHandle = null;
       if (sweepTimer) {
@@ -307,39 +357,102 @@ export function createFlowWorkerController({
       });
     }
     runHistoryService.assertConfigured();
-    if (running && activeHandle) {
+
+    if (running && activeHandle && !stopPromise) {
       return activeHandle;
+    }
+    if (startPromise && !stopPromise) {
+      return startPromise;
+    }
+    if (stopPromise) {
+      await stopPromise;
+      if (running && activeHandle) return activeHandle;
+      if (startPromise) return startPromise;
     }
 
     const concurrency = resolveConcurrency(opts?.concurrency);
     const sweepIntervalMs = resolveSweepIntervalMs(opts?.sweepIntervalMs);
     const runInitialSweep = opts?.runInitialSweep === undefined ? true : Boolean(opts.runInitialSweep);
 
-    if (runInitialSweep) {
-      await resolvedSweeper.sweepSafe("boot");
-    }
+    let cancelled = false;
+    const cancelStart = () => {
+      cancelled = true;
+    };
+    activeStartCancel = cancelStart;
 
-    await queue.startConsumer(processJob, { concurrency });
-    running = true;
+    const currentStart = (async () => {
+      let consumerStarted = false;
+      try {
+        if (runInitialSweep) {
+          await resolvedSweeper.sweepSafe("boot");
+        }
+        if (cancelled) {
+          return Object.freeze({
+            get isRunning() {
+              return false;
+            },
+            concurrency,
+            sweepNow: () => resolvedSweeper.sweepNow(),
+            stop,
+          });
+        }
 
-    if (sweepIntervalMs > 0 && !envConfig.disableInProcessReaper) {
-      sweepTimer = setInterval(() => {
-        void resolvedSweeper.sweepSafe("interval");
-      }, sweepIntervalMs);
-      sweepTimer.unref?.();
-    }
+        await queue.startConsumer(processJob, { concurrency });
+        consumerStarted = true;
 
-    activeHandle = Object.freeze({
-      get isRunning() {
-        return running;
-      },
-      concurrency,
-      sweepNow: () => resolvedSweeper.sweepNow(),
-      stop,
-    });
+        if (cancelled) {
+          await queue.stopConsumer();
+          return Object.freeze({
+            get isRunning() {
+              return false;
+            },
+            concurrency,
+            sweepNow: () => resolvedSweeper.sweepNow(),
+            stop,
+          });
+        }
 
-    logger.info({ concurrency, sweepIntervalMs }, "FLOW_WORKER_STARTED");
-    return activeHandle;
+        running = true;
+
+        if (sweepIntervalMs > 0 && !envConfig.disableInProcessReaper) {
+          sweepTimer = setInterval(() => {
+            void resolvedSweeper.sweepSafe("interval");
+          }, sweepIntervalMs);
+          sweepTimer.unref?.();
+        }
+
+        activeHandle = Object.freeze({
+          get isRunning() {
+            return running;
+          },
+          concurrency,
+          sweepNow: () => resolvedSweeper.sweepNow(),
+          stop,
+        });
+
+        logger.info({ concurrency, sweepIntervalMs }, "FLOW_WORKER_STARTED");
+        return activeHandle;
+      } catch (err) {
+        if (consumerStarted) {
+          try {
+            await queue.stopConsumer();
+          } catch {
+            // Best-effort cleanup on failed start.
+          }
+        }
+        throw err;
+      } finally {
+        if (startPromise === currentStart) {
+          startPromise = null;
+        }
+        if (activeStartCancel === cancelStart) {
+          activeStartCancel = null;
+        }
+      }
+    })();
+
+    startPromise = currentStart;
+    return currentStart;
   }
 
   return Object.freeze({ start, stop });

@@ -6,6 +6,19 @@ import { sanitizeErrorSummary } from "./RunHistoryService.js";
 
 const DEFAULT_LIVE_TTL_SECONDS = 3600;
 const DEFAULT_IDEMPOTENCY_TTL_SECONDS = 86_400;
+const UPDATE_LIVE_STATUS_LUA = `
+if redis.call('EXISTS', KEYS[1]) == 0 then
+  return 0
+end
+local ttl = tonumber(ARGV[1])
+if #ARGV > 1 then
+  redis.call('HSET', KEYS[1], unpack(ARGV, 2))
+end
+if ttl and ttl > 0 then
+  redis.call('EXPIRE', KEYS[1], ttl)
+end
+return 1
+`.trim();
 
 function buildRunKey(runId) {
   return `flow:run:${runId}`;
@@ -154,21 +167,33 @@ export class RedisActiveRunsAdapter {
   async updateLiveStatus(runId, patch, ttlSeconds = null) {
     const redis = await this._getRedis();
     const key = buildRunKey(runId);
-    const exists = await redis.exists(key);
-    if (!exists) return;
-
     const fields = serializeLivePatch(patch);
-    if (Object.keys(fields).length > 0) {
-      await redis.hset(key, fields);
+    const kvArgs = [];
+    for (const [field, value] of Object.entries(fields)) {
+      kvArgs.push(field, value);
     }
-    if (Number.isInteger(ttlSeconds) && ttlSeconds > 0) {
-      await redis.expire(key, ttlSeconds);
-    }
+    const ttlArg = Number.isInteger(ttlSeconds) && ttlSeconds > 0 ? String(ttlSeconds) : "0";
+    if (kvArgs.length === 0 && ttlArg === "0") return;
+
+    await redis.eval(UPDATE_LIVE_STATUS_LUA, 1, key, ttlArg, ...kvArgs);
   }
 
   async deleteLiveStatus(runId) {
     const redis = await this._getRedis();
     await redis.del(buildRunKey(runId));
+  }
+
+  async getIdempotency(userId, key) {
+    const redis = await this._getRedis();
+    const existingRunId = await redis.get(buildIdempotencyKey(userId, key));
+    return existingRunId || null;
+  }
+
+  async setIdempotency(userId, key, runId, ttlSeconds = DEFAULT_IDEMPOTENCY_TTL_SECONDS) {
+    const redis = await this._getRedis();
+    const redisKey = buildIdempotencyKey(userId, key);
+    const ttl = Number.isInteger(ttlSeconds) && ttlSeconds > 0 ? ttlSeconds : DEFAULT_IDEMPOTENCY_TTL_SECONDS;
+    await redis.set(redisKey, runId, "EX", ttl);
   }
 
   async claimIdempotency(userId, key, runId, ttlSeconds = DEFAULT_IDEMPOTENCY_TTL_SECONDS) {

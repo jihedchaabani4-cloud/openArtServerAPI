@@ -3,15 +3,25 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
+  createFlowEngineSystem,
   getRun,
   listRuns,
   deleteOldRuns,
   FlowValidationError,
   FlowNotFoundError,
   FlowInfrastructureError,
+  isFlowEngineError,
   isTransientFlowError,
 } from "#flow-engine/tools";
-import { createTestFlowEngine } from "../../helpers/flowEngineFakes.js";
+import { redisConnection } from "#shared/redis";
+import { supabaseAdmin } from "#shared/db/supabase.js";
+import {
+  createFakeClock,
+  createInMemoryActiveRunsStore,
+  createInMemoryFlowQueue,
+  createInMemoryFlowRunRepository,
+  createTestFlowEngine,
+} from "../../helpers/flowEngineFakes.js";
 
 function makeTextFlow(text = "Hello", nodeId = "n_text") {
   return {
@@ -296,6 +306,122 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         await engine.stopFlowWorker();
       }
     });
+
+    it("wraps raw repository errors in transient 503 FlowInfrastructureError and maps non-UUID / 22P02 lookups cleanly to 404 FlowNotFoundError", async () => {
+      // Part A: Raw unexpected repository errors on read/delete paths wrap into FlowInfrastructureError (503, transient)
+      const { engine, history } = createTestFlowEngine();
+      const rawPgErr = { code: "08006", message: "connection failure" };
+
+      history.setFailOnOperation("findById", rawPgErr);
+      await assert.rejects(
+        () => engine.getRun({ userId: "u-err", runId: randomUUID() }),
+        (err) =>
+          err instanceof FlowInfrastructureError &&
+          err.statusCode === 503 &&
+          err.kind === "transient" &&
+          isFlowEngineError(err) &&
+          isTransientFlowError(err)
+      );
+
+      history.setFailOnOperation("findById", rawPgErr);
+      await assert.rejects(
+        () => engine.getStatus({ userId: "u-err", runId: randomUUID() }),
+        (err) =>
+          err instanceof FlowInfrastructureError &&
+          err.statusCode === 503 &&
+          err.kind === "transient" &&
+          isFlowEngineError(err) &&
+          isTransientFlowError(err)
+      );
+
+      history.setFailOnOperation("listByUser", rawPgErr);
+      await assert.rejects(
+        () => engine.listRuns({ userId: "u-err" }),
+        (err) =>
+          err instanceof FlowInfrastructureError &&
+          err.statusCode === 503 &&
+          err.kind === "transient" &&
+          isFlowEngineError(err) &&
+          isTransientFlowError(err)
+      );
+
+      history.setFailOnOperation("deleteTerminalOlderThan", rawPgErr);
+      await assert.rejects(
+        () => engine.deleteOldRuns({ olderThan: "2026-12-24T00:00:00.000Z" }),
+        (err) =>
+          err instanceof FlowInfrastructureError &&
+          err.statusCode === 503 &&
+          err.kind === "transient" &&
+          isFlowEngineError(err) &&
+          isTransientFlowError(err)
+      );
+
+      // Part B: Real SupabaseFlowRunRepository short-circuits non-UUID runId and maps Postgres 22P02 to 404 FlowNotFoundError
+      let dbCalls = 0;
+      let nextDbError = null;
+      const origFrom = supabaseAdmin.from;
+      supabaseAdmin.from = () => {
+        dbCalls += 1;
+        const chain = {
+          select() {
+            return chain;
+          },
+          eq() {
+            return chain;
+          },
+          in() {
+            return chain;
+          },
+          delete() {
+            return chain;
+          },
+          async maybeSingle() {
+            return { data: null, error: nextDbError };
+          },
+        };
+        return chain;
+      };
+
+      try {
+        const realRepoEngine = createFlowEngineSystem({
+          queue: createInMemoryFlowQueue(),
+          activeRuns: createInMemoryActiveRunsStore(),
+        });
+
+        // 1. Non-UUID runId short-circuits before querying Postgres -> 404 FlowNotFoundError with 0 DB calls
+        await assert.rejects(
+          () => realRepoEngine.getRun({ userId: "u-uuid", runId: "non-existent-run" }),
+          (err) => err instanceof FlowNotFoundError && err.statusCode === 404 && err.kind === "permanent"
+        );
+        await assert.rejects(
+          () => realRepoEngine.getStatus({ userId: "u-uuid", runId: "non-existent-run" }),
+          (err) => err instanceof FlowNotFoundError && err.statusCode === 404 && err.kind === "permanent"
+        );
+        assert.equal(dbCalls, 0, "Non-UUID runId must short-circuit without issuing a Postgres query");
+
+        // 2. Valid UUID that still triggers Postgres 22P02 -> maps cleanly to 404 FlowNotFoundError
+        nextDbError = { code: "22P02", message: "invalid input syntax for type uuid" };
+        await assert.rejects(
+          () => realRepoEngine.getRun({ userId: "u-uuid", runId: randomUUID() }),
+          (err) => err instanceof FlowNotFoundError && err.statusCode === 404 && err.kind === "permanent"
+        );
+        assert.equal(dbCalls, 1);
+
+        // 3. Valid UUID with unexpected Postgres error -> wraps cleanly in transient 503 FlowInfrastructureError
+        nextDbError = { code: "08006", message: "connection failure" };
+        await assert.rejects(
+          () => realRepoEngine.getRun({ userId: "u-uuid", runId: randomUUID() }),
+          (err) =>
+            err instanceof FlowInfrastructureError &&
+            err.statusCode === 503 &&
+            err.kind === "transient" &&
+            isFlowEngineError(err) &&
+            isTransientFlowError(err)
+        );
+      } finally {
+        supabaseAdmin.from = origFrom;
+      }
+    });
   });
 
   describe("Slice 2 — 64 KB final_output cap, zero-prompt/input/intermediate audit, and write-failure resilience", () => {
@@ -463,6 +589,61 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
       }
     });
 
+    it("preserves non-cyclic shared object references in terminal final_output while safely breaking cycles and dropping prototype keys", async () => {
+      const { engine, queue, history } = createTestFlowEngine({
+        extraNodes: [
+          {
+            description: {
+              name: "test.shared_ref",
+              version: 1,
+              visibility: "public",
+              displayName: "Shared Ref Node",
+            },
+            paramsSchema: { safeParse: (v) => ({ success: true, data: v || {} }) },
+            async execute() {
+              const meta = { tag: "shared-v1", prompt: "STRIP_ME" };
+              const cyclic = { label: "cycle-root" };
+              cyclic.self = cyclic;
+              const payload = JSON.parse('{"__proto__":{"polluted":true},"safe":"ok"}');
+              payload.a = meta;
+              payload.b = meta;
+              payload.arr = [meta, meta];
+              payload.cyclic = cyclic;
+              return { kind: "output", outputs: [[{ json: payload }]] };
+            },
+          },
+        ],
+      });
+
+      await engine.startFlowWorker({ sweepIntervalMs: 0, runInitialSweep: false });
+      try {
+        const accepted = await engine.startRun({
+          userId: "u-shared-ref",
+          flow: {
+            schemaVersion: 1,
+            nodes: [{ id: "n_shared", type: "test.shared_ref", typeVersion: 1, params: {} }],
+            connections: {},
+          },
+        });
+        await queue.drain();
+
+        const view = await engine.getRun({ userId: "u-shared-ref", runId: accepted.runId });
+        assert.equal(view.status, "completed");
+        assert.deepEqual(view.finalOutput.n_shared.a, { tag: "shared-v1" });
+        assert.deepEqual(view.finalOutput.n_shared.b, { tag: "shared-v1" }, "Second shared reference must not collapse to null");
+        assert.deepEqual(view.finalOutput.n_shared.arr, [{ tag: "shared-v1" }, { tag: "shared-v1" }]);
+        assert.deepEqual(view.finalOutput.n_shared.cyclic, { label: "cycle-root", self: null });
+        assert.equal(view.finalOutput.n_shared.safe, "ok");
+        assert.equal(({}).polluted, undefined, "Object.prototype must never be polluted");
+        assert.equal(
+          Object.prototype.hasOwnProperty.call(history.getRawRow(accepted.runId).final_output.n_shared, "__proto__"),
+          false
+        );
+      } finally {
+        await engine.stopFlowWorker();
+      }
+    });
+
     it("swallows finalizeRun DB failures, keeps short-TTL zero-output Redis fallback, and degrades getStatus cleanly even when DB row stays stale-running", async () => {
       const { engine, queue, activeRuns, history } = createTestFlowEngine();
       await engine.startFlowWorker();
@@ -504,6 +685,111 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         history.setFailReads(false);
       } finally {
         await engine.stopFlowWorker();
+      }
+    });
+
+    it("preserves short-TTL terminal Redis fallback when insertRun and markRunning fail transiently and finalizeRun updates 0 rows after DB recovery", async () => {
+      const { engine, queue, activeRuns, history } = createTestFlowEngine();
+      await engine.startFlowWorker();
+
+      try {
+        // Both insertRun (intake) and markRunning (worker start) fail transiently, leaving 0 DB rows.
+        // Postgres recovers before finalizeRun, which returns null (0 rows updated) without throwing.
+        history.setFailOnOperation("insertRun", new Error("Simulated transient Postgres outage at intake"));
+        history.setFailOnOperation("markRunning", new Error("Simulated transient Postgres outage at markRunning"));
+
+        const accepted = await engine.startRun({
+          userId: "u-zero-row",
+          flow: makeTextFlow("completed-with-no-db-row"),
+        });
+        assert.equal(history.getRawRow(accepted.runId), null, "No DB row exists after insertRun outage");
+
+        await queue.drain();
+
+        // Still 0 DB rows, so finishRun MUST report persisted: false and preserve short-TTL Redis terminal fallback!
+        assert.equal(history.getRawRow(accepted.runId), null);
+        assert.equal(
+          activeRuns.hasLiveStatus(accepted.runId),
+          true,
+          "Redis terminal fallback must be preserved when finalizeRun updates 0 rows"
+        );
+        assert.ok(activeRuns.getLiveTtlMs(accepted.runId) <= 300_000, "Terminal fallback TTL must be <= 300s");
+
+        const statusView = await engine.getStatus({ userId: "u-zero-row", runId: accepted.runId });
+        assert.equal(statusView.status, "completed");
+        assert.equal(statusView.isTerminal, true);
+        assert.equal(statusView.runId, accepted.runId);
+      } finally {
+        await engine.stopFlowWorker();
+      }
+    });
+
+    it("prevents a late worker finishing past 30m from overwriting a FLOW_RUN_STUCK_TIMEOUT row back to completed", async () => {
+      let releaseNode;
+      let markEntered;
+      const entered = new Promise((r) => {
+        markEntered = r;
+      });
+      const gate = new Promise((r) => {
+        releaseNode = r;
+      });
+
+      const { engine, clock, queue, history } = createTestFlowEngine({
+        extraNodes: [
+          {
+            description: {
+              name: "test.late",
+              version: 1,
+              visibility: "public",
+              displayName: "Late Node",
+            },
+            paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+            async execute() {
+              markEntered();
+              await gate;
+              return { kind: "output", outputs: [[{ json: { text: "late-result" } }]] };
+            },
+          },
+        ],
+      });
+
+      const worker = await engine.startFlowWorker({ sweepIntervalMs: 0, runInitialSweep: false });
+      try {
+        const accepted = await engine.startRun({
+          userId: "u-late",
+          flow: {
+            schemaVersion: 1,
+            settings: { timeoutSeconds: 1800 },
+            nodes: [{ id: "n_late", type: "test.late", typeVersion: 1, params: {} }],
+            connections: {},
+          },
+        });
+
+        const drainPromise = queue.drain();
+        await entered;
+
+        // Sweeper runs after 31 minutes and marks the stuck running row failed (FLOW_RUN_STUCK_TIMEOUT).
+        clock.advanceBy(31 * 60 * 1000);
+        const swept = await worker.sweepNow();
+        assert.deepEqual(swept, { sweptCount: 1, runIds: [accepted.runId] });
+
+        // Late worker finishes after sweeper timeout -> finalizeRun MUST NOT flip terminal row back to completed.
+        releaseNode();
+        await drainPromise;
+
+        const rawRow = history.getRawRow(accepted.runId);
+        assert.equal(rawRow.status, "failed", "Late worker must not overwrite terminal failed DB row");
+        assert.equal(rawRow.error_summary.code, "FLOW_RUN_STUCK_TIMEOUT");
+
+        const runView = await engine.getRun({ userId: "u-late", runId: accepted.runId });
+        assert.equal(runView.status, "failed");
+        assert.equal(runView.errorSummary.code, "FLOW_RUN_STUCK_TIMEOUT");
+
+        const statusView = await engine.getStatus({ userId: "u-late", runId: accepted.runId });
+        assert.equal(statusView.status, "failed");
+        assert.equal(statusView.errorSummary.code, "FLOW_RUN_STUCK_TIMEOUT");
+      } finally {
+        await worker.stop();
       }
     });
   });
@@ -699,6 +985,169 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
       assert.equal(queue.getEnqueuedJobs().length, 0);
       activeRuns.setFailWrites(false);
     });
+
+    it("never returns runId: null when claimIdempotency returns existingRunId: null (falls back to history or throws 503 FLOW_IDEMPOTENCY_RACE_UNRESOLVED)", async () => {
+      // Case A: No durable row in history -> must throw 503 transient FLOW_IDEMPOTENCY_RACE_UNRESOLVED
+      const h1 = createTestFlowEngine();
+      const nullRaceActiveRuns = {
+        ...h1.activeRuns,
+        async getIdempotency() {
+          return null;
+        },
+        async claimIdempotency() {
+          return { claimed: false, existingRunId: null };
+        },
+      };
+      const engineNoHistory = createFlowEngineSystem({
+        clock: h1.clock,
+        queue: h1.queue,
+        activeRuns: nullRaceActiveRuns,
+        history: h1.history,
+      });
+
+      await assert.rejects(
+        () =>
+          engineNoHistory.startRun({
+            userId: "u-null-race",
+            flow: makeTextFlow("x"),
+            idempotencyKey: "req-null-race-1",
+          }),
+        (err) =>
+          err instanceof FlowInfrastructureError &&
+          err.code === "FLOW_IDEMPOTENCY_RACE_UNRESOLVED" &&
+          err.statusCode === 503 &&
+          isTransientFlowError(err)
+      );
+      assert.equal(h1.queue.getEnqueuedJobs().length, 0);
+
+      // Case B: Pre-check saw transient miss, claimIdempotency returned { claimed: false, existingRunId: null },
+      // fallback findByIdempotencyKey finds durable row -> returns real runId (never null) and rebinds atomically!
+      const h2 = createTestFlowEngine();
+      const existingId = randomUUID();
+      const ts = new Date(h2.clock.now()).toISOString();
+      h2.history.seedRow({
+        id: existingId,
+        user_id: "u-null-race-2",
+        client_idempotency_key: "req-null-race-2",
+        status: "completed",
+        started_at: ts,
+        finished_at: ts,
+        created_at: ts,
+      });
+
+      let lookupAttempts = 0;
+      h2.history.setFailOnOperation("findByIdempotencyKey", () => {
+        lookupAttempts += 1;
+        return lookupAttempts === 1 ? new Error("transient pre-check miss") : null;
+      });
+
+      let setIdemCalls = 0;
+      let releaseIdemCalls = 0;
+      const raceStore = {
+        ...h2.activeRuns,
+        async getIdempotency() {
+          return null;
+        },
+        async claimIdempotency() {
+          return { claimed: false, existingRunId: null };
+        },
+        async setIdempotency(userId, key, runId, ttl) {
+          setIdemCalls += 1;
+          if (typeof h2.activeRuns.setIdempotency === "function") {
+            return h2.activeRuns.setIdempotency(userId, key, runId, ttl);
+          }
+        },
+        async releaseIdempotency(userId, key) {
+          releaseIdemCalls += 1;
+          return h2.activeRuns.releaseIdempotency(userId, key);
+        },
+      };
+      const engineWithHistory = createFlowEngineSystem({
+        clock: h2.clock,
+        queue: h2.queue,
+        activeRuns: raceStore,
+        history: h2.history,
+      });
+
+      const resolved = await engineWithHistory.startRun({
+        userId: "u-null-race-2",
+        flow: makeTextFlow("x"),
+        idempotencyKey: "req-null-race-2",
+      });
+      assert.deepEqual(resolved, { runId: existingId, status: "completed", deduplicated: true });
+      assert.equal(setIdemCalls, 1, "Must rebind atomically via setIdempotency");
+      assert.equal(releaseIdemCalls, 0, "Must NOT use non-atomic DEL + SET NX to rebind");
+    });
+
+    it("prevents phantom runId on concurrent post-TTL replays and rebinds Redis atomically via SET EX", async () => {
+      const clock = createFakeClock();
+      const queue = createInMemoryFlowQueue();
+      const baseHistory = createInMemoryFlowRunRepository({ clock });
+
+      // Wrap findByIdempotencyKey with a tiny async delay so two concurrent post-TTL callers overlap in flight
+      let delayLookup = false;
+      const delayedHistory = {
+        ...baseHistory,
+        async findByIdempotencyKey(args) {
+          if (delayLookup) {
+            await new Promise((r) => setTimeout(r, 15));
+          }
+          return baseHistory.findByIdempotencyKey(args);
+        },
+      };
+
+      const { engine, activeRuns } = createTestFlowEngine({ clock, queue, history: delayedHistory });
+      await engine.startFlowWorker({ sweepIntervalMs: 0, runInitialSweep: false });
+
+      try {
+        const original = await engine.startRun({
+          userId: "u-post-ttl",
+          flow: makeTextFlow("durable-original"),
+          idempotencyKey: "req-post-ttl-conc",
+        });
+        await queue.drain();
+
+        // Advance past 24h Redis idempotency TTL while original row stays in Postgres
+        clock.advanceBy(25 * 60 * 60 * 1000);
+        assert.equal(activeRuns.hasIdempotencyKey("u-post-ttl", "req-post-ttl-conc"), false);
+
+        let setIdemCount = 0;
+        let releaseCount = 0;
+        const origSetIdem = activeRuns.setIdempotency;
+        const origRelease = activeRuns.releaseIdempotency;
+        activeRuns.setIdempotency = async (...args) => {
+          setIdemCount += 1;
+          return origSetIdem?.(...args);
+        };
+        activeRuns.releaseIdempotency = async (...args) => {
+          releaseCount += 1;
+          return origRelease(...args);
+        };
+
+        delayLookup = true;
+        const [r1, r2] = await Promise.all([
+          engine.startRun({
+            userId: "u-post-ttl",
+            flow: makeTextFlow("replay-1"),
+            idempotencyKey: "req-post-ttl-conc",
+          }),
+          engine.startRun({
+            userId: "u-post-ttl",
+            flow: makeTextFlow("replay-2"),
+            idempotencyKey: "req-post-ttl-conc",
+          }),
+        ]);
+
+        // BOTH concurrent callers MUST receive the exact original durable runId — zero phantom runId!
+        assert.deepEqual(r1, { runId: original.runId, status: "completed", deduplicated: true });
+        assert.deepEqual(r2, { runId: original.runId, status: "completed", deduplicated: true });
+        assert.equal(queue.getEnqueuedJobs().length, 1);
+        assert.ok(setIdemCount >= 1, "Post-TTL replay must rebind via atomic setIdempotency");
+        assert.equal(releaseCount, 0, "Post-TTL rebind must NOT call releaseIdempotency (DEL)");
+      } finally {
+        await engine.stopFlowWorker();
+      }
+    });
   });
 
   describe("Slice 4 — getStatus live-first (0 DB reads), race-free transition, TTL expiry & Redis outage fallback", () => {
@@ -891,6 +1340,216 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         assert.equal(preferred.nodeSummaries.n_text.status, "completed");
       } finally {
         await engine.stopFlowWorker();
+      }
+    });
+
+    it("refreshes 3600s live TTL on running/onNodeStart and executes Redis updateLiveStatus atomically via Lua EVAL without resurrecting expired keys", async () => {
+      let releaseNode;
+      let markEntered;
+      const entered = new Promise((r) => {
+        markEntered = r;
+      });
+      const gate = new Promise((r) => {
+        releaseNode = r;
+      });
+
+      const holdNode = {
+        description: { name: "test.ttl_hold", version: 1, visibility: "public", displayName: "TTL Hold" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute() {
+          markEntered();
+          await gate;
+          return { kind: "output", outputs: [[{ json: { text: "ok" } }]] };
+        },
+      };
+
+      // Part A: Verify flowWorker passes 3600s TTL refresh on running & onNodeStart
+      const { engine, clock, queue, activeRuns } = createTestFlowEngine({ extraNodes: [holdNode] });
+      await engine.startFlowWorker({ sweepIntervalMs: 0, runInitialSweep: false });
+      try {
+        const accepted = await engine.startRun({
+          userId: "u-ttl-refresh",
+          flow: {
+            schemaVersion: 1,
+            settings: { timeoutSeconds: 1800 },
+            nodes: [{ id: "n_hold", type: "test.ttl_hold", typeVersion: 1, params: {} }],
+            connections: {},
+          },
+        });
+
+        // Simulate run sitting in queue for 35 minutes before worker picks it up
+        clock.advanceBy(35 * 60 * 1000);
+        assert.equal(activeRuns.getLiveTtlMs(accepted.runId), 25 * 60 * 1000);
+
+        const drainPromise = queue.drain();
+        await entered;
+
+        // Worker running + onNodeStart updates MUST refresh TTL back to full 3600s
+        assert.equal(
+          activeRuns.getLiveTtlMs(accepted.runId),
+          3600 * 1000,
+          "flowWorker must refresh live key TTL to 3600s on running / onNodeStart"
+        );
+
+        releaseNode();
+        await drainPromise;
+      } finally {
+        await engine.stopFlowWorker();
+      }
+
+      // Part B: Verify production RedisActiveRunsAdapter uses a single atomic Lua EVAL (no separate exists/hset)
+      // and is a strict no-op when the key is missing/expired (zero TTL-less zombie resurrection).
+      const hashes = new Map();
+      const ttls = new Map();
+      const evalCalls = [];
+      let nonAtomicExistsCalls = 0;
+      let nonAtomicHsetCalls = 0;
+
+      const origMulti = redisConnection.multi;
+      const origHset = redisConnection.hset;
+      const origExpire = redisConnection.expire;
+      const origExists = redisConnection.exists;
+      const origHgetall = redisConnection.hgetall;
+      const origDel = redisConnection.del;
+      const origEval = redisConnection.eval;
+
+      redisConnection.multi = () => {
+        const ops = [];
+        const tx = {
+          hset(key, fields) {
+            ops.push(() => {
+              const cur = hashes.get(key) || {};
+              hashes.set(key, { ...cur, ...fields });
+            });
+            return tx;
+          },
+          expire(key, sec) {
+            ops.push(() => {
+              if (hashes.has(key)) ttls.set(key, sec);
+            });
+            return tx;
+          },
+          async exec() {
+            for (const op of ops) op();
+            return ops.map(() => [null, "OK"]);
+          },
+        };
+        return tx;
+      };
+      redisConnection.exists = async () => {
+        nonAtomicExistsCalls += 1;
+        return 1;
+      };
+      redisConnection.hset = async () => {
+        nonAtomicHsetCalls += 1;
+        return 1;
+      };
+      redisConnection.expire = async (key, sec) => {
+        if (hashes.has(key)) ttls.set(key, sec);
+        return 1;
+      };
+      redisConnection.hgetall = async (key) => (hashes.has(key) ? { ...hashes.get(key) } : {});
+      redisConnection.del = async (key) => {
+        hashes.delete(key);
+        ttls.delete(key);
+        return 1;
+      };
+      redisConnection.eval = async (script, numKeys, key, ttlArg, ...kvArgs) => {
+        evalCalls.push({ script, numKeys, key, ttlArg, kvArgs });
+        if (!hashes.has(key)) return 0;
+        const cur = hashes.get(key);
+        for (let i = 0; i < kvArgs.length; i += 2) {
+          cur[kvArgs[i]] = kvArgs[i + 1];
+        }
+        const ttl = Number(ttlArg);
+        if (Number.isFinite(ttl) && ttl > 0) {
+          ttls.set(key, ttl);
+        }
+        return 1;
+      };
+
+      try {
+        let releaseGate2;
+        let markEntered2;
+        const entered2 = new Promise((r) => {
+          markEntered2 = r;
+        });
+        const gate2 = new Promise((r) => {
+          releaseGate2 = r;
+        });
+
+        const clock2 = createFakeClock();
+        const queue2 = createInMemoryFlowQueue();
+        const history2 = createInMemoryFlowRunRepository({ clock: clock2 });
+        const realRedisEngine = createFlowEngineSystem({
+          clock: clock2,
+          queue: queue2,
+          history: history2,
+          extraNodes: [
+            {
+              description: { name: "test.lua_hold", version: 1, visibility: "public", displayName: "Lua Hold" },
+              paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+              async execute() {
+                markEntered2();
+                await gate2;
+                return { kind: "output", outputs: [[{ json: { text: "lua-ok" } }]] };
+              },
+            },
+          ],
+        });
+
+        await realRedisEngine.startFlowWorker({ sweepIntervalMs: 0, runInitialSweep: false });
+        try {
+          // 1. Live key present -> atomic Lua EVAL updates hash and refreshes TTL to 3600
+          const presentRun = await realRedisEngine.startRun({
+            userId: "u-lua",
+            flow: {
+              schemaVersion: 1,
+              nodes: [{ id: "n_lua", type: "test.lua_hold", typeVersion: 1, params: {} }],
+              connections: {},
+            },
+          });
+          const liveKey = `flow:run:${presentRun.runId}`;
+          ttls.set(liveKey, 120); // Simulate TTL decayed to 120s while queued
+
+          const drainPresent = queue2.drain();
+          await entered2;
+
+          assert.equal(nonAtomicExistsCalls, 0, "updateLiveStatus must NOT call non-atomic EXISTS");
+          assert.equal(nonAtomicHsetCalls, 0, "updateLiveStatus must NOT call non-atomic HSET");
+          assert.ok(evalCalls.length >= 2, "Expected atomic Lua EVAL calls for running + onNodeStart");
+          assert.equal(ttls.get(liveKey), 3600, "Atomic Lua EVAL must refresh TTL to 3600s");
+          assert.equal(hashes.get(liveKey)?.status, "running");
+          assert.equal(hashes.get(liveKey)?.currentNode, "n_lua");
+
+          releaseGate2();
+          await drainPresent;
+
+          // 2. Expired/swept key missing before worker starts -> atomic Lua EVAL is a strict no-op (zero resurrection)
+          const expiredRun = await realRedisEngine.startRun({
+            userId: "u-lua",
+            flow: makeTextFlow("expired-key-no-resurrect"),
+          });
+          const expiredKey = `flow:run:${expiredRun.runId}`;
+          hashes.delete(expiredKey);
+          ttls.delete(expiredKey);
+
+          await queue2.drain();
+          assert.equal(hashes.has(expiredKey), false, "Expired key must never be resurrected as a TTL-less zombie");
+          assert.equal(ttls.has(expiredKey), false);
+          assert.equal(nonAtomicExistsCalls, 0);
+          assert.equal(nonAtomicHsetCalls, 0);
+        } finally {
+          await realRedisEngine.stopFlowWorker();
+        }
+      } finally {
+        redisConnection.multi = origMulti;
+        redisConnection.hset = origHset;
+        redisConnection.expire = origExpire;
+        redisConnection.exists = origExists;
+        redisConnection.hgetall = origHgetall;
+        redisConnection.del = origDel;
+        redisConnection.eval = origEval;
       }
     });
   });

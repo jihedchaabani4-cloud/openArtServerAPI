@@ -885,6 +885,61 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
       );
       assert.equal(checkRuleR21(okWorker).length, 0);
     });
+
+    it("enforces closed DB allowlist, bans non-tools public files and internal/middleware/**, and catches multi-line dynamic import()/require()", () => {
+      // (a) Closed DB allowlist: arbitrary new service importing internal/db/** must fail
+      const newServiceImportingDb = makeFile(
+        "src/systems/flow-engine/internal/services/MetricsService.js",
+        `import { SupabaseFlowRunRepository } from "../db/flowRunRepository.js";\n`
+      );
+      assert.equal(checkRuleR21(newServiceImportingDb).length, 1);
+
+      const okPublicToolsImportingDb = makeFile(
+        "src/systems/flow-engine/public/tools.js",
+        `import { SupabaseFlowRunRepository } from "../internal/db/flowRunRepository.js";\n`
+      );
+      assert.equal(checkRuleR21(okPublicToolsImportingDb).length, 0);
+
+      // (b) Ban any public/<non-tools> file and internal/middleware/**
+      const extraPublicFile = makeFile(
+        "src/systems/flow-engine/public/routes.js",
+        `export default {};\n`
+      );
+      assert.equal(checkRuleR21(extraPublicFile).length, 1);
+
+      const middlewareFile = makeFile(
+        "src/systems/flow-engine/internal/middleware/flowAuth.js",
+        `export function guard() {}\n`
+      );
+      assert.equal(checkRuleR21(middlewareFile).length, 1);
+
+      // (c) Multi-line dynamic import(...) and require(...) inside internal/core/** and services
+      const multilineBadCore = makeFile(
+        "src/systems/flow-engine/internal/core/FlowExecutor.js",
+        [
+          `const m = await import(`,
+          `  "#models/tools"`,
+          `);`,
+          `const r = await import(`,
+          `  '#shared/redis'`,
+          `);`,
+          `const db = require(`,
+          `  "../db/flowRunRepository.js"`,
+          `);`,
+        ].join("\n")
+      );
+      assert.equal(checkRuleR21(multilineBadCore).length, 3);
+
+      const multilineBadServiceDb = makeFile(
+        "src/systems/flow-engine/internal/services/SneakyService.js",
+        [
+          `const db = await import(`,
+          `  "../db/flowRunRepository.js"`,
+          `);`,
+        ].join("\n")
+      );
+      assert.equal(checkRuleR21(multilineBadServiceDb).length, 1);
+    });
   });
 });
 }

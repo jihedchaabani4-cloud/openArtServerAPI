@@ -60,6 +60,23 @@ function specifiers(file) {
   return out;
 }
 
+function specifiersWithMultiline(file) {
+  const specs = [...specifiers(file)];
+  const seenLines = new Set(specs.map((s) => `${s.line}:${s.spec}`));
+  const multilineRe = /(?:import|require)\s*\([ \t]*\r?\n\s*['"]([^'"]+)['"]/g;
+  let mm;
+  while ((mm = multilineRe.exec(file.text))) {
+    const line = file.text.slice(0, mm.index).split(/\r?\n/).length;
+    if (isComment(file.lines[line - 1] || '')) continue;
+    const key = `${line}:${mm[1]}`;
+    if (!seenLines.has(key)) {
+      seenLines.add(key);
+      specs.push({ spec: mm[1], line, text: mm[0].replace(/\s+/g, ' ') });
+    }
+  }
+  return specs;
+}
+
 const LEGACY_NAMESPACES = new Set([
   'lib',
   'utils',
@@ -555,17 +572,19 @@ function checkRuleR19(f) {
 
 function checkRuleR21(f) {
   // R21: Isolated tools-only flow-engine purity & DB boundary (ADR-0021).
-  // - Whole-system bans: zero public/api.js, zero internal/controllers/**, zero express/multer/cookie-parser,
-  //   zero static peer-system imports (#identity/*, #models/*, #workspace/*, #generation/*, #billing/*, #workflow-engine/*).
+  // - Whole-system bans: zero public/<non-tools>, zero internal/controllers/**, zero internal/middleware/**,
+  //   zero express/multer/cookie-parser, zero static/dynamic peer-system imports
+  //   (#identity/*, #models/*, #workspace/*, #generation/*, #billing/*, #workflow-engine/*).
   // - Closed purity allowlists on internal/schema/**, internal/core/**, internal/nodes/** (zero Supabase/Redis/BullMQ/services/workers/DB).
-  // - Direct internal/db/** imports forbidden in FlowManagerService, StuckRunSweeperService, ActiveRunsStore, and internal/workers/**.
+  // - Closed DB allowlist: internal/db/** may ONLY be imported by internal/db/**, public/tools.js, and internal/services/RunHistoryService.js.
   if (!f.rel.startsWith('src/systems/flow-engine/')) return [];
 
   if (
-    f.rel === 'src/systems/flow-engine/public/api.js' ||
-    f.rel.startsWith('src/systems/flow-engine/internal/controllers/')
+    /^src\/systems\/flow-engine\/public\/(?!tools\.js$)/.test(f.rel) ||
+    f.rel.startsWith('src/systems/flow-engine/internal/controllers/') ||
+    f.rel.startsWith('src/systems/flow-engine/internal/middleware/')
   ) {
-    return [{ line: 1, text: `flow-engine is tools-only; HTTP gateway/controller "${f.rel}" is forbidden (ADR-0021)` }];
+    return [{ line: 1, text: `flow-engine is tools-only; HTTP gateway/controller/middleware "${f.rel}" is forbidden (ADR-0021)` }];
   }
 
   const isErrors = f.rel === 'src/systems/flow-engine/internal/errors.js';
@@ -576,13 +595,13 @@ function checkRuleR21(f) {
   const isWorkers = f.rel.startsWith('src/systems/flow-engine/internal/workers/');
   const isServices = f.rel.startsWith('src/systems/flow-engine/internal/services/');
   const isPublicTools = f.rel === 'src/systems/flow-engine/public/tools.js';
-  const isDbForbiddenService =
-    f.rel === 'src/systems/flow-engine/internal/services/FlowManagerService.js' ||
-    f.rel === 'src/systems/flow-engine/internal/services/StuckRunSweeperService.js' ||
-    f.rel === 'src/systems/flow-engine/internal/services/ActiveRunsStore.js';
+  const isDbAllowedImporter =
+    isDb ||
+    isPublicTools ||
+    f.rel === 'src/systems/flow-engine/internal/services/RunHistoryService.js';
 
   const hits = [];
-  for (const s of specifiers(f)) {
+  for (const s of specifiersWithMultiline(f)) {
     const spec = s.spec;
 
     if (spec.startsWith('node:')) continue;
@@ -619,7 +638,7 @@ function checkRuleR21(f) {
         hits.push({ line: s.line, text: s.text });
         continue;
       }
-      if ((isDbForbiddenService || isWorkers) && isDbTarget) {
+      if (isDbTarget && !isDbAllowedImporter) {
         hits.push({ line: s.line, text: s.text });
         continue;
       }
@@ -687,18 +706,7 @@ function checkRuleR20(files, opts = {}) {
     const sys = match[1];
     if (sys === 'billing' || pendingSystems.has(sys)) continue;
 
-    const specs = [...specifiers(f)];
-    const seenLines = new Set(specs.map((s) => `${s.line}:${s.spec}`));
-    const multilineRe = /(?:import|require)\(\s*\r?\n\s*['"]([^'"]+)['"]/g;
-    let mm;
-    while ((mm = multilineRe.exec(f.text))) {
-      const line = f.text.slice(0, mm.index).split(/\r?\n/).length;
-      const key = `${line}:${mm[1]}`;
-      if (!seenLines.has(key)) {
-        seenLines.add(key);
-        specs.push({ spec: mm[1], line, text: mm[0].replace(/\s+/g, ' ') });
-      }
-    }
+    const specs = specifiersWithMultiline(f);
 
     for (const s of specs) {
       const resolved = s.spec.startsWith('.')

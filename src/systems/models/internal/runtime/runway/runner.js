@@ -346,8 +346,8 @@ export async function run({ provider, binding, payload = {}, credential, timeout
 
   const requestBody = buildRunwayRequestBody(sdkMethod, providerModelId, payload);
   const pollTimeoutMs =
-    (binding.pollingConfig?.timeout ? binding.pollingConfig.timeout * 1000 : null) ||
     timeoutMs ||
+    (binding.pollingConfig?.timeout ? binding.pollingConfig.timeout * 1000 : null) ||
     provider?.defaultTimeoutMs ||
     600_000;
 

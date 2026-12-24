@@ -33,6 +33,7 @@ let lastAuthOutageLog = 0;
 
 // ── Limiter instance cache (one per policy, created on first use) ─────────────
 const _limiters = new Map();
+const _insuranceLimiters = new Map();
 
 // Tracks tightest rate-limit bucket emitted per response object across chained limiters
 const _appliedRateLimitState = new WeakMap();
@@ -42,6 +43,7 @@ export function resetLimitersForTest() {
     throw new Error("[rateLimit] resetLimitersForTest is only permitted when NODE_ENV === 'test'");
   }
   _limiters.clear();
+  _insuranceLimiters.clear();
 }
 
 export function setLimiterForTest(key, limiter) {
@@ -83,6 +85,67 @@ function isV1Request(req, res) {
     return true;
   }
   return Boolean(typeof res?.getHeader === "function" && res.getHeader("X-API-Version"));
+}
+
+function getInsuranceLimiter(policy) {
+  if (_insuranceLimiters.has(policy.cacheKey)) {
+    return _insuranceLimiters.get(policy.cacheKey);
+  }
+  const limiter = new RateLimiterMemory({
+    points: policy.points,
+    duration: policy.duration,
+  });
+  _insuranceLimiters.set(policy.cacheKey, limiter);
+  return limiter;
+}
+
+function sendRateLimitExceeded(req, res, { limitPoints, msBeforeNext }) {
+  const retryAfterSec = computeResetSeconds(msBeforeNext);
+  applyRateLimitHeaders(
+    res,
+    { limit: limitPoints, remaining: 0, resetSec: retryAfterSec },
+    { force: true }
+  );
+  res.setHeader("Retry-After", String(retryAfterSec));
+
+  if (isV1Request(req, res)) {
+    const rlErr = new AppError("rate_limit_exceeded", "Too many requests. Please try again later.", {
+      statusCode: 429,
+      category: "RATE_LIMIT",
+      retryable: true,
+    });
+    rlErr.retryAfter = retryAfterSec;
+    const mapped = toV1ErrorResponse(rlErr, { requestId: req?.id ?? getContext()?.requestId ?? null });
+    return res.status(mapped.statusCode).json(mapped.body);
+  }
+
+  return res.status(429).json({
+    ok:      false,
+    code:    "RATE_LIMIT_EXCEEDED",
+    error:   "RATE_LIMIT_EXCEEDED",
+    message: "Too many requests. Please try again later.",
+  });
+}
+
+function sendServiceUnavailable(req, res) {
+  res.setHeader("Retry-After", "30");
+
+  if (isV1Request(req, res)) {
+    const unavailErr = new AppError(
+      "SERVICE_UNAVAILABLE",
+      "Service temporarily unavailable. Please try again shortly.",
+      { statusCode: 503, category: "UPSTREAM_FAULT", retryable: true }
+    );
+    unavailErr.retryAfter = 30;
+    const mapped = toV1ErrorResponse(unavailErr, { requestId: req?.id ?? getContext()?.requestId ?? null });
+    return res.status(mapped.statusCode).json(mapped.body);
+  }
+
+  return res.status(503).json({
+    ok:      false,
+    code:    "SERVICE_UNAVAILABLE",
+    message: "Service temporarily unavailable. Please try again shortly.",
+  });
 }
 
 async function getLimiter(policy) {
@@ -227,31 +290,7 @@ export function rateLimit(policyName) {
       // RateLimiterRes thrown when limit exceeded
       if (err?.msBeforeNext !== undefined) {
         const limitPoints = Number.isFinite(activeLimiter?.points) ? activeLimiter.points : policy.points;
-        const retryAfterSec = computeResetSeconds(err.msBeforeNext);
-        applyRateLimitHeaders(
-          res,
-          { limit: limitPoints, remaining: 0, resetSec: retryAfterSec },
-          { force: true }
-        );
-        res.setHeader("Retry-After", String(retryAfterSec));
-
-        if (isV1Request(req, res)) {
-          const rlErr = new AppError("rate_limit_exceeded", "Too many requests. Please try again later.", {
-            statusCode: 429,
-            category: "RATE_LIMIT",
-            retryable: true,
-          });
-          rlErr.retryAfter = retryAfterSec;
-          const mapped = toV1ErrorResponse(rlErr, { requestId: req?.id ?? getContext()?.requestId ?? null });
-          return res.status(mapped.statusCode).json(mapped.body);
-        }
-
-        return res.status(429).json({
-          ok:      false,
-          code:    "RATE_LIMIT_EXCEEDED",
-          error:   "RATE_LIMIT_EXCEEDED",
-          message: "Too many requests. Please try again later.",
-        });
+        return sendRateLimitExceeded(req, res, { limitPoints, msBeforeNext: err.msBeforeNext });
       }
 
       // Infrastructure failure (Redis down, command timeout, connection refused, etc.)
@@ -262,24 +301,7 @@ export function rateLimit(policyName) {
           err: err?.message,
         }, `[rateLimit:${policyName}] Redis infrastructure failure on AI route — failing closed (503)`);
 
-        res.setHeader("Retry-After", "30");
-
-        if (isV1Request(req, res)) {
-          const unavailErr = new AppError(
-            "SERVICE_UNAVAILABLE",
-            "Service temporarily unavailable. Please try again shortly.",
-            { statusCode: 503, category: "UPSTREAM_FAULT", retryable: true }
-          );
-          unavailErr.retryAfter = 30;
-          const mapped = toV1ErrorResponse(unavailErr, { requestId: req?.id ?? getContext()?.requestId ?? null });
-          return res.status(mapped.statusCode).json(mapped.body);
-        }
-
-        return res.status(503).json({
-          ok:      false,
-          code:    "SERVICE_UNAVAILABLE",
-          message: "Service temporarily unavailable. Please try again shortly.",
-        });
+        return sendServiceUnavailable(req, res);
       }
 
       if (policy.failPolicy === "insurance") {
@@ -292,7 +314,32 @@ export function rateLimit(policyName) {
             err: err?.message,
           }, `[rateLimit:auth] Redis outage detected — operating with in-memory insurance limiter`);
         }
-        return next();
+
+        const insuranceLimiter = getInsuranceLimiter(policy);
+        try {
+          const rlRes = await insuranceLimiter.consume(key);
+          if (rlRes && typeof rlRes === "object") {
+            applyRateLimitHeaders(res, {
+              limit: insuranceLimiter.points,
+              remaining: Number.isFinite(rlRes.remainingPoints) ? rlRes.remainingPoints : 0,
+              resetSec: computeResetSeconds(rlRes.msBeforeNext),
+            });
+          }
+          return next();
+        } catch (insErr) {
+          if (insErr?.msBeforeNext !== undefined) {
+            return sendRateLimitExceeded(req, res, {
+              limitPoints: insuranceLimiter.points,
+              msBeforeNext: insErr.msBeforeNext,
+            });
+          }
+          systemLogger.error({
+            event: "ratelimit.insurance_error",
+            policy: policyName,
+            err: insErr?.message,
+          }, `[rateLimit:${policyName}] In-memory insurance limiter error — failing closed (503)`);
+          return sendServiceUnavailable(req, res);
+        }
       }
 
       // Default fallback (e.g. read routes): log warning and fail open

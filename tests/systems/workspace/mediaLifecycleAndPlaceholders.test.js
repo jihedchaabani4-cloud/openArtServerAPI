@@ -301,6 +301,7 @@ describe("Per-Run Media Cleanup & Cycle Boundary Tests (ExecutionEngine & GraphC
         await engine.runWorkflow(
           "image-generation-v3",
           {
+            prompt: "test prompt",
             workflow_id: workflowId,
             media_id: "m-proc-1",
             serverMediaIds: ["m-proc-1"],

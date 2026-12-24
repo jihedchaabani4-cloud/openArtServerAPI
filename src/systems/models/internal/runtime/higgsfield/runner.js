@@ -360,8 +360,8 @@ export async function run({ provider, binding, payload = {}, credential, timeout
       : 2000;
 
   const effectiveTimeoutMs =
-    (binding?.pollingConfig?.timeout ? Number(binding.pollingConfig.timeout) * 1000 : null) ||
     timeoutMs ||
+    (binding?.pollingConfig?.timeout ? Number(binding.pollingConfig.timeout) * 1000 : null) ||
     provider?.defaultTimeoutMs ||
     600_000;
 

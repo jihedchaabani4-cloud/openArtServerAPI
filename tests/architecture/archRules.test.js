@@ -283,6 +283,7 @@ const {
   checkRuleR16,
   checkRuleR18,
   checkRuleR19,
+  checkRuleR21,
   findImportCycles,
   collect,
 } = require("../../scripts/arch-check.cjs");
@@ -745,6 +746,144 @@ describe("Ticket 0.4 Architecture Rules R10-R16 and Cycle Detector", () => {
         `import express from "express";\nimport sharp from "sharp";\n`
       );
       assert.equal(checkRuleR19(badExpressInService).length, 2);
+    });
+  });
+
+  describe("Rule R21: Isolated tools-only flow-engine purity & DB boundary (ADR-0021)", () => {
+    it("forbids public/api.js and internal/controllers/** anywhere inside flow-engine", () => {
+      const apiFile = makeFile("src/systems/flow-engine/public/api.js", `export default {};\n`);
+      assert.equal(checkRuleR21(apiFile).length, 1);
+
+      const ctrlFile = makeFile(
+        "src/systems/flow-engine/internal/controllers/flowController.js",
+        `export function startFlow() {}\n`
+      );
+      assert.equal(checkRuleR21(ctrlFile).length, 1);
+    });
+
+    it("forbids express, multer, cookie-parser, and static peer-system imports anywhere inside flow-engine", () => {
+      const badTools = makeFile(
+        "src/systems/flow-engine/public/tools.js",
+        [
+          `import express from "express";`,
+          `import multer from "multer";`,
+          `import cookieParser from "cookie-parser";`,
+          `import { executeLLM } from "#models/tools";`,
+          `import { requireAuth } from "#identity/tools";`,
+          `import { createMedia } from "#workspace/tools";`,
+          `import { runWorkflow } from "#workflow-engine/tools";`,
+          `import { getWalletService } from "#billing/tools";`,
+          `import { startWorker } from "#generation/tools";`,
+        ].join("\n")
+      );
+      assert.equal(checkRuleR21(badTools).length, 9);
+    });
+
+    it("enforces closed purity allowlists on internal/schema/**, internal/core/**, and internal/nodes/**", () => {
+      const okSchema = makeFile(
+        "src/systems/flow-engine/internal/schema/flowSchema.js",
+        [
+          `import { z } from "zod";`,
+          `import { createLogger } from "#shared";`,
+          `import { FlowValidationError } from "../errors.js";`,
+        ].join("\n")
+      );
+      assert.equal(checkRuleR21(okSchema).length, 0);
+
+      const badSchema = makeFile(
+        "src/systems/flow-engine/internal/schema/flowSchema.js",
+        [
+          `import { FlowExecutor } from "../core/FlowExecutor.js";`,
+          `import { redisConnection } from "#shared/redis";`,
+          `import { Queue } from "bullmq";`,
+          `import { supabase } from "#shared/db/supabase.js";`,
+          `import { createClient } from "@supabase/supabase-js";`,
+        ].join("\n")
+      );
+      assert.equal(checkRuleR21(badSchema).length, 5);
+
+      const okCore = makeFile(
+        "src/systems/flow-engine/internal/core/FlowExecutor.js",
+        [
+          `import { randomUUID } from "node:crypto";`,
+          `import { createLogger } from "#shared";`,
+          `import { parseFlowDocument } from "../schema/flowSchema.js";`,
+          `import { createNodeExecutionContext } from "./NodeExecutionContext.js";`,
+          `import { FlowExecutionError } from "../errors.js";`,
+        ].join("\n")
+      );
+      assert.equal(checkRuleR21(okCore).length, 0);
+
+      const badCore = makeFile(
+        "src/systems/flow-engine/internal/core/FlowExecutor.js",
+        [
+          `import { redisConnection } from "#shared/redis";`,
+          `import Redis from "ioredis";`,
+          `import { Worker } from "bullmq";`,
+          `import { FlowRunRepository } from "../db/flowRunRepository.js";`,
+          `import { RunHistoryService } from "../services/RunHistoryService.js";`,
+          `import { textNode } from "../nodes/textNode.js";`,
+        ].join("\n")
+      );
+      assert.equal(checkRuleR21(badCore).length, 6);
+
+      const okNode = makeFile(
+        "src/systems/flow-engine/internal/nodes/textNode.js",
+        [
+          `import { z } from "#shared";`,
+          `import { FlowValidationError } from "../errors.js";`,
+        ].join("\n")
+      );
+      assert.equal(checkRuleR21(okNode).length, 0);
+
+      const badNode = makeFile(
+        "src/systems/flow-engine/internal/nodes/llmNode.js",
+        [
+          `import { executeLLM } from "#models/tools";`,
+          `import { redisConnection } from "#shared/redis";`,
+          `import { FlowRunRepository } from "../db/flowRunRepository.js";`,
+          `import { RunHistoryService } from "../services/RunHistoryService.js";`,
+        ].join("\n")
+      );
+      assert.equal(checkRuleR21(badNode).length, 4);
+    });
+
+    it("forbids direct internal/db/** imports from FlowManagerService, StuckRunSweeperService, and workers while allowing RunHistoryService and internal/db/**", () => {
+      const badManager = makeFile(
+        "src/systems/flow-engine/internal/services/FlowManagerService.js",
+        `import { FlowRunRepository } from "../db/flowRunRepository.js";\nimport { supabase } from "#shared/db/supabase.js";\n`
+      );
+      assert.equal(checkRuleR21(badManager).length, 2);
+
+      const badSweeper = makeFile(
+        "src/systems/flow-engine/internal/services/StuckRunSweeperService.js",
+        `import { FlowRunRepository } from "../db/flowRunRepository.js";\n`
+      );
+      assert.equal(checkRuleR21(badSweeper).length, 1);
+
+      const badWorker = makeFile(
+        "src/systems/flow-engine/internal/workers/flowWorker.js",
+        `import { FlowRunRepository } from "../db/flowRunRepository.js";\n`
+      );
+      assert.equal(checkRuleR21(badWorker).length, 1);
+
+      const okHistoryService = makeFile(
+        "src/systems/flow-engine/internal/services/RunHistoryService.js",
+        `import { createLogger } from "#shared";\nimport { FlowRunRepository } from "../db/flowRunRepository.js";\n`
+      );
+      assert.equal(checkRuleR21(okHistoryService).length, 0);
+
+      const okDb = makeFile(
+        "src/systems/flow-engine/internal/db/flowRunClient.js",
+        `import { supabase, supabaseAdmin } from "#shared/db/supabase.js";\n`
+      );
+      assert.equal(checkRuleR21(okDb).length, 0);
+
+      const okWorker = makeFile(
+        "src/systems/flow-engine/internal/workers/flowWorker.js",
+        `import { Worker } from "bullmq";\nimport { workerRedisConnection } from "#shared/redis";\nimport { createLogger } from "#shared";\nimport { FlowExecutor } from "../core/FlowExecutor.js";\n`
+      );
+      assert.equal(checkRuleR21(okWorker).length, 0);
     });
   });
 });

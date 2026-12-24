@@ -1,0 +1,460 @@
+/**
+ * In-memory boundary fakes for System 7 (`flow-engine`) public-seam tests (ADR-0020 / Rule R20).
+ *
+ * HONESTY NOTICE (ADR-0020):
+ * These fakes intentionally do NOT prove:
+ *   - Live Postgres SQL syntax, RLS policies, FK cascades, or concurrent UNIQUE index locking
+ *   - Live Redis `maxmemory-policy noeviction`, persistence, or TCP/TLS transport behavior
+ *   - Live BullMQ broker lock renewal, stalled-job detection timers, or Redis Lua scripts
+ *   - Live Google GenAI / Gemini HTTP API responses or upstream token quotas
+ * Those production infrastructure guarantees belong to opt-in integration suites (`npm run test:integration`).
+ *
+ * Zero imports from `src/systems/<system>/internal/**` or `src/container.js`.
+ */
+import { createFlowEngineSystem } from "#flow-engine/tools";
+import { encodeCursor } from "#shared";
+
+const clone = (val) => (val === undefined ? undefined : structuredClone(val));
+
+export function createFakeClock(initialMs = Date.parse("2026-12-24T12:00:00.000Z")) {
+  let currentMs = initialMs;
+  return {
+    now() {
+      return currentMs;
+    },
+    advanceBy(ms) {
+      currentMs += ms;
+      return currentMs;
+    },
+    set(ms) {
+      currentMs = ms;
+      return currentMs;
+    },
+  };
+}
+
+export function createInMemoryFlowQueue() {
+  const pending = [];
+  const history = [];
+  let consumer = null;
+  let running = false;
+  let lastConcurrency = null;
+  let failNextEnqueue = null;
+  let dropNext = false;
+
+  return {
+    async enqueue(job) {
+      if (failNextEnqueue) {
+        const err = failNextEnqueue;
+        failNextEnqueue = null;
+        throw err;
+      }
+      const envelope = clone(job);
+      history.push(envelope);
+      pending.push(envelope);
+    },
+
+    async startConsumer(processor, { concurrency = 4 } = {}) {
+      consumer = processor;
+      running = true;
+      lastConcurrency = concurrency;
+    },
+
+    async stopConsumer() {
+      running = false;
+      consumer = null;
+    },
+
+    async drain() {
+      if (!running || !consumer) {
+        throw new Error("InMemoryFlowQueue: cannot drain while consumer is stopped");
+      }
+      const maxParallel = Math.max(1, Number(lastConcurrency) || 1);
+      const runBatch = async () => {
+        while (pending.length > 0 && running && consumer) {
+          const job = pending.shift();
+          if (dropNext) {
+            dropNext = false;
+            continue;
+          }
+          await consumer(clone(job));
+        }
+      };
+      const workers = Array.from({ length: Math.min(maxParallel, Math.max(1, pending.length)) }, () => runBatch());
+      await Promise.all(workers);
+    },
+
+    async drainOne() {
+      if (!running || !consumer) {
+        throw new Error("InMemoryFlowQueue: cannot drain while consumer is stopped");
+      }
+      if (pending.length === 0) return false;
+      const job = pending.shift();
+      if (dropNext) {
+        dropNext = false;
+        return true;
+      }
+      await consumer(clone(job));
+      return true;
+    },
+
+    pendingCount() {
+      return pending.length;
+    },
+
+    getEnqueuedJobs() {
+      return clone(history);
+    },
+
+    setFailNextEnqueue(err) {
+      failNextEnqueue = err;
+    },
+
+    dropNextJob() {
+      dropNext = true;
+    },
+
+    isConsumerRunning() {
+      return running;
+    },
+
+    getLastConcurrency() {
+      return lastConcurrency;
+    },
+  };
+}
+
+export function createInMemoryActiveRunsStore({ clock = createFakeClock() } = {}) {
+  const live = new Map();
+  const idem = new Map();
+  let failReads = false;
+  let failWrites = false;
+
+  const isExpired = (entry) => entry.expiresAtMs != null && clock.now() >= entry.expiresAtMs;
+
+  function pruneLive(runId) {
+    const entry = live.get(runId);
+    if (!entry) return null;
+    if (isExpired(entry)) {
+      live.delete(runId);
+      return null;
+    }
+    return entry;
+  }
+
+  function pruneIdem(key) {
+    const entry = idem.get(key);
+    if (!entry) return null;
+    if (isExpired(entry)) {
+      idem.delete(key);
+      return null;
+    }
+    return entry;
+  }
+
+  return {
+    async setLiveStatus(runId, record, ttlSeconds = 3600) {
+      if (failWrites) throw new Error("Simulated Redis write failure");
+      live.set(runId, {
+        data: clone(record),
+        expiresAtMs: ttlSeconds > 0 ? clock.now() + ttlSeconds * 1000 : null,
+      });
+    },
+
+    async getLiveStatus(runId) {
+      if (failReads) throw new Error("Simulated Redis read failure");
+      const entry = pruneLive(runId);
+      return entry ? clone(entry.data) : null;
+    },
+
+    async updateLiveStatus(runId, patch, ttlSeconds = null) {
+      if (failWrites) throw new Error("Simulated Redis write failure");
+      const entry = pruneLive(runId);
+      if (!entry) return;
+      entry.data = { ...entry.data, ...clone(patch) };
+      if (ttlSeconds != null) {
+        entry.expiresAtMs = ttlSeconds > 0 ? clock.now() + ttlSeconds * 1000 : null;
+      }
+    },
+
+    async deleteLiveStatus(runId) {
+      if (failWrites) throw new Error("Simulated Redis delete failure");
+      live.delete(runId);
+    },
+
+    async claimIdempotency(userId, key, runId, ttlSeconds = 86400) {
+      if (failWrites) throw new Error("Simulated Redis idempotency failure");
+      const composite = `${userId}:${key}`;
+      const existing = pruneIdem(composite);
+      if (existing) {
+        return { claimed: false, existingRunId: existing.runId };
+      }
+      idem.set(composite, {
+        runId,
+        expiresAtMs: ttlSeconds > 0 ? clock.now() + ttlSeconds * 1000 : null,
+      });
+      return { claimed: true, existingRunId: null };
+    },
+
+    async releaseIdempotency(userId, key) {
+      if (failWrites) throw new Error("Simulated Redis idempotency release failure");
+      idem.delete(`${userId}:${key}`);
+    },
+
+    hasLiveStatus(runId) {
+      return Boolean(pruneLive(runId));
+    },
+
+    dump() {
+      const out = {};
+      for (const [k] of live) {
+        const entry = pruneLive(k);
+        if (entry) out[k] = clone(entry.data);
+      }
+      return out;
+    },
+
+    setFailReads(flag) {
+      failReads = Boolean(flag);
+    },
+
+    setFailWrites(flag) {
+      failWrites = Boolean(flag);
+    },
+  };
+}
+
+export function createInMemoryFlowRunRepository({ clock = createFakeClock() } = {}) {
+  const rows = new Map();
+  let failNextWrite = null;
+  let failAllWrites = false;
+
+  function checkWriteFault() {
+    if (failAllWrites) {
+      throw new Error("Simulated Postgres write failure");
+    }
+    if (failNextWrite) {
+      const err = failNextWrite;
+      failNextWrite = null;
+      throw err;
+    }
+  }
+
+  return {
+    async insertPending({ id, userId, flowId = null, clientIdempotencyKey = null, createdAt }) {
+      checkWriteFault();
+      if (clientIdempotencyKey != null) {
+        for (const existing of rows.values()) {
+          if (existing.user_id === userId && existing.client_idempotency_key === clientIdempotencyKey) {
+            throw Object.assign(new Error("duplicate key value violates unique constraint idx_flow_runs_client_idem"), {
+              code: "23505",
+              constraint: "idx_flow_runs_client_idem",
+            });
+          }
+        }
+      }
+      const ts = createdAt || new Date(clock.now()).toISOString();
+      const row = {
+        id,
+        user_id: userId,
+        flow_id: flowId,
+        client_idempotency_key: clientIdempotencyKey,
+        status: "pending",
+        total_cost_credits: 0,
+        final_output: null,
+        node_summaries: {},
+        error_summary: null,
+        started_at: null,
+        finished_at: null,
+        created_at: ts,
+        updated_at: ts,
+      };
+      rows.set(id, row);
+      return clone(row);
+    },
+
+    async markRunning({ runId, userId, flowId = null, startedAt, clientIdempotencyKey = null }) {
+      checkWriteFault();
+      const ts = startedAt || new Date(clock.now()).toISOString();
+      const existing = rows.get(runId);
+      if (existing) {
+        existing.status = "running";
+        existing.started_at = existing.started_at || ts;
+        existing.updated_at = ts;
+        return clone(existing);
+      }
+      const row = {
+        id: runId,
+        user_id: userId,
+        flow_id: flowId,
+        client_idempotency_key: clientIdempotencyKey,
+        status: "running",
+        total_cost_credits: 0,
+        final_output: null,
+        node_summaries: {},
+        error_summary: null,
+        started_at: ts,
+        finished_at: null,
+        created_at: ts,
+        updated_at: ts,
+      };
+      rows.set(runId, row);
+      return clone(row);
+    },
+
+    async recordNodeSummary({ runId, nodeId, summary }) {
+      checkWriteFault();
+      const existing = rows.get(runId);
+      if (!existing) return;
+      existing.node_summaries = {
+        ...existing.node_summaries,
+        [nodeId]: clone(summary),
+      };
+      existing.updated_at = new Date(clock.now()).toISOString();
+    },
+
+    async markFinished({ runId, status, finalOutput = null, totalCostCredits = 0, errorSummary = null, finishedAt }) {
+      checkWriteFault();
+      const existing = rows.get(runId);
+      if (!existing) return;
+      const ts = finishedAt || new Date(clock.now()).toISOString();
+      existing.status = status;
+      existing.final_output = clone(finalOutput);
+      existing.total_cost_credits = Number(totalCostCredits || 0);
+      existing.error_summary = clone(errorSummary);
+      existing.finished_at = ts;
+      existing.updated_at = ts;
+    },
+
+    async getByIdForUser({ userId, runId }) {
+      const row = rows.get(runId);
+      if (!row || row.user_id !== userId) return null;
+      return clone(row);
+    },
+
+    async findByIdempotencyKey({ userId, clientIdempotencyKey }) {
+      if (clientIdempotencyKey == null) return null;
+      for (const row of rows.values()) {
+        if (row.user_id === userId && row.client_idempotency_key === clientIdempotencyKey) {
+          return clone(row);
+        }
+      }
+      return null;
+    },
+
+    async listByUser({ userId, cursor = null, limit = 20 }) {
+      const owned = [...rows.values()]
+        .filter((r) => r.user_id === userId)
+        .filter((r) => {
+          if (!cursor) return true;
+          const rt = Date.parse(r.created_at);
+          const ct = Date.parse(cursor.t);
+          return rt < ct || (rt === ct && String(r.id) < String(cursor.id));
+        })
+        .sort((a, b) => {
+          const diff = Date.parse(b.created_at) - Date.parse(a.created_at);
+          return diff !== 0 ? diff : String(b.id).localeCompare(String(a.id));
+        });
+
+      const hasMore = owned.length > limit;
+      const page = hasMore ? owned.slice(0, limit) : owned;
+      const last = page[page.length - 1];
+      const nextCursor = hasMore && last ? encodeCursor({ t: last.created_at, id: last.id }) : null;
+      return { items: clone(page), nextCursor, hasMore };
+    },
+
+    async deleteById({ runId }) {
+      checkWriteFault();
+      const row = rows.get(runId);
+      if (!row) return { deleted: false, status: null };
+      if (row.status !== "completed" && row.status !== "failed") {
+        return { deleted: false, status: row.status };
+      }
+      rows.delete(runId);
+      return { deleted: true, status: row.status };
+    },
+
+    async deleteOlderThan({ olderThan }) {
+      checkWriteFault();
+      const cutoff = Date.parse(olderThan);
+      let deletedCount = 0;
+      for (const [id, row] of rows.entries()) {
+        if ((row.status === "completed" || row.status === "failed") && Date.parse(row.created_at) < cutoff) {
+          rows.delete(id);
+          deletedCount += 1;
+        }
+      }
+      return { deletedCount };
+    },
+
+    async markStuckRunningFailed({ cutoffIso, finishedAt, errorSummary }) {
+      checkWriteFault();
+      const cutoff = Date.parse(cutoffIso);
+      const runIds = [];
+      for (const row of rows.values()) {
+        if (row.status === "running" && row.started_at && Date.parse(row.started_at) < cutoff) {
+          row.status = "failed";
+          row.finished_at = finishedAt;
+          row.error_summary = clone(errorSummary);
+          row.updated_at = finishedAt;
+          runIds.push(row.id);
+        }
+      }
+      return { runIds };
+    },
+
+    getRawRow(runId) {
+      return clone(rows.get(runId) ?? null);
+    },
+
+    getAllRows() {
+      return clone([...rows.values()]);
+    },
+
+    setFailNextWrite(err) {
+      failNextWrite = err;
+    },
+
+    setFailAllWrites(flag) {
+      failAllWrites = Boolean(flag);
+    },
+  };
+}
+
+export function createFakeModelsPort(handler = null) {
+  const calls = [];
+  return {
+    calls,
+    async executeLLM(params) {
+      calls.push(clone(params));
+      if (typeof handler === "function") {
+        return handler(params);
+      }
+      return {
+        content: `echo:${params?.prompt ?? ""}`,
+        raw: `echo:${params?.prompt ?? ""}`,
+        model: params?.model || "gemini-3.1-flash-lite",
+        durationMs: 1,
+      };
+    },
+  };
+}
+
+export function createTestFlowEngine(overrides = {}) {
+  const clock = overrides.clock ?? createFakeClock();
+  const queue = overrides.queue ?? createInMemoryFlowQueue();
+  const activeRuns = overrides.activeRuns ?? createInMemoryActiveRunsStore({ clock });
+  const history = overrides.history ?? createInMemoryFlowRunRepository({ clock });
+  const models = overrides.models ?? createFakeModelsPort();
+
+  const engine = createFlowEngineSystem({
+    clock,
+    queue,
+    activeRuns,
+    history,
+    models,
+    ...overrides,
+  });
+
+  return { engine, clock, queue, activeRuns, history, models };
+}

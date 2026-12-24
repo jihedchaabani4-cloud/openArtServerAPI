@@ -553,6 +553,100 @@ function checkRuleR19(f) {
   return hits;
 }
 
+function checkRuleR21(f) {
+  // R21: Isolated tools-only flow-engine purity & DB boundary (ADR-0021).
+  // - Whole-system bans: zero public/api.js, zero internal/controllers/**, zero express/multer/cookie-parser,
+  //   zero static peer-system imports (#identity/*, #models/*, #workspace/*, #generation/*, #billing/*, #workflow-engine/*).
+  // - Closed purity allowlists on internal/schema/**, internal/core/**, internal/nodes/** (zero Supabase/Redis/BullMQ/services/workers/DB).
+  // - Direct internal/db/** imports forbidden in FlowManagerService, StuckRunSweeperService, ActiveRunsStore, and internal/workers/**.
+  if (!f.rel.startsWith('src/systems/flow-engine/')) return [];
+
+  if (
+    f.rel === 'src/systems/flow-engine/public/api.js' ||
+    f.rel.startsWith('src/systems/flow-engine/internal/controllers/')
+  ) {
+    return [{ line: 1, text: `flow-engine is tools-only; HTTP gateway/controller "${f.rel}" is forbidden (ADR-0021)` }];
+  }
+
+  const isErrors = f.rel === 'src/systems/flow-engine/internal/errors.js';
+  const isSchema = f.rel.startsWith('src/systems/flow-engine/internal/schema/');
+  const isCore = f.rel.startsWith('src/systems/flow-engine/internal/core/');
+  const isNodes = f.rel.startsWith('src/systems/flow-engine/internal/nodes/');
+  const isDb = f.rel.startsWith('src/systems/flow-engine/internal/db/');
+  const isWorkers = f.rel.startsWith('src/systems/flow-engine/internal/workers/');
+  const isServices = f.rel.startsWith('src/systems/flow-engine/internal/services/');
+  const isPublicTools = f.rel === 'src/systems/flow-engine/public/tools.js';
+  const isDbForbiddenService =
+    f.rel === 'src/systems/flow-engine/internal/services/FlowManagerService.js' ||
+    f.rel === 'src/systems/flow-engine/internal/services/StuckRunSweeperService.js' ||
+    f.rel === 'src/systems/flow-engine/internal/services/ActiveRunsStore.js';
+
+  const hits = [];
+  for (const s of specifiers(f)) {
+    const spec = s.spec;
+
+    if (spec.startsWith('node:')) continue;
+
+    if (spec.startsWith('.')) {
+      const abs = path.resolve(ROOT, path.dirname(f.rel), spec);
+      const resolved = path.relative(ROOT, abs).split(path.sep).join('/');
+      if (!resolved.startsWith('src/systems/flow-engine/')) {
+        hits.push({ line: s.line, text: s.text });
+        continue;
+      }
+
+      const isErrTarget =
+        resolved === 'src/systems/flow-engine/internal/errors.js' ||
+        resolved === 'src/systems/flow-engine/internal/errors';
+      const isSchemaTarget = resolved.startsWith('src/systems/flow-engine/internal/schema/');
+      const isCoreTarget = resolved.startsWith('src/systems/flow-engine/internal/core/');
+      const isNodesTarget = resolved.startsWith('src/systems/flow-engine/internal/nodes/');
+      const isDbTarget = resolved.startsWith('src/systems/flow-engine/internal/db/');
+
+      if (isErrors) {
+        hits.push({ line: s.line, text: s.text });
+        continue;
+      }
+      if (isSchema && !isSchemaTarget && !isErrTarget) {
+        hits.push({ line: s.line, text: s.text });
+        continue;
+      }
+      if (isCore && !isCoreTarget && !isSchemaTarget && !isErrTarget) {
+        hits.push({ line: s.line, text: s.text });
+        continue;
+      }
+      if (isNodes && !isNodesTarget && !isCoreTarget && !isSchemaTarget && !isErrTarget) {
+        hits.push({ line: s.line, text: s.text });
+        continue;
+      }
+      if ((isDbForbiddenService || isWorkers) && isDbTarget) {
+        hits.push({ line: s.line, text: s.text });
+        continue;
+      }
+      if (isDb && !isDbTarget && !isErrTarget) {
+        hits.push({ line: s.line, text: s.text });
+        continue;
+      }
+      continue;
+    }
+
+    if (spec.startsWith('#')) {
+      if (spec === '#shared') continue;
+      if (isDb && spec === '#shared/db/supabase.js') continue;
+      if ((isServices || isWorkers || isPublicTools) && spec === '#shared/redis') continue;
+      hits.push({ line: s.line, text: s.text });
+      continue;
+    }
+
+    if (spec === 'zod' && !isDb && !isErrors) continue;
+    if ((isServices || isWorkers || isPublicTools) && (spec === 'bullmq' || spec === 'ioredis')) continue;
+    if (isDb && spec === '@supabase/supabase-js') continue;
+
+    hits.push({ line: s.line, text: s.text });
+  }
+  return hits;
+}
+
 const R20_PENDING_SYSTEMS = new Set([
   'workspace',
   'identity',
@@ -934,6 +1028,11 @@ const RULES = [
     desc: 'workspace standalone portability closed allowlist: zero peer systems (#identity/#models/#generation/#billing/#workflow-engine), zero #shared/redis, zero AI/queue SDKs',
     run: (f) => checkRuleR19(f),
   },
+  {
+    id: 'R21',
+    desc: 'flow-engine isolated tools-only purity & DB boundary: zero public/api.js/controllers/express/peer systems, pure schema/core/nodes layers, DB confined to RunHistoryService & internal/db/**',
+    run: (f) => checkRuleR21(f),
+  },
 ];
 
 function migrationViolations() {
@@ -1030,7 +1129,7 @@ function layerReport(files) {
 }
 
 function summary(violations, baseline, fresh) {
-  const allRuleIds = ['R1', 'R2', 'R3', 'R4', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14', 'R15', 'R16', 'R17', 'R18', 'R19', 'R20'];
+  const allRuleIds = ['R1', 'R2', 'R3', 'R4', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14', 'R15', 'R16', 'R17', 'R18', 'R19', 'R20', 'R21'];
   const ids = allRuleIds.sort((a, b) => {
     const numA = parseInt(a.replace(/\D/g, ''), 10);
     const numB = parseInt(b.replace(/\D/g, ''), 10);
@@ -1138,6 +1237,7 @@ if (require.main === module) {
     checkRuleR18,
     checkRuleR19,
     checkRuleR20,
+    checkRuleR21,
     R20_PENDING_SYSTEMS,
     findImportCycles,
     collect,

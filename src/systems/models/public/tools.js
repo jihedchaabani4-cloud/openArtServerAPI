@@ -300,9 +300,22 @@ export async function executeLLM({
   schema = null,
   userId = null,
   timeoutMs = null,
+  maxTokens = undefined,
   ...options
 } = {}) {
   const safeOptions = sanitizeRunnerOptions(options);
+  let resolvedMaxTokens = maxTokens;
+  if (safeOptions.options && typeof safeOptions.options === "object" && !Array.isArray(safeOptions.options)) {
+    const { maxTokens: nestedMaxTokens, ...restNestedOptions } = safeOptions.options;
+    if (resolvedMaxTokens === undefined && nestedMaxTokens !== undefined) {
+      resolvedMaxTokens = nestedMaxTokens;
+    }
+    if (Object.keys(restNestedOptions).length > 0) {
+      safeOptions.options = restNestedOptions;
+    } else {
+      delete safeOptions.options;
+    }
+  }
   const mergedOptions = timeoutMs != null ? { ...safeOptions, timeoutMs } : safeOptions;
   return llmService.generate({
     prompt,
@@ -313,6 +326,7 @@ export async function executeLLM({
     userId,
     schema,
     timeoutMs,
+    ...(resolvedMaxTokens !== undefined ? { maxTokens: resolvedMaxTokens } : {}),
     options: mergedOptions,
   });
 }

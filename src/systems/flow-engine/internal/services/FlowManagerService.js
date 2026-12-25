@@ -1,0 +1,552 @@
+/**
+ * @owns Flow run intake, start-time snapshot freezing, dual-layer idempotency deduplication, queue dispatch, and live-to-history status lookup.
+ */
+import { randomUUID } from "node:crypto";
+import { createLogger, getCleanContext } from "#shared";
+import { validateFlow as compileAndValidateFlow } from "../schema/flowValidator.js";
+import { FlowExecutor } from "../core/FlowExecutor.js";
+import {
+  FlowInfrastructureError,
+  FlowNotFoundError,
+  FlowValidationError,
+  serializeFlowError,
+} from "../errors.js";
+
+const logger = createLogger("flow-engine");
+const LIVE_STATUS_TTL_SECONDS = 3600;
+const IDEMPOTENCY_TTL_SECONDS = 86_400;
+const MAX_IDEMPOTENCY_KEY_LENGTH = 255;
+
+function deepFreeze(value) {
+  if (!value || typeof value !== "object") return value;
+  Object.freeze(value);
+  for (const child of Object.values(value)) {
+    deepFreeze(child);
+  }
+  return value;
+}
+
+function normalizeIdempotencyKey(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== "string" || raw.trim().length === 0 || raw.length > MAX_IDEMPOTENCY_KEY_LENGTH) {
+    throw new FlowValidationError(
+      `idempotencyKey must be a non-empty string up to ${MAX_IDEMPOTENCY_KEY_LENGTH} characters`,
+      { code: "FLOW_INVALID_IDEMPOTENCY_KEY" }
+    );
+  }
+  return raw;
+}
+
+function normalizeLiveToView(live) {
+  const status = live.status;
+  return {
+    runId: live.runId,
+    userId: live.userId,
+    flowId: live.flowId ?? null,
+    status,
+    isTerminal: status === "completed" || status === "failed",
+    currentNode: live.currentNode ?? null,
+    totalCostCredits: 0,
+    finalOutput: null,
+    nodeSummaries: {},
+    errorSummary: live.errorSummary ?? null,
+    startedAt: live.startedAt ?? null,
+    finishedAt: live.finishedAt ?? null,
+    createdAt: live.createdAt ?? null,
+  };
+}
+
+const NOOP_WRITE_ONLY_HISTORY = Object.freeze({
+  startRun: async () => ({ persisted: false }),
+  finishNode: async () => ({ persisted: false }),
+  finishRun: async () => ({ persisted: false }),
+});
+
+function hasOutgoingEdges(connections, nodeId) {
+  if (!connections || !Object.prototype.hasOwnProperty.call(connections, nodeId)) {
+    return false;
+  }
+  const mainPorts = connections[nodeId]?.main;
+  if (!Array.isArray(mainPorts)) return false;
+  return mainPorts.some((targets) => Array.isArray(targets) && targets.length > 0);
+}
+
+export class FlowManagerService {
+  constructor({
+    registry,
+    queue = null,
+    activeRuns = null,
+    runHistoryService,
+    models = null,
+    clock = { now: () => Date.now() },
+  }) {
+    this._registry = registry;
+    this._queue = queue;
+    this._activeRuns = activeRuns;
+    this._history = runHistoryService;
+    this._models = models;
+    this._clock = clock;
+  }
+
+  async validateFlow({ flow, allowSystemNodes = false } = {}) {
+    const validated = compileAndValidateFlow(flow, {
+      registry: this._registry,
+      allowSystemNodes: allowSystemNodes === true,
+    });
+    const terminalNodeIds = validated.executionOrder.filter(
+      (id) => !hasOutgoingEdges(validated.flow.connections, id)
+    );
+    return {
+      valid: true,
+      nodeOrder: validated.executionOrder,
+      nodeCount: validated.executionOrder.length,
+      terminalNodeIds,
+    };
+  }
+
+  async runFlowDirect({
+    userId,
+    flow,
+    input = {},
+    allowSystemNodes = false,
+    recordHistory = false,
+    signal = null,
+  } = {}) {
+    if (typeof userId !== "string" || !userId.trim()) {
+      throw new FlowValidationError("userId must be a non-empty string", { code: "FLOW_INVALID_USER_ID" });
+    }
+    if (input !== null && (typeof input !== "object" || Array.isArray(input))) {
+      throw new FlowValidationError("input must be a plain JSON object", { code: "FLOW_INVALID_INPUT" });
+    }
+    if (typeof recordHistory !== "boolean") {
+      throw new FlowValidationError("recordHistory must be a boolean", { code: "FLOW_INVALID_RECORD_HISTORY" });
+    }
+
+    const validated = compileAndValidateFlow(flow, {
+      registry: this._registry,
+      allowSystemNodes: allowSystemNodes === true,
+    });
+
+    if (recordHistory === true) {
+      this._history.assertConfigured();
+    }
+
+    const runId = randomUUID();
+    const createdAt = new Date(this._clock.now()).toISOString();
+    const frozenSnapshot = deepFreeze(structuredClone(validated.flow));
+    const frozenInput = deepFreeze(structuredClone(input ?? {}));
+
+    let historyPort = NOOP_WRITE_ONLY_HISTORY;
+    if (recordHistory === true) {
+      try {
+        await this._history.startRun({
+          runId,
+          userId,
+          flowId: null,
+          idempotencyKey: null,
+          status: "pending",
+          createdAt,
+        });
+      } catch (err) {
+        logger.error({ runId, userId, err }, "FLOW_DIRECT_HISTORY_INSERT_FAILED_SWALLOWED");
+      }
+      historyPort = this._history.asWriteOnlyPort();
+    }
+
+    const executor = new FlowExecutor({
+      registry: this._registry,
+      models: this._models,
+      clock: this._clock,
+      history: historyPort,
+    });
+
+    const result = await executor.execute({
+      runId,
+      userId,
+      flowId: null,
+      snapshot: frozenSnapshot,
+      input: frozenInput,
+      allowSystemNodes: allowSystemNodes === true,
+      idempotencyKey: null,
+      signal,
+    });
+
+    return {
+      runId,
+      userId,
+      flowId: null,
+      status: result.status,
+      isTerminal: true,
+      currentNode: null,
+      totalCostCredits: result.totalCostCredits,
+      finalOutput: result.finalOutput,
+      nodeSummaries: result.nodeSummaries,
+      errorSummary: result.errorSummary,
+      startedAt: result.startedAt,
+      finishedAt: result.finishedAt,
+      createdAt,
+    };
+  }
+
+  _requirePortsForStart() {
+    if (!this._queue) {
+      throw new FlowInfrastructureError("Flow queue port is not configured", {
+        code: "FLOW_QUEUE_PORT_UNAVAILABLE",
+        kind: "permanent",
+        statusCode: 500,
+      });
+    }
+    if (!this._activeRuns) {
+      throw new FlowInfrastructureError("Flow activeRuns store port is not configured", {
+        code: "FLOW_ACTIVE_RUNS_PORT_UNAVAILABLE",
+        kind: "permanent",
+        statusCode: 500,
+      });
+    }
+    this._history.assertConfigured();
+  }
+
+  async _deleteLiveStatusBestEffort(runId, userId) {
+    try {
+      await this._activeRuns.deleteLiveStatus(runId);
+    } catch (cleanupErr) {
+      logger.warn({ runId, userId, err: cleanupErr }, "FLOW_LIVE_STATUS_COMPENSATION_DELETE_FAILED");
+    }
+  }
+
+  async _releaseIdempotencyBestEffort(userId, idempotencyKey) {
+    try {
+      await this._activeRuns.releaseIdempotency(userId, idempotencyKey);
+    } catch (cleanupErr) {
+      logger.warn({ userId, err: cleanupErr }, "FLOW_IDEMPOTENCY_COMPENSATION_RELEASE_FAILED");
+    }
+  }
+
+  async _rebindIdempotencyBestEffort(userId, idempotencyKey, existingRunId) {
+    try {
+      if (typeof this._activeRuns.setIdempotency === "function") {
+        await this._activeRuns.setIdempotency(userId, idempotencyKey, existingRunId, IDEMPOTENCY_TTL_SECONDS);
+        return;
+      }
+      await this._activeRuns.releaseIdempotency(userId, idempotencyKey);
+      await this._activeRuns.claimIdempotency(userId, idempotencyKey, existingRunId, IDEMPOTENCY_TTL_SECONDS);
+    } catch (err) {
+      logger.warn({ userId, runId: existingRunId, err }, "FLOW_IDEMPOTENCY_REBIND_FAILED");
+    }
+  }
+
+  async _resolveExistingRunStatus(userId, existingRunId) {
+    let live = null;
+    try {
+      live = await this._activeRuns.getLiveStatus(existingRunId);
+    } catch (err) {
+      logger.warn({ runId: existingRunId, userId, err }, "FLOW_IDEMPOTENCY_LIVE_STATUS_READ_FAILED");
+    }
+
+    if (live && live.userId === userId) {
+      if (live.status === "pending" || live.status === "running") {
+        return live.status;
+      }
+      try {
+        const historical = await this._history.getRun({ userId, runId: existingRunId });
+        return historical.isTerminal === true ? historical.status : live.status;
+      } catch {
+        return live.status;
+      }
+    }
+
+    try {
+      const historical = await this._history.getRun({ userId, runId: existingRunId });
+      return historical.status;
+    } catch (err) {
+      // Concurrent caller won Redis claim microseconds ago and has not yet written live/history state.
+      if (err instanceof FlowNotFoundError) {
+        return "pending";
+      }
+      logger.warn({ runId: existingRunId, userId, err }, "FLOW_IDEMPOTENCY_HISTORY_STATUS_READ_FAILED");
+      return "pending";
+    }
+  }
+
+  async startRun({ userId, flow, input = {}, idempotencyKey = null, allowSystemNodes = false } = {}) {
+    if (typeof userId !== "string" || !userId.trim()) {
+      throw new FlowValidationError("userId must be a non-empty string", { code: "FLOW_INVALID_USER_ID" });
+    }
+    if (input !== null && (typeof input !== "object" || Array.isArray(input))) {
+      throw new FlowValidationError("input must be a plain JSON object", { code: "FLOW_INVALID_INPUT" });
+    }
+    const normalizedIdempotencyKey = normalizeIdempotencyKey(idempotencyKey);
+
+    this._requirePortsForStart();
+
+    const { flow: parsedFlow } = compileAndValidateFlow(flow, {
+      registry: this._registry,
+      allowSystemNodes: allowSystemNodes === true,
+    });
+
+    const runId = randomUUID();
+    const nowIso = new Date(this._clock.now()).toISOString();
+    const frozenSnapshot = deepFreeze(structuredClone(parsedFlow));
+    const frozenInput = deepFreeze(structuredClone(input ?? {}));
+
+    let claimedIdempotency = false;
+    if (normalizedIdempotencyKey !== null) {
+      // 1. Fast path: check Redis idempotency key before touching Postgres or claiming a speculative runId.
+      if (typeof this._activeRuns.getIdempotency === "function") {
+        let existingRedisRunId = null;
+        try {
+          existingRedisRunId = await this._activeRuns.getIdempotency(userId, normalizedIdempotencyKey);
+        } catch (err) {
+          logger.warn({ runId, userId, err }, "FLOW_IDEMPOTENCY_GET_FAILED");
+        }
+        if (existingRedisRunId) {
+          const existingStatus = await this._resolveExistingRunStatus(userId, existingRedisRunId);
+          return { runId: existingRedisRunId, status: existingStatus, deduplicated: true };
+        }
+      }
+
+      // 2. Durable layer check BEFORE SET NX: catches post-TTL replays without ever publishing a phantom runId in Redis.
+      let existingHistory = null;
+      try {
+        existingHistory = await this._history.findByIdempotencyKey({
+          userId,
+          idempotencyKey: normalizedIdempotencyKey,
+        });
+      } catch (err) {
+        logger.warn({ runId, userId, err }, "FLOW_HISTORY_IDEMPOTENCY_LOOKUP_FAILED");
+      }
+
+      if (existingHistory) {
+        await this._rebindIdempotencyBestEffort(userId, normalizedIdempotencyKey, existingHistory.runId);
+        return {
+          runId: existingHistory.runId,
+          status: existingHistory.status,
+          deduplicated: true,
+        };
+      }
+
+      // 3. Atomic SET NX EX claim for brand-new keys.
+      let claim;
+      try {
+        claim = await this._activeRuns.claimIdempotency(
+          userId,
+          normalizedIdempotencyKey,
+          runId,
+          IDEMPOTENCY_TTL_SECONDS
+        );
+      } catch (err) {
+        logger.error({ runId, userId, err }, "FLOW_IDEMPOTENCY_CLAIM_FAILED");
+        throw new FlowInfrastructureError("Failed to claim flow run idempotency key", {
+          code: "FLOW_IDEMPOTENCY_CLAIM_FAILED",
+          kind: "transient",
+          statusCode: 503,
+          cause: err,
+        });
+      }
+
+      if (claim?.claimed !== true) {
+        const existingRunId = claim?.existingRunId || null;
+        if (!existingRunId) {
+          let fallbackHistory = null;
+          try {
+            fallbackHistory = await this._history.findByIdempotencyKey({
+              userId,
+              idempotencyKey: normalizedIdempotencyKey,
+            });
+          } catch (err) {
+            logger.warn({ runId, userId, err }, "FLOW_IDEMPOTENCY_FALLBACK_LOOKUP_FAILED");
+          }
+
+          if (fallbackHistory) {
+            await this._rebindIdempotencyBestEffort(userId, normalizedIdempotencyKey, fallbackHistory.runId);
+            return {
+              runId: fallbackHistory.runId,
+              status: fallbackHistory.status,
+              deduplicated: true,
+            };
+          }
+
+          throw new FlowInfrastructureError("Idempotency race conflict could not be resolved", {
+            code: "FLOW_IDEMPOTENCY_RACE_UNRESOLVED",
+            kind: "transient",
+            statusCode: 503,
+          });
+        }
+
+        const existingStatus = await this._resolveExistingRunStatus(userId, existingRunId);
+        return { runId: existingRunId, status: existingStatus, deduplicated: true };
+      }
+      claimedIdempotency = true;
+    }
+
+    try {
+      await this._activeRuns.setLiveStatus(
+        runId,
+        {
+          runId,
+          userId,
+          flowId: null,
+          status: "pending",
+          currentNode: null,
+          startedAt: null,
+          finishedAt: null,
+          createdAt: nowIso,
+          errorSummary: null,
+        },
+        LIVE_STATUS_TTL_SECONDS
+      );
+    } catch (err) {
+      if (claimedIdempotency) {
+        await this._releaseIdempotencyBestEffort(userId, normalizedIdempotencyKey);
+      }
+      logger.error({ runId, userId, err }, "FLOW_LIVE_STATUS_WRITE_FAILED");
+      throw new FlowInfrastructureError("Failed to write live flow run status", {
+        code: "FLOW_LIVE_STATUS_WRITE_FAILED",
+        kind: "transient",
+        statusCode: 503,
+        cause: err,
+      });
+    }
+
+    const createRes = await this._history.startRun({
+      runId,
+      userId,
+      flowId: null,
+      idempotencyKey: normalizedIdempotencyKey,
+      status: "pending",
+      createdAt: nowIso,
+    });
+
+    if (createRes?.duplicate === true && normalizedIdempotencyKey !== null) {
+      await this._deleteLiveStatusBestEffort(runId, userId);
+
+      const existing = await this._history.findByIdempotencyKey({
+        userId,
+        idempotencyKey: normalizedIdempotencyKey,
+      });
+      if (existing) {
+        await this._rebindIdempotencyBestEffort(userId, normalizedIdempotencyKey, existing.runId);
+        return {
+          runId: existing.runId,
+          status: existing.status,
+          deduplicated: true,
+        };
+      }
+
+      if (claimedIdempotency) {
+        await this._releaseIdempotencyBestEffort(userId, normalizedIdempotencyKey);
+      }
+
+      throw new FlowInfrastructureError("Idempotency race conflict could not be resolved", {
+        code: "FLOW_IDEMPOTENCY_RACE_UNRESOLVED",
+        kind: "transient",
+        statusCode: 503,
+      });
+    }
+
+    try {
+      await this._queue.enqueue({
+        runId,
+        userId,
+        flowId: null,
+        snapshot: frozenSnapshot,
+        input: frozenInput,
+        allowSystemNodes: allowSystemNodes === true,
+        idempotencyKey: normalizedIdempotencyKey,
+        enqueuedAt: nowIso,
+        traceContext: getCleanContext(),
+      });
+    } catch (err) {
+      // Compensate immediately so retrying with the same idempotencyKey succeeds cleanly.
+      if (claimedIdempotency) {
+        await this._releaseIdempotencyBestEffort(userId, normalizedIdempotencyKey);
+      }
+      await this._deleteLiveStatusBestEffort(runId, userId);
+
+      const enqueueErr = new FlowInfrastructureError("Failed to enqueue flow run", {
+        code: "FLOW_ENQUEUE_FAILED",
+        kind: "transient",
+        statusCode: 503,
+        cause: err,
+      });
+
+      await this._history.markPendingFailedBestEffort({
+        runId,
+        errorSummary: serializeFlowError(enqueueErr),
+        finishedAt: new Date(this._clock.now()).toISOString(),
+        clearIdempotencyKey: true,
+      });
+
+      logger.error({ runId, userId, err }, "FLOW_RUN_ENQUEUE_FAILED");
+      throw enqueueErr;
+    }
+
+    logger.info({ runId, userId }, "FLOW_RUN_ENQUEUED");
+    return { runId, status: "pending", deduplicated: false };
+  }
+
+  async getStatus({ userId, runId } = {}) {
+    if (typeof userId !== "string" || !userId.trim()) {
+      throw new FlowValidationError("userId must be a non-empty string", { code: "FLOW_INVALID_USER_ID" });
+    }
+    if (typeof runId !== "string" || !runId.trim()) {
+      throw new FlowValidationError("runId must be a non-empty string", { code: "FLOW_INVALID_RUN_ID" });
+    }
+    if (!this._activeRuns) {
+      throw new FlowInfrastructureError("Flow activeRuns store port is not configured", {
+        code: "FLOW_ACTIVE_RUNS_PORT_UNAVAILABLE",
+        kind: "permanent",
+        statusCode: 500,
+      });
+    }
+
+    let live = null;
+    try {
+      live = await this._activeRuns.getLiveStatus(runId);
+    } catch (err) {
+      logger.warn({ runId, userId, err }, "FLOW_ACTIVE_RUNS_READ_FAILED_FALLBACK_HISTORY");
+    }
+
+    if (live) {
+      if (live.userId !== userId) {
+        throw new FlowNotFoundError(`Flow run "${runId}" not found`, { context: { runId } });
+      }
+      if (live.status === "completed" || live.status === "failed") {
+        // Terminal Redis record exists only when DB finishRun failed transiently; prefer durable terminal history first.
+        try {
+          const historical = await this._history.getRun({ userId, runId });
+          if (historical.isTerminal === true) {
+            return historical;
+          }
+          // DB row is still non-terminal because finishRun failed; degrade to Redis terminal status
+          // while preserving any persisted nodeSummaries from earlier nodes.
+          return {
+            ...normalizeLiveToView(live),
+            nodeSummaries: historical.nodeSummaries ?? {},
+          };
+        } catch (err) {
+          if (err instanceof FlowNotFoundError) {
+            return normalizeLiveToView(live);
+          }
+          logger.warn({ runId, userId, err }, "FLOW_HISTORY_FALLBACK_TO_LIVE_TERMINAL");
+          return normalizeLiveToView(live);
+        }
+      }
+      return normalizeLiveToView(live);
+    }
+
+    return this._history.getRun({ userId, runId });
+  }
+
+  async getRun(args = {}) {
+    return this._history.getRun(args);
+  }
+
+  async listRuns(args = {}) {
+    return this._history.listRuns(args);
+  }
+
+  async deleteOldRuns(args = {}) {
+    return this._history.deleteOldRuns(args);
+  }
+}

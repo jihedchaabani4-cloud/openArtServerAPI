@@ -2,6 +2,11 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  envConfig,
+  clampFlowWorkerConcurrency,
+  FLOW_WORKER_CONCURRENCY_DEFAULT,
+  FLOW_WORKER_CONCURRENCY_MIN,
+  FLOW_WORKER_CONCURRENCY_MAX,
   AppError,
   ValidationError,
   CrudServiceError,
@@ -209,6 +214,51 @@ describe("Shared Technical Kernel (#shared & #shared/redis)", () => {
 
       await store.release({ key: first.key });
       assert.equal((await store.acquire(params)).outcome, "acquired");
+    });
+  });
+
+  describe("Flow Worker Concurrency Config (Rule R3)", () => {
+    it("parses and clamps FLOW_WORKER_CONCURRENCY into [3, 6] with default 4 (Rule R3)", () => {
+      const orig = process.env.FLOW_WORKER_CONCURRENCY;
+      try {
+        assert.equal(FLOW_WORKER_CONCURRENCY_DEFAULT, 4);
+        assert.equal(FLOW_WORKER_CONCURRENCY_MIN, 3);
+        assert.equal(FLOW_WORKER_CONCURRENCY_MAX, 6);
+
+        assert.equal(clampFlowWorkerConcurrency(undefined), 4);
+        assert.equal(clampFlowWorkerConcurrency(null), 4);
+        assert.equal(clampFlowWorkerConcurrency(""), 4);
+        assert.equal(clampFlowWorkerConcurrency("   "), 4);
+        assert.equal(clampFlowWorkerConcurrency("abc"), 4);
+        assert.equal(clampFlowWorkerConcurrency(true), 4);
+        assert.equal(clampFlowWorkerConcurrency(NaN), 4);
+        assert.equal(clampFlowWorkerConcurrency(Infinity), 4);
+        assert.equal(clampFlowWorkerConcurrency(0), 3);
+        assert.equal(clampFlowWorkerConcurrency(2), 3);
+        assert.equal(clampFlowWorkerConcurrency(3), 3);
+        assert.equal(clampFlowWorkerConcurrency(5), 5);
+        assert.equal(clampFlowWorkerConcurrency("5"), 5);
+        assert.equal(clampFlowWorkerConcurrency(6), 6);
+        assert.equal(clampFlowWorkerConcurrency(99), 6);
+
+        delete process.env.FLOW_WORKER_CONCURRENCY;
+        assert.equal(envConfig.flowWorkerConcurrency, 4);
+
+        process.env.FLOW_WORKER_CONCURRENCY = "1";
+        assert.equal(envConfig.flowWorkerConcurrency, 3);
+
+        process.env.FLOW_WORKER_CONCURRENCY = "5";
+        assert.equal(envConfig.flowWorkerConcurrency, 5);
+
+        process.env.FLOW_WORKER_CONCURRENCY = "12";
+        assert.equal(envConfig.flowWorkerConcurrency, 6);
+      } finally {
+        if (orig === undefined) {
+          delete process.env.FLOW_WORKER_CONCURRENCY;
+        } else {
+          process.env.FLOW_WORKER_CONCURRENCY = orig;
+        }
+      }
     });
   });
 });

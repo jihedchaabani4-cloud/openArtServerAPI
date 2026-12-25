@@ -6,6 +6,32 @@ export const USECASE_WORKER_CONCURRENCY_DEFAULT = 6;
 export const USECASE_WORKER_CONCURRENCY_MIN = 1;
 export const USECASE_WORKER_CONCURRENCY_MAX = 20;
 
+export const FLOW_WORKER_CONCURRENCY_DEFAULT = 4;
+export const FLOW_WORKER_CONCURRENCY_MIN = 3;
+export const FLOW_WORKER_CONCURRENCY_MAX = 6;
+
+/**
+ * Parses and clamps flow-engine BullMQ worker concurrency into [3, 6].
+ * Unset, empty, boolean, or non-finite values fall back to default (4).
+ */
+export function clampFlowWorkerConcurrency(rawValue) {
+  if (rawValue === undefined || rawValue === null || typeof rawValue === "boolean") {
+    return FLOW_WORKER_CONCURRENCY_DEFAULT;
+  }
+  const normalized = typeof rawValue === "string" ? rawValue.trim() : rawValue;
+  if (normalized === "") {
+    return FLOW_WORKER_CONCURRENCY_DEFAULT;
+  }
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed)) {
+    return FLOW_WORKER_CONCURRENCY_DEFAULT;
+  }
+  const intVal = Math.trunc(parsed);
+  if (intVal < FLOW_WORKER_CONCURRENCY_MIN) return FLOW_WORKER_CONCURRENCY_MIN;
+  if (intVal > FLOW_WORKER_CONCURRENCY_MAX) return FLOW_WORKER_CONCURRENCY_MAX;
+  return intVal;
+}
+
 /**
  * Parses and clamps use-case worker BullMQ concurrency into [1, 20].
  * Unset, empty, boolean, or non-finite values fall back to default (6).
@@ -76,6 +102,9 @@ export const envConfig = {
   },
   get useCaseWorkerConcurrency() {
     return clampUseCaseWorkerConcurrency(process.env.USECASE_WORKER_CONCURRENCY);
+  },
+  get flowWorkerConcurrency() {
+    return clampFlowWorkerConcurrency(process.env.FLOW_WORKER_CONCURRENCY);
   },
   get elementMaxMedia() {
     const raw = process.env.ELEMENT_MAX_MEDIA || process.env.ELEMENT_MAX_REFERENCE_MEDIA;

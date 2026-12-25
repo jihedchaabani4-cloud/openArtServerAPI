@@ -18,18 +18,21 @@
         "#workspace/tools": "./src/systems/workspace/public/tools.js",
         "#generation/api": "./src/systems/generation/public/api.js",
         "#generation/tools": "./src/systems/generation/public/tools.js",
-        "#workflow-engine/tools": "./src/systems/workflow-engine/public/tools.js"
+        "#workflow-engine/tools": "./src/systems/workflow-engine/public/tools.js",
+        "#flow-engine/tools": "./src/systems/flow-engine/public/tools.js"
     },
     "scripts": {
-        "test": "node --import ./tests/setup-env.js --test \"tests/architecture/*.test.js\" \"tests/shared/*.test.js\" \"tests/systems/generation/*.test.js\" \"tests/systems/identity/*.test.js\" \"tests/systems/models/*.test.js\" \"tests/systems/workflow-engine/*.test.js\" \"tests/systems/workspace/*.test.js\"",
+        "test": "node --import ./tests/setup-env.js --test \"tests/architecture/*.test.js\" \"tests/shared/*.test.js\" \"tests/systems/flow-engine/*.test.js\" \"tests/systems/generation/*.test.js\" \"tests/systems/identity/*.test.js\" \"tests/systems/models/*.test.js\" \"tests/systems/workflow-engine/*.test.js\" \"tests/systems/workspace/*.test.js\"",
         "test:billing": "node --import ./tests/setup-env.js --test \"tests/systems/billing/*.test.js\"",
         "test:integration": "node --import ./tests/setup-env.js --test tests/systems/billing/walletPostgresIntegration.test.js",
         "check:integrity": "node scripts/check-media-integrity.js",
         "models:validate": "node scripts/validate-all-configs.js",
         "start": "node index.js",
         "start:worker": "node worker.js",
+        "start:flow-worker": "node flow-worker.js",
         "dev:api": "nodemon index.js",
         "dev:worker": "nodemon --delay 1500 worker.js",
+        "dev:flow-worker": "nodemon --delay 1500 flow-worker.js",
         "start:wallet-worker": "node src/systems/billing/internal/workers/walletWorker.js",
         "dev:wallet-worker": "nodemon --delay 1500 src/systems/billing/internal/workers/walletWorker.js",
         "dev": "npm run dev:api",

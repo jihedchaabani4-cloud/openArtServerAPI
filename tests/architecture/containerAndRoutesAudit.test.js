@@ -1,6 +1,8 @@
 import { describe, it, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import * as container from "../../src/container.js";
 import { db, assetService } from "../../src/container.js";
+import { startFlowWorker, FlowValidationError } from "#flow-engine/tools";
 import express from "express";
 import http from "node:http";
 import v1Router from "../../src/api/v1/routes.js";
@@ -569,6 +571,31 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       staleRoutes,
       [],
       `Stale routes in explicitRefusalRoutes no longer present in router stack:\n${staleRoutes.join("\n")}`
+    );
+  });
+
+  it("Flow Engine default runtime wiring: container binds #flow-engine/tools with bindDefault: true without eager sockets or worker startup", async () => {
+    assert.ok(container.flowEngine, "container.flowEngine must be instantiated");
+    assert.equal(Object.isFrozen(container.flowEngine), true);
+    assert.deepEqual(Object.keys(container.flowEngine).sort(), [
+      "backend",
+      "deleteOldRuns",
+      "direct",
+      "getRun",
+      "getStatus",
+      "history",
+      "listRuns",
+      "runFlowDirect",
+      "startFlowWorker",
+      "startRun",
+      "stopFlowWorker",
+      "validateFlow",
+      "worker",
+    ]);
+
+    await assert.rejects(
+      () => startFlowWorker({ concurrency: 99 }),
+      (err) => err instanceof FlowValidationError && err.code === "FLOW_INVALID_CONCURRENCY"
     );
   });
 });

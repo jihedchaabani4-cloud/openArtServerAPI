@@ -610,43 +610,5 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       () => startFlowWorker({ concurrency: 99 }),
       (err) => err instanceof FlowValidationError && err.code === "FLOW_INVALID_CONCURRENCY"
     );
-
-    // HTTP direct-run test adapter: GET /v1/flows/nodes + POST /v1/flows/runs/direct
-    const nodesRes = await fetch(`${baseUrl}/v1/flows/nodes`);
-    assert.equal(nodesRes.status, 200);
-    const nodesBody = await nodesRes.json();
-    assert.ok(Array.isArray(nodesBody.data));
-    assert.ok(nodesBody.data.some((n) => n.name === "ai.llm"));
-
-    const unauthRes = await fetch(`${baseUrl}/v1/flows/runs/direct`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ flow: { schemaVersion: 1, nodes: [], connections: {} } }),
-    });
-    assert.equal(unauthRes.status, 401);
-
-    const badFlowRes = await reqAlice("/v1/flows/runs/direct", {
-      method: "POST",
-      body: JSON.stringify({ flow: { schemaVersion: 99, nodes: [], connections: {} } }),
-    });
-    assert.equal(badFlowRes.status, 400);
-
-    const runRes = await reqAlice("/v1/flows/runs/direct", {
-      method: "POST",
-      body: JSON.stringify({
-        flow: {
-          schemaVersion: 1,
-          nodes: [
-            { id: "n_text", type: "core.text", typeVersion: 1, params: { text: "Hi {{ $trigger.who }}" } },
-          ],
-          connections: {},
-        },
-        input: { who: "Postman" },
-      }),
-    });
-    assert.equal(runRes.status, 200);
-    const runBody = await runRes.json();
-    assert.equal(runBody.data.status, "completed");
-    assert.deepEqual(runBody.data.finalOutput, { n_text: { text: "Hi Postman" } });
   });
 });

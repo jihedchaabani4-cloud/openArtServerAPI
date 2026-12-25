@@ -57,7 +57,7 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
   - `public/api.js`: Mounts public read-only `/v1/models/*` catalog, Draft 2020-12 JSON Schema, and price estimation endpoints plus `v1OpenApiRoutes`.
   - `public/tools.js`: Sealed **12-export** surface exposing `getModelConfig`, `getCatalog`, `getModelSchema`, `calculateCost`, `validateModelInputs`, unified **`runModel`** (replaces removed `executeLLM` and `executeGeneration` across every model domain), `reloadRegistry`, and the 5 canonical `Models*Error` classes.
   - `internal/controllers/`: `modelsController.js`.
-  - `internal/services/`: `catalogQueries.js`, `catalogPresentation.js`, `credentialResolver.js` (plus legacy unexported `LLMService.js`).
+  - `internal/services/`: `catalogQueries.js`, `catalogPresentation.js`, `credentialResolver.js`.
   - `internal/registry/`: `modelRegistry.js`, `bindingResolver.js`.
   - `internal/execution/` & `internal/mapping/` & `internal/schema/` & `internal/pricing/`: `modelRunner.js`, `runtimeExecutor.js`, `circuitBreaker.js`, `idempotencyStore.js`, `errorNormalizer.js`, `parameterMapper.js`, `outputValidator.js`, `schemaValidator.js`, `conditionalRules.js`, `pricingEngine.js`, `jsonSchemaMapper.js`.
   - `internal/runtime/`: Provider adapters (`fal/`, `google/`, `higgsfield/`, `ltx/`, `runway/`, `adapters/`), `providerRuntimeRegistry.js`, `sseStreamReader.js`.

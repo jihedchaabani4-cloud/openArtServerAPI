@@ -73,14 +73,14 @@ export class ElementAnalysisService {
   }
 
   /**
-   * Main entry point: Analyzes reference images using Vision AI (via LLMService),
+   * Main entry point: Analyzes reference images using Vision AI (via injected runModel port),
    * updates element description in `public.element`, and returns metadata.
    */
   async analyzeElement({ projectId, elementId, workflowId, imageUrls = [], elementName, elementType, userId = null }) {
     const startTime = Date.now();
     const targetElementId = elementId || workflowId || null;
 
-    logger.info({ projectId, elementId: targetElementId, elementType, userId }, "Starting vision analysis via LLMService");
+    logger.info({ projectId, elementId: targetElementId, elementType, userId }, "Starting vision analysis via runModel");
 
     // 1. Fetch images from `element_media` if not provided in payload
     let resolvedUrls = Array.isArray(imageUrls) && imageUrls.length > 0 ? imageUrls : [];
@@ -105,7 +105,7 @@ export class ElementAnalysisService {
       );
     }
 
-    // 2. Perform Multimodal AI Vision LLM Analysis via LLMService
+    // 2. Perform Multimodal AI Vision Analysis via injected runModel port
     const { description, keywords } = await this.runVisionLLMAnalysis(resolvedUrls, resolvedMode, userId);
 
     // 3. Persist updated metadata directly on `public.element`

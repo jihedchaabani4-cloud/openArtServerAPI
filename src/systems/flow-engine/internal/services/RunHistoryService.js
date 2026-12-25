@@ -386,42 +386,6 @@ export class RunHistoryService {
 
   // --- Delete ---
 
-  async deleteRun({ userId, runId } = {}) {
-    assertNonEmptyString(userId, "userId", "FLOW_INVALID_USER_ID");
-    assertNonEmptyString(runId, "runId", "FLOW_INVALID_RUN_ID");
-    const repo = this._requireRepository();
-
-    let row;
-    try {
-      row = await repo.findById({ userId, runId });
-    } catch (err) {
-      throw wrapRepositoryError(err, "Failed to read flow run before deletion", "FLOW_HISTORY_DELETE_FAILED");
-    }
-    if (!row) {
-      throw new FlowNotFoundError(`Flow run "${runId}" not found`, { context: { runId } });
-    }
-    if (!TERMINAL_STATUSES.has(row.status)) {
-      throw new FlowValidationError(
-        `Cannot delete active flow run "${runId}" with status "${row.status}"`,
-        { code: "FLOW_RUN_DELETE_ACTIVE_FORBIDDEN", statusCode: 409, context: { runId, status: row.status } }
-      );
-    }
-
-    let res;
-    try {
-      res = await repo.deleteById({ userId, runId });
-    } catch (err) {
-      throw wrapRepositoryError(err, "Failed to delete flow run", "FLOW_HISTORY_DELETE_FAILED");
-    }
-    if (res?.deleted === true) {
-      return { deleted: true, runId };
-    }
-    throw new FlowValidationError(
-      `Flow run "${runId}" could not be deleted because it is no longer terminal`,
-      { code: "FLOW_RUN_DELETE_ACTIVE_FORBIDDEN", statusCode: 409, context: { runId } }
-    );
-  }
-
   async deleteOldRuns({ olderThan } = {}) {
     const olderThanIso = normalizeOlderThanIso(olderThan);
     const repo = this._requireRepository();

@@ -316,30 +316,6 @@ export class SupabaseFlowRunRepository {
     return { items, nextCursor, hasMore };
   }
 
-  async deleteById({ userId = null, runId }) {
-    if (!runId || !UUID_RE.test(String(runId))) return { deleted: false, status: null };
-    const db = await this._getClient();
-    let query = db
-      .from(this.tableName)
-      .delete()
-      .eq("id", runId)
-      .in("status", ["completed", "failed"]);
-
-    if (userId) {
-      query = query.eq("user_id", userId);
-    }
-
-    const { data, error } = await query.select("id, status").maybeSingle();
-    if (error) {
-      if (String(error?.code) === "22P02") return { deleted: false, status: null };
-      throw error;
-    }
-    return {
-      deleted: Boolean(data),
-      status: data?.status ?? null,
-    };
-  }
-
   async deleteTerminalOlderThan({ olderThan }) {
     const db = await this._getClient();
     const { data, error } = await db

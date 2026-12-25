@@ -37,7 +37,6 @@ const TAG_FOLDER_ORDER = [
   ['Elements', '08. Elements'],
   ['Models', '09. Models'],
   ['Generations', '10. Generations'],
-  ['Flows', '11. Flows'],
 ];
 
 const PARAM_VAR_DEFAULTS = {

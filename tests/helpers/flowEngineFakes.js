@@ -457,19 +457,6 @@ export function createInMemoryFlowRunRepository({ clock = createFakeClock() } = 
       return { items: clone(page), nextCursor, hasMore };
     },
 
-    async deleteById({ userId = null, runId }) {
-      checkWriteFault("deleteById");
-      const row = rows.get(runId);
-      if (!row || (userId != null && row.user_id !== userId)) {
-        return { deleted: false, status: null };
-      }
-      if (row.status !== "completed" && row.status !== "failed") {
-        return { deleted: false, status: row.status };
-      }
-      rows.delete(runId);
-      return { deleted: true, status: row.status };
-    },
-
     async deleteTerminalOlderThan({ olderThan }) {
       checkWriteFault("deleteTerminalOlderThan");
       const cutoff = Date.parse(olderThan);

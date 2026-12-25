@@ -178,8 +178,6 @@ describe("System 3: Billing & Wallet Contract & Gateway Tests", () => {
             "rollbackCredits",
             "runReservationReaper",
             "settleCredits",
-            "startWalletWorker",
-            "stopWalletWorker",
         ].sort();
         assert.deepEqual(Object.keys(billingToolsNamespace).sort(), expectedToolsExports);
         assert.deepEqual(Object.keys(billingApiNamespace).sort(), ["billingRouter", "walletRouter"]);
@@ -207,6 +205,8 @@ describe("System 3: Billing & Wallet Contract & Gateway Tests", () => {
             "handleExpireStaleHolds",
             "walletMaintenanceQueue",
             "walletWorker",
+            "startWalletWorker",
+            "stopWalletWorker",
             "handleRetryFailedOps",
             "replayOperation",
             "default",

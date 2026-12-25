@@ -62,7 +62,7 @@ src/systems/<system>/
     └── errors.js         # Single unified file for all system-specific AppError subclasses
 ```
 
-*(Systems with specialized engines or nested feature modules include dedicated internal subfolders such as `workspace/internal/{media,projects,folders,characters,elements,assets,trash}`, `flow-engine/internal/{schema,core,nodes,services,workers,db}`, `models/internal/{registry,execution,runtime,manifests,pricing,mapping,schema}`, `billing/internal/workers`, or `identity/internal/middleware`.)*
+*(Systems with specialized engines or nested feature modules include dedicated internal subfolders such as `workspace/internal/{media,projects,folders,characters,elements,assets,trash}`, `flow-engine/internal/{schema,core,nodes,services,workers,db}`, `models/internal/{registry,execution,runtime,manifests,pricing,mapping,schema}`, or `identity/internal/middleware`.)*
 
 ---
 

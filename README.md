@@ -14,7 +14,6 @@ Start with these unified reference documents before modifying any code:
 ## Worker Processes
 
 - **Flow Engine Worker**: `npm run start:flow-worker` (or `npm run dev:flow-worker` in development). Entry point: `flow-worker.js` (bootstraps `src/container.js` then starts `workerTools.startFlowWorker()` from `#flow-engine/tools`).
-- **Wallet Maintenance Worker (Dormant per ADR-0018)**: `npm run start:wallet-worker` (or `npm run dev:wallet-worker` in development). Entry point: `src/systems/billing/internal/workers/walletWorker.js`.
 
 ## Environment Variables
 

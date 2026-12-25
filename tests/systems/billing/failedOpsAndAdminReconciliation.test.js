@@ -1,4 +1,4 @@
-import { describe, it, beforeEach, after } from "node:test";
+import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import {
     FailedOpsService,
@@ -6,12 +6,6 @@ import {
     FAILED_OPS_BACKOFF_MULTIPLIER,
     FAILED_OPS_DEFAULT_MAX_RETRIES,
 } from "../../../src/systems/billing/internal/services/FailedOpsService.js";
-import { redisConnection, workerRedisConnection } from "#shared/redis";
-import {
-    RECONCILIATION_CACHE_KEY,
-    handleRetryFailedOps,
-    replayOperation,
-} from "../../../src/systems/billing/internal/workers/walletWorker.js";
 
 // ─── Source: failedOpsService.test.js ───
 {
@@ -88,14 +82,9 @@ class InMemoryFailedOpsRepository {
     }
 }
 
-describe("Billing Business System — FailedOpsService & Worker Lifecycle", () => {
+describe("Billing Business System — FailedOpsService Lifecycle", () => {
     let repo;
     let service;
-
-    after(async () => {
-        await redisConnection?.quit().catch(() => redisConnection?.disconnect());
-        await workerRedisConnection?.quit().catch(() => workerRedisConnection?.disconnect());
-    });
 
     beforeEach(() => {
         repo = new InMemoryFailedOpsRepository();
@@ -216,302 +205,12 @@ describe("Billing Business System — FailedOpsService & Worker Lifecycle", () =
             assert.equal(abandoned.failure_reason, "Max retries reached (5/5)");
         });
     });
-
-    describe("handleRetryFailedOps() Worker Reconciliation", () => {
-        it("replays pending op successfully and marks COMPLETED", async () => {
-            await service.record({
-                operationType: "COMMIT",
-                referenceId: "ref-worker-success",
-                userId: "user-6",
-            });
-            const op = (await service.getPendingOps())[0];
-
-            let completedId = null;
-            let scheduledCalled = false;
-            let abandonedCalled = false;
-            let replayedOp = null;
-
-            // Injected controllable replay dependency: explicitly decides success
-            const controllableReplay = async (operation) => {
-                replayedOp = operation;
-            };
-
-            const fakeOps = {
-                async getPendingOps() {
-                    return [op];
-                },
-                async markCompleted(id) {
-                    completedId = id;
-                },
-                async markRetryScheduled() {
-                    scheduledCalled = true;
-                },
-                async markAbandoned() {
-                    abandonedCalled = true;
-                },
-            };
-
-            const count = await handleRetryFailedOps({
-                failedOpsService: fakeOps,
-                replayFn: controllableReplay,
-            });
-
-            assert.equal(count, 1, "Should report 1 operation successfully replayed");
-            assert.equal(replayedOp?.id, op.id);
-            assert.equal(completedId, op.id, "Must mark operation COMPLETED on successful replay");
-            assert.equal(scheduledCalled, false, "Must NOT schedule retry on success");
-            assert.equal(abandonedCalled, false, "Must NOT abandon on success");
-        });
-
-        it("schedules next retry on failure when retry_count < max_retries", async () => {
-            await service.record({
-                operationType: "COMMIT",
-                referenceId: "ref-fail-backoff",
-                userId: "user-7",
-            });
-            const op = (await service.getPendingOps())[0];
-            op.retry_count = 1;
-            op.max_retries = 5;
-
-            let scheduledCount = null;
-            let scheduledId = null;
-            let completedCalled = false;
-            let abandonedCalled = false;
-
-            // Injected controllable replay dependency: explicitly throws transient failure
-            const failingReplay = async () => {
-                throw new Error("Controllable simulated failure (e.g. transient network timeout)");
-            };
-
-            const fakeOps = {
-                async getPendingOps() {
-                    return [op];
-                },
-                async markCompleted() {
-                    completedCalled = true;
-                },
-                async markRetryScheduled(id, newRetry) {
-                    scheduledId = id;
-                    scheduledCount = newRetry;
-                },
-                async markAbandoned() {
-                    abandonedCalled = true;
-                },
-            };
-
-            await handleRetryFailedOps({
-                failedOpsService: fakeOps,
-                replayFn: failingReplay,
-            });
-
-            assert.equal(scheduledId, op.id);
-            assert.equal(scheduledCount, 2, "retry_count must increment from 1 to 2");
-            assert.equal(completedCalled, false, "Must NOT mark completed on error");
-            assert.equal(abandonedCalled, false, "Must NOT abandon while retry_count < max_retries");
-        });
-
-        it("abandons operation when newRetryCount reaches max_retries", async () => {
-            await service.record({
-                operationType: "COMMIT",
-                referenceId: "ref-fail-terminal",
-                userId: "user-8",
-            });
-            const op = (await service.getPendingOps())[0];
-            op.retry_count = 4;
-            op.max_retries = 5; // next retry is 5 >= max_retries
-
-            let abandonedId = null;
-            let abandonedReason = null;
-            let completedCalled = false;
-            let scheduledCalled = false;
-
-            // Injected controllable replay dependency: explicitly throws terminal failure
-            const failingReplay = async () => {
-                throw new Error("Controllable simulated terminal failure");
-            };
-
-            const fakeOps = {
-                async getPendingOps() {
-                    return [op];
-                },
-                async markCompleted() {
-                    completedCalled = true;
-                },
-                async markRetryScheduled() {
-                    scheduledCalled = true;
-                },
-                async markAbandoned(id, reason) {
-                    abandonedId = id;
-                    abandonedReason = reason;
-                },
-            };
-
-            await handleRetryFailedOps({
-                failedOpsService: fakeOps,
-                replayFn: failingReplay,
-            });
-
-            assert.equal(abandonedId, op.id);
-            assert.equal(abandonedReason, "Controllable simulated terminal failure");
-            assert.equal(completedCalled, false, "Must NOT mark completed on terminal failure");
-            assert.equal(scheduledCalled, false, "Must NOT schedule retry on terminal failure");
-        });
-
-        it("proves DEFAULT behavior: when replayFn is omitted, handleRetryFailedOps delegates to replayOperation with injected walletService", async () => {
-            const op = {
-                id: "op-default",
-                operation_type: "COMMIT",
-                reference_id: "ref-default-replay",
-                retry_count: 0,
-                max_retries: 5,
-            };
-
-            let committedRef = null;
-            let markCompletedCalled = false;
-
-            const fakeWallet = {
-                async commitHoldIdempotent(ref) {
-                    committedRef = ref;
-                },
-            };
-
-            const fakeOps = {
-                async getPendingOps() {
-                    return [op];
-                },
-                async markCompleted(id) {
-                    markCompletedCalled = (id === op.id);
-                },
-                async markRetryScheduled() {},
-                async markAbandoned() {},
-            };
-
-            // Call without replayFn - tests default delegation to replayOperation(op, { walletService })
-            const count = await handleRetryFailedOps({
-                failedOpsService: fakeOps,
-                walletService: fakeWallet,
-            });
-
-            assert.equal(count, 1);
-            assert.equal(committedRef, "ref-default-replay");
-            assert.equal(markCompletedCalled, true);
-        });
-    });
-
-    describe("replayOperation() Contract with injected walletService double", () => {
-        it("executes COMMIT on walletService", async () => {
-            let calledRef = null;
-            const walletDouble = {
-                async commitHoldIdempotent(ref) {
-                    calledRef = ref;
-                },
-            };
-            await replayOperation(
-                { operation_type: "COMMIT", reference_id: "ref-c" },
-                { walletService: walletDouble }
-            );
-            assert.equal(calledRef, "ref-c");
-        });
-
-        it("executes ROLLBACK on walletService", async () => {
-            let calledRef = null;
-            const walletDouble = {
-                async rollback(ref) {
-                    calledRef = ref;
-                },
-            };
-            await replayOperation(
-                { operation_type: "ROLLBACK", reference_id: "ref-r" },
-                { walletService: walletDouble }
-            );
-            assert.equal(calledRef, "ref-r");
-        });
-
-        it("executes CREDIT on walletService", async () => {
-            let creditPayload = null;
-            const walletDouble = {
-                async credit(params) {
-                    creditPayload = params;
-                },
-            };
-            await replayOperation(
-                {
-                    operation_type: "CREDIT",
-                    reference_id: "ref-cr",
-                    user_id: "u-1",
-                    amount: 50,
-                    payload: { metadata: { source: "test" } },
-                },
-                { walletService: walletDouble }
-            );
-            assert.equal(creditPayload.userId, "u-1");
-            assert.equal(creditPayload.amount, 50);
-            assert.equal(creditPayload.referenceId, "ref-cr");
-            assert.equal(creditPayload.metadata?.source, "test");
-        });
-
-        it("executes DEBIT on walletService", async () => {
-            let debitPayload = null;
-            const walletDouble = {
-                async hold(params) {
-                    debitPayload = params;
-                },
-            };
-            await replayOperation(
-                {
-                    operation_type: "DEBIT",
-                    reference_id: "ref-deb",
-                    user_id: "u-2",
-                    amount: 30,
-                    payload: { metadata: { source: "test_debit" } },
-                },
-                { walletService: walletDouble }
-            );
-            assert.equal(debitPayload.userId, "u-2");
-            assert.equal(debitPayload.amount, 30);
-            assert.equal(debitPayload.referenceId, "ref-deb");
-            assert.equal(debitPayload.metadata?.source, "test_debit");
-        });
-
-        it("propagates walletService errors on failed replay", async () => {
-            const failingWallet = {
-                async commitHoldIdempotent() {
-                    throw new Error("Simulated RPC execution failure");
-                },
-            };
-            await assert.rejects(
-                async () => {
-                    await replayOperation(
-                        { operation_type: "COMMIT", reference_id: "ref-err" },
-                        { walletService: failingWallet }
-                    );
-                },
-                /Simulated RPC execution failure/
-            );
-        });
-
-        it("throws on unknown operation type", async () => {
-            await assert.rejects(
-                async () => {
-                    await replayOperation(
-                        { operation_type: "UNKNOWN_ACTION", reference_id: "ref-unknown" },
-                        { walletService: {} }
-                    );
-                },
-                /Unknown operation_type: UNKNOWN_ACTION/
-            );
-        });
-    });
 });
 }
 
 // ─── Source: adminReconciliation.test.js ───
 {
-describe("Reconciliation Cache Key & Admin Removal Contract", () => {
-    it("defines the canonical reconciliation cache key", () => {
-        assert.equal(RECONCILIATION_CACHE_KEY, "reconciliation:latest");
-    });
-
+describe("Admin Removal Contract", () => {
     it("verifies admin routes, controllers, and requireAdmin middleware are completely removed", async () => {
         const billingApi = await import("#billing/api");
         const identityTools = await import("#identity/tools");

@@ -28,8 +28,6 @@
         "start:flow-worker": "node flow-worker.js",
         "dev:api": "nodemon index.js",
         "dev:flow-worker": "nodemon --delay 1500 flow-worker.js",
-        "start:wallet-worker": "node src/systems/billing/internal/workers/walletWorker.js",
-        "dev:wallet-worker": "nodemon --delay 1500 src/systems/billing/internal/workers/walletWorker.js",
         "dev": "npm run dev:api",
         "dev:full": "concurrently \"npm run dev:api\" \"npm run dev:flow-worker\"",
         "gate": "node scripts/gate.cjs",

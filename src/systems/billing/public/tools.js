@@ -20,7 +20,6 @@ import { createDefaultBillingRepositories } from "../internal/db/billingReposito
 import { WalletService } from "../internal/services/WalletService.js";
 import { FailedOpsService } from "../internal/services/FailedOpsService.js";
 import { runReservationReaper } from "../internal/services/ReservationReaperService.js";
-import { startWalletWorker, stopWalletWorker } from "../internal/workers/walletWorker.js";
 import {
     configureBilling,
     getDefaultWalletService,
@@ -336,10 +335,8 @@ export {
     configureBilling,
     listCreditPackages,
 
-    // Worker & Reaper Lifecycle Entrypoints
+    // Reaper Lifecycle Entrypoint
     runReservationReaper,
-    startWalletWorker,
-    stopWalletWorker,
 
     // Typed Error Hierarchy
     BillingError,

@@ -1,11 +1,9 @@
 import { describe, it, beforeEach, afterEach, after } from "node:test";
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
 import { InMemoryWalletService } from "../../helpers/inMemoryWalletService.js";
-import { runReservationReaper, settleCredits, startWalletWorker, stopWalletWorker } from "#billing/tools";
+import { runReservationReaper, settleCredits } from "#billing/tools";
 import { WalletService } from "../../../src/systems/billing/internal/services/WalletService.js";
 import { reconcileExpiredHolds, handleExpireStaleHolds } from "../../../src/systems/billing/internal/services/ReservationReaperService.js";
-import { walletWorker } from "../../../src/systems/billing/internal/workers/walletWorker.js";
 import { db, mediaWorkflowLifecycleService } from "../../../src/container.js";
 import { MediaWorkflowLifecycleService, AssetMediaRepository, AssetMediaService } from "#workspace/tools";
 
@@ -632,78 +630,6 @@ describe("Ticket 07: BullMQ Reservation Reaper Worker & Media Deletion Concurren
     assert.equal(await repo.countLinksForMedia("m-orphan"), 0);
     assert.equal(mediaStore.has("m-orphan"), false);
     assert.deepEqual(deletedStorage, ["https://storage.local/orphan.png"]);
-  });
-
-  describe("P1-5: walletWorker zero import-time side effects & explicit idempotent startWalletWorker()", () => {
-    afterEach(async () => {
-      await stopWalletWorker();
-    });
-
-    it("has zero import-time side effects (walletWorker is null before startWalletWorker is called)", () => {
-      assert.equal(walletWorker, null, "Importing #billing/tools must NOT auto-start walletWorker");
-    });
-
-    it("startWalletWorker() starts cleanly, registers handlers & schedules once, is idempotent, and cleans up on stopWalletWorker()", async () => {
-      let constructedCount = 0;
-      let scheduleCount = 0;
-      let closedCount = 0;
-      let capturedQueueName = null;
-      let capturedProcessor = null;
-
-      class FakeWorker extends EventEmitter {
-        constructor(queueName, processor, opts) {
-          super();
-          constructedCount++;
-          capturedQueueName = queueName;
-          capturedProcessor = processor;
-          this.opts = opts;
-        }
-        async close() {
-          closedCount++;
-        }
-      }
-
-      const beforeSigint = process.listenerCount("SIGINT");
-      const beforeSigterm = process.listenerCount("SIGTERM");
-
-      const started1 = await startWalletWorker({
-        WorkerClass: FakeWorker,
-        scheduleJobs: async () => {
-          scheduleCount++;
-        },
-        registerShutdownHooks: true,
-      });
-
-      assert.equal(constructedCount, 1);
-      assert.equal(scheduleCount, 1);
-      assert.equal(capturedQueueName, "wallet-maintenance");
-      assert.equal(typeof capturedProcessor, "function");
-      assert.ok(started1.listenerCount("completed") >= 1);
-      assert.ok(started1.listenerCount("failed") >= 1);
-      assert.ok(started1.listenerCount("error") >= 1);
-      assert.equal(process.listenerCount("SIGINT"), beforeSigint + 1);
-      assert.equal(process.listenerCount("SIGTERM"), beforeSigterm + 1);
-
-      // Idempotent second call returns the same instance with zero duplicate workers/schedules/listeners
-      const started2 = await startWalletWorker({
-        WorkerClass: FakeWorker,
-        scheduleJobs: async () => {
-          scheduleCount++;
-        },
-        registerShutdownHooks: true,
-      });
-
-      assert.strictEqual(started2, started1, "Second startWalletWorker() call must be idempotent");
-      assert.equal(constructedCount, 1);
-      assert.equal(scheduleCount, 1);
-      assert.equal(process.listenerCount("SIGINT"), beforeSigint + 1);
-      assert.equal(process.listenerCount("SIGTERM"), beforeSigterm + 1);
-
-      await stopWalletWorker();
-      assert.equal(closedCount, 1);
-      assert.equal(process.listenerCount("SIGINT"), beforeSigint);
-      assert.equal(process.listenerCount("SIGTERM"), beforeSigterm);
-    });
   });
 });
 }

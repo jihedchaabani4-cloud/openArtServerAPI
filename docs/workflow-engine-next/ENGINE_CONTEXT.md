@@ -251,13 +251,13 @@ Only **4 files** in the entire codebase import `#workflow-engine/tools`:
 
 #### C. System 3: `billing` — Dormant Two-Phase Credit Ledger (ADR-0018)
 - **Runtime Status:** Intact in repository and Postgres, completely unwired from `src/container.js`, `src/api/v1/routes.js`, `worker.js`, and active `npm test` (tested via `npm run test:billing`). <!-- no-check -->
-- **Verified `#billing/tools` Exports (14 functions + 7 error classes):**
+- **Verified `#billing/tools` Exports (12 functions + 7 error classes):**
   - `getCreditBalance({ userId }, ctx)` → `{ userId, balance }`
   - `reserveCredits({ userId, amount, referenceId, metadata }, ctx)` → `{ kind: "NO_CHARGE" | "CHARGEABLE", status: "ACTIVE" | "HELD", referenceId, amount, walletId?, transaction? }` (default TTL 600s; `amount === 0` writes to `public.usage_events`; `amount > 0` atomically debits `public.wallets.balance` and inserts a `PENDING` `DEBIT` row in `public.transactions` via `hold_credits_for_user` RPC)
   - `settleCredits(inputOrRef, ctx)` → `{ settled: true, referenceId, status }` (idempotent `commit_transaction` RPC: `PENDING → COMPLETED`)
   - `rollbackCredits(inputOrRef, ctx)` → `{ rolledBack: true, referenceId, status }` (idempotent `rollback_transaction` RPC: refunds `public.wallets.balance`, `PENDING → FAILED`)
   - `extendHold(holdIdOrObj, ttlSeconds = 300, ctx)` (heartbeat TTL extension, max `+3600s` per call via `extend_hold` RPC)
-  - `addCredits`, `listTransactions`, `runReservationReaper` (`expire_stale_holds` RPC with `FOR UPDATE SKIP LOCKED` + quarantine after 3 failed sweeps), `createWalletService`, `createFailedOpsService`, `configureBilling`, `listCreditPackages`, `startWalletWorker`, `stopWalletWorker`.
+  - `addCredits`, `listTransactions`, `runReservationReaper` (`expire_stale_holds` RPC with `FOR UPDATE SKIP LOCKED` + quarantine after 3 failed sweeps), `createWalletService`, `createFailedOpsService`, `configureBilling`, `listCreditPackages`.
 - **Actual Live Billing Tables (in `public` schema):**
   - `public.wallets` (`id`, `user_id UNIQUE`, `balance numeric(15,2) CHECK >= 0`, `updated_at`)
   - `public.transactions` (`id`, `wallet_id`, `amount numeric(15,2)`, `type transaction_type`, `status transaction_status`, `reference_id varchar(255) UNIQUE`, `metadata jsonb`, `expires_at timestamptz`, `created_at`, `updated_at`) — serves as **both** the active hold table (`type = 'DEBIT'`, `status = 'PENDING'`) and the credit ledger!

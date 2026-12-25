@@ -16,7 +16,7 @@ import {
   isFlowEngineError,
   isTransientFlowError,
 } from "#flow-engine/tools";
-import { runModel } from "#models/tools";
+import { runModel, validateModelInputs } from "#models/tools";
 import { baseLogger } from "#shared";
 import { createTestFlowEngine } from "../../helpers/flowEngineFakes.js";
 
@@ -811,6 +811,197 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       } finally {
         baseLogger.info = origInfo;
         await engine.stopFlowWorker();
+      }
+    });
+  });
+
+  describe("5. Dynamic LLM Model Selection, Multimodal Vision, Sampling & JSON Mode via #models/tools", () => {
+    it("allows selecting any registered LLM model dynamically (including expression model), forwards images/temperature/topP/jsonMode to runModel, and exposes parsed json to downstream nodes", async () => {
+      const capturedPayloads = [];
+      const fakeGoogleClient = {
+        models: {
+          generateContent: async (sdkPayload) => {
+            capturedPayloads.push(sdkPayload);
+            return { text: '```json\n{"title":"Tunis Dawn","mood":"cinematic"}\n```' };
+          },
+        },
+      };
+
+      const models = {
+        validateModelInputs,
+        runModel: (args) => runModel({ ...args, sdkClient: fakeGoogleClient }),
+      };
+
+      const { engine, queue } = createTestFlowEngine({ models });
+      await engine.startFlowWorker();
+      try {
+        const flow = {
+          schemaVersion: 1,
+          settings: { timeoutSeconds: 60 },
+          nodes: [
+            {
+              id: "n_llm",
+              type: "ai.llm",
+              typeVersion: 1,
+              params: {
+                model: "{{ $trigger.model }}",
+                systemPrompt: "Return strict JSON.",
+                prompt: "Analyze {{ $trigger.subject }}",
+                images: "{{ $trigger.images }}",
+                temperature: 0.25,
+                topP: 0.9,
+                maxTokens: 200,
+                jsonMode: true,
+              },
+            },
+            {
+              id: "n_format",
+              type: "core.text",
+              typeVersion: 1,
+              params: {
+                text: 'Title={{ $node["n_llm"].json.json.title }} | Mood={{ $node["n_llm"].json.json.mood }}',
+              },
+            },
+          ],
+          connections: {
+            n_llm: { main: [[{ node: "n_format", type: "main", index: 0 }]] },
+          },
+        };
+
+        const run1 = await engine.startRun({
+          userId: "user-llm-select",
+          flow,
+          input: {
+            model: "gemini_3_flash",
+            subject: "harbor sunrise",
+            images: ["https://cdn.example.com/harbor.png"],
+          },
+        });
+        await queue.drain();
+
+        const view1 = await engine.getStatus({ userId: "user-llm-select", runId: run1.runId });
+        assert.equal(view1.status, "completed");
+        assert.deepEqual(view1.finalOutput, {
+          n_format: { text: "Title=Tunis Dawn | Mood=cinematic" },
+        });
+        assert.equal(capturedPayloads.length, 1);
+        assert.equal(capturedPayloads[0].model, "gemini-3.6-flash");
+        assert.equal(capturedPayloads[0].config?.systemInstruction, "Return strict JSON.");
+        assert.equal(capturedPayloads[0].config?.temperature, 0.25);
+        assert.equal(capturedPayloads[0].config?.topP, 0.9);
+        assert.equal(capturedPayloads[0].config?.maxOutputTokens, 200);
+        assert.deepEqual(capturedPayloads[0].images, ["https://cdn.example.com/harbor.png"]);
+
+        // Switch to another registered LLM model (gemini_2_0_flash) via $trigger
+        const run2 = await engine.startRun({
+          userId: "user-llm-select",
+          flow,
+          input: {
+            model: "gemini_2_0_flash",
+            subject: "desert dusk",
+            images: ["https://cdn.example.com/desert.png"],
+          },
+        });
+        await queue.drain();
+
+        const view2 = await engine.getStatus({ userId: "user-llm-select", runId: run2.runId });
+        assert.equal(view2.status, "completed");
+        assert.equal(capturedPayloads.length, 2);
+        assert.equal(capturedPayloads[1].model, "gemini-2.0-flash");
+      } finally {
+        await engine.stopFlowWorker();
+      }
+    });
+
+    it("rejects non-LLM domain models and unknown modelIds before calling runModel with permanent FlowValidationError", async () => {
+      let runModelCalls = 0;
+      const models = {
+        validateModelInputs,
+        async runModel() {
+          runModelCalls += 1;
+          return { content: "should-not-run" };
+        },
+      };
+
+      const { engine, queue } = createTestFlowEngine({ models });
+      await engine.startFlowWorker();
+      try {
+        const cases = [
+          { model: "kling_3_0_pro", expectedCode: "FLOW_MODEL_DOMAIN_MISMATCH" },
+          { model: "nano_banana_2_1", expectedCode: "FLOW_MODEL_DOMAIN_MISMATCH" },
+          { model: "nonexistent_llm_xyz_999", expectedCode: "FLOW_MODEL_NOT_FOUND" },
+        ];
+
+        for (const tc of cases) {
+          const flow = {
+            schemaVersion: 1,
+            settings: { timeoutSeconds: 60 },
+            nodes: [
+              { id: "n_llm", type: "ai.llm", typeVersion: 1, params: { model: tc.model, prompt: "hello" } },
+              { id: "n_down", type: "core.text", typeVersion: 1, params: { text: "after" } },
+            ],
+            connections: {
+              n_llm: { main: [[{ node: "n_down", type: "main", index: 0 }]] },
+            },
+          };
+
+          const { runId } = await engine.startRun({ userId: "user-domain-check", flow });
+          await queue.drain();
+
+          const view = await engine.getStatus({ userId: "user-domain-check", runId });
+          assert.equal(view.status, "failed");
+          assert.equal(view.errorSummary.code, tc.expectedCode, `Wrong code for model ${tc.model}`);
+          assert.equal(view.errorSummary.kind, "permanent");
+          assert.equal(view.errorSummary.nodeId, "n_llm");
+          assert.equal(view.nodeSummaries.n_down.status, "skipped");
+        }
+
+        assert.equal(runModelCalls, 0, "runModel must never be called for wrong-domain or unknown models");
+      } finally {
+        await engine.stopFlowWorker();
+      }
+    });
+
+    it("rejects invalid temperature, topP, images, and jsonMode params with permanent FLOW_NODE_PARAMS_INVALID", async () => {
+      const invalidCases = [
+        { name: "temperature < 0", params: { prompt: "hi", temperature: -0.1 } },
+        { name: "temperature > 2", params: { prompt: "hi", temperature: 2.1 } },
+        { name: "topP < 0", params: { prompt: "hi", topP: -0.1 } },
+        { name: "topP > 1", params: { prompt: "hi", topP: 1.5 } },
+        { name: "images contains blank string", params: { prompt: "hi", images: ["   "] } },
+        { name: "images > 16", params: { prompt: "hi", images: Array.from({ length: 17 }, (_, i) => `https://cdn.example.com/${i}.png`) } },
+        { name: "jsonMode non-boolean", params: { prompt: "hi", jsonMode: "true" } },
+      ];
+
+      for (const tc of invalidCases) {
+        let calls = 0;
+        const { engine, queue } = createTestFlowEngine({
+          models: {
+            async runModel() {
+              calls += 1;
+              return { content: "nope" };
+            },
+          },
+        });
+        await engine.startFlowWorker();
+        try {
+          const flow = {
+            schemaVersion: 1,
+            settings: { timeoutSeconds: 60 },
+            nodes: [{ id: "n_llm", type: "ai.llm", typeVersion: 1, params: tc.params }],
+            connections: {},
+          };
+          const { runId } = await engine.startRun({ userId: "user-bad-llm-opts", flow });
+          await queue.drain();
+
+          assert.equal(calls, 0, `runModel must not run for ${tc.name}`);
+          const view = await engine.getStatus({ userId: "user-bad-llm-opts", runId });
+          assert.equal(view.status, "failed");
+          assert.equal(view.errorSummary.code, "FLOW_NODE_PARAMS_INVALID", `Wrong code for ${tc.name}`);
+          assert.equal(view.errorSummary.kind, "permanent");
+        } finally {
+          await engine.stopFlowWorker();
+        }
       }
     });
   });

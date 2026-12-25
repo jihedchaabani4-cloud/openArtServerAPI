@@ -26,7 +26,7 @@ import {
 } from "#generation/tools";
 import { configureWorkflowAdapters } from "#workflow-engine/tools";
 import { createFlowEngineSystem } from "#flow-engine/tools";
-import { runModel } from "#models/tools";
+import { runModel, validateModelInputs, getCatalog } from "#models/tools";
 import {
     requireAuth,
     rateLimit,
@@ -191,4 +191,7 @@ configureGeneration({
 });
 
 // ─── Flow Engine Default Runtime Binding (ADR-0021 / ADR-0022) ───────────────
-export const flowEngine = createFlowEngineSystem({ models: { runModel }, bindDefault: true });
+export const flowEngine = createFlowEngineSystem({
+    models: { runModel, validateModelInputs, getCatalog },
+    bindDefault: true,
+});

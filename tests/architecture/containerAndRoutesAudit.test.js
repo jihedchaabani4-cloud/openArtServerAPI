@@ -584,6 +584,7 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       "getRun",
       "getStatus",
       "history",
+      "listNodeTypes",
       "listRuns",
       "runFlowDirect",
       "startFlowWorker",
@@ -592,6 +593,18 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       "validateFlow",
       "worker",
     ]);
+
+    const nodeTypes = await container.flowEngine.backend.listNodeTypes();
+    const llmNode = nodeTypes.find((n) => n.name === "ai.llm");
+    assert.ok(llmNode, "container.flowEngine must expose ai.llm via listNodeTypes()");
+    assert.deepEqual(
+      llmNode.properties.map((p) => p.key),
+      ["model", "systemPrompt", "prompt"]
+    );
+    assert.ok(
+      Array.isArray(llmNode.properties[0].options) && llmNode.properties[0].options.length >= 6,
+      "ai.llm model property must dynamically hydrate LLM options from #models/tools"
+    );
 
     await assert.rejects(
       () => startFlowWorker({ concurrency: 99 }),

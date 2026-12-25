@@ -88,6 +88,52 @@ export class FlowManagerService {
     this._clock = clock;
   }
 
+  async listNodeTypes({ includeSystem = false } = {}) {
+    if (typeof includeSystem !== "boolean") {
+      throw new FlowValidationError("includeSystem must be a boolean", {
+        code: "FLOW_INVALID_INCLUDE_SYSTEM",
+      });
+    }
+
+    const defs = includeSystem === true ? this._registry.list() : this._registry.listPublic();
+    const catalogCache = new Map();
+
+    const getModelOptionsForDomain = (domain) => {
+      if (catalogCache.has(domain)) {
+        return catalogCache.get(domain);
+      }
+      let options = [];
+      if (typeof this._models?.getCatalog === "function") {
+        const entries = this._models.getCatalog({ domain, includeSystem: true }) || [];
+        options = entries
+          .filter((m) => (m.status || "active") === "active")
+          .map((m) => ({
+            value: m.id,
+            label: m.displayName || m.id,
+            ...(m.description ? { description: m.description } : {}),
+          }));
+      }
+      catalogCache.set(domain, options);
+      return options;
+    };
+
+    return defs.map((def) => {
+      const desc = structuredClone(def.description);
+      if (Array.isArray(desc.properties)) {
+        desc.properties = desc.properties.map((prop) => {
+          if (prop?.type === "model_select" && typeof prop.modelDomain === "string" && prop.modelDomain) {
+            return {
+              ...prop,
+              options: getModelOptionsForDomain(prop.modelDomain),
+            };
+          }
+          return prop;
+        });
+      }
+      return desc;
+    });
+  }
+
   async validateFlow({ flow, allowSystemNodes = false } = {}) {
     const validated = compileAndValidateFlow(flow, {
       registry: this._registry,

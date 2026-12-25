@@ -8,6 +8,7 @@ import {
   historyTools,
   workerTools,
   directTools,
+  listNodeTypes,
   validateFlow,
   runFlowDirect,
   startRun,
@@ -46,6 +47,7 @@ const EXPECTED_EXPORTS = [
   "historyTools",
   "isFlowEngineError",
   "isTransientFlowError",
+  "listNodeTypes",
   "listRuns",
   "runFlowDirect",
   "startFlowWorker",
@@ -124,6 +126,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
         "getRun",
         "getStatus",
         "history",
+        "listNodeTypes",
         "listRuns",
         "runFlowDirect",
         "startFlowWorker",
@@ -137,6 +140,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
 
   it("fails closed on unbound top-level delegators and isolates handles by default (bindDefault: false)", async () => {
     for (const call of [
+      () => listNodeTypes(),
       () => validateFlow({ flow: makeTextFlow() }),
       () => runFlowDirect({ userId: "u-1", flow: makeTextFlow() }),
       () => startRun({ userId: "u-1", flow: makeTextFlow() }),
@@ -733,7 +737,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       schemaVersion: 1,
       nodes: [
         { id: "n_idea", type: "core.text", typeVersion: 1, params: { text: "Hello {{ $trigger.name }}" } },
-        { id: "n_llm", type: "ai.llm", typeVersion: 1, params: { prompt: "{{ $node[\"n_idea\"].json.text }}", maxTokens: 64 } },
+        { id: "n_llm", type: "ai.llm", typeVersion: 1, params: { prompt: "{{ $node[\"n_idea\"].json.text }}", systemPrompt: "Be brief" } },
       ],
       connections: {
         n_idea: { main: [[{ node: "n_llm", type: "main", index: 0 }]] },
@@ -753,7 +757,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
     assert.equal(view.nodeSummaries.n_idea.status, "completed");
     assert.equal(view.nodeSummaries.n_llm.status, "completed");
     assert.equal(llmCalls.length, 1);
-    assert.equal(llmCalls[0].maxTokens, 64);
+    assert.equal(llmCalls[0].systemPrompt, "Be brief");
 
     // recordHistory: true with history: null fails closed cleanly
     await assert.rejects(
@@ -784,13 +788,13 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
     assert.equal(Object.isFrozen(historyTools), true);
     assert.equal(Object.isFrozen(workerTools), true);
     assert.equal(Object.isFrozen(directTools), true);
-    assert.deepEqual(Object.keys(backendTools).sort(), ["getStatus", "startRun", "validateFlow"]);
+    assert.deepEqual(Object.keys(backendTools).sort(), ["getStatus", "listNodeTypes", "startRun", "validateFlow"]);
     assert.deepEqual(Object.keys(historyTools).sort(), ["deleteOldRuns", "getRun", "listRuns"]);
     assert.deepEqual(Object.keys(workerTools).sort(), ["startFlowWorker", "stopFlowWorker"]);
     assert.deepEqual(Object.keys(directTools).sort(), ["runFlowDirect"]);
 
     const { engine, queue } = createTestFlowEngine();
-    assert.deepEqual(Object.keys(engine.backend).sort(), ["getStatus", "startRun", "validateFlow"]);
+    assert.deepEqual(Object.keys(engine.backend).sort(), ["getStatus", "listNodeTypes", "startRun", "validateFlow"]);
     assert.deepEqual(Object.keys(engine.history).sort(), ["deleteOldRuns", "getRun", "listRuns"]);
     assert.deepEqual(Object.keys(engine.worker).sort(), ["startFlowWorker", "stopFlowWorker"]);
     assert.deepEqual(Object.keys(engine.direct).sort(), ["runFlowDirect"]);

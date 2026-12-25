@@ -87,6 +87,7 @@ export function createFlowEngineSystem(config = {}) {
   });
 
   const backend = Object.freeze({
+    listNodeTypes: (args) => manager.listNodeTypes(args),
     validateFlow: (args) => manager.validateFlow(args),
     startRun: (args) => manager.startRun(args),
     getStatus: (args) => manager.getStatus(args),
@@ -109,6 +110,7 @@ export function createFlowEngineSystem(config = {}) {
     history: historyGroup,
     worker: workerGroup,
     direct,
+    listNodeTypes: backend.listNodeTypes,
     validateFlow: backend.validateFlow,
     runFlowDirect: direct.runFlowDirect,
     startRun: backend.startRun,
@@ -125,6 +127,10 @@ export function createFlowEngineSystem(config = {}) {
   }
 
   return handle;
+}
+
+export async function listNodeTypes(args) {
+  return requireDefaultSystem().listNodeTypes(args);
 }
 
 export async function validateFlow(args) {
@@ -164,6 +170,7 @@ export async function stopFlowWorker() {
 }
 
 export const backendTools = Object.freeze({
+  listNodeTypes,
   validateFlow,
   startRun,
   getStatus,

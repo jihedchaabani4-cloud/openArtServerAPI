@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import * as flowEngineTools from "#flow-engine/tools";
 import {
   createFlowEngineSystem,
+  listNodeTypes,
   validateFlow,
   runFlowDirect,
   startRun,
@@ -51,6 +52,7 @@ const EXPECTED_ADR_0021_EXPORTS = [
   "historyTools",
   "isFlowEngineError",
   "isTransientFlowError",
+  "listNodeTypes",
   "listRuns",
   "runFlowDirect",
   "startFlowWorker",
@@ -754,6 +756,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         "getRun",
         "getStatus",
         "history",
+        "listNodeTypes",
         "listRuns",
         "runFlowDirect",
         "startFlowWorker",
@@ -806,9 +809,9 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       );
     });
 
-    it("seals exact 23 ADR-0021 exports, fails closed on unbound default delegators, and cold-boots cleanly in NODE_ENV=production with empty REDIS_URL", async () => {
+    it("seals exact 24 ADR-0021 exports, fails closed on unbound default delegators, and cold-boots cleanly in NODE_ENV=production with empty REDIS_URL", async () => {
       assert.deepEqual(Object.keys(flowEngineTools).sort(), EXPECTED_ADR_0021_EXPORTS);
-      assert.equal(Object.keys(flowEngineTools).length, 23);
+      assert.equal(Object.keys(flowEngineTools).length, 24);
 
       for (const ErrorCtor of [
         FlowValidationError,
@@ -838,8 +841,9 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         assert.equal(flowEngineTools[leaked], undefined, `Must not leak internal symbol "${leaked}"`);
       }
 
-      // All 9 unbound default delegators fail closed with permanent FLOW_ENGINE_NOT_CONFIGURED
+      // All 10 unbound default delegators fail closed with permanent FLOW_ENGINE_NOT_CONFIGURED
       for (const call of [
+        () => listNodeTypes(),
         () => validateFlow({ flow: { schemaVersion: 1, nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "hi" } }], connections: {} } }),
         () => runFlowDirect({ userId: "u-1", flow: { schemaVersion: 1, nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "hi" } }], connections: {} } }),
         () => startRun({ userId: "u-1", flow: { schemaVersion: 1, nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "hi" } }], connections: {} } }),
@@ -908,7 +912,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       const line = res.stdout.split(/\r?\n/).find((l) => l.startsWith("RESULT:"));
       assert.ok(line, `Missing RESULT line in stdout: ${res.stdout}`);
       assert.deepEqual(JSON.parse(line.slice("RESULT:".length)), {
-        exportCount: 23,
+        exportCount: 24,
         frozen: true,
         schemaCode: "FLOW_SCHEMA_INVALID",
         concurrencyCode: "FLOW_INVALID_CONCURRENCY",
@@ -940,7 +944,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       };
 
       const models = {
-        async runModel({ modelId, userId, prompt, systemPrompt, maxTokens }) {
+        async runModel({ modelId, userId, prompt, systemPrompt }) {
           assert.equal(modelId, "gemini-3.1-flash-lite");
           inFlight += 1;
           if (inFlight > peakInFlight) peakInFlight = inFlight;
@@ -961,7 +965,6 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
           const subject = match?.[1] || "UNKNOWN";
           const tone = match?.[2] || "UNKNOWN";
           assert.ok(systemPrompt.includes("SYSTEM_SENTINEL_"), "systemPrompt must be forwarded");
-          assert.equal(maxTokens, 128);
 
           await new Promise((r) => setTimeout(r, delayBySubject[subject] ?? 10));
 
@@ -999,7 +1002,6 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
             params: {
               systemPrompt: "SYSTEM_SENTINEL_{{ $trigger.triggerMarker }}",
               prompt: 'PROMPT_SENTINEL_PREFIX {{ $node["n_prep"].json.text }}',
-              maxTokens: 128,
             },
           },
         ],

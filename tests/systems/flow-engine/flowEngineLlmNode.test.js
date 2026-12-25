@@ -16,13 +16,13 @@ import {
   isFlowEngineError,
   isTransientFlowError,
 } from "#flow-engine/tools";
-import { runModel, validateModelInputs } from "#models/tools";
+import { getCatalog, runModel, validateModelInputs } from "#models/tools";
 import { baseLogger } from "#shared";
 import { createTestFlowEngine } from "../../helpers/flowEngineFakes.js";
 
 describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast Taxonomy (#52)", () => {
   describe("1. Multi-step core.text -> ai.llm execution & FlowModelsPort contract", () => {
-    it("resolves $trigger and $node expressions across core.text -> ai.llm, passes default modelId, userId, systemPrompt, prompt, maxTokens, and returns { text }", async () => {
+    it("resolves $trigger and $node expressions across core.text -> ai.llm, passes default modelId, userId, systemPrompt, prompt, and returns { text }", async () => {
       const receivedCalls = [];
       const models = {
         async runModel(params) {
@@ -57,7 +57,6 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
               params: {
                 systemPrompt: "You are a concise {{ $trigger.role }}.",
                 prompt: 'Summarize: {{ $node["n_idea"].json.text }}',
-                maxTokens: 256,
               },
             },
           ],
@@ -94,7 +93,6 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         assert.equal(call.modelId, "gemini-3.1-flash-lite");
         assert.equal(call.systemPrompt, "You are a concise editor.");
         assert.equal(call.prompt, "Summarize: Pitch for solar bikes in Tunis");
-        assert.equal(call.maxTokens, 256);
         assert.equal(call.userId, "user-llm-1");
         assert.equal(call.timeoutMs, 60_000);
         assert.ok(call.abortSignal instanceof AbortSignal);
@@ -110,7 +108,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       }
     });
 
-    it("omits systemPrompt and maxTokens when undefined and normalizes { content }, { text }, and { raw } responses into { text }", async () => {
+    it("omits systemPrompt when undefined and normalizes { content }, { text }, and { raw } responses into { text }", async () => {
       const responseQueue = [
         { content: "from-content" },
         { text: "from-text" },
@@ -154,7 +152,6 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         assert.equal(receivedCalls.length, 3);
         for (const call of receivedCalls) {
           assert.equal(Object.prototype.hasOwnProperty.call(call, "systemPrompt"), false);
-          assert.equal(Object.prototype.hasOwnProperty.call(call, "maxTokens"), false);
         }
       } finally {
         await engine.stopFlowWorker();
@@ -211,7 +208,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
   });
 
   describe("2. Cross-system boundary with real #models/tools runModel (zero live Google calls)", () => {
-    it("wires real #models/tools runModel directly (NODE_ENV=test sdkClient injection) and delivers config.maxOutputTokens, config.systemInstruction, prompt, and AbortSignal", async () => {
+    it("wires real #models/tools runModel directly (NODE_ENV=test sdkClient injection) and delivers config.systemInstruction, prompt, default maxOutputTokens, and AbortSignal", async () => {
       const capturedSdkPayloads = [];
       const fakeGoogleClient = {
         models: {
@@ -222,8 +219,10 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         },
       };
 
-      // Tiny 3-line test-only wrapper injecting sdkClient; zero argument renaming or output glue
+      // Tiny test-only wrapper injecting sdkClient; zero argument renaming or output glue
       const models = {
+        validateModelInputs,
+        getCatalog,
         runModel: (args) => runModel({ ...args, sdkClient: fakeGoogleClient }),
       };
 
@@ -231,7 +230,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       await engine.startFlowWorker();
 
       try {
-        // 1. Explicit maxTokens + default model ("gemini-3.1-flash-lite") + systemPrompt + upstream $node ref
+        // 1. Default model ("gemini-3.1-flash-lite") + systemPrompt + upstream $node ref
         const explicitFlow = {
           schemaVersion: 1,
           settings: { timeoutSeconds: 60 },
@@ -249,7 +248,6 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
               params: {
                 systemPrompt: "Answer in one line.",
                 prompt: 'Describe: {{ $node["n_idea"].json.text }}',
-                maxTokens: 128,
               },
             },
           ],
@@ -271,14 +269,14 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
 
         assert.equal(capturedSdkPayloads.length, 1);
         const payload1 = capturedSdkPayloads[0];
-        assert.equal(payload1.config?.maxOutputTokens, 128);
+        assert.equal(payload1.config?.maxOutputTokens, 2048);
         assert.equal(payload1.config?.systemInstruction, "Answer in one line.");
         assert.ok(payload1.config?.abortSignal instanceof AbortSignal);
         const contents1 = JSON.stringify(payload1.contents);
         assert.equal(contents1.includes("Describe: Wind-powered ferries"), true);
 
-        // 2. Omitted maxTokens preserves manifest default 2048
-        const defaultTokensFlow = {
+        // 2. Prompt-only call without systemPrompt preserves default model & manifest maxOutputTokens
+        const promptOnlyFlow = {
           schemaVersion: 1,
           settings: { timeoutSeconds: 60 },
           nodes: [
@@ -286,19 +284,20 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
               id: "n_llm_default",
               type: "ai.llm",
               typeVersion: 1,
-              params: { prompt: "Default token limit check" },
+              params: { prompt: "Default model check" },
             },
           ],
           connections: {},
         };
 
-        const run2 = await engine.startRun({ userId: "user-real-models", flow: defaultTokensFlow });
+        const run2 = await engine.startRun({ userId: "user-real-models", flow: promptOnlyFlow });
         await queue.drain();
 
         const view2 = await engine.getStatus({ userId: "user-real-models", runId: run2.runId });
         assert.equal(view2.status, "completed");
         assert.equal(capturedSdkPayloads.length, 2);
         assert.equal(capturedSdkPayloads[1].config?.maxOutputTokens, 2048);
+        assert.equal(capturedSdkPayloads[1].config?.systemInstruction, undefined);
       } finally {
         await engine.stopFlowWorker();
       }
@@ -696,15 +695,14 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       }
     });
 
-    it("rejects invalid ai.llm params (empty/blank prompt or invalid maxTokens) with permanent FlowValidationError without calling runModel", async () => {
+    it("rejects invalid ai.llm params (missing/blank prompt, blank model, non-string systemPrompt) with permanent FlowValidationError without calling runModel", async () => {
       const invalidParamsCases = [
         { name: "missing prompt", params: {} },
         { name: "empty prompt", params: { prompt: "" } },
         { name: "blank prompt", params: { prompt: "   \n\t " } },
-        { name: "maxTokens = 0", params: { prompt: "hi", maxTokens: 0 } },
-        { name: "negative maxTokens", params: { prompt: "hi", maxTokens: -5 } },
-        { name: "float maxTokens", params: { prompt: "hi", maxTokens: 12.5 } },
-        { name: "string maxTokens", params: { prompt: "hi", maxTokens: "128" } },
+        { name: "blank model", params: { prompt: "hi", model: "   " } },
+        { name: "non-string model", params: { prompt: "hi", model: 123 } },
+        { name: "non-string systemPrompt", params: { prompt: "hi", systemPrompt: 42 } },
       ];
 
       for (const tc of invalidParamsCases) {
@@ -815,19 +813,62 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
     });
   });
 
-  describe("5. Dynamic LLM Model Selection, Multimodal Vision, Sampling & JSON Mode via #models/tools", () => {
-    it("allows selecting any registered LLM model dynamically (including expression model), forwards images/temperature/topP/jsonMode to runModel, and exposes parsed json to downstream nodes", async () => {
+  describe("5. Node Catalog (listNodeTypes) & Dynamic LLM Model Selection via #models/tools", () => {
+    it("listNodeTypes exposes ai.llm with exactly 3 params (model, systemPrompt, prompt) and populates model.options dynamically from #models/tools getCatalog", async () => {
+      const secretSystemNode = {
+        description: { name: "sys.internal", version: 1, visibility: "system", displayName: "Internal" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute() {
+          return { kind: "output", outputs: [[{ json: { ok: true } }]] };
+        },
+      };
+
+      const { engine } = createTestFlowEngine({
+        models: { getCatalog, validateModelInputs, runModel },
+        extraNodes: [secretSystemNode],
+      });
+
+      const publicNodes = await engine.backend.listNodeTypes();
+      assert.equal(publicNodes.some((n) => n.name === "sys.internal"), false, "System nodes must stay hidden by default");
+
+      const llmDesc = publicNodes.find((n) => n.name === "ai.llm");
+      assert.ok(llmDesc, "ai.llm must be listed in public node catalog");
+      assert.deepEqual(
+        llmDesc.properties.map((p) => p.key),
+        ["model", "systemPrompt", "prompt"],
+        "ai.llm must expose exactly the 3 focused params: model, systemPrompt, prompt"
+      );
+
+      const modelProp = llmDesc.properties[0];
+      assert.equal(modelProp.type, "model_select");
+      assert.equal(modelProp.modelDomain, "llm");
+      assert.equal(modelProp.required, false);
+      assert.equal(modelProp.default, "gemini-3.1-flash-lite");
+      assert.ok(Array.isArray(modelProp.options) && modelProp.options.length >= 6);
+      assert.ok(modelProp.options.some((o) => o.value === "gemini_3_1_flash_lite"));
+      assert.ok(modelProp.options.some((o) => o.value === "gemini_3_flash"));
+      assert.ok(modelProp.options.some((o) => o.value === "gemini_2_0_flash"));
+      // Must NOT leak non-LLM models into ai.llm options
+      assert.equal(modelProp.options.some((o) => o.value === "kling_3_0_pro"), false);
+
+      // includeSystem: true reveals system nodes
+      const allNodes = await engine.backend.listNodeTypes({ includeSystem: true });
+      assert.equal(allNodes.some((n) => n.name === "sys.internal"), true);
+    });
+
+    it("executes any model chosen from listNodeTypes() options via #models/tools runModel (static or expression)", async () => {
       const capturedPayloads = [];
       const fakeGoogleClient = {
         models: {
           generateContent: async (sdkPayload) => {
             capturedPayloads.push(sdkPayload);
-            return { text: '```json\n{"title":"Tunis Dawn","mood":"cinematic"}\n```' };
+            return { text: `Answered by ${sdkPayload.model}` };
           },
         },
       };
 
       const models = {
+        getCatalog,
         validateModelInputs,
         runModel: (args) => runModel({ ...args, sdkClient: fakeGoogleClient }),
       };
@@ -835,6 +876,10 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       const { engine, queue } = createTestFlowEngine({ models });
       await engine.startFlowWorker();
       try {
+        const nodes = await engine.listNodeTypes();
+        const llmOptions = nodes.find((n) => n.name === "ai.llm").properties.find((p) => p.key === "model").options;
+        const chosenModel = llmOptions.find((o) => o.value === "gemini_3_flash").value;
+
         const flow = {
           schemaVersion: 1,
           settings: { timeoutSeconds: 60 },
@@ -845,67 +890,38 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
               typeVersion: 1,
               params: {
                 model: "{{ $trigger.model }}",
-                systemPrompt: "Return strict JSON.",
-                prompt: "Analyze {{ $trigger.subject }}",
-                images: "{{ $trigger.images }}",
-                temperature: 0.25,
-                topP: 0.9,
-                maxTokens: 200,
-                jsonMode: true,
-              },
-            },
-            {
-              id: "n_format",
-              type: "core.text",
-              typeVersion: 1,
-              params: {
-                text: 'Title={{ $node["n_llm"].json.json.title }} | Mood={{ $node["n_llm"].json.json.mood }}',
+                systemPrompt: "Be concise.",
+                prompt: "Describe {{ $trigger.subject }}",
               },
             },
           ],
-          connections: {
-            n_llm: { main: [[{ node: "n_format", type: "main", index: 0 }]] },
-          },
+          connections: {},
         };
 
         const run1 = await engine.startRun({
           userId: "user-llm-select",
           flow,
-          input: {
-            model: "gemini_3_flash",
-            subject: "harbor sunrise",
-            images: ["https://cdn.example.com/harbor.png"],
-          },
+          input: { model: chosenModel, subject: "harbor sunrise" },
         });
         await queue.drain();
 
         const view1 = await engine.getStatus({ userId: "user-llm-select", runId: run1.runId });
         assert.equal(view1.status, "completed");
-        assert.deepEqual(view1.finalOutput, {
-          n_format: { text: "Title=Tunis Dawn | Mood=cinematic" },
-        });
+        assert.deepEqual(view1.finalOutput, { n_llm: { text: "Answered by gemini-3.6-flash" } });
         assert.equal(capturedPayloads.length, 1);
         assert.equal(capturedPayloads[0].model, "gemini-3.6-flash");
-        assert.equal(capturedPayloads[0].config?.systemInstruction, "Return strict JSON.");
-        assert.equal(capturedPayloads[0].config?.temperature, 0.25);
-        assert.equal(capturedPayloads[0].config?.topP, 0.9);
-        assert.equal(capturedPayloads[0].config?.maxOutputTokens, 200);
-        assert.deepEqual(capturedPayloads[0].images, ["https://cdn.example.com/harbor.png"]);
+        assert.equal(capturedPayloads[0].config?.systemInstruction, "Be concise.");
 
-        // Switch to another registered LLM model (gemini_2_0_flash) via $trigger
         const run2 = await engine.startRun({
           userId: "user-llm-select",
           flow,
-          input: {
-            model: "gemini_2_0_flash",
-            subject: "desert dusk",
-            images: ["https://cdn.example.com/desert.png"],
-          },
+          input: { model: "gemini_2_0_flash", subject: "desert dusk" },
         });
         await queue.drain();
 
         const view2 = await engine.getStatus({ userId: "user-llm-select", runId: run2.runId });
         assert.equal(view2.status, "completed");
+        assert.deepEqual(view2.finalOutput, { n_llm: { text: "Answered by gemini-2.0-flash" } });
         assert.equal(capturedPayloads.length, 2);
         assert.equal(capturedPayloads[1].model, "gemini-2.0-flash");
       } finally {
@@ -959,49 +975,6 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         assert.equal(runModelCalls, 0, "runModel must never be called for wrong-domain or unknown models");
       } finally {
         await engine.stopFlowWorker();
-      }
-    });
-
-    it("rejects invalid temperature, topP, images, and jsonMode params with permanent FLOW_NODE_PARAMS_INVALID", async () => {
-      const invalidCases = [
-        { name: "temperature < 0", params: { prompt: "hi", temperature: -0.1 } },
-        { name: "temperature > 2", params: { prompt: "hi", temperature: 2.1 } },
-        { name: "topP < 0", params: { prompt: "hi", topP: -0.1 } },
-        { name: "topP > 1", params: { prompt: "hi", topP: 1.5 } },
-        { name: "images contains blank string", params: { prompt: "hi", images: ["   "] } },
-        { name: "images > 16", params: { prompt: "hi", images: Array.from({ length: 17 }, (_, i) => `https://cdn.example.com/${i}.png`) } },
-        { name: "jsonMode non-boolean", params: { prompt: "hi", jsonMode: "true" } },
-      ];
-
-      for (const tc of invalidCases) {
-        let calls = 0;
-        const { engine, queue } = createTestFlowEngine({
-          models: {
-            async runModel() {
-              calls += 1;
-              return { content: "nope" };
-            },
-          },
-        });
-        await engine.startFlowWorker();
-        try {
-          const flow = {
-            schemaVersion: 1,
-            settings: { timeoutSeconds: 60 },
-            nodes: [{ id: "n_llm", type: "ai.llm", typeVersion: 1, params: tc.params }],
-            connections: {},
-          };
-          const { runId } = await engine.startRun({ userId: "user-bad-llm-opts", flow });
-          await queue.drain();
-
-          assert.equal(calls, 0, `runModel must not run for ${tc.name}`);
-          const view = await engine.getStatus({ userId: "user-bad-llm-opts", runId });
-          assert.equal(view.status, "failed");
-          assert.equal(view.errorSummary.code, "FLOW_NODE_PARAMS_INVALID", `Wrong code for ${tc.name}`);
-          assert.equal(view.errorSummary.kind, "permanent");
-        } finally {
-          await engine.stopFlowWorker();
-        }
       }
     });
   });

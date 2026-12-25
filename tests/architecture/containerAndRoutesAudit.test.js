@@ -578,15 +578,19 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     assert.ok(container.flowEngine, "container.flowEngine must be instantiated");
     assert.equal(Object.isFrozen(container.flowEngine), true);
     assert.deepEqual(Object.keys(container.flowEngine).sort(), [
+      "backend",
       "deleteOldRuns",
+      "direct",
       "getRun",
       "getStatus",
+      "history",
       "listRuns",
       "runFlowDirect",
       "startFlowWorker",
       "startRun",
       "stopFlowWorker",
       "validateFlow",
+      "worker",
     ]);
 
     await assert.rejects(

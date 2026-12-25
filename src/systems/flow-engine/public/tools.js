@@ -86,16 +86,38 @@ export function createFlowEngineSystem(config = {}) {
     clock,
   });
 
-  const handle = Object.freeze({
+  const backend = Object.freeze({
     validateFlow: (args) => manager.validateFlow(args),
-    runFlowDirect: (args) => manager.runFlowDirect(args),
     startRun: (args) => manager.startRun(args),
     getStatus: (args) => manager.getStatus(args),
+  });
+  const historyGroup = Object.freeze({
     getRun: (args) => manager.getRun(args),
     listRuns: (args) => manager.listRuns(args),
     deleteOldRuns: (args) => manager.deleteOldRuns(args),
+  });
+  const workerGroup = Object.freeze({
     startFlowWorker: (opts) => worker.start(opts),
     stopFlowWorker: () => worker.stop(),
+  });
+  const direct = Object.freeze({
+    runFlowDirect: (args) => manager.runFlowDirect(args),
+  });
+
+  const handle = Object.freeze({
+    backend,
+    history: historyGroup,
+    worker: workerGroup,
+    direct,
+    validateFlow: backend.validateFlow,
+    runFlowDirect: direct.runFlowDirect,
+    startRun: backend.startRun,
+    getStatus: backend.getStatus,
+    getRun: historyGroup.getRun,
+    listRuns: historyGroup.listRuns,
+    deleteOldRuns: historyGroup.deleteOldRuns,
+    startFlowWorker: workerGroup.startFlowWorker,
+    stopFlowWorker: workerGroup.stopFlowWorker,
   });
 
   if (bindDefault === true) {
@@ -140,6 +162,27 @@ export async function startFlowWorker(opts) {
 export async function stopFlowWorker() {
   return requireDefaultSystem().stopFlowWorker();
 }
+
+export const backendTools = Object.freeze({
+  validateFlow,
+  startRun,
+  getStatus,
+});
+
+export const historyTools = Object.freeze({
+  getRun,
+  listRuns,
+  deleteOldRuns,
+});
+
+export const workerTools = Object.freeze({
+  startFlowWorker,
+  stopFlowWorker,
+});
+
+export const directTools = Object.freeze({
+  runFlowDirect,
+});
 
 export {
   FlowEngineError,

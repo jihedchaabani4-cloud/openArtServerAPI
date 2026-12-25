@@ -1,6 +1,6 @@
 import "dotenv/config";
 import "./src/container.js";
-import { startFlowWorker } from "#flow-engine/tools";
+import { workerTools } from "#flow-engine/tools";
 
-export const flowWorker = await startFlowWorker();
+export const flowWorker = await workerTools.startFlowWorker();
 export default flowWorker;

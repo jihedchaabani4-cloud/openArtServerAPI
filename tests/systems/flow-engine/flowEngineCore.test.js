@@ -4,6 +4,10 @@ import { spawnSync } from "node:child_process";
 import * as flowEngineTools from "#flow-engine/tools";
 import {
   createFlowEngineSystem,
+  backendTools,
+  historyTools,
+  workerTools,
+  directTools,
   validateFlow,
   runFlowDirect,
   startRun,
@@ -33,10 +37,13 @@ const EXPECTED_EXPORTS = [
   "FlowNotFoundError",
   "FlowTimeoutError",
   "FlowValidationError",
+  "backendTools",
   "createFlowEngineSystem",
   "deleteOldRuns",
+  "directTools",
   "getRun",
   "getStatus",
+  "historyTools",
   "isFlowEngineError",
   "isTransientFlowError",
   "listRuns",
@@ -45,6 +52,7 @@ const EXPECTED_EXPORTS = [
   "startRun",
   "stopFlowWorker",
   "validateFlow",
+  "workerTools",
 ].sort();
 
 function makeTextFlow(text = "Hello Flow Engine", nodeId = "n_text") {
@@ -110,15 +118,19 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
     assert.deepEqual(payload, {
       frozen: true,
       keys: [
+        "backend",
         "deleteOldRuns",
+        "direct",
         "getRun",
         "getStatus",
+        "history",
         "listRuns",
         "runFlowDirect",
         "startFlowWorker",
         "startRun",
         "stopFlowWorker",
         "validateFlow",
+        "worker",
       ],
     });
   });
@@ -765,5 +777,42 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
     const persisted = await engine.getRun({ userId: "u-direct", runId: recorded.runId });
     assert.deepEqual(persisted.finalOutput, { n_llm: { text: "SAVED:Hello Saved" } });
     assert.equal(history.getRawRow(recorded.runId).final_output.n_llm.text, "SAVED:Hello Saved");
+  });
+
+  it("exposes frozen role-grouped tool namespaces (backendTools, historyTools, workerTools, directTools) separating Backend intake from Worker execution", async () => {
+    assert.equal(Object.isFrozen(backendTools), true);
+    assert.equal(Object.isFrozen(historyTools), true);
+    assert.equal(Object.isFrozen(workerTools), true);
+    assert.equal(Object.isFrozen(directTools), true);
+    assert.deepEqual(Object.keys(backendTools).sort(), ["getStatus", "startRun", "validateFlow"]);
+    assert.deepEqual(Object.keys(historyTools).sort(), ["deleteOldRuns", "getRun", "listRuns"]);
+    assert.deepEqual(Object.keys(workerTools).sort(), ["startFlowWorker", "stopFlowWorker"]);
+    assert.deepEqual(Object.keys(directTools).sort(), ["runFlowDirect"]);
+
+    const { engine, queue } = createTestFlowEngine();
+    assert.deepEqual(Object.keys(engine.backend).sort(), ["getStatus", "startRun", "validateFlow"]);
+    assert.deepEqual(Object.keys(engine.history).sort(), ["deleteOldRuns", "getRun", "listRuns"]);
+    assert.deepEqual(Object.keys(engine.worker).sort(), ["startFlowWorker", "stopFlowWorker"]);
+    assert.deepEqual(Object.keys(engine.direct).sort(), ["runFlowDirect"]);
+
+    const flow = makeTextFlow("Split namespaces work");
+    const check = await engine.backend.validateFlow({ flow });
+    assert.equal(check.valid, true);
+
+    const started = await engine.backend.startRun({ userId: "u-split", flow });
+    assert.equal(started.status, "pending");
+
+    await engine.worker.startFlowWorker({ sweepIntervalMs: 0, runInitialSweep: false });
+    try {
+      await queue.drain();
+      const status = await engine.backend.getStatus({ userId: "u-split", runId: started.runId });
+      assert.equal(status.status, "completed");
+      assert.deepEqual(status.finalOutput, { n_text: { text: "Split namespaces work" } });
+
+      const hist = await engine.history.getRun({ userId: "u-split", runId: started.runId });
+      assert.equal(hist.runId, started.runId);
+    } finally {
+      await engine.worker.stopFlowWorker();
+    }
   });
 });

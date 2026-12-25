@@ -42,10 +42,13 @@ const EXPECTED_ADR_0021_EXPORTS = [
   "FlowNotFoundError",
   "FlowTimeoutError",
   "FlowValidationError",
+  "backendTools",
   "createFlowEngineSystem",
   "deleteOldRuns",
+  "directTools",
   "getRun",
   "getStatus",
+  "historyTools",
   "isFlowEngineError",
   "isTransientFlowError",
   "listRuns",
@@ -54,6 +57,7 @@ const EXPECTED_ADR_0021_EXPORTS = [
   "startRun",
   "stopFlowWorker",
   "validateFlow",
+  "workerTools",
 ].sort();
 
 describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Concurrent Isolation (#54)", () => {
@@ -744,15 +748,19 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       const prodDefaults = createFlowEngineSystem({ models: { executeLLM } });
       assert.equal(Object.isFrozen(prodDefaults), true);
       assert.deepEqual(Object.keys(prodDefaults).sort(), [
+        "backend",
         "deleteOldRuns",
+        "direct",
         "getRun",
         "getStatus",
+        "history",
         "listRuns",
         "runFlowDirect",
         "startFlowWorker",
         "startRun",
         "stopFlowWorker",
         "validateFlow",
+        "worker",
       ]);
 
       // Passing invalid flow reaches schema validation (past _requirePortsForStart), proving lazy queue/activeRuns/history defaults are bound without opening sockets
@@ -798,9 +806,9 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       );
     });
 
-    it("seals exact 19 ADR-0021 exports, fails closed on unbound default delegators, and cold-boots cleanly in NODE_ENV=production with empty REDIS_URL", async () => {
+    it("seals exact 23 ADR-0021 exports, fails closed on unbound default delegators, and cold-boots cleanly in NODE_ENV=production with empty REDIS_URL", async () => {
       assert.deepEqual(Object.keys(flowEngineTools).sort(), EXPECTED_ADR_0021_EXPORTS);
-      assert.equal(Object.keys(flowEngineTools).length, 19);
+      assert.equal(Object.keys(flowEngineTools).length, 23);
 
       for (const ErrorCtor of [
         FlowValidationError,
@@ -900,7 +908,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       const line = res.stdout.split(/\r?\n/).find((l) => l.startsWith("RESULT:"));
       assert.ok(line, `Missing RESULT line in stdout: ${res.stdout}`);
       assert.deepEqual(JSON.parse(line.slice("RESULT:".length)), {
-        exportCount: 19,
+        exportCount: 23,
         frozen: true,
         schemaCode: "FLOW_SCHEMA_INVALID",
         concurrencyCode: "FLOW_INVALID_CONCURRENCY",

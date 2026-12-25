@@ -1,7 +1,7 @@
 # apiOpenArt — Business Systems & Internal Services Reference (`SYSTEMS_ARCHITECTURE.md`)
 
 > **Canonical Location:** `docs/architecture/SYSTEMS_ARCHITECTURE.md`  
-> **Architecture:** 7 Self-Contained Business Systems + 1 Segmented Shared Technical Kernel (`#shared` & `#shared/redis`) + 1 Main API Router (`src/api/`).
+> **Architecture:** 5 Self-Contained Business Systems + 1 Segmented Shared Technical Kernel (`#shared` & `#shared/redis`) + 1 Main API Router (`src/api/`).
 
 ---
 
@@ -30,27 +30,11 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 
 ---
 
-## 2. Detailed Specification of the 7 Business Systems
+## 2. Detailed Specification of the 5 Business Systems
 
-### System 1: Generation (`src/systems/generation/`)
-- **Import Aliases:** `#generation/api`, `#generation/tools`
-- **Role:** Unified headless `/v1/generations` API, 1x fail-fast domain intake guards, BullMQ queue dispatching (`workflow-jobs`), and background worker execution delegating DAG runs to System 6 (`#workflow-engine/tools`) as a pure black box. All data entities and storage live in System 4 (`#workspace/api`, `#workspace/tools`). Per `docs/adr/0018-v1-domain-consolidation-and-dormant-billing.md`, System 1 runs completely free of billing/credit coupling while System 3 (`billing`) is dormant.
-- **Directory Structure & Internal Services:**
-  - `public/api.js`: Sealed gateway exporting `generationsRouter` (`/v1/generations`) and `v1OpenApiRoutes`.
-  - `public/tools.js`: Sealed 5-export surface exposing `configureGeneration`, `startGenerationWorker`, `GenerationRepository`, `WorkflowDispatchService`, and `GenerationV1Service`.
-  - `internal/controllers/`: `generationsV1Controller.js`.
-  - `internal/services/`:
-    - `GenerationV1Service.js`: Unified `/v1/generations` intake (including `character_sheet`, image/video generation, and in-place edits), 1x fail-fast ownership gate, edit locks, placeholder persistence via `#workspace/tools` (`createAssetPlaceholderAtomic`, `appendMediaToAsset`, `createCharacterSheetPlaceholderAtomic`), DB idempotency defense-in-depth, and dispatch compensation.
-    - `imageEditContract.js`: In-place image edit validation, raw-URL ban, inline entity extraction, and single-source relight/angles prompt templates.
-    - `WorkflowDispatchService.js`: Consolidated BullMQ queue producer (`workflow-jobs`) with upfront `#workflow-engine/tools` `verifyInput()` validation and 3-attempt enqueue backoff.
-    - `serviceAccessor.js`: DI wiring configured by `src/container.js`.
-  - `internal/workers/`: `useCaseWorker.js` (BullMQ consumer spawning one fresh `createWorkflowEngine({ adapters, onFailure })` per job + `createGenerationFailureHandler`) and `worker.js` (starts `useCaseWorker` + 5m stale-placeholder sweeper).
-  - `internal/db/`: `generationClient.js`, `GenerationRepository.js`.
-- **Owned Database Tables:** `generations` (persists placeholders and assets via System 4 `#workspace/tools`).
+*(Legacy `generation` and `workflow-engine` systems have been permanently removed; all flow and generation orchestration now builds exclusively on `src/systems/flow-engine/`.)*
 
----
-
-### System 2: Models Management (`src/systems/models/`)
+### System 1: Models Management (`src/systems/models/`)
 - **Import Aliases:** `#models/api`, `#models/tools`
 - **Role:** Standalone, pure black-box registry and unified execution adapter for all AI models (LLM, Vision, image, video), input schemas, conditional parameter rules, model pricing calculation, and external AI providers (`fal`, `google`, `higgsfield`, `ltx`, `runway`). Zero database or Redis dependencies.
 - **Directory Structure & Internal Services:**
@@ -67,9 +51,9 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 
 ---
 
-### System 3: Billing & Wallet (`src/systems/billing/`) — Dormant (`ADR-0018`)
+### System 2: Billing & Wallet (`src/systems/billing/`) — Dormant (`ADR-0018`)
 - **Import Aliases:** `#billing/api`, `#billing/tools`
-- **Role:** Standalone financial ledger (wallets, credit packages, two-phase credit holds, checkout, webhooks). Intentionally kept intact and tested in isolation, but completely unwired from HTTP routes, `worker.js`, `src/container.js`, `identity`, `workspace`, and `generation` per `docs/adr/0018-v1-domain-consolidation-and-dormant-billing.md`.
+- **Role:** Standalone financial ledger (wallets, credit packages, two-phase credit holds, checkout, webhooks). Intentionally kept intact and tested in isolation, but completely unwired from HTTP routes, `src/container.js`, `identity`, `workspace`, and `flow-engine` per `docs/adr/0018-v1-domain-consolidation-and-dormant-billing.md`.
 - **Directory Structure & Internal Services:**
   - `public/api.js`: Sealed `/v1/wallet` (`walletRouter`) and `/v1/billing` (`billingRouter`) gateways (not mounted while dormant).
   - `public/tools.js`: Sealed surface exposing `getCreditBalance`, `reserveCredits`, `settleCredits`, `rollbackCredits`, `extendHold`, `addCredits`, `listTransactions`, `listCreditPackages`, `configureBilling`, `createWalletService`, `createFailedOpsService`, `runReservationReaper`, `startWalletWorker`, `stopWalletWorker`, and canonical `Billing*Error` / `WalletError` classes.
@@ -82,7 +66,7 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 
 ---
 
-### System 4: Workspace — Data, Media & Organization (`src/systems/workspace/`) — Standalone Portable (`ADR-0019`, `Rule R19`)
+### System 3: Workspace — Data, Media & Organization (`src/systems/workspace/`) — Standalone Portable (`ADR-0019`, `Rule R19`)
 - **Import Aliases:** `#workspace/api`, `#workspace/tools`
 - **Role:** Unified standalone-portable owner of all raw media, cloud storage, media-bearing domain entities (`assets`, `characters`, `elements`), and workspace organization (`projects`, `folders`, `trash`). Mechanically isolated from all peer systems (`#identity/*`, `#models/*`, `#generation/*`, `#billing/*`, `#workflow-engine/*`) and `#shared/redis` by **Rule R19** (`docs/adr/0019-unified-standalone-workspace-system.md`).
 - **7-Module 5-Layer Internal Black-Box DAG (`Rule R10`):**
@@ -110,7 +94,7 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 
 ---
 
-### System 5: Identity & Security (`src/systems/identity/`)
+### System 4: Identity & Security (`src/systems/identity/`)
 - **Import Aliases:** `#identity/api`, `#identity/tools`
 - **Role:** Authentication (Email, Google OAuth, Microsoft OAuth), HTTP-only session cookies, rate limiting, and fail-closed resource ownership verification (`assertOwns`).
 - **Directory Structure & Internal Services:**
@@ -125,23 +109,7 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 
 ---
 
-### System 6: Workflow Engine (`src/systems/workflow-engine/`) — DEPRECATED (Planned for Future Removal)
-- **Import Aliases:** `#workflow-engine/tools` *(no `public/api.js` — pure internal library system)*
-- **Lifecycle Status:** **DEPRECATED — frozen legacy scheduled for future removal.** Do not add new workflow/flow features here; build all new flow execution capabilities inside System 7 (`src/systems/flow-engine/`) and migrate remaining `generation` consumers before deleting System 6.
-- **Role:** Legacy standalone, 100% queue-free, Redis-free, DB-free, single-execution DAG runner serving existing `/v1/generations` blueprints. Mechanically protected by `Rule R18`.
-- **Directory Structure & Internal Modules:**
-  - `public/tools.js`: Sealed **11-export** black-box surface: `verifyInput`, `calculateCost`, `createWorkflowEngine`, `runWorkflow`, `configureWorkflowAdapters`, and the 6 neutral `Workflow*Error` classes.
-  - `internal/core/`: `NodeRegistry.js`, `GraphCompiler.js` (instance-scoped `WeakMap` plan cache), `JobExecutionContext.js`, `WorkflowExecutor.js` (reuses engine's `GraphCompiler`), `ExecutionEngine.js` (pure single-execution runner with pre-Wave-1 adapter validation and per-instance/per-run `onSuccess`/`onFailure` hooks).
-  - `internal/adapters.js`: Canonical adapter seam (`getCharacterPromptContext`, `getElementPromptContext`, `getMediaById`, `getMediaUrls`, `getAssetPrimaryMedia`, `completeMedia`, `persistExternalMedia`, `assertOwns`, `assertOwnsAny`) wired once in `src/container.js` from `#workspace/tools` and `#identity/tools`, and locked in non-test environments.
-  - `internal/nodes/`: `index.js` + 7 pure Base Nodes (`resolveRefsNode.js`, `llmNode.js`, `extractNode.js`, `textTemplateNode.js`, `imageGenerateNode.js`, `videoGenerateNode.js`, `saveMediaNode.js`, `mediaNodeHelpers.js`).
-  - `internal/skills/`: `index.js` + 7 active `SKILL.md` skills.
-  - `internal/workflows/`: `index.js` + 7 declarative V3 workflow blueprints (`imageGenerationV3.js`, `videoGenerationV3.js`, `characterSheetV3.js`, `imageEditV3.js`, `imageRelightV3.js`, `imageAnglesV3.js`, `imageRemoveBackgroundV3.js`).
-  - `internal/errors.js`: `WorkflowEngineError`, `WorkflowValidationError`, `WorkflowCompilationError`, `WorkflowUpstreamError`, `WorkflowNotFoundError`, `WorkflowSafetyError`.
-- **Owned Database Tables:** None (100% stateless and DB-free).
-
----
-
-### System 7: Flow Engine (`src/systems/flow-engine/`) — Active Next-Gen Engine (`ADR-0021`, `ADR-0022`, `Rule R21`)
+### System 5: Flow Engine (`src/systems/flow-engine/`) — Active Next-Gen Engine (`ADR-0021`, `ADR-0022`, `Rule R21`)
 - **Import Aliases:** `#flow-engine/tools` *(tools-only system — zero `public/api.js`, zero Express/HTTP)*
 - **Dedicated Worker Process:** `flow-worker.js` (`npm run start:flow-worker` / `dev:flow-worker`) consumes BullMQ `flow-runs` via `workerTools.startFlowWorker()`.
 - **Role:** Clean-room, transport-agnostic, n8n-inspired declarative Flow execution engine replacing legacy `workflow-engine`. Backend callers validate and enqueue via `backendTools` (`validateFlow`, `startRun`, `getStatus`), dedicated workers execute via `workerTools` (`startFlowWorker`, `stopFlowWorker`), and standalone callers can invoke `directTools.runFlowDirect`.

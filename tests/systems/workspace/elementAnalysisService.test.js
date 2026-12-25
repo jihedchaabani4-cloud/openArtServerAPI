@@ -1,6 +1,5 @@
 import { describe, it, before, beforeEach, afterEach, after } from "node:test";
 import assert from "node:assert/strict";
-import { LlmNode } from "../../../src/systems/workflow-engine/internal/nodes/index.js";
 import { runModel } from "#models/tools";
 import { ElementAnalysisService } from "#workspace/tools";
 import { createElement, analyzeElement } from "../../../src/systems/workspace/internal/elements/controllers/elementController.js";
@@ -249,82 +248,6 @@ describe("F1 — Element Analysis & runModel Billing Context Boundary Tests", ()
     assert.ok(forwardedErr, "Must forward error via next(err)");
     assert.strictEqual(forwardedErr.statusCode, 401);
     assert.strictEqual(forwardedErr.code, "unauthorized");
-  });
-
-  // ── TEST 6: Workflow run with LlmNode without userId fails with BILLING_CONTEXT_MISSING (no LLM call, no free execution) ──
-  it("TEST 6: LlmNode without userId fails with BILLING_CONTEXT_MISSING, never free execution", async () => {
-    // Node invoked with null userId (e.g. ad-hoc or unauthenticated run)
-    await assert.rejects(
-      async () => {
-        await LlmNode.execute(
-          { prompt: "A beautiful landscape", skills: ["system-safety"] },
-          { runId: "run-no-user", userId: null }
-        );
-      },
-      (err) => {
-        assert.strictEqual(err.code, "BILLING_CONTEXT_MISSING", "Must throw BILLING_CONTEXT_MISSING");
-        assert.strictEqual(err.statusCode, 500, "Status code must be 500");
-        assert.strictEqual(err.category, "SERVER_FAULT", "Category must be SERVER_FAULT");
-        return true;
-      }
-    );
-  });
-
-  // ── TEST 8: LlmNode uses ONLY ctx.userId and ignores spoofed inputs.userId ──
-  it("TEST 8: LlmNode derives userId ONLY from ctx.userId, ignoring spoofed input.userId", async () => {
-    let capturedUserId = null;
-    let capturedModelId = null;
-
-    await LlmNode.execute(
-      {
-        prompt: "A landscape",
-        skills: ["system-safety"],
-        userId: "victim-attacker-spoofed-id", // Malicious spoof in input
-      },
-      {
-        runId: "run-spoof-test",
-        userId: "server-authenticated-user-123", // Server-side context
-        runModel: async (params) => {
-          capturedUserId = params.userId;
-          capturedModelId = params.modelId;
-          return {
-            raw: JSON.stringify({ is_safe: true, prompt: "clean" }),
-            content: JSON.stringify({ is_safe: true, prompt: "clean" }),
-            json: { is_safe: true, prompt: "clean" },
-            model: "gemini-3.1-flash-lite",
-          };
-        },
-      }
-    );
-
-    assert.strictEqual(
-      capturedUserId,
-      "server-authenticated-user-123",
-      "Attributed userId must come strictly from ctx.userId, never inputs.userId"
-    );
-    assert.strictEqual(capturedModelId, "gemini-3.1-flash-lite");
-
-    // Subcase 8B: Context has NO userId (ctx.userId: null), but input carries a victim's userId
-    // Must reject with BILLING_CONTEXT_MISSING rather than charging the spoofed victim!
-    await assert.rejects(
-      async () => {
-        await LlmNode.execute(
-          {
-            prompt: "A landscape",
-            skills: ["system-safety"],
-            userId: "victim-attacker-spoofed-id",
-          },
-          {
-            runId: "run-spoof-no-context-user",
-            userId: null,
-          }
-        );
-      },
-      (err) => {
-        assert.strictEqual(err.code, "BILLING_CONTEXT_MISSING");
-        return true;
-      }
-    );
   });
 
   // ── TEST 9: authClient.getUserById and decoupled ElementAnalysisService (elementRepo + elementMediaRepo, zero workflowSync) ──

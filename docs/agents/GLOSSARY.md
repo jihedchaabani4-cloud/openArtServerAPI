@@ -1,13 +1,13 @@
 # apiOpenArt — Canonical Domain & Architectural Glossary
 
-Canonical domain and architectural vocabulary for all 7 isolated Business Systems in `apiOpenArt` (a headless `/v1` developer API platform).
+Canonical domain and architectural vocabulary for the 5 isolated Business Systems in `apiOpenArt` (a headless `/v1` developer API & Flow Engine platform).
 
 ---
 
 ## Architecture & Boundaries
 
 **Business System**:
-A self-contained black-box module in `src/systems/<system>/` (`generation`, `models`, `billing`, `workspace`, `identity`, `workflow-engine`, `flow-engine`) that exposes HTTP routes only through `public/api.js` (HTTP-facing systems only) and cross-system functions only through `public/tools.js`.
+A self-contained black-box module in `src/systems/<system>/` (`models`, `billing`, `workspace`, `identity`, `flow-engine`) that exposes HTTP routes only through `public/api.js` (HTTP-facing systems only) and cross-system functions only through `public/tools.js`.
 _Avoid_: Domain, service layer, microservice
 
 **Web Gateway (`public/api.js`)**:
@@ -46,21 +46,9 @@ _Avoid_: Asset, attachment, upload item
 A persistent, versioned creative container inside a Project that groups one or more `Media` items as ordered versions (`original`, `output`, `edit`) with a single selectable primary version, optional folder placement, and soft-delete Trash support.
 _Avoid_: Workflow, generation record, project item
 
-**Generation**:
-An asynchronous AI execution record tracking a client request, lifecycle status (`queued`, `processing`, `succeeded`, `failed`, `canceled`), and produced `Media` outputs via the unified `POST /v1/generations` entry point; image/video/edit operations target an `Asset`, while `character_sheet` targets a `Character`.
-_Avoid_: Workflow, job, task, asset
-
-**Workflow**:
-An immutable declarative V3 DAG blueprint inside `workflow-engine` (e.g., `image-generation-v3`, `character-sheet-v3`, `image-relight-v3`) defining execution steps and rules—never a stored user data container.
-_Avoid_: Asset, generation
-
-**Workflow Run**:
-A single ephemeral execution instance of a `Workflow` inside the stateless `workflow-engine` during a worker job.
-_Avoid_: Asset, generation history
-
-**Standalone Workflow Engine (`workflow-engine`) — DEPRECATED (Planned for Future Removal)**:
-Legacy System 6 (`src/systems/workflow-engine/`), a queue-free, database-free, domain-agnostic DAG executor governed by `Rule R18` that receives external capabilities solely through injected adapters. Frozen legacy scheduled to be removed in the future once remaining `generation` consumers cut over to System 7 (`Flow Engine`, `src/systems/flow-engine/`).
-_Avoid_: Job runner, generation service, active flow engine
+**Legacy Workflow Engine (`workflow-engine`) & Legacy Generation (`generation`) — REMOVED**:
+Retired legacy systems permanently deleted from the repository in favor of `Flow Engine` (`src/systems/flow-engine/`). Do not reintroduce.
+_Avoid_: Active workflow engine, legacy `/v1/generations`
 
 **Character**:
 A standalone persistent AI persona belonging to a Project with typed media relations (`sheet` or `detail`) managed purely by the `characters` Layer 2 peer module inside `workspace`, with zero queue-dispatch coupling; generating a new sheet runs through `Generation` (`POST /v1/generations`).

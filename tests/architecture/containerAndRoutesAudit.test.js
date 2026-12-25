@@ -22,7 +22,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
   const FOREIGN_FOLDER_ID = "00000000-0000-0000-0000-000000000088";
   const FOREIGN_CHAR_ID   = "00000000-0000-0000-0000-000000000031";
   const FOREIGN_ELEM_ID   = "00000000-0000-0000-0000-000000000041";
-  const FOREIGN_GEN_ID    = "00000000-0000-0000-0000-000000000051";
   const FOREIGN_TX_ID     = "00000000-0000-0000-0000-000000000061";
   const FOREIGN_USER_ID   = "00000000-0000-0000-0000-000000000005";
 
@@ -116,8 +115,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
   let origDbFoldersFindOwned;
   let origDbFoldersFindOwnedInProject;
   let origDbFoldersListByProject;
-  let origDbGenerationsFindOwnedById;
-  let origDbGenerationsFindById;
 
   let origSupabaseFrom;
   let origSupabaseAdminFrom;
@@ -233,13 +230,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       db.folders.findOwnedInProject = async () => null;
       db.folders.listByProject = async () => [];
     }
-
-    if (db?.generations) {
-      origDbGenerationsFindOwnedById = db.generations.findOwnedById;
-      origDbGenerationsFindById = db.generations.findById;
-      db.generations.findOwnedById = async () => null;
-      db.generations.findById = async () => null;
-    }
   });
 
   afterEach(() => {
@@ -279,10 +269,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       if (origDbFoldersFindOwned) db.folders.findOwned = origDbFoldersFindOwned;
       if (origDbFoldersFindOwnedInProject) db.folders.findOwnedInProject = origDbFoldersFindOwnedInProject;
       if (origDbFoldersListByProject) db.folders.listByProject = origDbFoldersListByProject;
-    }
-    if (db?.generations) {
-      if (origDbGenerationsFindOwnedById) db.generations.findOwnedById = origDbGenerationsFindOwnedById;
-      if (origDbGenerationsFindById) db.generations.findById = origDbGenerationsFindById;
     }
     if (origSupabaseFrom) {
       supabase.from = origSupabaseFrom;
@@ -491,20 +477,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     await assertV1ForeignNotFound(res, "POST /v1/elements/:id/analyze");
   });
 
-  // Generations (/v1/generations/:id/*)
-  it("TEST R4-31: GET /v1/generations/:id for foreign generation returns 404 not_found_error", async () => {
-    const res = await reqAlice(`/v1/generations/${FOREIGN_GEN_ID}`);
-    await assertV1ForeignNotFound(res, "GET /v1/generations/:id");
-  });
-
-  it("TEST R4-32: POST /v1/generations/:id/cancel for foreign generation returns 404 not_found_error", async () => {
-    const res = await reqAlice(`/v1/generations/${FOREIGN_GEN_ID}/cancel`, {
-      method: "POST",
-      body: JSON.stringify({}),
-    });
-    await assertV1ForeignNotFound(res, "POST /v1/generations/:id/cancel");
-  });
-
   // ── PART 2: Generic Automated Test — Walks Dumped Route Table & Asserts 100% Foreign Refusal Coverage ──
 
   it("TEST R4-GENERIC: Every authenticated route touching a resource ID has an explicit foreign-refusal test asserting 404/403", () => {
@@ -531,8 +503,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       "DELETE /v1/folders/:id",
       "GET /v1/folders/:id",
       "PATCH /v1/folders/:id",
-      "GET /v1/generations/:id",
-      "POST /v1/generations/:id/cancel",
       "DELETE /v1/media/:id",
       "GET /v1/media/:id",
       "DELETE /v1/projects/:id",

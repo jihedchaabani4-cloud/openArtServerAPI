@@ -13,7 +13,6 @@ import crypto from "node:crypto";
 import { z, envConfig } from "#shared";
 import { v1OpenApiRoutes as identityRoutes } from "#identity/api";
 import { v1OpenApiRoutes as workspaceRoutes } from "#workspace/api";
-import { v1OpenApiRoutes as generationRoutes } from "#generation/api";
 import { v1OpenApiRoutes as modelsRoutes } from "#models/api";
 
 const JSON_SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema";
@@ -27,7 +26,6 @@ const OPENAPI_TAGS = [
   { name: "Assets", description: "Versioned creative asset containers (`v1, v2, ...`) with explicit primary pin." },
   { name: "Characters", description: "Standalone characters with `sheet` and `detail` reference media." },
   { name: "Elements", description: "Standalone visual reference elements (flat max 6 images, explicit `is_cover`, Vision AI analyze)." },
-  { name: "Generations", description: "Unified asynchronous AI generation, editing, upscaling, and character-sheet queue." },
   { name: "Models", description: "Public AI model catalog, Draft 2020-12 input JSON Schemas, and static credit estimates." },
 ];
 
@@ -237,7 +235,6 @@ export function getAllV1OpenApiRoutes() {
   return [
     ...identityRoutes,
     ...workspaceRoutes,
-    ...generationRoutes,
     ...modelsRoutes,
   ];
 }

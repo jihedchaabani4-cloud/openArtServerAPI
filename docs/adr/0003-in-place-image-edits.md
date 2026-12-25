@@ -24,5 +24,5 @@ We made three architectural decisions:
 
 - **Single source of truth for edit target:** Rejecting client `media_id` eliminates cross-workflow media spoofing; every edit deterministically derives `source_media_id` from the authenticated owner's Workflow primary media.
 - **Explicit failure visibility & manual recovery:** Keeping a failed edit placeholder as `is_primary = true` ensures users see why an edit failed and can retry or switch back to the prior version via `PATCH /api/workflows/:id/primary-media` without losing earlier renders.
-- **Accurate compile-time edit billing:** Static `model: "nanobana_2"` and `operation: "edit"` in `imageRelightV3.js` and `imageAnglesV3.js`, paired with `ImageGenerateNode.estimateCost` in `imageGenerateNode.js`, ensure upfront credit holds match runtime `edit` route pricing even before `resolveRefsNode.js` executes.
+- **Accurate compile-time edit billing:** Static `model: "nanobana_2"` and `operation: "edit"` in `imageRelightV3.js` and `imageAnglesV3.js`, paired with `ImageGenerateNode.estimateCost` in `imageGenerateNode.js`, ensure upfront credit holds match runtime `edit` route pricing even before `resolveRefsNode.js` executes. <!-- no-check -->
 - **Clean model upgrades:** Upgrading the underlying edit model in the future is a single server-side workflow blueprint change with no client API contract break.

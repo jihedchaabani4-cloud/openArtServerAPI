@@ -3,28 +3,12 @@ import { createLogger, envConfig } from "#shared";
 
 const systemLogger = createLogger("system");
 
-// ─── System Public Gateways (Rules R10, R15, R19; ADR-0018/0019) ─────────────
+// ─── System Public Gateways (Rules R10, R15, R19, R21; ADR-0018/0019/0021) ──
 import {
     createWorkspaceSystem,
     createWorkspaceOwnershipResolvers,
     ensureDefaultProject,
-    resolveProjectId,
-    getMediaById,
-    getMediaUrls,
-    getAssetPrimaryMedia,
-    getCharacterPromptContext,
-    getElementPromptContext,
-    completeMedia,
-    persistExternalMedia,
-    markMediaFailed,
 } from "#workspace/tools";
-import {
-    GenerationRepository,
-    GenerationV1Service,
-    WorkflowDispatchService,
-    configureGeneration,
-} from "#generation/tools";
-import { configureWorkflowAdapters } from "#workflow-engine/tools";
 import { createFlowEngineSystem } from "#flow-engine/tools";
 import { runModel, validateModelInputs, getCatalog } from "#models/tools";
 import {
@@ -104,36 +88,20 @@ const workspace = createWorkspaceSystem({
     runModel,
 });
 
-// ─── DB (repository composition map: Workspace repos + GenerationRepository) ──
+// ─── DB (Workspace repository composition map) ───────────────────────────────
 export const db = {
     ...workspace.db,
-    generations: new GenerationRepository(),
 };
 
 /**
  * Builds the inverted per-resource-type ownership resolvers wired at the composition root.
- * Keeps System 5 (Identity) completely decoupled from foreign repositories and table schemas.
+ * Keeps Identity completely decoupled from foreign repositories and table schemas.
  */
 export function createOwnershipResolvers(targetDb) {
-    const getDb = () => targetDb || {};
     return {
         ...createWorkspaceOwnershipResolvers(targetDb),
-
-        async generation(id, userId) {
-            const d = getDb();
-            if (d.generations?.findOwnedById) {
-                return d.generations.findOwnedById(id, userId).catch(() => null);
-            }
-            if (d.generations?.findById) {
-                const record = await d.generations.findById(id).catch(() => null);
-                if (record && record.user_id === userId) return record;
-            }
-            return null;
-        },
     };
 }
-
-const resolveProjectIdHook = (params) => resolveProjectId(params);
 
 configureOwnershipResolvers(createOwnershipResolvers(db));
 configureIdentityHooks({
@@ -154,41 +122,6 @@ export const characterService = workspace.characterService;
 export const characterMediaService = workspace.characterMediaService;
 export const elementService = workspace.elementService;
 export const elementMediaService = workspace.elementMediaService;
-
-// ─── Standalone Workflow Engine Adapters & Generation Dispatcher ─────────────
-export const workflowAdapters = Object.freeze({
-    getCharacterPromptContext,
-    getElementPromptContext,
-    getMediaById,
-    getMediaUrls,
-    getAssetPrimaryMedia,
-    completeMedia,
-    persistExternalMedia,
-    assertOwns,
-    assertOwnsAny,
-});
-configureWorkflowAdapters(workflowAdapters);
-
-export const workflowDispatcher = new WorkflowDispatchService();
-
-export const generationV1Service = new GenerationV1Service({
-    db,
-    generationRepo: db.generations,
-    workflowDispatcher,
-    folderService,
-    resolveProjectId: resolveProjectIdHook,
-});
-
-configureGeneration({
-    generationV1Service,
-    generationRepo: db.generations,
-    workflowDispatcher,
-    resolveProjectId: resolveProjectIdHook,
-    markMediaFailed,
-    sweepStalePlaceholders: () => mediaWorkflowLifecycleService.sweepStalePlaceholders(),
-    workflowAdapters,
-    db,
-});
 
 // ─── Flow Engine Default Runtime Binding (ADR-0021 / ADR-0022) ───────────────
 export const flowEngine = createFlowEngineSystem({

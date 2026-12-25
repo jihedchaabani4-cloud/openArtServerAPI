@@ -18,8 +18,6 @@ import {
 } from "../../../src/systems/workspace/internal/characters/services/characterMediaDto.js";
 import { CHARACTER_MAX_DETAIL_MEDIA } from "../../../src/systems/workspace/internal/characters/services/CharacterMediaService.js";
 import { CrudServiceError } from "#shared";
-import { WorkflowDispatchService } from "#generation/tools";
-import { createWorkflowEngine } from "#workflow-engine/tools";
 import { supabase } from "#shared/db/supabase.js";
 import { configureOwnershipResolvers } from "#identity/tools";
 import { createOwnershipResolvers } from "../../../src/container.js";
@@ -1233,52 +1231,6 @@ describe("Sheet Generation real service layer tests — workflow_media integrity
     } finally {
       process.env.NODE_ENV = origEnv || "test";
       AssetMediaRepository.enableTestMemoryFallback();
-    }
-  });
-
-  it("5. Worker crash handler: marks ALL direct media in serverContext.mediaIds failed", async () => {
-    process.env.NODE_ENV = "test";
-    const { handleUseCaseWorkerFailure, useCaseWorker } = await import("../../../src/systems/generation/internal/workers/useCaseWorker.js");
-    await import("../../../src/container.js");
-    const { redisConnection, workerRedisConnection, rateLimitRedisConnection } = await import("#shared/redis");
-
-    const mediaTable = new Map();
-    const targetMediaId = "media-crash-idem-1";
-    const targetMediaId2 = "media-crash-idem-2";
-    mediaTable.set(targetMediaId, { id: targetMediaId, status: "processing" });
-    mediaTable.set(targetMediaId2, { id: targetMediaId2, status: "processing" });
-
-    const origMediaRepo = getMediaRepository();
-    const mockMediaRepo = {
-      updateFields: async (id, patch) => {
-        const existing = mediaTable.get(id) || { id };
-        const updated = { ...existing, ...patch };
-        mediaTable.set(id, updated);
-        return updated;
-      },
-    };
-    configureWorkspace({ mediaRepo: mockMediaRepo });
-
-    const mockMultiMediaJob = {
-      id: "job-crash-multi-1",
-      data: {
-        serverContext: {
-          workflowId: "wf-crash-multi-1",
-          mediaIds: [targetMediaId, targetMediaId2],
-        },
-      },
-    };
-
-    try {
-      await handleUseCaseWorkerFailure(mockMultiMediaJob, new Error("Crash"));
-      assert.equal(mediaTable.get(targetMediaId).status, "failed", "First media must be marked failed");
-      assert.equal(mediaTable.get(targetMediaId2).status, "failed", "ALL direct media in mediaIds must be marked failed");
-    } finally {
-      configureWorkspace({ mediaRepo: origMediaRepo });
-      await useCaseWorker?.close?.().catch(() => {});
-      await redisConnection?.quit().catch(() => redisConnection?.disconnect());
-      await workerRedisConnection?.quit().catch(() => workerRedisConnection?.disconnect());
-      await rateLimitRedisConnection?.quit().catch(() => rateLimitRedisConnection?.disconnect());
     }
   });
 });

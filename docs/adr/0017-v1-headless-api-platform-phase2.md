@@ -15,7 +15,7 @@ After Phase 1 migrated core entity & workspace endpoints onto `/v1/*`, three rem
 ## Decision
 
 1. **Durable `public.generations` Table & Wallet Hold Indexes (Migration `20261218000000`):**
-   - Created `public.generations` (exclusive System 1 owner via `src/systems/generation/internal/db/GenerationRepository.js`, Stage 1 & Rule R6 RLS locked to `service_role` only) with composite keyset cursor indexes, FK indexes, and `UNIQUE (user_id, idempotency_key)` for DB-level idempotency defense-in-depth.
+   - Created `public.generations` (exclusive System 1 owner via `src/systems/generation/internal/db/GenerationRepository.js`, Stage 1 & Rule R6 RLS locked to `service_role` only) with composite keyset cursor indexes, FK indexes, and `UNIQUE (user_id, idempotency_key)` for DB-level idempotency defense-in-depth. <!-- no-check -->
    - Added `idx_transactions_wallet_cursor` and partial index `idx_transactions_wallet_pending_debits` on `public.transactions` for O(log n) `held_credits` calculation.
 
 2. **Stripe-Grade 24h `Idempotency-Key` (`#shared/redis` & `src/api/v1/middleware/idempotency.js`):**
@@ -26,7 +26,7 @@ After Phase 1 migrated core entity & workspace endpoints onto `/v1/*`, three rem
 3. **Unified Async `/v1/generations` & Real Two-Phase Billing Settlement (System 1: `generation`):**
    - Sealed `#generation/api` to `generationsRouter` (`POST /v1/generations` -> `202 Accepted` + `Location`, `GET /v1/generations`, `GET /v1/generations/:id` + `Cache-Control: no-store` + `Retry-After: 2` while in-flight, `POST /v1/generations/:id/cancel`), retiring `imagesRouter` and `videoRouter`.
    - Enforced **hold-first billing** in `GenerationV1Service`: computes cost via `#workflow-engine/tools.calculateCost()` and calls `#billing/tools.reserveCredits()` *before* creating any `assets`, `media`, or `generations` rows (`402 insufficient_credits` with `{ required_credits, available_credits, shortfall_credits, currency }` and zero orphan rows).
-   - Wired real two-phase billing lifecycle in `useCaseWorker.js`: marks `processing`, runs 4-minute `.unref()` `extendHold` heartbeat, calls `settleCredits` + `markSucceeded` on completion, and `rollbackCredits` + `markMediaFailed` + `markFailed` on execution error or worker crash (with `FailedOpsService` fallback), without modifying a single line in `src/systems/workflow-engine/**` (`Rule R18`).
+   - Wired real two-phase billing lifecycle in `useCaseWorker.js`: marks `processing`, runs 4-minute `.unref()` `extendHold` heartbeat, calls `settleCredits` + `markSucceeded` on completion, and `rollbackCredits` + `markMediaFailed` + `markFailed` on execution error or worker crash (with `FailedOpsService` fallback), without modifying a single line in `src/systems/workflow-engine/**` (`Rule R18`). <!-- no-check -->
 
 4. **Models Discovery `/v1/models` (System 2: `models`):**
    - Added pure `src/systems/models/internal/schema/jsonSchemaMapper.js` emitting standard JSON Schema Draft 2020-12 (`$schema`, `properties`, `required`, `allOf` conditional `if`/`then` rules, `x-openart-resource-types`, zero provider leaks).

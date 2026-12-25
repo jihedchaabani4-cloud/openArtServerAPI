@@ -1,6 +1,6 @@
 # Run 2 Video Load Test Forensic Report (`ltmwu28yq8`)
 
-> **Scope:** End-to-end forensic analysis of the isolated 3-minute, 5-user live video generation load test (`POST /api/video/generated`, model `ltx_2_3_fast`) executed against an isolated API server (`index.js` on `PORT=5055`) and standalone BullMQ worker (`worker.js`).
+> **Scope:** End-to-end forensic analysis of the isolated 3-minute, 5-user live video generation load test (`POST /api/video/generated`, model `ltx_2_3_fast`) executed against an isolated API server (`index.js` on `PORT=5055`) and standalone BullMQ worker (`worker.js`). <!-- no-check -->
 > **Verification Status:** 100% of API server logs (`1,171` structured entries), worker logs (`1,085` structured entries), client manifest metrics (`150` HTTP attempts, `75` correlated jobs), and every `file:line` root-cause citation in `src/` and `supabase/migrations/` were independently verified against source and raw artifacts.
 
 ---
@@ -30,7 +30,7 @@
 | **Workload Pattern** | `5` synthetic users × `5` req/wave × `6` waves (`25` concurrent req every `30s`) = **`150` HTTP requests** over `3` minutes |
 | **Target Endpoint & Payload** | `POST http://localhost:5055/api/video/generated` (`model: ltx_2_3_fast`, `6s`, `13` credits/job = `1` cr `gemini-3.1-flash-lite` + `12` cr `ltx_2_3_fast`) |
 | **API Server Process** | Isolated `index.js` on `PORT=5055` (PID `43968`, terminated cleanly; existing `PORT=5000` dev server untouched) |
-| **Worker Process** | Standalone `worker.js` (PID `28324`, terminated cleanly; BullMQ queue `v2-workflow-jobs`, `concurrency: 10`) |
+| **Worker Process** | Standalone `worker.js` (PID `28324`, terminated cleanly; BullMQ queue `v2-workflow-jobs`, `concurrency: 10`) | <!-- no-check -->
 | **Runtime Environment** | `NODE_ENV=development`, `RATE_LIMIT_STORE` unset → `"memory"` (`src/shared/config/env.js:97-99`), `LOG_PRETTY` unset → `true` (`src/shared/logger/baseLogger.js:25-35`, `translateTime: "HH:MM:ss"` — **1-second timestamp precision** on intermediate logs; exact ms via `performance.now()` on HTTP/LLM/job completion logs), Upstash TLS Redis (`rediss://`), live Supabase GoTrue + PostgREST (`*.supabase.co`) |
 
 ### 1.3 Captured Forensic Artifacts
@@ -331,7 +331,7 @@ Every single `WARN` and `ERROR` entry in `worker.log` is accounted for (`26×3 +
 - **Symptom & Evidence:** `api-server.log` booted `WalletQueue` + `WalletWorker` (L68, L71), ran `expire-stale-holds` inside the HTTP API process (`02:15:02`, L5339), **and** registered `index.js`'s 10-minute `setInterval` stale-hold reaper (L14). Meanwhile `worker.log` booted its own 5-minute `Reaper` (L14–L21) **and** a second `WalletQueue` + `WalletWorker` (L22–L27).
 - **Root Cause (`file:line`):** Importing `#billing/tools` (`index.js:13`, `src/container.js:1-15` → `src/systems/billing/public/tools.js:44-49`) evaluates `src/systems/billing/internal/workers/walletWorker.js:353-412` as an import side effect, unconditionally starting a BullMQ worker and attaching `SIGINT`/`SIGTERM` `process.exit(0)` handlers inside the HTTP API process. Meanwhile `index.js:248-261` runs a separate `setInterval` reaper.
 - **Business Impact:** Violates API/worker process isolation, duplicates Redis polling and DB sweeps across every horizontal API replica, and can abruptly `process.exit(0)` the HTTP server before in-flight requests drain.
-- **Smallest-Clean Fix:** Replace the top-level auto-start in `walletWorker.js:353-412` with an explicit `startWalletWorker()` called solely from `worker.js`, and remove the redundant `setInterval` in `index.js:248-261`.
+- **Smallest-Clean Fix:** Replace the top-level auto-start in `walletWorker.js:353-412` with an explicit `startWalletWorker()` called solely from `worker.js`, and remove the redundant `setInterval` in `index.js:248-261`. <!-- no-check -->
 
 #### `P1-6`: Extra PostgREST Round-Trips on Every Rollback + Missing `transactions(wallet_id)` Index & RPC Hardening
 - **Symptom & Evidence:** During W3 batch 1 (`02:14:48–02:14:55`), all `10/10` worker slots stalled `5–7s` waiting for `wallet.hold.released` before unblocking together at `02:14:55`. Baseline rollback + media failure cleanup took `~400ms` per job.
@@ -364,7 +364,7 @@ Every single `WARN` and `ERROR` entry in `worker.log` is accounted for (`26×3 +
 3. **LTX `jobId` Overwrites BullMQ `jobId` in Log Context (`src/systems/models/internal/runtime/ltx/runner.js:283` + `src/shared/logger/index.js:43-46`):** Passing `{ jobId }` clobbers AsyncLocalStorage's BullMQ `jobId` on all `11` `[LTX] Job submitted — polling` entries, breaking log correlation. **Fix:** Rename the field to `providerJobId`.
 4. **1-Second Dev Log Precision (`src/shared/logger/baseLogger.js:25-35`):** `translateTime: "HH:MM:ss"` strips milliseconds in dev logs. **Fix:** Change to `translateTime: "HH:MM:ss.l"`.
 5. **Cold Catalog Cost Fan-Out (`src/systems/generation/internal/v3/nodes/base/mediaNodeHelpers.js:132`):** First `getModelConfig("ltx_2_3_fast")` evaluated pricing across 5 LTX models (`5` extra `models.cost.calculated` logs at `02:13:39` L694–L746). **Fix:** Resolve single-model config directly without computing costs for unrelated catalog entries.
-6. **Long-Tail LLM Call Guard (`38,918ms` outlier on `usecase-0a218efd-d311-47ef-ade5-38cf517f940f`):** A single hung Gemini prompt-expansion call pinned 10% of worker capacity for `43.3s`. **Fix:** Enforce a tight per-call `timeoutMs` (e.g., `15,000ms`) for fast prompt-expansion/safety LLM nodes in `videoGenerationV3.js`.
+6. **Long-Tail LLM Call Guard (`38,918ms` outlier on `usecase-0a218efd-d311-47ef-ade5-38cf517f940f`):** A single hung Gemini prompt-expansion call pinned 10% of worker capacity for `43.3s`. **Fix:** Enforce a tight per-call `timeoutMs` (e.g., `15,000ms`) for fast prompt-expansion/safety LLM nodes in `videoGenerationV3.js`. <!-- no-check -->
 
 ---
 
@@ -377,7 +377,7 @@ Despite 100% upstream provider exhaustion across both Gemini and LTX, every core
 3. **Zero Zombie Media (`0` Stuck `processing` Rows):** Every failed job executed `markMediaFailed` cleanly before finishing. Polling settled `75/75` media rows within `+1s` of the 3-minute load window (`success = 0`, `failed = 75`, `processing = 0`).
 4. **Zero Cross-User Leaks (`crossUserLeaks = 0`):** Every project, workflow, media row, credit hold, and rollback stayed strictly isolated to its owning user across all 5 concurrent tenants.
 5. **Working Per-Route Circuit Breakers with Single-Flight `HALF-OPEN` Probing:** Both `ltx_2_3_fast` and `gemini_3_1_flash_lite` tripped `OPEN` cleanly on consecutive failure #5, shielding upstream providers from `51` redundant calls (`26` LTX + `25` Gemini). After LTX's `60s` cooldown expired, `CircuitBreakerRegistry` admitted exactly **one** `HALF-OPEN` canary (`usecase-cf6c3846-992e-411b-898b-119a934e18ab` at `02:14:47`) while holding concurrent jobs back, and re-opened cleanly when the canary failed.
-6. **Stable Standalone `worker.js` & Clean Concurrency Accounting:** `worker.js` connected cleanly to Upstash TLS Redis (`v2-workflow-jobs`), saturated all `10/10` concurrency slots across every active wave, suffered `0` worker crashes or Redis disconnects, and leaked `0` active slots.
+6. **Stable Standalone `worker.js` & Clean Concurrency Accounting:** `worker.js` connected cleanly to Upstash TLS Redis (`v2-workflow-jobs`), saturated all `10/10` concurrency slots across every active wave, suffered `0` worker crashes or Redis disconnects, and leaked `0` active slots. <!-- no-check -->
 
 ---
 

@@ -1,4 +1,4 @@
-# apiOpenArt — Strict Architecture Rules (`R1`–`R19`) & Operational Protocols
+# apiOpenArt — Strict Architecture Rules (`R1`–`R21`) & Operational Protocols
 
 > **Canonical Location:** `docs/architecture/ARCHITECTURE_RULES.md`  
 > **Mechanical Enforcer:** `scripts/arch-check.cjs` + `scripts/gate.cjs`  
@@ -6,7 +6,7 @@
 
 ---
 
-## 1. Automated Rules Enforced by `scripts/arch-check.cjs` (`R1`–`R19`)
+## 1. Automated Rules Enforced by `scripts/arch-check.cjs` (`R1`–`R21`)
 
 | Rule ID | Rule Name | Exact Requirement & What Fails the Build |
 | :--- | :--- | :--- |
@@ -24,20 +24,22 @@
 | **R12** | **Database & Storage SDK Confinement** | `@supabase/supabase-js` and `#shared/db/supabase.js` may **only** be imported inside `src/shared/db/supabase.js`, `src/systems/*/internal/(<module>/)?db/**`, and `src/systems/*/internal/(<module>/)?storage/**` (nested `<module>` excludes standard non-module folders `services`, `controllers`, `db`, `storage`, `ingestion`, `workers`, `middleware`). |
 | **R13** | **Express & Web Framework Confinement** | `express`, `multer`, and `cookie-parser` may only be imported inside `index.js`, `src/api/**`, `src/systems/*/public/api.js`, and `src/systems/*/internal/(<module>/)?middleware/**` (with HTTP `req`/`res` handling additionally confined to `src/systems/*/internal/(<module>/)?controllers/**`). Never import web frameworks or pass `req`/`res` into `public/tools.js`, `internal/<module>/tools.js`, or `internal/(<module>/)?services/**`. |
 | **R14** | **Zero Static or Dynamic Import Cycles** | Tarjan's Strongly Connected Components (SCC) detector scans all static and dynamic `import`/`require` edges across `src/` (both file-level and system-level). Any cycle fails the build immediately. |
-| **R15** | **Strict `package.json` `#imports` Gateways** | Every entry in `package.json#imports` must map cleanly to `#shared`, `#shared/redis`, `#shared/db/supabase.js`, or `./src/systems/<system>/public/{api,tools}.js` across the 6 canonical systems (`generation`, `models`, `billing`, `workspace`, `identity`, `workflow-engine`). Wildcard aliases exposing `internal/` are forbidden. |
-| **R16** | **Zero Outbound Legacy Imports** | Files inside `src/systems/<system>/**` may only import from their own folder, `#shared`, `#shared/redis` (except `workflow-engine` and `workspace`), `#<other_system>/tools`, `#<other_system>/api`, or npm packages. Importing from outside paths is forbidden. |
+| **R15** | **Strict `package.json` `#imports` Gateways** | Every entry in `package.json#imports` must map cleanly to `#shared`, `#shared/redis`, `#shared/db/supabase.js`, or `./src/systems/<system>/public/{api,tools}.js` across the 5 active systems (`models`, `billing`, `workspace`, `identity`, `flow-engine`). Wildcard aliases exposing `internal/` are forbidden. |
+| **R16** | **Zero Outbound Legacy Imports** | Files inside `src/systems/<system>/**` may only import from their own folder, `#shared`, `#shared/redis` (except `workspace`), `#<other_system>/tools`, `#<other_system>/api`, or npm packages. Importing from outside paths is forbidden. |
 | **R17** | **Canonical Directory Lock** | No top-level code directories (`controllers/`, `routes/`, `lib/`, `middleware/`, `services/`, `utils/`) or unauthorized `src/` subdirectories (`src/domain/`, `src/platform/`, `src/db/`, `src/models/`, `src/v2/`, `src/use-cases/`, `src/infrastructure/`, `src/runtime/`, `src/errors/`, `src/config/`, `src/queue/`, `src/workers/`) may exist. All code in `src/` must reside in `src/api/`, `src/shared/`, `src/systems/`, or `src/container.js`. |
-| **R18** | **Standalone `workflow-engine` Closed Allowlist** | Enforces a closed positive import allowlist inside `src/systems/workflow-engine/**`: `internal/core/**` may import ONLY `#shared`, `node:*`, and intra-system relative paths; `internal/skills/**` may also import `"yaml"`; all other `workflow-engine/**` files may import ONLY `#shared`, `#models/tools`, `node:*`, and intra-system relative paths. `#shared/redis`, `bullmq`, `ioredis`, `redis`, `@upstash/redis`, peer domain systems, and provider SDKs are strictly forbidden. |
-| **R19** | **Standalone `workspace` Closed Allowlist (`ADR-0019`)** | Enforces a closed positive import allowlist inside `src/systems/workspace/**`: permits ONLY `node:*`, intra-system relative paths (governed by `R10`/`R11`/`R14`), `#shared`, `#shared/db/supabase.js` (strictly inside `internal/<mod>/db/**`), `express` (strictly inside `public/api.js`), `multer` (strictly inside `internal/media/middleware/**`), and `sharp` (strictly inside `internal/media/{ingestion,services}/**`). Zero `#identity/*`, `#models/*`, `#generation/*`, `#billing/*`, `#workflow-engine/*`, `#shared/redis`, or AI/queue SDKs. |
+| **R18** | **Retired Legacy `workflow-engine` Allowlist** | Retained in `scripts/arch-check.cjs` as a guardrail against reintroducing an impure `workflow-engine`; legacy `workflow-engine` and `generation` have been permanently removed in favor of `flow-engine`. |
+| **R19** | **Standalone `workspace` Closed Allowlist (`ADR-0019`)** | Enforces a closed positive import allowlist inside `src/systems/workspace/**`: permits ONLY `node:*`, intra-system relative paths (governed by `R10`/`R11`/`R14`), `#shared`, `#shared/db/supabase.js` (strictly inside `internal/<mod>/db/**`), `express` (strictly inside `public/api.js`), `multer` (strictly inside `internal/media/middleware/**`), and `sharp` (strictly inside `internal/media/{ingestion,services}/**`). Zero `#identity/*`, `#models/*`, `#billing/*`, `#flow-engine/*`, `#shared/redis`, or AI/queue SDKs. |
+| **R20** | **Public-Seam-Only System Tests (`ADR-0020`)** | Active `tests/systems/<system>/**` suites must import only `#<system>/api`, `#<system>/tools`, `#shared`, and `tests/helpers/*` (zero `internal/**`, `src/container.js`, `fs.readFileSync`, or `process.exit`). |
+| **R21** | **Isolated Tools-Only `flow-engine` Purity & DB Boundary (`ADR-0021`)** | Forbids `public/api.js`, `internal/controllers/**`, `internal/middleware/**`, `express`, and static peer-system imports anywhere inside `src/systems/flow-engine/**`; keeps `internal/{schema,core,nodes}/**` 100% pure (zero Redis/BullMQ/Supabase); confines `internal/db/**` imports strictly to `RunHistoryService.js` and `public/tools.js`. |
 
 ---
 
 ## 2. How to Write a New Service or Feature (Step-by-Step Rules)
 
 ### A. Rules for `internal/(<module>/)?services/`
-1. **Single Responsibility:** Each service file handles one coherent domain concern (e.g., `WalletService.js`, `FolderService.js`, `WorkflowDispatchService.js`).
+1. **Single Responsibility:** Each service file handles one coherent domain concern (e.g., `WalletService.js`, `FolderService.js`, `FlowManagerService.js`).
 2. **Pure DTO Inputs & Outputs:** Service methods receive plain objects (`{ userId, projectId, name }`) and return plain objects. They never read `req.headers` or call `res.status()`.
-3. **Dependency Injection Ready:** Use the system/module `serviceAccessor.js` or constructor injection (`createWorkspaceSystem`) so unit tests can pass in-memory stubs without mocking globals.
+3. **Dependency Injection Ready:** Use the system/module `serviceAccessor.js` or constructor injection (`createWorkspaceSystem`, `createFlowEngineSystem`) so unit tests can pass in-memory stubs without mocking globals.
 4. **Structured Logging:** Instantiate a module logger via `const logger = createLogger('system:serviceName')` from `#shared`.
 
 ### B. Rules for `internal/(<module>/)?controllers/` and `public/api.js`
@@ -53,21 +55,15 @@
 
 ---
 
-## 3. Mandatory Generation Intake, Dispatch & Worker Lifecycle Protocol
+## 3. Flow Engine Intake, Queue Dispatch & Worker Lifecycle Protocol (`ADR-0021` / `ADR-0022`)
 
-Every generation flow coordinated by `src/systems/generation/` and executed by `src/systems/workflow-engine/` obeys a strict two-phase separation:
+Every Flow run executed by `src/systems/flow-engine/` obeys a strict separation between backend intake and dedicated worker execution:
 
-### Phase 1: Synchronous Intake & Queue Dispatch (`GenerationV1Service.js` + `WorkflowDispatchService.js`)
-1. **Verify Ownership & Inputs (1x Fail-Fast Gate):** Validate request contracts, ban raw HTTP URLs, verify user ownership of project, asset, character, references, media params, elements, and inline prompt tags via `#identity/tools`, and validate model parameters via `#models/tools`.
-2. **Create Pending Media Placeholder & Generation Row:** Atomically persist the `asset` container (or character `sheet` link via `createCharacterSheetPlaceholderAtomic`) and single `processing` `media` placeholder via `#workspace/tools`, then insert the `queued` row in `public.generations`.
-3. **Fail-Fast Validation & Protected Queue Dispatch:** Call `WorkflowDispatchService.dispatch(...)`, which validates the workflow & required inputs via `#workflow-engine/tools` `verifyInput()` and enqueues 1 job into BullMQ (`workflow-jobs`) with bounded retry backoff.
-   - **Single-Owner Compensation on Dispatch Failure:** If enqueueing fails, `WorkflowDispatchService` throws `GenerationQueueDispatchError` (503) without firing ambient hooks; `GenerationV1Service` marks the pending placeholder and generation row `failed`.
+### Phase 1: Backend Intake & Queue Dispatch (`backendTools` -> `FlowManagerService.js`)
+1. **Validate & Snapshot:** `backendTools.validateFlow` / `backendTools.startRun` parses Flow Document v1 via Zod, rejects unknown or disallowed `system` nodes (`allowSystemNodes = false` default), rejects cycles/fan-in and forward expression references, and freezes a start-time `structuredClone` snapshot.
+2. **Dual-Layer Idempotency & Live Status:** Checks Redis (`ActiveRunsStore.js`) and `public.flow_runs` (`RunHistoryService.js`) for duplicate `(userId, idempotencyKey)`, writes a lightweight Redis Hash (`EXPIRE`), inserts a `pending` row, and enqueues `{ runId, userId, snapshot, input }` into BullMQ `flow-runs` (`attempts: 1`, `removeOnComplete: true`, `removeOnFail: true`).
+3. **Compensation on Enqueue Failure:** Releases the idempotency key, deletes the Redis live key, and marks the pending row `failed` cleanly.
 
-### Phase 2: Asynchronous Worker Execution (`useCaseWorker.js` -> `#workflow-engine/tools`)
-1. **Fresh Engine Per Job:** For each pulled BullMQ job (`concurrency: envConfig.useCaseWorkerConcurrency` [default `6`], `lockDuration: 300_000`, `lockRenewTime: 60_000`, `stalledInterval: 60_000`, `maxStalledCount: 0`), `useCaseWorker.js` calls `createWorkflowEngine({ adapters: workflowAdapters, onFailure })` from `#workflow-engine/tools` and runs `engine.runWorkflow(...)`.
-2. **Pure In-Process DAG Execution:** `ExecutionEngine` verifies required adapters pre-Wave-1, creates an isolated `JobExecutionContext` (disposed in `finally`), and runs topological waves via `WorkflowExecutor` (single-attempt fail-fast, zero retries).
-3. **On Success:** `base.save_media` persists the output via the injected media adapter (`persistExternalMedia` / `completeMedia`) and marks the placeholder `success`.
-4. **On Error or Crash:**
-   - Inside `runWorkflow`: `ExecutionEngine` sanitizes the error neutrally, attaches `err.errorReport`, and invokes the job's `onFailure` handler (`createGenerationFailureHandler({ markMediaFailed })`), which formats client-safe copy via Generation's `sanitizeClientError` and marks ONLY `serverContext.mediaIds` as `failed`.
-   - Unhandled worker crash (no `err.errorReport`): `handleUseCaseWorkerFailure` runs the same `createGenerationFailureHandler`.
-   - Process hard-kill (OOM/SIGKILL): `worker.js` runs `MediaWorkflowLifecycleService.sweepStalePlaceholders()` periodically to recover stale `processing` placeholders.
+### Phase 2: Dedicated Worker Execution (`flow-worker.js` -> `workerTools.startFlowWorker()`)
+1. **Fresh Isolated Executor Per Run:** `flow-worker.js` consumes BullMQ `flow-runs` (`concurrency: 3–6`, `maxStalledCount: 0` — never replays crashed runs) and spawns a fresh `FlowExecutor` per run with intermediate `runData` held strictly in Worker RAM and cleared 100% in `finally`.
+2. **Write-Only History & Race-Free Cleanup:** `FlowExecutor` records compact `<= 64 KB` `final_output` and `node_summaries` (zero prompts/inputs/intermediates) through `RunHistoryService.asWriteOnlyPort()` before deleting the Redis live status key; `StuckRunSweeperService.js` marks runs stuck `running` beyond 30 minutes as `failed`.

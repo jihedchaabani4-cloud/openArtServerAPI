@@ -6,7 +6,6 @@ import { runReservationReaper, settleCredits, startWalletWorker, stopWalletWorke
 import { WalletService } from "../../../src/systems/billing/internal/services/WalletService.js";
 import { reconcileExpiredHolds, handleExpireStaleHolds } from "../../../src/systems/billing/internal/services/ReservationReaperService.js";
 import { walletWorker } from "../../../src/systems/billing/internal/workers/walletWorker.js";
-import { SaveMediaNode } from "../../../src/systems/workflow-engine/internal/nodes/index.js";
 import { db, mediaWorkflowLifecycleService } from "../../../src/container.js";
 import { MediaWorkflowLifecycleService, AssetMediaRepository, AssetMediaService } from "#workspace/tools";
 
@@ -66,53 +65,6 @@ describe("Reservation Reaper Race & Hold Heartbeat Boundary Tests (Task T10 / BU
       /Cannot extend hold in status "committed"/,
       "Cannot extend a non-held reservation"
     );
-  });
-
-  it("TEST 2: SaveMediaNode must NEVER overwrite a terminal 'failed' placeholder (prevent free media resurrection)", async () => {
-    const workflowId = "wf-race-test-2";
-    const targetStepId = "video_generation";
-
-    // Media was already reaped and marked failed
-    const mediaList = [
-      {
-        id: "media-reaped-1",
-        workflow_id: workflowId,
-        step_id: targetStepId,
-        status: "failed",
-        error_message: "Generation execution timed out. Your credits have been refunded.",
-      },
-    ];
-
-    db.media.findByWorkflow = async (wfId) => mediaList.filter((m) => m.workflow_id === wfId);
-    db.media.findById = async (id) => mediaList.find((m) => m.id === id) || null;
-    db.media.updateMedia = async (id, patch) => {
-      updatedCalls.push({ id, ...patch });
-      return { id, ...patch };
-    };
-
-    await assert.rejects(
-      async () => {
-        await SaveMediaNode.execute(
-          {
-            media_id: "media-reaped-1",
-            asset_url: "https://storage.example.com/free-video.mp4",
-          },
-          { db, mediaRepository: db.media }
-        );
-      },
-      (err) => {
-        assert.ok(
-          err.code === "HOLD_EXPIRED" || err.code === "PERSISTENCE_FAILED",
-          `Expected HOLD_EXPIRED or PERSISTENCE_FAILED, got ${err.code}`
-        );
-        return true;
-      },
-      "SaveMediaNode must refuse to overwrite a 'failed' placeholder"
-    );
-
-    // Verify media record was NEVER updated to success/completed
-    const completedUpdate = updatedCalls.find((c) => c.status === "success" || c.status === "completed");
-    assert.strictEqual(completedUpdate, undefined, "Media status must NEVER be resurrected to success");
   });
 
   it("TEST 4: Settling an expired/released hold throws cleanly without crashing process", async () => {

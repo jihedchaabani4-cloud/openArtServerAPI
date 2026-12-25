@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-09
-- **Supersedes / Updates:** Updates `docs/adr/0009-multimodal-media-audio-and-metadata.md`, `docs/adr/0011-assets-deleted-at-soft-delete-and-elements-pluralization.md`, `docs/adr/0012-consolidate-media-bearing-entities-into-media-system.md`, `docs/adr/0014-media-peer-modules-and-media-tools-boundary.md`, `docs/architecture/SYSTEMS_ARCHITECTURE.md`, `docs/architecture/ARCHITECTURE_RULES.md`, `docs/architecture/GENERATION_SYSTEM_ARCHITECTURE.md`, and `docs/agents/GLOSSARY.md`
+- **Supersedes / Updates:** Updates `docs/adr/0009-multimodal-media-audio-and-metadata.md`, `docs/adr/0011-assets-deleted-at-soft-delete-and-elements-pluralization.md`, `docs/adr/0012-consolidate-media-bearing-entities-into-media-system.md`, `docs/adr/0014-media-peer-modules-and-media-tools-boundary.md`, `docs/architecture/SYSTEMS_ARCHITECTURE.md`, `docs/architecture/ARCHITECTURE_RULES.md`, `docs/architecture/GENERATION_SYSTEM_ARCHITECTURE.md`, and `docs/agents/GLOSSARY.md` <!-- no-check -->
 
 ## Context
 

@@ -32,7 +32,7 @@ We executed an Expandâ€“Contract consolidation reducing `src/systems/` from
 3. **Unified Public Gateways & Contract Cleanup:**
    - `#media/api` (`src/systems/media/public/api.js`) exposes `mediaIngestRouter`, `assetsRouter`, `workflowsRouter` (Assets CRUD), `charactersRouter`, `elementRoutes`, and `createUploadMiddleware`. <!-- no-check -->
    - `#media/tools` (`src/systems/media/public/tools.js`) exposes all core media, asset, character, and element public services, repositories, DTO tools, and error classes. <!-- no-check -->
-   - `#generation/tools` (`src/systems/generation/public/tools.js`) contracts to a sealed 5-export surface (`WorkflowDispatchService`, `GenerationService`, `GenerationRequestService`, `configureGeneration`, `startGenerationWorker`), and `#generation/api` (`src/systems/generation/public/api.js`) keeps only Generation's own routes with zero duplicate Asset CRUD mounts.
+   - `#generation/tools` (`src/systems/generation/public/tools.js`) contracts to a sealed 5-export surface (`WorkflowDispatchService`, `GenerationService`, `GenerationRequestService`, `configureGeneration`, `startGenerationWorker`), and `#generation/api` (`src/systems/generation/public/api.js`) keeps only Generation's own routes with zero duplicate Asset CRUD mounts. <!-- no-check -->
    - Removed legacy `src/systems/characters/` and `src/systems/elements/` folders and removed `#characters/*` and `#elements/*` from `package.json#imports`.
 
 ## Alternatives Considered

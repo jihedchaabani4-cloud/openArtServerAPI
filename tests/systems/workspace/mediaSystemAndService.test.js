@@ -1323,44 +1323,6 @@ describe("D2.6 — Media Ratio & Dimension Preservation Boundary Tests", () => {
     assert.equal(calculateAspectRatio(800, 600), "4:3");
   });
 
-  it("TEST 6: SaveMediaNode preserves placeholder dimensions when provider asset lacks width/height", async () => {
-    const { SaveMediaNode } = await import("../../../src/systems/workflow-engine/internal/nodes/index.js");
-    const { completeMedia } = await import("#workspace/tools");
-
-    let updatedMedia = null;
-    const mockDb = {
-      media: {
-        findById: async (id) => ({
-          id,
-          workflow_id: "wf-test-run",
-          status: "processing",
-          width: 1344,
-          height: 768,
-        }),
-        updateMedia: async (id, fields) => {
-          updatedMedia = { id, ...fields };
-          return updatedMedia;
-        },
-      },
-    };
-
-    await SaveMediaNode.execute(
-      {
-        media_id: "placeholder-1",
-        asset_url: "https://cdn.example.com/video.mp4",
-        metadata: {}, // width and height omitted
-      },
-      {
-        db: mockDb,
-        completeMedia,
-      }
-    );
-
-    assert.ok(updatedMedia, "Expected updateMedia to be called");
-    assert.equal(updatedMedia.width, 1344);
-    assert.equal(updatedMedia.height, 768);
-  });
-
   it("TEST 7: CharacterMediaService uploadDetailMedia preserves ingested 16:9 dimensions via resolveMediaMetadata", async () => {
     const { CharacterMediaService } = await import("#workspace/tools");
 

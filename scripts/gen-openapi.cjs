@@ -36,7 +36,6 @@ const TAG_FOLDER_ORDER = [
   ['Characters', '07. Characters'],
   ['Elements', '08. Elements'],
   ['Models', '09. Models'],
-  ['Generations', '10. Generations'],
 ];
 
 const PARAM_VAR_DEFAULTS = {
@@ -54,7 +53,6 @@ const TAG_ID_VAR_MAP = {
   Assets: '{{asset_id}}',
   Characters: '{{character_id}}',
   Elements: '{{element_id}}',
-  Generations: '{{generation_id}}',
   Models: '{{model_key}}',
 };
 
@@ -68,11 +66,6 @@ const CAPTURE_VAR_BY_OP = {
   ],
   createCharacter: [{ path: 'data.id', varName: 'character_id' }],
   createElement: [{ path: 'data.id', varName: 'element_id' }],
-  createGeneration: [
-    { path: 'data.id', varName: 'generation_id' },
-    { path: 'data.asset_id', varName: 'asset_id' },
-    { path: 'data.media_id', varName: 'media_id' },
-  ],
 };
 
 function expressPathToOpenApi(expressPath) {
@@ -304,7 +297,6 @@ function buildPostmanCollection(spec) {
       { key: 'asset_id', value: '', type: 'string' },
       { key: 'character_id', value: '', type: 'string' },
       { key: 'element_id', value: '', type: 'string' },
-      { key: 'generation_id', value: '', type: 'string' },
       { key: 'model_key', value: 'nano_banana_2_1', type: 'string' },
     ],
     item: Array.from(folderMap.values()).filter((f) => f.item.length > 0),
@@ -324,7 +316,6 @@ function buildLocalPostmanEnvironment() {
       { key: 'asset_id', value: '', type: 'default', enabled: true },
       { key: 'character_id', value: '', type: 'default', enabled: true },
       { key: 'element_id', value: '', type: 'default', enabled: true },
-      { key: 'generation_id', value: '', type: 'default', enabled: true },
       { key: 'model_key', value: 'nano_banana_2_1', type: 'default', enabled: true },
     ],
     _postman_variable_scope: 'environment',

@@ -12,14 +12,13 @@ Creating new top-level code directories (such as `controllers/`, `routes/`, `lib
 ```text
 apiOpenArt/
 ├── index.js                          # Process 0: HTTP API Server bootstrap (Express, /health, /ready, /v1/*)
-├── worker.js                         # Process 1: Generation Worker bootstrap (billing worker dormant per ADR-0018)
-├── flow-worker.js                    # Process 2: Dedicated Flow Engine Worker bootstrap (workerTools.startFlowWorker)
+├── flow-worker.js                    # Process 1: Dedicated Flow Engine Worker bootstrap (workerTools.startFlowWorker)
 ├── package.json                      # Subpath imports (#shared, #shared/redis, #<system>/api, #<system>/tools)
 ├── arch-baseline.json                # Must ALWAYS remain {} (0 violations)
 ├── CLAUDE.md / AGENTS.md             # This file — Master Agent Instructions
 ├── docs/
 │   ├── architecture/
-│   │   ├── SYSTEMS_ARCHITECTURE.md   # Deep guide to the 7 Business Systems & internal services
+│   │   ├── SYSTEMS_ARCHITECTURE.md   # Deep guide to the 5 Business Systems & internal services
 │   │   └── ARCHITECTURE_RULES.md     # Complete specification of Rules R1–R21 & protocols
 │   └── agents/
 │       ├── GLOSSARY.md               # Canonical domain & architectural vocabulary
@@ -37,14 +36,12 @@ apiOpenArt/
     │   ├── logger/                   # Pino structured logger + AsyncLocalStorage context
     │   ├── redis/                    # Lazy Redis connections (#shared/redis, lazyConnect: true)
     │   └── utils/                    # Pure helpers (pathUtils, templateUtils, mediaTypeUtils, mediaReferenceUtils, ratioUtils, cursor, validateSchema)
-    └── systems/                      # The 7 Isolated Black-Box Business Systems
-        ├── generation/               # System 1: Generation Intake, Queue Dispatch & BullMQ Worker
-        ├── models/                   # System 2: Models Management (pure stateless provider/pricing kernel; unified runModel ONLY)
-        ├── billing/                  # System 3: Billing & Wallet (dormant/unwired per ADR-0018)
-        ├── workspace/                # System 4: Standalone-Portable Workspace — Data, Media & Organization (Rule R19, ADR-0019)
-        ├── identity/                 # System 5: Identity & Security
-        ├── workflow-engine/          # System 6: [DEPRECATED — PLANNED FOR REMOVAL] Legacy queue-free DAG engine (Rule R18)
-        └── flow-engine/              # System 7: Active Isolated Tools-Only Flow Engine (Rule R21, ADR-0021/0022)
+    └── systems/                      # The 5 Isolated Black-Box Business Systems
+        ├── models/                   # Models Management (pure stateless provider/pricing kernel; unified runModel ONLY)
+        ├── billing/                  # Billing & Wallet (dormant/unwired per ADR-0018)
+        ├── workspace/                # Standalone-Portable Workspace — Data, Media & Organization (Rule R19, ADR-0019)
+        ├── identity/                 # Identity & Security
+        └── flow-engine/              # Active Isolated Tools-Only Flow Engine (Rule R21, ADR-0021/0022)
 ```
 
 ---
@@ -65,7 +62,7 @@ src/systems/<system>/
     └── errors.js         # Single unified file for all system-specific AppError subclasses
 ```
 
-*(Systems with specialized engines or nested feature modules include dedicated internal subfolders such as `workspace/internal/{media,projects,folders,characters,elements,assets,trash}`, `flow-engine/internal/{schema,core,nodes,services,workers,db}`, `workflow-engine/internal/{core,nodes,skills,workflows}`, `generation/internal/workers`, `models/internal/{registry,execution,runtime,manifests,pricing,mapping,schema}`, `billing/internal/workers`, or `identity/internal/middleware`.)*
+*(Systems with specialized engines or nested feature modules include dedicated internal subfolders such as `workspace/internal/{media,projects,folders,characters,elements,assets,trash}`, `flow-engine/internal/{schema,core,nodes,services,workers,db}`, `models/internal/{registry,execution,runtime,manifests,pricing,mapping,schema}`, `billing/internal/workers`, or `identity/internal/middleware`.)*
 
 ---
 
@@ -87,14 +84,14 @@ src/systems/<system>/
    All code inside `src/systems/**` and `src/shared/**` is self-contained. Never create files or folders outside `src/{api,shared,systems}`.
 8. **Environment Variables & Logging (`Rule R2` & `Rule R3`):**
    Never use `console.log`/`console.warn`/`console.error` (use `createLogger` from `#shared`). Never read `process.env` directly in services or controllers (use `envConfig` from `#shared`).
-9. **Dormant Billing (`ADR-0018`) & Media Zombie Protection:**
-   System 3 (`billing`) stays intact in the repo but unwired from runtime until re-enabled. Unified generation intake (`GenerationV1Service`) creates pending media via `#workspace/tools`, inserts `public.generations`, dispatches via `WorkflowDispatchService`, and compensates immediately if persistence or dispatch fails; `useCaseWorker` executes via `#workflow-engine/tools` with `createGenerationFailureHandler` marking only `serverContext.mediaIds` `failed` on execution failure or crash, backed by `sweepStalePlaceholders` in `generation` worker.
+9. **Dormant Billing (`ADR-0018`):**
+   `billing` stays intact in the repo but unwired from runtime until re-enabled.
 10. **Zero Ratchet Tolerance (`arch-baseline.json` = `{}`):**
     `arch-baseline.json` and `arch-exceptions.json` must remain completely empty (`0` violations). Never add exceptions to silence a rule violation.
 11. **Unified `#models/tools` Execution (`runModel` ONLY — `executeLLM` & `executeGeneration` Removed):**
-    `executeLLM` and `executeGeneration` have been **permanently removed** from `#models/tools`. System 2 (`models`) exposes ONE unified model execution function — **`runModel({ modelId, prompt, systemPrompt, params, maxTokens, images, jsonMode, references, userId, timeoutMs, abortSignal })`** — across every model domain (LLM, Vision, Image, Video). Every caller and node chooses its model explicitly via `modelId` and invokes `runModel`. Never reintroduce, import, or reference `executeLLM` or `executeGeneration`.
-12. **Legacy `workflow-engine` Deprecation & Planned Future Removal:**
-    System 6 (`src/systems/workflow-engine/`) is **DEPRECATED and planned to be removed in the future** once existing `generation` consumers migrate to System 7 (`src/systems/flow-engine/`, `#flow-engine/tools`, dedicated worker `flow-worker.js`). Do **NOT** add new flow/node/orchestration features to `src/systems/workflow-engine/` — build all new flow capabilities inside `src/systems/flow-engine/` (using `backendTools` for backend validate+enqueue and `workerTools` inside `flow-worker.js` for execution) and treat `workflow-engine` strictly as frozen legacy slated for future deletion.
+    `executeLLM` and `executeGeneration` have been **permanently removed** from `#models/tools`. `models` exposes ONE unified model execution function — **`runModel({ modelId, prompt, systemPrompt, params, maxTokens, images, jsonMode, references, userId, timeoutMs, abortSignal })`** — across every model domain (LLM, Vision, Image, Video). Every caller and node chooses its model explicitly via `modelId` and invokes `runModel`. Never reintroduce, import, or reference `executeLLM` or `executeGeneration`.
+12. **Legacy `workflow-engine` & `generation` Permanently Removed — Build Exclusively on `flow-engine`:**
+    Legacy `workflow-engine`, legacy `generation`, and the old root worker have been **permanently removed**. Build all flow, node, and AI generation orchestration strictly inside `src/systems/flow-engine/` (`#flow-engine/tools`: `backendTools` for backend list/validate/enqueue/status, `workerTools` inside `flow-worker.js` for execution, `historyTools` for history, `directTools` for in-process runs). Never reintroduce `workflow-engine`.
 
 ---
 
@@ -103,7 +100,7 @@ src/systems/<system>/
 Tests mirror `src/` 1:1. Never create flat micro-ticket test files or `fs.readFileSync` source-inspection tests:
 - `tests/architecture/` — Tests for `scripts/arch-check.cjs` (`archRules.test.js`), OpenAPI/Postman parity (`openapiDocsAndPostman.test.js`), and DI/route table audits (`containerAndRoutesAudit.test.js`).
 - `tests/shared/` — Tests for `#shared` and `#shared/redis` (`sharedKernel.test.js`).
-- `tests/systems/{flow-engine,generation,workflow-engine,models,billing,identity,workspace}/` — Consolidated behavioral & boundary tests importing from `#<system>/tools` and `#<system>/api` (`Rule R20`).
+- `tests/systems/{flow-engine,models,billing,identity,workspace}/` — Consolidated behavioral & boundary tests importing from `#<system>/tools` and `#<system>/api` (`Rule R20`).
 - `tests/helpers/` — Shared test doubles (`flowEngineFakes.js`, `inMemoryWalletService.js`, `inMemoryWorkspaceFake.js`).
 
 ---
@@ -115,7 +112,7 @@ Every agent must run and pass the full quality gate before committing or complet
 ```bash
 npm run arch              # Runs scripts/arch-check.cjs (Rules R1–R21 + Cycle Detector)
 npm run catalog           # Regenerates and verifies docs/agents/service-catalog.md
-npm run openapi -- --check # Verifies OpenAPI 3.1 & Postman 58/58 route parity
+npm run openapi -- --check # Verifies OpenAPI 3.1 & Postman 100% route parity
 node scripts/check-doc-paths.cjs  # Verifies all file paths referenced in markdown docs
 npm test                  # Runs the full hermetic test suite
 npm run gate              # Runs all of the above + secrets scan in one command

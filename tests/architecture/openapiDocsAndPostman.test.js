@@ -81,7 +81,7 @@ describe("OpenAPI 3.1 Specification, Scalar /v1/docs UI & Postman Collection Par
 
     const spec = await res.json();
     assert.equal(spec.openapi, "3.1.0");
-    assert.ok(spec.paths["/v1/generations"]?.post);
+    assert.equal(spec.paths["/v1/generations"], undefined);
     assert.ok(spec.paths["/v1/models"]?.get);
 
     const cachedRes = await fetch(`${baseUrl}/v1/openapi.json`, {

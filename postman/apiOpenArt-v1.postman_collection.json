@@ -5673,6 +5673,169 @@
           ]
         }
       ]
+    },
+    {
+      "name": "11. Flows",
+      "description": "Flow Engine node catalog and direct-run testing adapter over #flow-engine/tools.",
+      "item": [
+        {
+          "name": "GET /v1/flows/nodes — List public Flow Engine nodes and selectable LLM models",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/flows/nodes",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "flows",
+                "nodes"
+              ]
+            },
+            "description": "Returns the public Flow Engine node catalog (`core.text`, `ai.llm`) with `model_select` options dynamically hydrated from `#models/tools`.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [
+            {
+              "name": "500 — Unexpected server error (`internal_error`).",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{base_url}}/v1/flows/nodes",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "v1",
+                    "flows",
+                    "nodes"
+                  ]
+                }
+              },
+              "status": "Error",
+              "code": 500,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"error\": {\n    \"type\": \"internal_error\",\n    \"code\": \"internal_server_error\",\n    \"message\": \"Unexpected server error (`internal_error`).\",\n    \"retryable\": false,\n    \"request_id\": \"req_0196f8c27a11\"\n  }\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", function () {",
+                  "    pm.expect([200]).to.include(pm.response.code);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "POST /v1/flows/runs/direct — Direct-run a Flow JSON schema (testing endpoint)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/flows/runs/direct",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "flows",
+                "runs",
+                "direct"
+              ]
+            },
+            "description": "Validates and executes a Flow Document v1 JSON schema directly in-process via `#flow-engine/tools` (`directTools.runFlowDirect`, no Redis/Worker/DB required) and returns the terminal execution result synchronously.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"flow\": {\n    \"schemaVersion\": 1,\n    \"settings\": {\n      \"timeoutSeconds\": 60\n    },\n    \"nodes\": [\n      {\n        \"id\": \"n_idea\",\n        \"type\": \"core.text\",\n        \"typeVersion\": 1,\n        \"params\": {\n          \"text\": \"Write a 2-sentence cinematic scene about {{ $trigger.topic }}.\"\n        }\n      },\n      {\n        \"id\": \"n_llm\",\n        \"type\": \"ai.llm\",\n        \"typeVersion\": 1,\n        \"params\": {\n          \"model\": \"gemini_3_1_flash_lite\",\n          \"systemPrompt\": \"You are a concise film director.\",\n          \"prompt\": \"{{ $node[\\\"n_idea\\\"].json.text }}\"\n        }\n      }\n    ],\n    \"connections\": {\n      \"n_idea\": {\n        \"main\": [\n          [\n            {\n              \"node\": \"n_llm\",\n              \"type\": \"main\",\n              \"index\": 0\n            }\n          ]\n        ]\n      }\n    }\n  },\n  \"input\": {\n    \"topic\": \"a sunrise over Tunis medina\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "400 — Validation error (`validation_error` / `invalid_parameter`).",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/v1/flows/runs/direct",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "v1",
+                    "flows",
+                    "runs",
+                    "direct"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"flow\": {\n    \"schemaVersion\": 1,\n    \"settings\": {\n      \"timeoutSeconds\": 60\n    },\n    \"nodes\": [\n      {\n        \"id\": \"n_idea\",\n        \"type\": \"core.text\",\n        \"typeVersion\": 1,\n        \"params\": {\n          \"text\": \"Write a 2-sentence cinematic scene about {{ $trigger.topic }}.\"\n        }\n      },\n      {\n        \"id\": \"n_llm\",\n        \"type\": \"ai.llm\",\n        \"typeVersion\": 1,\n        \"params\": {\n          \"model\": \"gemini_3_1_flash_lite\",\n          \"systemPrompt\": \"You are a concise film director.\",\n          \"prompt\": \"{{ $node[\\\"n_idea\\\"].json.text }}\"\n        }\n      }\n    ],\n    \"connections\": {\n      \"n_idea\": {\n        \"main\": [\n          [\n            {\n              \"node\": \"n_llm\",\n              \"type\": \"main\",\n              \"index\": 0\n            }\n          ]\n        ]\n      }\n    }\n  },\n  \"input\": {\n    \"topic\": \"a sunrise over Tunis medina\"\n  }\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "Error",
+              "code": 400,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"error\": {\n    \"type\": \"validation_error\",\n    \"code\": \"invalid_parameter\",\n    \"message\": \"Validation error (`validation_error` / `invalid_parameter`).\",\n    \"retryable\": false,\n    \"request_id\": \"req_0196f8c27a11\"\n  }\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", function () {",
+                  "    pm.expect([200]).to.include(pm.response.code);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }

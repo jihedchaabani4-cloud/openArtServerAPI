@@ -25,6 +25,7 @@ import {
 } from "#workspace/api";
 import { generationsRouter } from "#generation/api";
 import { modelsRouter } from "#models/api";
+import { flowsRouter } from "./flows/flowsRouter.js";
 
 import { v1Headers } from "./middleware/v1Headers.js";
 import { idempotencyMiddleware } from "./middleware/idempotency.js";
@@ -62,6 +63,9 @@ v1Router.use("/generations", generationsMount);
 
 // ── System 2: Models Discovery & Pricing (/v1/models) ────────────────────────
 v1Router.use("/models",      modelsRouter);
+
+// ── System 7: Flow Engine Direct-Run Test Adapter (/v1/flows) ────────────────
+v1Router.use("/flows",       flowsRouter);
 
 // ── Interactive OpenAPI 3.1 Spec & Scalar Docs (/v1/openapi.json, /v1/docs) ──
 v1Router.use(docsRouter);

@@ -68,6 +68,7 @@ export function createFlowEngineSystem(config = {}) {
     queue: resolvedQueue,
     activeRuns: resolvedActiveRuns,
     runHistoryService,
+    models,
     clock,
   });
   const sweeper = new StuckRunSweeperService({
@@ -86,6 +87,8 @@ export function createFlowEngineSystem(config = {}) {
   });
 
   const handle = Object.freeze({
+    validateFlow: (args) => manager.validateFlow(args),
+    runFlowDirect: (args) => manager.runFlowDirect(args),
     startRun: (args) => manager.startRun(args),
     getStatus: (args) => manager.getStatus(args),
     getRun: (args) => manager.getRun(args),
@@ -100,6 +103,14 @@ export function createFlowEngineSystem(config = {}) {
   }
 
   return handle;
+}
+
+export async function validateFlow(args) {
+  return requireDefaultSystem().validateFlow(args);
+}
+
+export async function runFlowDirect(args) {
+  return requireDefaultSystem().runFlowDirect(args);
 }
 
 export async function startRun(args) {

@@ -582,9 +582,11 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       "getRun",
       "getStatus",
       "listRuns",
+      "runFlowDirect",
       "startFlowWorker",
       "startRun",
       "stopFlowWorker",
+      "validateFlow",
     ]);
 
     await assert.rejects(

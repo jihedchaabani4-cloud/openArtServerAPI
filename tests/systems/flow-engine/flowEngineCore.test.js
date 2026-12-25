@@ -4,6 +4,8 @@ import { spawnSync } from "node:child_process";
 import * as flowEngineTools from "#flow-engine/tools";
 import {
   createFlowEngineSystem,
+  validateFlow,
+  runFlowDirect,
   startRun,
   getStatus,
   getRun,
@@ -38,9 +40,11 @@ const EXPECTED_EXPORTS = [
   "isFlowEngineError",
   "isTransientFlowError",
   "listRuns",
+  "runFlowDirect",
   "startFlowWorker",
   "startRun",
   "stopFlowWorker",
+  "validateFlow",
 ].sort();
 
 function makeTextFlow(text = "Hello Flow Engine", nodeId = "n_text") {
@@ -110,15 +114,19 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
         "getRun",
         "getStatus",
         "listRuns",
+        "runFlowDirect",
         "startFlowWorker",
         "startRun",
         "stopFlowWorker",
+        "validateFlow",
       ],
     });
   });
 
   it("fails closed on unbound top-level delegators and isolates handles by default (bindDefault: false)", async () => {
     for (const call of [
+      () => validateFlow({ flow: makeTextFlow() }),
+      () => runFlowDirect({ userId: "u-1", flow: makeTextFlow() }),
       () => startRun({ userId: "u-1", flow: makeTextFlow() }),
       () => getStatus({ userId: "u-1", runId: "r-1" }),
       () => getRun({ userId: "u-1", runId: "r-1" }),
@@ -617,5 +625,145 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
     } finally {
       await engine.stopFlowWorker();
     }
+  });
+
+  it("validateFlow validates linear and fan-out flows with zero queue/Redis/DB ports and enforces allowSystemNodes", async () => {
+    const pureEngine = createFlowEngineSystem({
+      queue: null,
+      activeRuns: null,
+      history: null,
+      models: null,
+      extraNodes: [
+        {
+          description: {
+            name: "sys.secret",
+            version: 1,
+            visibility: "system",
+            layer: "base",
+            displayName: "System Secret",
+            category: "system",
+            summary: "Fixture system node for allowSystemNodes validation.",
+            capabilities: [],
+            inputs: [],
+            outputs: [{ key: "main", type: "main", displayName: "Out" }],
+            properties: [],
+          },
+          paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+          execute: async () => ({ ok: true }),
+        },
+      ],
+    });
+
+    const fanOutFlow = {
+      schemaVersion: 1,
+      nodes: [
+        { id: "n_root", type: "core.text", typeVersion: 1, params: { text: "root" } },
+        { id: "n_left", type: "core.text", typeVersion: 1, params: { text: "{{ $node[\"n_root\"].json.text }}-L" } },
+        { id: "n_right", type: "core.text", typeVersion: 1, params: { text: "{{ $node[\"n_root\"].json.text }}-R" } },
+      ],
+      connections: {
+        n_root: {
+          main: [[{ node: "n_left", type: "main", index: 0 }, { node: "n_right", type: "main", index: 0 }]],
+        },
+      },
+    };
+
+    assert.deepEqual(await pureEngine.validateFlow({ flow: fanOutFlow }), {
+      valid: true,
+      nodeOrder: ["n_root", "n_left", "n_right"],
+      nodeCount: 3,
+      terminalNodeIds: ["n_left", "n_right"],
+    });
+
+    const cyclicFlow = {
+      schemaVersion: 1,
+      nodes: [
+        { id: "a", type: "core.text", typeVersion: 1, params: { text: "a" } },
+        { id: "b", type: "core.text", typeVersion: 1, params: { text: "b" } },
+      ],
+      connections: {
+        a: { main: [[{ node: "b", type: "main", index: 0 }]] },
+        b: { main: [[{ node: "a", type: "main", index: 0 }]] },
+      },
+    };
+    await assert.rejects(
+      () => pureEngine.validateFlow({ flow: cyclicFlow }),
+      (err) => err instanceof FlowValidationError && err.code === "CYCLE_DETECTED"
+    );
+
+    const sysFlow = {
+      schemaVersion: 1,
+      nodes: [{ id: "n_sys", type: "sys.secret", typeVersion: 1, params: {} }],
+      connections: {},
+    };
+    await assert.rejects(
+      () => pureEngine.validateFlow({ flow: sysFlow }),
+      (err) => err instanceof FlowForbiddenNodeError && err.statusCode === 403
+    );
+    assert.equal((await pureEngine.validateFlow({ flow: sysFlow, allowSystemNodes: true })).valid, true);
+  });
+
+  it("runFlowDirect executes flows directly in-process without Redis, BullMQ, or Postgres by default, and optionally records history", async () => {
+    const llmCalls = [];
+    const directOnly = createFlowEngineSystem({
+      queue: null,
+      activeRuns: null,
+      history: null,
+      models: {
+        executeLLM: async (req) => {
+          llmCalls.push(req);
+          return { content: `DIRECT:${req.prompt}` };
+        },
+      },
+    });
+
+    const chainFlow = {
+      schemaVersion: 1,
+      nodes: [
+        { id: "n_idea", type: "core.text", typeVersion: 1, params: { text: "Hello {{ $trigger.name }}" } },
+        { id: "n_llm", type: "ai.llm", typeVersion: 1, params: { prompt: "{{ $node[\"n_idea\"].json.text }}", maxTokens: 64 } },
+      ],
+      connections: {
+        n_idea: { main: [[{ node: "n_llm", type: "main", index: 0 }]] },
+      },
+    };
+
+    const view = await directOnly.runFlowDirect({
+      userId: "u-direct",
+      flow: chainFlow,
+      input: { name: "OpenArt" },
+    });
+
+    assert.equal(view.status, "completed");
+    assert.equal(view.isTerminal, true);
+    assert.equal(view.userId, "u-direct");
+    assert.deepEqual(view.finalOutput, { n_llm: { text: "DIRECT:Hello OpenArt" } });
+    assert.equal(view.nodeSummaries.n_idea.status, "completed");
+    assert.equal(view.nodeSummaries.n_llm.status, "completed");
+    assert.equal(llmCalls.length, 1);
+    assert.equal(llmCalls[0].maxTokens, 64);
+
+    // recordHistory: true with history: null fails closed cleanly
+    await assert.rejects(
+      () => directOnly.runFlowDirect({ userId: "u-direct", flow: chainFlow, input: { name: "X" }, recordHistory: true }),
+      (err) => err instanceof FlowInfrastructureError && err.code === "FLOW_HISTORY_PORT_UNAVAILABLE"
+    );
+
+    // recordHistory: true persists compact finalOutput into RunHistoryService without touching Redis or BullMQ
+    const { engine, history } = createTestFlowEngine({
+      queue: null,
+      activeRuns: null,
+      models: { executeLLM: async ({ prompt }) => ({ content: `SAVED:${prompt}` }) },
+    });
+    const recorded = await engine.runFlowDirect({
+      userId: "u-direct",
+      flow: chainFlow,
+      input: { name: "Saved" },
+      recordHistory: true,
+    });
+    assert.equal(recorded.status, "completed");
+    const persisted = await engine.getRun({ userId: "u-direct", runId: recorded.runId });
+    assert.deepEqual(persisted.finalOutput, { n_llm: { text: "SAVED:Hello Saved" } });
+    assert.equal(history.getRawRow(recorded.runId).final_output.n_llm.text, "SAVED:Hello Saved");
   });
 });

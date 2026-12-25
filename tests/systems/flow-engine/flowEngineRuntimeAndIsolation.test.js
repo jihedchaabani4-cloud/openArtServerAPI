@@ -12,6 +12,8 @@ import { randomUUID } from "node:crypto";
 import * as flowEngineTools from "#flow-engine/tools";
 import {
   createFlowEngineSystem,
+  validateFlow,
+  runFlowDirect,
   startRun,
   getStatus,
   getRun,
@@ -47,9 +49,11 @@ const EXPECTED_ADR_0021_EXPORTS = [
   "isFlowEngineError",
   "isTransientFlowError",
   "listRuns",
+  "runFlowDirect",
   "startFlowWorker",
   "startRun",
   "stopFlowWorker",
+  "validateFlow",
 ].sort();
 
 describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Concurrent Isolation (#54)", () => {
@@ -744,9 +748,11 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         "getRun",
         "getStatus",
         "listRuns",
+        "runFlowDirect",
         "startFlowWorker",
         "startRun",
         "stopFlowWorker",
+        "validateFlow",
       ]);
 
       // Passing invalid flow reaches schema validation (past _requirePortsForStart), proving lazy queue/activeRuns/history defaults are bound without opening sockets
@@ -792,9 +798,9 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       );
     });
 
-    it("seals exact 17 ADR-0021 exports, fails closed on unbound default delegators, and cold-boots cleanly in NODE_ENV=production with empty REDIS_URL", async () => {
+    it("seals exact 19 ADR-0021 exports, fails closed on unbound default delegators, and cold-boots cleanly in NODE_ENV=production with empty REDIS_URL", async () => {
       assert.deepEqual(Object.keys(flowEngineTools).sort(), EXPECTED_ADR_0021_EXPORTS);
-      assert.equal(Object.keys(flowEngineTools).length, 17);
+      assert.equal(Object.keys(flowEngineTools).length, 19);
 
       for (const ErrorCtor of [
         FlowValidationError,
@@ -824,8 +830,10 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         assert.equal(flowEngineTools[leaked], undefined, `Must not leak internal symbol "${leaked}"`);
       }
 
-      // All 7 unbound default delegators fail closed with permanent FLOW_ENGINE_NOT_CONFIGURED
+      // All 9 unbound default delegators fail closed with permanent FLOW_ENGINE_NOT_CONFIGURED
       for (const call of [
+        () => validateFlow({ flow: { schemaVersion: 1, nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "hi" } }], connections: {} } }),
+        () => runFlowDirect({ userId: "u-1", flow: { schemaVersion: 1, nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "hi" } }], connections: {} } }),
         () => startRun({ userId: "u-1", flow: { schemaVersion: 1, nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "hi" } }], connections: {} } }),
         () => getStatus({ userId: "u-1", runId: randomUUID() }),
         () => getRun({ userId: "u-1", runId: randomUUID() }),
@@ -892,7 +900,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       const line = res.stdout.split(/\r?\n/).find((l) => l.startsWith("RESULT:"));
       assert.ok(line, `Missing RESULT line in stdout: ${res.stdout}`);
       assert.deepEqual(JSON.parse(line.slice("RESULT:".length)), {
-        exportCount: 17,
+        exportCount: 19,
         frozen: true,
         schemaCode: "FLOW_SCHEMA_INVALID",
         concurrencyCode: "FLOW_INVALID_CONCURRENCY",

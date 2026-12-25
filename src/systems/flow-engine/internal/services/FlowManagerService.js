@@ -3,7 +3,8 @@
  */
 import { randomUUID } from "node:crypto";
 import { createLogger, getCleanContext } from "#shared";
-import { validateFlow } from "../schema/flowValidator.js";
+import { validateFlow as compileAndValidateFlow } from "../schema/flowValidator.js";
+import { FlowExecutor } from "../core/FlowExecutor.js";
 import {
   FlowInfrastructureError,
   FlowNotFoundError,
@@ -55,13 +56,136 @@ function normalizeLiveToView(live) {
   };
 }
 
+const NOOP_WRITE_ONLY_HISTORY = Object.freeze({
+  startRun: async () => ({ persisted: false }),
+  finishNode: async () => ({ persisted: false }),
+  finishRun: async () => ({ persisted: false }),
+});
+
+function hasOutgoingEdges(connections, nodeId) {
+  if (!connections || !Object.prototype.hasOwnProperty.call(connections, nodeId)) {
+    return false;
+  }
+  const mainPorts = connections[nodeId]?.main;
+  if (!Array.isArray(mainPorts)) return false;
+  return mainPorts.some((targets) => Array.isArray(targets) && targets.length > 0);
+}
+
 export class FlowManagerService {
-  constructor({ registry, queue = null, activeRuns = null, runHistoryService, clock = { now: () => Date.now() } }) {
+  constructor({
+    registry,
+    queue = null,
+    activeRuns = null,
+    runHistoryService,
+    models = null,
+    clock = { now: () => Date.now() },
+  }) {
     this._registry = registry;
     this._queue = queue;
     this._activeRuns = activeRuns;
     this._history = runHistoryService;
+    this._models = models;
     this._clock = clock;
+  }
+
+  async validateFlow({ flow, allowSystemNodes = false } = {}) {
+    const validated = compileAndValidateFlow(flow, {
+      registry: this._registry,
+      allowSystemNodes: allowSystemNodes === true,
+    });
+    const terminalNodeIds = validated.executionOrder.filter(
+      (id) => !hasOutgoingEdges(validated.flow.connections, id)
+    );
+    return {
+      valid: true,
+      nodeOrder: validated.executionOrder,
+      nodeCount: validated.executionOrder.length,
+      terminalNodeIds,
+    };
+  }
+
+  async runFlowDirect({
+    userId,
+    flow,
+    input = {},
+    allowSystemNodes = false,
+    recordHistory = false,
+    signal = null,
+  } = {}) {
+    if (typeof userId !== "string" || !userId.trim()) {
+      throw new FlowValidationError("userId must be a non-empty string", { code: "FLOW_INVALID_USER_ID" });
+    }
+    if (input !== null && (typeof input !== "object" || Array.isArray(input))) {
+      throw new FlowValidationError("input must be a plain JSON object", { code: "FLOW_INVALID_INPUT" });
+    }
+    if (typeof recordHistory !== "boolean") {
+      throw new FlowValidationError("recordHistory must be a boolean", { code: "FLOW_INVALID_RECORD_HISTORY" });
+    }
+
+    const validated = compileAndValidateFlow(flow, {
+      registry: this._registry,
+      allowSystemNodes: allowSystemNodes === true,
+    });
+
+    if (recordHistory === true) {
+      this._history.assertConfigured();
+    }
+
+    const runId = randomUUID();
+    const createdAt = new Date(this._clock.now()).toISOString();
+    const frozenSnapshot = deepFreeze(structuredClone(validated.flow));
+    const frozenInput = deepFreeze(structuredClone(input ?? {}));
+
+    let historyPort = NOOP_WRITE_ONLY_HISTORY;
+    if (recordHistory === true) {
+      try {
+        await this._history.startRun({
+          runId,
+          userId,
+          flowId: null,
+          idempotencyKey: null,
+          status: "pending",
+          createdAt,
+        });
+      } catch (err) {
+        logger.error({ runId, userId, err }, "FLOW_DIRECT_HISTORY_INSERT_FAILED_SWALLOWED");
+      }
+      historyPort = this._history.asWriteOnlyPort();
+    }
+
+    const executor = new FlowExecutor({
+      registry: this._registry,
+      models: this._models,
+      clock: this._clock,
+      history: historyPort,
+    });
+
+    const result = await executor.execute({
+      runId,
+      userId,
+      flowId: null,
+      snapshot: frozenSnapshot,
+      input: frozenInput,
+      allowSystemNodes: allowSystemNodes === true,
+      idempotencyKey: null,
+      signal,
+    });
+
+    return {
+      runId,
+      userId,
+      flowId: null,
+      status: result.status,
+      isTerminal: true,
+      currentNode: null,
+      totalCostCredits: result.totalCostCredits,
+      finalOutput: result.finalOutput,
+      nodeSummaries: result.nodeSummaries,
+      errorSummary: result.errorSummary,
+      startedAt: result.startedAt,
+      finishedAt: result.finishedAt,
+      createdAt,
+    };
   }
 
   _requirePortsForStart() {
@@ -155,7 +279,7 @@ export class FlowManagerService {
 
     this._requirePortsForStart();
 
-    const { flow: parsedFlow } = validateFlow(flow, {
+    const { flow: parsedFlow } = compileAndValidateFlow(flow, {
       registry: this._registry,
       allowSystemNodes: allowSystemNodes === true,
     });

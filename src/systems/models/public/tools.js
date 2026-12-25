@@ -22,7 +22,6 @@ import {
   calculateCost as calculateCostInternal,
   getCatalog,
 } from "../internal/services/catalogQueries.js";
-import { llmService } from "../internal/services/LLMService.js";
 import { run as runInternal } from "../internal/execution/modelRunner.js";
 import { createLogger, envConfig } from "#shared";
 
@@ -32,7 +31,76 @@ import {
   ModelsNotFoundError,
   ModelsConfigurationError,
   ModelsProviderError,
+  ProviderTransientError,
+  ValidationError,
 } from "../internal/errors.js";
+
+const ALLOWED_INTERNAL_REASONS = Object.freeze([
+  "internal-platform-llm",
+  "internal-platform-moderation",
+  "internal-prompt-optimization",
+  "internal-system-test",
+]);
+
+class BillingContextMissingError extends Error {
+  constructor(
+    message = "runModel: userId is required for charged operations unless authorized with an approved internal platform reason."
+  ) {
+    super(message);
+    this.name = "BillingContextMissingError";
+    this.code = "BILLING_CONTEXT_MISSING";
+    this.category = "SERVER_FAULT";
+    this.statusCode = 500;
+  }
+}
+
+function parseJsonResponse(rawText = "") {
+  if (!rawText || typeof rawText !== "string") return null;
+  try {
+    let cleaned = rawText
+      .replace(/^```json\s*/i, "")
+      .replace(/^```\s*/i, "")
+      .replace(/\s*```$/i, "")
+      .trim();
+    const firstBrace = cleaned.indexOf("{");
+    const lastBrace = cleaned.lastIndexOf("}");
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      cleaned = cleaned.slice(firstBrace, lastBrace + 1);
+    }
+    return JSON.parse(cleaned);
+  } catch {
+    return null;
+  }
+}
+
+async function runWithOptionalTimeout(promiseFactory, timeoutMs, modelId, abortController = null) {
+  if (!(typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0)) {
+    return await promiseFactory();
+  }
+  let timer = null;
+  const workPromise = Promise.resolve().then(promiseFactory);
+  workPromise.catch(() => {});
+
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      abortController?.abort();
+      const err = new ProviderTransientError(
+        `Model request for "${modelId}" timed out after ${timeoutMs}ms`
+      );
+      err.code = "PROVIDER_TIMEOUT";
+      err.statusCode = 504;
+      err.retryable = true;
+      reject(err);
+    }, timeoutMs);
+    if (typeof timer.unref === "function") timer.unref();
+  });
+
+  try {
+    return await Promise.race([workPromise, timeoutPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 const modelsLogger = createLogger("models");
 
@@ -246,64 +314,38 @@ export function calculateCost(modelFamily, cleanInput = {}, options = {}) {
 }
 
 /**
- * Executes AI generation through the unified Model Runner and returns a clean DTO
- * stripped of provider internals (`_internal`, raw SDK payloads, route/provider IDs).
+ * Unified Model Execution Gateway — runs ANY registered model (LLM, Vision, Image, Video)
+ * through the declarative Model-First runner and returns a clean sanitized DTO.
+ *
+ * Replaces legacy `executeLLM` and `executeGeneration` with a single model-first entry point.
  *
  * @param {object} input
- * @returns {Promise<object>} Clean generation output DTO
+ * @returns {Promise<object>} Clean unified model execution output DTO
  */
-export async function executeGeneration({
+export async function runModel({
   modelId,
-  prompt,
   params = {},
-  references = [],
-  userId = null,
-  ...options
-} = {}) {
-  if (!modelId) {
-    throw new ModelsValidationError("modelId is required for executeGeneration");
-  }
-  const semanticParams = { ...params };
-  if (prompt !== undefined) {
-    semanticParams.prompt = prompt;
-  }
-  if (Array.isArray(references) && references.length > 0 && !semanticParams.references) {
-    semanticParams.references = references;
-  }
-
-  const model = getModel(modelId);
-  modelsLogger.debug(
-    {
-      modelFamily: modelId,
-      event: "models.execution.started",
-    },
-    `Executing model ${modelId}`
-  );
-
-  const safeOptions = sanitizeRunnerOptions(options);
-  const rawResult = await runInternal(modelId, semanticParams, { userId, ...safeOptions, model });
-  return sanitizeExecutionResult(rawResult);
-}
-
-/**
- * Executes unified LLM or Multimodal Vision generation via configured text/vision models.
- *
- * @param {object} input
- * @returns {Promise<{ raw: string, content: string, json?: object, model: string, durationMs: number }>}
- */
-export async function executeLLM({
-  model,
-  prompt,
-  systemInstruction = "",
-  images = [],
+  prompt = undefined,
+  systemPrompt = undefined,
+  systemInstruction = undefined,
+  images = undefined,
+  maxTokens = undefined,
+  temperature = undefined,
   jsonMode = false,
-  schema = null,
+  references = undefined,
   userId = null,
   timeoutMs = null,
-  maxTokens = undefined,
   ...options
 } = {}) {
+  const startTime = Date.now();
+
+  if (typeof modelId !== "string" || !modelId.trim()) {
+    throw new ModelsValidationError("modelId is required for runModel");
+  }
+
   const safeOptions = sanitizeRunnerOptions(options);
+
+  // Extract optional maxTokens from top-level, params, or nested options without mutating caller objects
   let resolvedMaxTokens = maxTokens;
   if (safeOptions.options && typeof safeOptions.options === "object" && !Array.isArray(safeOptions.options)) {
     const { maxTokens: nestedMaxTokens, ...restNestedOptions } = safeOptions.options;
@@ -316,19 +358,142 @@ export async function executeLLM({
       delete safeOptions.options;
     }
   }
-  const mergedOptions = timeoutMs != null ? { ...safeOptions, timeoutMs } : safeOptions;
-  return llmService.generate({
-    prompt,
-    systemInstruction,
-    images,
-    jsonMode,
-    model,
-    userId,
-    schema,
-    timeoutMs,
-    ...(resolvedMaxTokens !== undefined ? { maxTokens: resolvedMaxTokens } : {}),
-    options: mergedOptions,
-  });
+  const rawMaxTokens =
+    resolvedMaxTokens !== undefined
+      ? resolvedMaxTokens
+      : params?.max_tokens !== undefined
+        ? params.max_tokens
+        : undefined;
+
+  if (
+    rawMaxTokens !== undefined &&
+    rawMaxTokens !== null &&
+    (typeof rawMaxTokens !== "number" || !Number.isInteger(rawMaxTokens) || rawMaxTokens <= 0)
+  ) {
+    throw new ValidationError('Parameter "max_tokens" must be a positive integer', {
+      field: "max_tokens",
+    });
+  }
+
+  // Enforce billing identity & neutralize caller-supplied noCharge/internal tampering
+  const resolvedUserId = userId || safeOptions.userId || null;
+  const isInternal = Boolean(safeOptions.internal || safeOptions.isInternal);
+  const internalReason = safeOptions.reason || null;
+
+  if (!resolvedUserId) {
+    if (!isInternal || !ALLOWED_INTERNAL_REASONS.includes(internalReason)) {
+      throw new BillingContextMissingError();
+    }
+  }
+
+  const {
+    noCharge: _ignoredNoCharge,
+    internal: _ignoredInternal,
+    isInternal: _ignoredIsInternal,
+    reason: _ignoredReason,
+    maxTokens: _ignoredMaxTokens,
+    ...cleanRunnerOptions
+  } = safeOptions;
+
+  const rawTimeoutMs = timeoutMs ?? cleanRunnerOptions.timeoutMs ?? null;
+  const resolvedTimeoutMs =
+    typeof rawTimeoutMs === "number" && Number.isFinite(rawTimeoutMs) && rawTimeoutMs > 0
+      ? rawTimeoutMs
+      : null;
+
+  const semanticParams = { ...(params && typeof params === "object" ? params : {}) };
+  if (prompt !== undefined && semanticParams.prompt === undefined) {
+    semanticParams.prompt = prompt;
+  }
+  const resolvedSystemPrompt = systemPrompt !== undefined ? systemPrompt : systemInstruction;
+  if (
+    typeof resolvedSystemPrompt === "string" &&
+    resolvedSystemPrompt.length > 0 &&
+    semanticParams.system_prompt === undefined
+  ) {
+    semanticParams.system_prompt = resolvedSystemPrompt;
+  }
+  if (Array.isArray(images) && images.length > 0 && semanticParams.images === undefined) {
+    semanticParams.images = images;
+  }
+  if (Array.isArray(references) && references.length > 0 && semanticParams.references === undefined) {
+    semanticParams.references = references;
+  }
+  if (temperature !== undefined && semanticParams.temperature === undefined) {
+    semanticParams.temperature = temperature;
+  }
+  if (rawMaxTokens !== undefined && rawMaxTokens !== null) {
+    semanticParams.max_tokens = rawMaxTokens;
+  } else if (semanticParams.max_tokens === null || semanticParams.max_tokens === undefined) {
+    delete semanticParams.max_tokens;
+  }
+
+  const model = getModel(modelId);
+  modelsLogger.debug(
+    {
+      modelFamily: modelId,
+      domain: model.domain,
+      event: "models.execution.started",
+    },
+    `Executing model ${modelId}`
+  );
+
+  const runOptions = resolvedUserId
+    ? {
+        ...cleanRunnerOptions,
+        ...(resolvedTimeoutMs !== null ? { timeoutMs: resolvedTimeoutMs } : {}),
+        userId: resolvedUserId,
+        noCharge: false,
+        model,
+      }
+    : {
+        ...cleanRunnerOptions,
+        ...(resolvedTimeoutMs !== null ? { timeoutMs: resolvedTimeoutMs } : {}),
+        noCharge: true,
+        ...(internalReason ? { reason: internalReason } : {}),
+        model,
+      };
+
+  const externalSignal = runOptions.abortSignal || null;
+  const abortController = resolvedTimeoutMs !== null ? new AbortController() : null;
+  let onExternalAbort = null;
+  if (abortController) {
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        abortController.abort();
+      } else {
+        onExternalAbort = () => abortController.abort();
+        externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+    }
+    runOptions.abortSignal = abortController.signal;
+  }
+
+  let rawResult;
+  try {
+    rawResult = await runWithOptionalTimeout(
+      () => runInternal(modelId, semanticParams, runOptions),
+      resolvedTimeoutMs,
+      modelId,
+      abortController
+    );
+  } finally {
+    if (onExternalAbort && externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
+
+  const sanitized = sanitizeExecutionResult(rawResult);
+  const rawOutput = sanitized.content || sanitized.text || "";
+  const durationMs = sanitized.metadata?.durationMs ?? Math.max(0, Date.now() - startTime);
+
+  return {
+    ...sanitized,
+    raw: rawOutput,
+    model: sanitized.metadata?.modelId || model.id,
+    durationMs,
+    ...(jsonMode === true ? { json: parseJsonResponse(rawOutput) } : {}),
+  };
 }
 
 /**

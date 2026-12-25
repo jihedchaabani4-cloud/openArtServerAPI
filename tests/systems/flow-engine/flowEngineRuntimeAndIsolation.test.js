@@ -31,7 +31,7 @@ import {
   isFlowEngineError,
   isTransientFlowError,
 } from "#flow-engine/tools";
-import { executeLLM } from "#models/tools";
+import { runModel } from "#models/tools";
 import { createTestFlowEngine } from "../../helpers/flowEngineFakes.js";
 
 const EXPECTED_ADR_0021_EXPORTS = [
@@ -125,7 +125,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       let llmExecutions = 0;
       const { engine, clock, queue, activeRuns, history } = createTestFlowEngine({
         models: {
-          async executeLLM() {
+          async runModel() {
             llmExecutions += 1;
             return { content: "should-not-replay" };
           },
@@ -597,7 +597,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       let downstreamRan = 0;
 
       const models = {
-        executeLLM({ abortSignal }) {
+        runModel({ abortSignal }) {
           llmSignal = abortSignal;
           // Promptly reject with AbortError when run-level AbortSignal fires (realistic fetch/SDK behavior)
           return new Promise((_, reject) => {
@@ -670,7 +670,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         await queue.drain();
 
         assert.ok(llmSignal instanceof AbortSignal);
-        assert.equal(llmSignal.aborted, true, "Linked run-level AbortSignal must abort executeLLM");
+        assert.equal(llmSignal.aborted, true, "Linked run-level AbortSignal must abort runModel");
         assert.equal(downstreamRan, 0);
 
         const llmView = await engine.getStatus({ userId: "u-run-timeout", runId: llmRun.runId });
@@ -745,7 +745,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
 
   describe("Slice 4 — Lazy production defaults, sealed ADR-0021 surface & cold-boot zero-I/O subprocess", () => {
     it("attaches lazy Redis/BullMQ/Supabase defaults when ports are omitted while explicit null ports fail closed", async () => {
-      const prodDefaults = createFlowEngineSystem({ models: { executeLLM } });
+      const prodDefaults = createFlowEngineSystem({ models: { runModel } });
       assert.equal(Object.isFrozen(prodDefaults), true);
       assert.deepEqual(Object.keys(prodDefaults).sort(), [
         "backend",
@@ -864,9 +864,9 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       // Cold-boot NODE_ENV=production subprocess with empty REDIS_URL/SUPABASE_URL and lazy production defaults
       const script = `
         import * as tools from "#flow-engine/tools";
-        import { executeLLM } from "#models/tools";
+        import { runModel } from "#models/tools";
 
-        const handle = tools.createFlowEngineSystem({ models: { executeLLM }, bindDefault: true });
+        const handle = tools.createFlowEngineSystem({ models: { runModel }, bindDefault: true });
         let schemaCode = null;
         try {
           await tools.startRun({ userId: "u-prod", flow: { schemaVersion: 99, nodes: [], connections: {} } });
@@ -940,7 +940,8 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       };
 
       const models = {
-        async executeLLM({ userId, prompt, systemInstruction, maxTokens }) {
+        async runModel({ modelId, userId, prompt, systemPrompt, maxTokens }) {
+          assert.equal(modelId, "gemini-3.1-flash-lite");
           inFlight += 1;
           if (inFlight > peakInFlight) peakInFlight = inFlight;
           const userCount = (inFlightByUser.get(userId) || 0) + 1;
@@ -959,7 +960,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
           const match = /SUBJECT=([A-Za-z]+)\|TONE=([A-Za-z]+)/.exec(prompt);
           const subject = match?.[1] || "UNKNOWN";
           const tone = match?.[2] || "UNKNOWN";
-          assert.ok(systemInstruction.includes("SYSTEM_SENTINEL_"), "systemInstruction must be forwarded");
+          assert.ok(systemPrompt.includes("SYSTEM_SENTINEL_"), "systemPrompt must be forwarded");
           assert.equal(maxTokens, 128);
 
           await new Promise((r) => setTimeout(r, delayBySubject[subject] ?? 10));

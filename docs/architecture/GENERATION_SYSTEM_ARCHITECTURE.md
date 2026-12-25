@@ -73,7 +73,7 @@ flowchart TD
         Identity["#identity/tools (requireAuth, rateLimit, assertOwns, assertOwnsAny)"]
         Billing["#billing/tools (Two-Phase Credit Holds + runReservationReaper)"]
         Media["#media/tools (core media, assets CRUD, getCharacterPromptContext, getElementPromptContext, persistExternalMedia, completeMedia, markMediaFailed)"]
-        Models["#models/tools (validateModelInputs, getModelSchema, calculateCost, executeLLM, executeGeneration)"]
+        Models["#models/tools (validateModelInputs, getModelSchema, calculateCost, runModel)"]
         Workspace["#workspace/tools (FolderService, ProjectReadService)"]
     end
 
@@ -305,11 +305,11 @@ All 5 files inside `src/systems/workflow-engine/internal/core/` are **100% domai
 | Node Type | File | Category | Required Inputs | Optional Inputs | Outputs (`RETURN_TYPES`) | Cost | Cacheable | External Seam |
 |---|---|---|---|---|---|---:|:---:|---|
 | `base.resolve_references` | `resolveRefsNode.js` | `context` | — | `prompt`, `references`, `characters`, `elements`, `media_id`, `allowedMediaTypes`, `maxReferences`, `verify_ownership` (default `true`) | `status`, `prepared_prompt`, `reference_urls`, `entities`, `media_url` | `0` | Yes (per-run) | Injected adapters (`assertOwns*`, `getCharacterPromptContext`, `getElementPromptContext`, `getMediaById`, `getMediaUrls`, `getAssetPrimaryMedia`) |
-| `base.llm` | `llmNode.js` | `llm` | — *(prompt or images required at runtime)* | `model` (`gemini-3.1-flash-lite`), `prompt`, `images`, `skills`, `timeout_ms` | `status`, `text`, `json`, `metadata` | Dynamic (`calculateCost`) | **No** | `#models/tools` (`executeLLM`, `calculateCost`) |
+| `base.llm` | `llmNode.js` | `llm` | — *(prompt or images required at runtime)* | `model` (`gemini-3.1-flash-lite`), `prompt`, `images`, `skills`, `timeout_ms` | `status`, `text`, `json`, `metadata` | Dynamic (`calculateCost`) | **No** | `#models/tools` (`runModel`, `calculateCost`) |
 | `base.extract` | `extractNode.js` | `data` | `data`, `path` | `default_value` | `value`, `text` | `0` | Yes (per-run) | `#shared` (`getValueByPath`) |
 | `base.text_template` | `textTemplateNode.js` | `data` | `template` | `variables`, `defaults`, `fallback_text`, `strict`, `trim` | `text`, `missing_variables` | `0` | Yes (per-run) | `#shared` (`renderTextTemplate`) |
-| `base.image_generate` | `imageGenerateNode.js` | `image` | `model`, `prompt` | `operation`, `images`, `parameters` | `status`, `image_url`, `assets`, `metadata` | Dynamic (`calculateCost`) | **No** | `#models/tools` (`executeGeneration`, `calculateCost`, `getModelSchema`) |
-| `base.video_generate` | `videoGenerateNode.js` | `video` | `model`, `prompt` | `start_image_url`, `end_image_url`, `input_video_url`, `parameters` | `status`, `video_url`, `assets`, `metadata` | Dynamic (`calculateCost`) | **No** | `#models/tools` (`executeGeneration`, `calculateCost`) |
+| `base.image_generate` | `imageGenerateNode.js` | `image` | `model`, `prompt` | `operation`, `images`, `parameters` | `status`, `image_url`, `assets`, `metadata` | Dynamic (`calculateCost`) | **No** | `#models/tools` (`runModel`, `calculateCost`, `getModelSchema`) |
+| `base.video_generate` | `videoGenerateNode.js` | `video` | `model`, `prompt` | `start_image_url`, `end_image_url`, `input_video_url`, `parameters` | `status`, `video_url`, `assets`, `metadata` | Dynamic (`calculateCost`) | **No** | `#models/tools` (`runModel`, `calculateCost`) |
 | `base.save_media` | `saveMediaNode.js` | `output` (`OUTPUT_NODE: true`) | `media_id`, `asset_url` | `final_prompt`, `character_description`, `metadata`, `media_role`, `save_type` | `status`, `saved_media` | `0` | **No** (`OUTPUT_NODE`) | Injected adapters (`persistExternalMedia`, `completeMedia`) + pre-Wave-1 `getRequiredAdapters` |
 
 ### 7.2 Active Composable LLM Skills (`src/systems/workflow-engine/internal/skills/`)

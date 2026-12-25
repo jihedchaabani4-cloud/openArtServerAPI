@@ -1,4 +1,4 @@
-import { executeGeneration } from "#models/tools";
+import { runModel } from "#models/tools";
 import {
   WorkflowEngineError,
   WorkflowValidationError,
@@ -236,6 +236,15 @@ export async function invokeModelGeneration({
     if (typeof ctx.executeProvider === "function") {
       return await ctx.executeProvider(model, params);
     }
+    if (typeof ctx.runModel === "function") {
+      return await ctx.runModel({
+        modelId: model,
+        ...(prompt !== undefined ? { prompt } : {}),
+        params,
+        ...(references !== undefined ? { references } : {}),
+        userId: ctx.userId || null,
+      });
+    }
     if (typeof ctx.executeGeneration === "function") {
       return await ctx.executeGeneration({
         modelId: model,
@@ -245,7 +254,7 @@ export async function invokeModelGeneration({
         userId: ctx.userId || null,
       });
     }
-    return await executeGeneration({
+    return await runModel({
       modelId: model,
       ...(prompt !== undefined ? { prompt } : {}),
       params,

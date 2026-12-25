@@ -28,9 +28,9 @@ Full n8n-style durable execution (checkpointing every step in Postgres, Watchdog
    - Duplicate `(userId, idempotencyKey)` calls to `startRun` return the existing `{ runId, status }` without starting a duplicate run.
    - V1 expressions lock n8n-aligned syntax: `{{ $node["<nodeId>"].json.<field> }}` (collision-free as `WorkflowItem` grows), alongside `{{ $json.<field> }}` and `{{ $trigger.<field> }}`.
    - `cancel` is deferred post-V1 until monetization clarifies partial-charge semantics (future rule: charge completed or in-progress nodes, refund the rest); keep only a cheap unimplemented `stopRequested` check hook between nodes. Billing/credits remain dormant (`ADR-0018`) and out of V1.
-5. **Storage-Agnostic Engine & Additive `maxTokens` Seam:**
+5. **Storage-Agnostic Engine & Unified `#models/tools` `runModel` Seam:**
    - `flow-engine` cares only about running graphs and recording `Run History`. Saving outputs to any destination is purely a node responsibility: Phase 2 generation nodes return `{ url, mimeType }` only without saving, and a separate `Save Node` persists via `#workspace/tools` and returns a permanent `mediaId`.
-   - Because `src/systems/models/internal/services/LLMService.js` does not currently forward `maxTokens` to `modelRunner`, building `ai.llm` includes a small backwards-compatible additive `maxTokens` pass-through in System 2 (`models`).
+   - `#models/tools` permanently removed legacy `executeLLM` and `executeGeneration` and unified all model execution (LLM, Vision, Image, Video) behind a single **`runModel({ modelId, prompt, systemPrompt, params, maxTokens, images, jsonMode, userId, timeoutMs, abortSignal })`** entry point (natively passing `max_tokens` through to model manifests). `ai.llm` invokes `ctx.models.runModel(...)` directly. Legacy `src/systems/workflow-engine/` is deprecated and scheduled for future removal.
 
 ## Considered Options
 

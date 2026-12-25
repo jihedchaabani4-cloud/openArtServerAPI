@@ -1,8 +1,7 @@
 import { describe, it, before, beforeEach, afterEach, after } from "node:test";
 import assert from "node:assert/strict";
-import { LLMService, llmService } from "../../../src/systems/models/internal/services/LLMService.js";
 import { LlmNode } from "../../../src/systems/workflow-engine/internal/nodes/index.js";
-import { executeLLM } from "#models/tools";
+import { runModel } from "#models/tools";
 import { ElementAnalysisService } from "#workspace/tools";
 import { createElement, analyzeElement } from "../../../src/systems/workspace/internal/elements/controllers/elementController.js";
 import { elementService, db } from "../../../src/container.js";
@@ -31,24 +30,12 @@ after(async () => {
   } catch {}
 });
 
-describe("F1 — Element Analysis & LLMService Billing Context Boundary Tests", () => {
-  let originalAnalyzeVision;
-  let originalGenerate;
-
-  beforeEach(() => {
-    originalAnalyzeVision = llmService.analyzeVision;
-    originalGenerate = llmService.generate;
-  });
-
-  afterEach(() => {
-    llmService.analyzeVision = originalAnalyzeVision;
-    llmService.generate = originalGenerate;
-  });
-
+describe("F1 — Element Analysis & runModel Billing Context Boundary Tests", () => {
   // ── TEST 1: Missing userId throws BILLING_CONTEXT_MISSING with statusCode 500 SERVER_FAULT ──
-  it("TEST 1: LLMService throws BILLING_CONTEXT_MISSING with code, statusCode 500, category SERVER_FAULT, and clean message", async () => {
+  it("TEST 1: runModel throws BILLING_CONTEXT_MISSING with code, statusCode 500, category SERVER_FAULT, and clean message", async () => {
     try {
-      await llmService.generate({
+      await runModel({
+        modelId: "gemini-3.1-flash-lite",
         prompt: "Describe this object",
         // userId and internal flag explicitly omitted
       });
@@ -65,7 +52,7 @@ describe("F1 — Element Analysis & LLMService Billing Context Boundary Tests", 
 
   // ── TEST 2: ElementAnalysisService throws BILLING_CONTEXT_MISSING when userId is omitted ──
   it("TEST 2: ElementAnalysisService propagates BILLING_CONTEXT_MISSING when userId is missing", async () => {
-    const analysisService = new ElementAnalysisService({ executeLLM });
+    const analysisService = new ElementAnalysisService({ runModel });
     try {
       await analysisService.analyzeElement({
         imageUrls: ["https://cdn.example.com/item.png"],
@@ -80,7 +67,7 @@ describe("F1 — Element Analysis & LLMService Billing Context Boundary Tests", 
     }
   });
 
-  // ── TEST 2b: ElementAnalysisService fails closed with 501 when executeLLM port is omitted ──
+  // ── TEST 2b: ElementAnalysisService fails closed with 501 when runModel port is omitted ──
   it("TEST 2b: ElementAnalysisService fails closed with 501 VISION_ANALYSIS_UNAVAILABLE when unconfigured", async () => {
     const analysisService = new ElementAnalysisService();
     await assert.rejects(
@@ -99,12 +86,15 @@ describe("F1 — Element Analysis & LLMService Billing Context Boundary Tests", 
   });
 
   // ── TEST 3: Element creation defaults auto_analyze=false (no surprise LLM charge) and forwards userId when auto_analyze=true ──
-  it("TEST 3: POST /v1/elements skips LLM analysis by default (auto_analyze=false) and forwards userId to LLMService when auto_analyze=true", async () => {
+  it("TEST 3: POST /v1/elements skips LLM analysis by default (auto_analyze=false) and forwards userId to runModel when auto_analyze=true", async () => {
     let capturedAnalysisUserId = null;
+    let capturedModelId = null;
     let llmCallCount = 0;
-    llmService.generate = async (params) => {
+    const originalRunModel = elementService.analysisService.runModel;
+    elementService.analysisService.runModel = async (params) => {
       llmCallCount += 1;
       capturedAnalysisUserId = params.userId;
+      capturedModelId = params.modelId;
       if (!params.userId) {
         const err = new Error("User billing context required");
         err.code = "BILLING_CONTEXT_MISSING";
@@ -232,8 +222,10 @@ describe("F1 — Element Analysis & LLMService Billing Context Boundary Tests", 
       // Give background non-blocking analysis a moment to trigger
       await new Promise((r) => setTimeout(r, 50));
       assert.strictEqual(llmCallCount, 1);
-      assert.strictEqual(capturedAnalysisUserId, "user-auth-elem-999", "Authenticated userId must reach LLMService");
+      assert.strictEqual(capturedAnalysisUserId, "user-auth-elem-999", "Authenticated userId must reach runModel");
+      assert.strictEqual(capturedModelId, "gemini-3.1-flash-lite", "ElementAnalysisService must pass explicit modelId to runModel");
     } finally {
+      elementService.analysisService.runModel = originalRunModel;
       elementService.db = originalDb;
       elementService.mediaService = originalMediaService;
       if (db.projects) db.projects.findByUser = originalFindByUser;
@@ -281,21 +273,7 @@ describe("F1 — Element Analysis & LLMService Billing Context Boundary Tests", 
   // ── TEST 8: LlmNode uses ONLY ctx.userId and ignores spoofed inputs.userId ──
   it("TEST 8: LlmNode derives userId ONLY from ctx.userId, ignoring spoofed input.userId", async () => {
     let capturedUserId = null;
-    llmService.generate = async (params) => {
-      capturedUserId = params.userId;
-      if (!params.userId) {
-        const err = new Error("Billing context missing");
-        err.code = "BILLING_CONTEXT_MISSING";
-        err.statusCode = 500;
-        throw err;
-      }
-      return {
-        raw: JSON.stringify({ is_safe: true, prompt: "clean" }),
-        content: JSON.stringify({ is_safe: true, prompt: "clean" }),
-        json: { is_safe: true, prompt: "clean" },
-        model: "gemini-3.1-flash-lite",
-      };
-    };
+    let capturedModelId = null;
 
     await LlmNode.execute(
       {
@@ -306,6 +284,16 @@ describe("F1 — Element Analysis & LLMService Billing Context Boundary Tests", 
       {
         runId: "run-spoof-test",
         userId: "server-authenticated-user-123", // Server-side context
+        runModel: async (params) => {
+          capturedUserId = params.userId;
+          capturedModelId = params.modelId;
+          return {
+            raw: JSON.stringify({ is_safe: true, prompt: "clean" }),
+            content: JSON.stringify({ is_safe: true, prompt: "clean" }),
+            json: { is_safe: true, prompt: "clean" },
+            model: "gemini-3.1-flash-lite",
+          };
+        },
       }
     );
 
@@ -314,6 +302,7 @@ describe("F1 — Element Analysis & LLMService Billing Context Boundary Tests", 
       "server-authenticated-user-123",
       "Attributed userId must come strictly from ctx.userId, never inputs.userId"
     );
+    assert.strictEqual(capturedModelId, "gemini-3.1-flash-lite");
 
     // Subcase 8B: Context has NO userId (ctx.userId: null), but input carries a victim's userId
     // Must reject with BILLING_CONTEXT_MISSING rather than charging the spoofed victim!

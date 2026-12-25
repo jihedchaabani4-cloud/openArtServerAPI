@@ -6,7 +6,7 @@
  *
  * Encapsulates wiring of all 7 stratified workspace peer modules (`media`, `projects`,
  * `folders`, `characters`, `elements`, `assets`, `trash`) behind one portable factory
- * `createWorkspaceSystem({ auth, executeVisionLLM, storageService, db })` with ZERO
+ * `createWorkspaceSystem({ auth, runModel, storageService, db })` with ZERO
  * static imports from `#identity/tools`, `#models/tools`, `#shared/redis`, or peer systems (Rule R19).
  */
 
@@ -28,8 +28,10 @@ import { configureWorkspaceHttpAuth } from "./httpAuth.js";
  * @param {{ requireAuth: Function, rateLimit?: Function|null, assertOwns?: Function|null, assertOwnsAny?: Function|null }|null} [options.auth=null]
  *   Host auth/rateLimit/ownership adapter. When `auth.assertOwns` is omitted, falls back
  *   automatically to Workspace's built-in ownership resolver map.
+ * @param {Function|null} [options.runModel=null]
+ *   Optional unified model executor (`#models/tools` `runModel`) for `POST /v1/elements/:id/analyze` (fails closed `501` when omitted).
  * @param {Function|null} [options.executeVisionLLM=null]
- *   Optional vision LLM executor for `POST /v1/elements/:id/analyze` (fails closed `501` when omitted).
+ *   Optional standalone host alias for `runModel`.
  * @param {object|null} [options.storageService=null]
  *   Optional StorageService override (defaults to `getStorageService()`).
  * @param {object|null} [options.db=null]
@@ -39,6 +41,7 @@ import { configureWorkspaceHttpAuth } from "./httpAuth.js";
  */
 export function createWorkspaceSystem({
     auth = null,
+    runModel = null,
     executeVisionLLM = null,
     storageService: storageOverride = null,
     db: dbOverrides = null,
@@ -107,7 +110,7 @@ export function createWorkspaceSystem({
         elementRepo: db.elements,
         elementMediaRepo: db.elementMedia,
         mediaRepo: db.media,
-        executeLLM: executeVisionLLM,
+        runModel: runModel || executeVisionLLM,
     });
     const elementService = new elementsTools.ElementService({
         db,

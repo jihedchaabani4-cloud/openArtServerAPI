@@ -1,4 +1,4 @@
-import { executeLLM, calculateCost } from "#models/tools";
+import { runModel, calculateCost } from "#models/tools";
 import {
   WorkflowValidationError,
   WorkflowUpstreamError,
@@ -64,7 +64,6 @@ export const LlmNode = {
     const { systemInstruction, requiresSafety, useJsonMode } =
       buildUnifiedLlmInstruction(skills);
 
-    const llmFn = ctx.executeLLM || executeLLM;
     const model =
       (typeof safeInputs.model === "string" && safeInputs.model.trim()) ||
       DEFAULT_LLM_MODEL;
@@ -76,16 +75,38 @@ export const LlmNode = {
 
     let res;
     try {
-      res = await llmFn({
-        model,
-        prompt: rawPrompt || DEFAULT_EMPTY_PROMPT_FALLBACK,
-        systemInstruction,
-        images,
-        jsonMode: useJsonMode,
-        userId: ctx.userId || null,
-        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-        ...(ctx.executeLLM ? {} : { maxRetries: 0 }),
-      });
+      const llmCall =
+        typeof ctx.runModel === "function"
+          ? ctx.runModel({
+              modelId: model,
+              prompt: rawPrompt || DEFAULT_EMPTY_PROMPT_FALLBACK,
+              systemPrompt: systemInstruction,
+              images,
+              jsonMode: useJsonMode,
+              userId: ctx.userId || null,
+              ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+            })
+          : typeof ctx.executeLLM === "function"
+            ? ctx.executeLLM({
+                model,
+                prompt: rawPrompt || DEFAULT_EMPTY_PROMPT_FALLBACK,
+                systemInstruction,
+                images,
+                jsonMode: useJsonMode,
+                userId: ctx.userId || null,
+                ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+              })
+            : runModel({
+                modelId: model,
+                prompt: rawPrompt || DEFAULT_EMPTY_PROMPT_FALLBACK,
+                systemPrompt: systemInstruction,
+                images,
+                jsonMode: useJsonMode,
+                userId: ctx.userId || null,
+                ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+                maxRetries: 0,
+              });
+      res = await llmCall;
     } catch (err) {
       throw normalizeModelInvocationError(err, model, {
         requiresSafety,

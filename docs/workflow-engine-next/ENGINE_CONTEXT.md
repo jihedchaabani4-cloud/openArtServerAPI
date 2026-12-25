@@ -13,7 +13,8 @@
 > - **Temporary Run State (Redis + BullMQ From Day 1):** Active live status lives in **Redis** (`ActiveRunsStore` Hash `flow:run:{runId}` with `EXPIRE`/TTL; verify `maxmemory-policy noeviction` + persistence); delivery jobs flow via **BullMQ `flow-runs`** (`attempts: 1`, `removeOnComplete: true`, `maxStalledCount: 0`) pulled by `flowWorker` (`concurrency: 3–6` parallel runs); intermediate `runData` lives strictly in isolated **Worker RAM** (`FlowExecutor` + `NodeExecutionContext`, cleared 100% in `finally`). Worker crash = run **fails** (`maxStalledCount: 0` + simple `StuckRunSweeperService`); **no resume, no checkpointing, no Watchdog reconcile in V1**.
 > - **Postgres = History Only (1 Table):** Single `public.flow_runs` table storing run status, cost, compact `final_output` (**capped at `64 KB`** for V1 terminal `Text`/`LLM` `{ text }`; future media flows store compact refs like `mediaId`, never expiring provider URLs), error, timestamps (`created_at`), and per-node status/cost/error in a JSONB column—**`$trigger` inputs, prompts, and intermediate node payloads are NEVER stored**. Accessed exclusively via isolated `src/systems/flow-engine/internal/services/RunHistoryService.js` <!-- no-check --> (`@owns`, Rule R9) exposing 4 clean CRUD ops and a narrow write-only `history` port (`startRun`, `finishNode`, `finishRun`) that `FlowExecutor` never reads and whose write failures never fail a run.
 > - **No Workflow Versioning:** Edits overwrite in place (no rollback, no publish step; `workflow_versions` removed). Each run snapshots the flow at start; every node keeps numeric `typeVersion`.
-> - **V1 Nodes, Graph Topology & Expressions:** `Text` node (`{ text }`) + `LLM` node (`#models/tools` `executeLLM` port with additive optional `maxTokens` pass-through → `{ text }`, safety-neutral in V1); acyclic DAG with **at most 1 incoming `main` edge per node** (sequential execution, zero cycles); zero-`eval` expressions locking **`{{ $node["<nodeId>"].json.<field> }}`**, `{{ $json.<field> }}`, `{{ $trigger.<field> }}` resolved by the engine *before* node execution (static rejection of forward node references). Node `description` carries `visibility: "system" | "public"` enforced by the backend at save & run time (`allowSystemNodes = false` default).
+> - **V1 Nodes, Graph Topology & Expressions:** `Text` node (`{ text }`) + `LLM` node (`#models/tools` unified `runModel` port — `executeLLM` & `executeGeneration` permanently removed — → `{ text }`, safety-neutral in V1); acyclic DAG with **at most 1 incoming `main` edge per node** (sequential execution, zero cycles); zero-`eval` expressions locking **`{{ $node["<nodeId>"].json.<field> }}`**, `{{ $json.<field> }}`, `{{ $trigger.<field> }}` resolved by the engine *before* node execution (static rejection of forward node references). Node `description` carries `visibility: "system" | "public"` enforced by the backend at save & run time (`allowSystemNodes = false` default).
+> - **Legacy `workflow-engine` Deprecation:** System 6 (`src/systems/workflow-engine/`) is **DEPRECATED and planned to be removed in the future** once existing `generation` consumers migrate to System 7 (`src/systems/flow-engine/`).
 > - **Authoritative ADRs & Glossary:** Settled via `/grill-with-docs` — recorded in `docs/adr/0021-flow-engine-isolated-tools-only-system.md`, `docs/adr/0022-flow-engine-v1-ephemeral-state-and-history-only-db.md`, and `docs/agents/GLOSSARY.md` (`Flow Engine`, `Flow`, `Flow Run`, `Run History`, `Text Node`, `System Node`, `Public Node`, `Save Node`).
 > - **Explicitly DEFERRED (post-V1 — Preserved Below as Future Backend Reference):** Isolated `FlowStoreService` (`public.flows`, overwrite-on-edit — immediate follow-up), Generation nodes (return `{ url, mimeType }` only) + separate Save node (`mediaId`), `condition`/`merge`/`loop`/`wait`, pipes/`$loop`/`$vars`/`$media`, Engine v2 suspension, durable wait/resume & wait tokens, Watchdog reconcile, Fair Dispatcher, Composites ("big nodes"), Credentials Vault & integrations, Billing/credits (`ADR-0018`), `cancel`, partial execution/`pinData`, and large-blob spill.
 
@@ -33,7 +34,7 @@
 8. **Node Visibility (`visibility: "system" | "public"`):** Every node `description` declares `visibility: "system" | "public"`. System nodes are usable only by internal workflows/composites. The **BACKEND** must reject any user-saved workflow containing a `"system"` node at **both save time AND run time** (UI hiding is not enough). Composites ("big nodes" built by the team from system/base nodes and published as one public node, base nodes only, no composite-in-composite) stay `DEFERRED (post-V1)`.
 9. **First Real Nodes = Text + LLM Only:**
    - **Text node:** param `text` (may contain expressions; usable as system prompt, idea, or any text) → output `{ text }`.
-   - **LLM node:** params `model`, `systemPrompt`, `prompt`, `maxTokens`; calls `#models/tools` `executeLLM` via port → output `{ text }`.
+   - **LLM node:** params `model`, `systemPrompt`, `prompt`, `maxTokens`; calls `#models/tools` unified `runModel` via port (`executeLLM` & `executeGeneration` removed) → output `{ text }`.
    - Everything else (generation, Save, integrations, `condition`, `merge`, `loop`, `wait`) is `DEFERRED (post-V1)`. `core.trigger` is optional: run inputs are exposed directly as `$trigger`.
 10. **V1 Safe Expressions (Zero-`eval` — Locked n8n-Aligned Syntax):** V1 supports **`{{ $trigger.<field> }}`**, **`{{ $json.<field> }}`**, and **`{{ $node["<nodeId>"].json.<field> }}`** ONLY (`.json` on `$node[...]` prevents future collision with non-JSON `WorkflowItem` fields). The engine resolves all expressions **before** executing a node so nodes receive plain values. Standalone expressions preserve their type; mixed strings interpolate to strings. Missing values fail the node with a clear error message. Static validation rejects references to nodes that execute later. Pipes, `$loop`, `$vars`, `$media` are `DEFERRED (post-V1)`.
 11. **Redis + BullMQ From Day 1 (No Throwaway RAM Phase):** Build directly with BullMQ `flow-runs` queue + Redis Hash `EXPIRE` live status (`ActiveRunsStore`) from Day 1; `npm test` injects in-memory boundary fakes per `Rule R20`. Before production rollout, verify Redis config has `maxmemory-policy noeviction` and persistence enabled. Postgres stays history-only.
@@ -63,7 +64,7 @@
 - **B6 — Workflow Input Passing:** Workflow JSON is passed directly into `startRun` in V1 (no `flows` table yet); storage tools arrive in Phase 3 (one table, overwrite on edit).
 - **B7 — V1 States:** Run states = `pending`, `running`, `completed`, `failed`; node states add `skipped`.
 - **B8 — V1 Safety Limits:** Max run duration `30 min`; max `50` nodes per flow; Text node max `64 KB`; LLM per-node timeout `60 s`; worker/process concurrency `3–6` parallel runs.
-- **B9 — Cheap-Now Foundations:** `schemaVersion` in flow JSON, numeric `typeVersion` per node, `userId` metadata on every run (for history scoping, logs & `executeLLM` — zero engine-enforced user quotas), `idempotencyKey` on `startRun`, uniform result/error shape (`error` carries `transient` vs. `permanent` kind), and `runId` in every structured log line.
+- **B9 — Cheap-Now Foundations:** `schemaVersion` in flow JSON, numeric `typeVersion` per node, `userId` metadata on every run (for history scoping, logs & `runModel` — zero engine-enforced user quotas), `idempotencyKey` on `startRun`, uniform result/error shape (`error` carries `transient` vs. `permanent` kind), and `runId` in every structured log line.
 
 ### C. Open Items (FRONTIER EMPTY — `/grill-with-docs` Complete!)
 
@@ -142,7 +143,7 @@ These 10 strategic decisions govern every downstream design, ADR, schema, and ti
   - Brand-new isolated 7th Business System under `src/systems/flow-engine/` (legacy `src/systems/workflow-engine/` and root `worker.js` stay untouched).
   - Pure sequential Engine Core (`Rule R21`: `NodeRegistry` with `typeVersion` & `visibility: "system" | "public"`, acyclic max-1-in-edge `flowValidator`, `structuredClone` start-time snapshot, `NodeExecutionContext`, sequential fail-fast `FlowExecutor` with zero engine retries and cheap unimplemented `stopRequested` hook).
   - Public tools interface V1 on `#flow-engine/tools` ONLY (zero HTTP/Express inside the engine): `createFlowEngineSystem`, async `startRun` (idempotent on `(userId, idempotencyKey)`, `allowSystemNodes = false`), `getStatus` (Redis first, fallback to history), `listRuns`, `getRun`, `deleteOldRuns`, plus `startFlowWorker` / `stopFlowWorker`.
-  - **2 Real Base Nodes ONLY:** `Text` node (`core.text` → `{ text }`, 64 KB) and `LLM` node (`ai.llm` → `#models/tools` `executeLLM` port + additive `maxTokens` pass-through → `{ text }`, 60s timeout, safety-neutral).
+  - **2 Real Base Nodes ONLY:** `Text` node (`core.text` → `{ text }`, 64 KB) and `LLM` node (`ai.llm` → `#models/tools` unified `runModel` port → `{ text }`, 60s timeout, safety-neutral).
   - Zero-`eval` safe expression resolver locking `{{ $trigger.<field> }}`, `{{ $json.<field> }}`, `{{ $node["<nodeId>"].json.<field> }}` resolved *before* node execution (static rejection of forward node refs).
   - Temporary run state directly on **Redis + BullMQ** (`ActiveRunsStore` Hash `EXPIRE` + `flowWorker` `concurrency: 3–6`, `maxStalledCount: 0` + isolated Worker RAM cleared in `finally` + `StuckRunSweeperService`). `npm test` injects in-memory fakes per `Rule R20`.
   - Postgres **history-only** single table (`public.flow_runs`, compact `<= 64 KB` `final_output` only — zero prompts/inputs/intermediates) accessed exclusively via isolated `RunHistoryService` (`@owns`, Rule R9) exposing 4 clean CRUD ops + narrow write-only `history` port (`startRun`, `finishNode`, `finishRun`).
@@ -231,8 +232,8 @@ Only **4 files** in the entire codebase import `#workflow-engine/tools`:
 4. `src/systems/generation/internal/workers/useCaseWorker.js` — BullMQ `Worker("workflow-jobs", ..., { concurrency: 6 [1..20], lockDuration: 300_000, lockRenewTime: 60_000, stalledInterval: 60_000, maxStalledCount: 0 })`; spawns fresh `ExecutionEngine`, marks `generations` `processing -> succeeded/failed`, fails only `serverContext.mediaIds` on crash. `src/systems/generation/internal/workers/worker.js` also runs `sweepStalePlaceholders()` (30-min stale threshold) every 5 minutes.
 
 #### B. System 2: `models` — Real Providers & The Async Provider Gap (CRITICAL RECONCILIATION)
-- **Public Gateway (`#models/tools` — 8 functions + 5 error classes):**
-  - `getCatalog(filters?)`, `getModelConfig(modelIdOrOptions?)`, `getModelSchema(modelOrFamily)`, `validateModelInputs(modelId, params, opts)`, `calculateCost(modelFamily, cleanInput, opts)` → `{ credits, modelId, configVersion }`, `executeGeneration({ modelId, prompt, params, references, userId, ...opts })`, `executeLLM({ model, prompt, systemInstruction, images, jsonMode, schema, userId, timeoutMs, ...opts })`, `reloadRegistry()`.
+- **Public Gateway (`#models/tools` — 7 functions + 5 error classes; `executeLLM` & `executeGeneration` REMOVED):**
+  - `getCatalog(filters?)`, `getModelConfig(modelIdOrOptions?)`, `getModelSchema(modelOrFamily)`, `validateModelInputs(modelId, params, opts)`, `calculateCost(modelFamily, cleanInput, opts)` → `{ credits, modelId, configVersion }`, unified **`runModel({ modelId, prompt, systemPrompt, params, maxTokens, images, jsonMode, references, userId, timeoutMs, abortSignal, ...opts })`**, `reloadRegistry()`.
 - **Internal Resilience (`src/systems/models/internal/execution/modelRunner.js`, `src/systems/models/internal/execution/runtimeExecutor.js`):** Route-level circuit breaker, in-memory `idempotencyKey` promise dedupe, bounded jittered retry + `Retry-After`, `abortSignal`, `timeoutMs`, and BYOK credential hook.
 - **Code-Verified Provider Inventory (102 Manifests Across 5 Real Providers — ZERO WaveSpeed):**
 
@@ -264,7 +265,7 @@ Only **4 files** in the entire codebase import `#workflow-engine/tools`:
 - **Verified Partial Settlement Gap:** `settleCredits` currently commits the exact held `amount` on the `PENDING` row in `public.transactions`. Settling a variable `actualAmount <= reservedAmount` (refunding the unused upper-bound margin atomically) will require an additive partial-settlement RPC/tool on `#billing/tools` when Billing exits ADR-0018 dormancy (detailed in Section 10).
 
 #### D. System 4: `workspace` — Standalone Data, Media & Storage (ADR-0019 / Rule R19)
-- **Public Gateway (`#workspace/tools` — 65 functions):** `createWorkspaceSystem({ auth, executeVisionLLM, storageService, db, configureSingletons })`, projects (`ensureDefaultProject`, `resolveProjectId`, `assertProjectAccess`), media (`getMediaById`, `getMediaUrls`, `createPendingMedia`, `completeMedia`, `persistExternalMedia`, `markMediaFailed`, `resolveMediaMetadata`, `getStorageService`), assets (`createAsset`, `getAssetById`, `getAssetPrimaryMedia`, `createAssetPlaceholderAtomic`, `appendMediaToAsset`, `createMediaInAsset`, `setAssetPrimaryMedia`), characters (`getCharacterPromptContext`), elements (`getElementPromptContext`), folders & trash.
+- **Public Gateway (`#workspace/tools` — 65 functions):** `createWorkspaceSystem({ auth, runModel, storageService, db, configureSingletons })`, projects (`ensureDefaultProject`, `resolveProjectId`, `assertProjectAccess`), media (`getMediaById`, `getMediaUrls`, `createPendingMedia`, `completeMedia`, `persistExternalMedia`, `markMediaFailed`, `resolveMediaMetadata`, `getStorageService`), assets (`createAsset`, `getAssetById`, `getAssetPrimaryMedia`, `createAssetPlaceholderAtomic`, `appendMediaToAsset`, `createMediaInAsset`, `setAssetPrimaryMedia`), characters (`getCharacterPromptContext`), elements (`getElementPromptContext`), folders & trash.
 - **Storage Invariants (`StorageService` / `StoragePathResolver`):** Default bucket `"generated_images"`; path `<cleanUserId>/<allowedFolder>/<filename>`; strict folder allowlist (`uploads`, `video_uploads`, `audio_uploads`, `audio_outputs`, `thumbnails`, `exports`, `element-references`, `element-sheets`, `character-sheets`, `character-details`, `avatars`, `video-references`); magic-byte MIME filter rejects executables, HTML/script, SVG/XML, and ZIP. *(Implication: spilling large `> 64 KB` JSON workflow payloads cannot reuse `"generated_images"` without either a dedicated storage bucket/table or extending the storage folder/MIME policy—tracked in Section 13.2!)*
 - **Rule R19 Guarantee:** `src/systems/workspace/**` is strictly forbidden from importing any peer system, guaranteeing the dependency arrow can ONLY ever point `new-workflow-system → #workspace/tools`.
 
@@ -327,7 +328,7 @@ packages/core              ──▶     Layer 2: internal/core/     [WORKER RAM
 packages/nodes-base        ──▶     Layer 3: internal/nodes/    [STATELESS — ZERO STORAGE, Rule R21]
                                             ├── index.js                (default V1 registry loader + freeze)
                                             ├── textNode.js             (core.text -> { text }, max 64 KB)
-                                            └── llmNode.js              (ai.llm -> #models/tools executeLLM port -> { text }, 60s timeout)
+                                            └── llmNode.js              (ai.llm -> #models/tools runModel port -> { text }, 60s timeout)
                                             internal/composites/        ([DEFERRED post-V1] 7-gate validator, sub-run expander)
         ↑                                          ↑
 packages/cli (engine side) ──▶     Layer 4: internal/services/ [RUNTIME SHELL — REDIS + BULLMQ DAY 1, Rule R9 @owns]
@@ -377,7 +378,7 @@ flowchart TB
   end
 
   subgraph Host["Unidirectional Outbound Host Ports (Injected at src/container.js)"]
-    M["#models/tools — V1: executeLLM (+ additive optional maxTokens)"]
+    M["#models/tools — V1: unified runModel (executeLLM & executeGeneration removed)"]
     W["#workspace/tools — Future: Save Node media persistence (node concern, not engine)"]
     B["#billing/tools — DEFERRED (post-V1, ADR-0018)"]
   end
@@ -725,7 +726,7 @@ export interface EngineResponse {
 
 #### Step-by-Step Trace: AI Agent + Async Video Tool Across Two Different Workers
 1. Worker A pops `n_agent` from `nodeExecutionStack` and calls `ai.agent.execute(ctx, undefined)`.
-2. `ai.agent` calls `#models/tools` `executeLLM` → LLM emits tool call `generate_video({ prompt: "cyberpunk skyline" })`.
+2. `ai.agent` calls `#models/tools` `runModel` → LLM emits tool call `generate_video({ prompt: "cyberpunk skyline" })`.
 3. `ai.agent` returns `{ kind: "request", request: { actionType: "EXECUTE_SUBNODES", actions: [{ callId: "c1", targetNodeId: "n_video_tool", ... }], checkpointState: { messages: [...], round: 1 } } }`.
 4. Core engine enforces `round <= maxToolRounds`, records LLM token usage, saves `checkpointState` to `nodeContextData["n_agent"]`, pushes frame onto `frameStack`, and executes `n_video_tool`.
 5. `n_video_tool` submits async job `job_99` (e.g., via `fal`/`runway`/`ltx` in Phase 4) and returns `{ kind: "request", request: { actionType: "WAIT_EXTERNAL", externalJobId: "job_99", ... } }`.
@@ -940,13 +941,13 @@ sequenceDiagram
 - Large text/JSON payloads (`> 64 KB`) spill out-of-line via `{ $blobRef: "runs/<runId>/nodes/<nodeId>/out", bytes }` *(storage backend choice tracked as Open Question #6 in Section 13.2 due to `StoragePathResolver.ALLOWED_STORAGE_FOLDERS` magic-byte checks)*.
 
 #### CRITICAL RECONCILIATION: The `#models/tools` Async Provider Gap & Exact Two-Stage Path (`[Code-Verified Repo Fact]` + `[apiOpenArt Clean-Room Design]`)
-As verified in Section 2.4B, all 5 real providers in `src/systems/models/` (`fal`, `google`, `higgsfield`, `ltx`, `runway` — 102 manifests, **zero WaveSpeed**) currently execute via **blocking** `#models/tools` `executeGeneration` / `executeLLM` calls (45s–600s), and `#models/tools` exposes **zero** decoupled `submitGenerationJob` / `getGenerationJobStatus` / webhook primitives today.
+As verified in Section 2.4B, all 5 real providers in `src/systems/models/` (`fal`, `google`, `higgsfield`, `ltx`, `runway` — 102 manifests, **zero WaveSpeed**) currently execute via **blocking** `#models/tools` unified `runModel` calls (45s–600s), and `#models/tools` exposes **zero** decoupled `submitGenerationJob` / `getGenerationJobStatus` / webhook primitives today.
 
 To avoid blocking Phase 1–3 delivery on System 2 refactoring while guaranteeing true non-blocking scalability in Phase 4, the engine adopts an explicit **Two-Stage Async Provider Path**:
 
 | Stage | Target Phases | How `media.image` & `media.video` Execute | Engine v2 Suspension Status |
 | :--- | :--- | :--- | :--- |
-| **Stage 1: Blocking Adapter (Zero Changes to `models`)** | Phases 1–3 | Nodes call existing `#models/tools` `executeGeneration` (and `ai.llm` calls `executeLLM`) directly with `abortSignal` + `idempotencyKey`. Works Day 1 across all 102 models (`fal`, `google`, `higgsfield`, `ltx`, `runway`). | `WAIT_TIMER` (`core.wait`, >15s retry backoffs), webhook waits, and human-approval waits are **already 100% non-blocking** in Engine v2! |
+| **Stage 1: Blocking Adapter (Zero Changes to `models`)** | Phases 1–3 | Nodes call existing `#models/tools` unified `runModel` directly with `modelId`, `abortSignal` + `idempotencyKey`. Works Day 1 across all 102 models (`fal`, `google`, `higgsfield`, `ltx`, `runway`). | `WAIT_TIMER` (`core.wait`, >15s retry backoffs), webhook waits, and human-approval waits are **already 100% non-blocking** in Engine v2! |
 | **Stage 2: Non-Blocking Provider Primitives (`#models/tools` Extension)** | Phase 4 | Add optional additive tools to `#models/tools`: `submitGenerationJob({ modelId, params, webhookUrl, idempotencyKey })` → `{ externalJobId, provider, mode: "async" | "sync", result? }` and `getGenerationJobStatus({ provider, externalJobId })` → `{ status, output?, error? }`. Priority providers whose SDKs/bindings already support it internally: **`fal`** (`client.queue.submit` + `webhookUrl`), **`runway`** (`createdTask.id` + `client.tasks.retrieve`), **`ltx`** (`endpoint` + `statusEndpoint`). | `media.image` and `media.video` return `WAIT_EXTERNAL` in `< 2s`, releasing BullMQ worker slots completely during 3–10 minute renders and enabling crash-safe `node.reconcile(ctx, externalJobId)`! |
 
 #### End-to-End Durable Wait/Resume Protocol (Webhook Fast Path + Poller Fallback)
@@ -1055,7 +1056,7 @@ export default {
     displayName: "LLM",
     category: "ai",
     icon: "sparkles",
-    summary: "Calls #models/tools executeLLM through an injected port.",
+    summary: "Calls #models/tools unified runModel through an injected port.",
     pricingClass: "upper_bound",         // "fixed" | "deterministic" | "upper_bound"
     idempotent: true,
     capabilities: ["ai:llm"],
@@ -1085,13 +1086,14 @@ export default {
 
   // 4. STATELESS EXECUTION — receives plain resolved params (expressions already evaluated by engine)
   async execute(ctx) {
-    const res = await ctx.ports.models.executeLLM({
-      model: ctx.params.model,
-      systemInstruction: ctx.params.systemPrompt,
+    const res = await ctx.models.runModel({
+      modelId: ctx.params.model,
+      systemPrompt: ctx.params.systemPrompt,
       prompt: ctx.params.prompt,
       maxTokens: ctx.params.maxTokens,
       userId: ctx.userId,
-      timeoutMs: ctx.timeoutMs
+      timeoutMs: ctx.timeoutMs,
+      abortSignal: ctx.signal
     });
     return { kind: "output", outputs: [[{ json: { text: res.text ?? res.content } }]] };
   }
@@ -1132,7 +1134,7 @@ The engine is built and verified first with fake test nodes plus **ONLY these tw
 | Node | Visibility | Params | Host Port | Output | V1 Limits / Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Text node (`core.text`)** | `"public"` | `text` (string; may contain V1 expressions; usable as system prompt, idea, or any text) | None (pure) | `{ text }` | Max `64 KB` (proposed B8); engine resolves expressions *before* execute |
-| **LLM node (`ai.llm`)** | `"public"` | `model`, `systemPrompt`, `prompt`, `maxTokens` | `#models/tools` `executeLLM` via injected port | `{ text }` | Per-node timeout `60 s` (proposed B8); **zero engine retries** — provider/node owns connection retries (Locked A17) |
+| **LLM node (`ai.llm`)** | `"public"` | `model`, `systemPrompt`, `prompt`, `maxTokens` | `#models/tools` unified `runModel` via injected port | `{ text }` | Per-node timeout `60 s` (proposed B8); **zero engine retries** — provider/node owns connection retries (Locked A17) |
 
 - **`core.trigger` is optional in V1:** Run inputs (free JSON, proposed B3) are exposed directly as `$trigger`.
 
@@ -1143,7 +1145,7 @@ The engine is built and verified first with fake test nodes plus **ONLY these tw
 | Category | Node ID | V1 / Phase Status | Visibility | Capabilities | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Core (V1)** | `core.text` | **V1 Active** | `"public"` | `[]` | Param `text` (expressions allowed) → `{ text }` |
-| **AI (V1)** | `ai.llm` | **V1 Active** | `"public"` | `["ai:llm"]` | Params `model`, `systemPrompt`, `prompt`, `maxTokens` → `#models/tools` `executeLLM` port → `{ text }` |
+| **AI (V1)** | `ai.llm` | **V1 Active** | `"public"` | `["ai:llm"]` | Params `model`, `systemPrompt`, `prompt`, `maxTokens` → `#models/tools` unified `runModel` port → `{ text }` |
 | **AI & Media** | `media.image` | **`DEFERRED` (Phase 2)** | `"public"` | `["ai:image_generate"]` | **Locked A7:** Returns **ONLY `{ url, mimeType }`**; does NOT save to Media library. |
 | **AI & Media** | `media.video` | **`DEFERRED` (Phase 2)** | `"public"` | `["ai:video_generate"]` | **Locked A7:** Returns **ONLY `{ url, mimeType }`**; does NOT save to Media library. |
 | **Workspace** | `workspace.save_media` | **`DEFERRED` (Phase 2)** | `"public"` | `["workspace:media_write"]` | **Locked A7 (Save node):** Sends `{ url, mimeType }` to `#workspace/tools` → returns permanent **`mediaId`**. |
@@ -1759,7 +1761,7 @@ When the new 7th system is production-proven and the team decides to consolidate
 
 | Milestone | Core Deliverables | State / Storage Mode | Mandatory Verification Gate |
 | :--- | :--- | :--- | :--- |
-| **V1: Complete Clean-Room `flow-engine` (Redis + BullMQ From Day 1)** | Pure Engine Core (`Rule R21`: `NodeRegistry` with `typeVersion` + `visibility: "system" \| "public"`, acyclic max-1-in-edge `flowValidator` rejecting system nodes & forward expression refs, `structuredClone` start-time snapshot, `NodeExecutionContext`, sequential fail-fast `FlowExecutor` with **zero engine retries** and unimplemented `stopRequested` hook), zero-`eval` Expression Resolver locking `{{ $node["id"].json.<field> }}`, `{{ $json.<field> }}`, `{{ $trigger.<field> }}`, **2 real nodes (`Text` & `LLM` via `#models/tools` `executeLLM` + additive `maxTokens` pass-through)**, isolated `RunHistoryService` (`@owns`, Rule R9, 4 clean CRUD ops + narrow write-only `history` port) + single `public.flow_runs` table (`<= 64 KB` compact `final_output` only — zero prompts/inputs/intermediates), Redis `ActiveRunsStore` (`EXPIRE` TTL) + BullMQ `flowWorker` (`concurrency: 3–6`, `attempts: 1`, `maxStalledCount: 0`) + `FlowManagerService` (idempotency dedupe + `getStatus` Redis→History fallback) + `StuckRunSweeperService`, `#flow-engine/tools` (`startRun`, `getStatus`, `listRuns`, `getRun`, `deleteOldRuns`, `startFlowWorker`, `stopFlowWorker`; root `worker.js` untouched). **Zero per-user caps inside the engine.** | **Redis Hash (`EXPIRE`) + BullMQ `flow-runs` + Worker RAM** (cleared in `finally`); Postgres single `public.flow_runs` history table only; in-memory fakes for `npm test`. | Concurrent "Cat vs. Car" isolation test, duplicate `idempotencyKey` dedupe test, `getStatus` live→history fallback test, `visibility: "system"` rejection, acyclic max-1-in-edge & forward-ref rejection, fail-fast zero-retry test, `64 KB` `final_output` & zero-prompt persistence test, history-write-failure resilience test, stuck-run sweeper test, `Rule R20` & `Rule R21`, `npm run gate` green. |
+| **V1: Complete Clean-Room `flow-engine` (Redis + BullMQ From Day 1)** | Pure Engine Core (`Rule R21`: `NodeRegistry` with `typeVersion` + `visibility: "system" \| "public"`, acyclic max-1-in-edge `flowValidator` rejecting system nodes & forward expression refs, `structuredClone` start-time snapshot, `NodeExecutionContext`, sequential fail-fast `FlowExecutor` with **zero engine retries** and unimplemented `stopRequested` hook), zero-`eval` Expression Resolver locking `{{ $node["id"].json.<field> }}`, `{{ $json.<field> }}`, `{{ $trigger.<field> }}`, **2 real nodes (`Text` & `LLM` via `#models/tools` unified `runModel`)**, isolated `RunHistoryService` (`@owns`, Rule R9, 4 clean CRUD ops + narrow write-only `history` port) + single `public.flow_runs` table (`<= 64 KB` compact `final_output` only — zero prompts/inputs/intermediates), Redis `ActiveRunsStore` (`EXPIRE` TTL) + BullMQ `flowWorker` (`concurrency: 3–6`, `attempts: 1`, `maxStalledCount: 0`) + `FlowManagerService` (idempotency dedupe + `getStatus` Redis→History fallback) + `StuckRunSweeperService`, `#flow-engine/tools` (`validateFlow`, `runFlowDirect`, `startRun`, `getStatus`, `listRuns`, `getRun`, `deleteOldRuns`, `startFlowWorker`, `stopFlowWorker` + frozen `backendTools`/`historyTools`/`workerTools`/`directTools`; dedicated `flow-worker.js`; root `worker.js` untouched). **Zero per-user caps inside the engine.** | **Redis Hash (`EXPIRE`) + BullMQ `flow-runs` + Worker RAM** (cleared in `finally`); Postgres single `public.flow_runs` history table only; in-memory fakes for `npm test`. | Concurrent "Cat vs. Car" isolation test, duplicate `idempotencyKey` dedupe test, `getStatus` live→history fallback test, `visibility: "system"` rejection, acyclic max-1-in-edge & forward-ref rejection, fail-fast zero-retry test, `64 KB` `final_output` & zero-prompt persistence test, history-write-failure resilience test, stuck-run sweeper test, `Rule R20` & `Rule R21`, `npm run gate` green. |
 | **Follow-up 1: Flow Storage (`FlowStoreService`)** | Isolated `FlowStoreService` (`public.flows`, **overwrite on edit**, zero `workflow_versions`) exposing 4 clean CRUD ops (`saveFlow`, `getFlow`, `listFlows`, `deleteFlow`) + `listPublicNodeTypes` on `#flow-engine/tools`. *(Any external HTTP consumer wires onto `#flow-engine/tools` outside the engine.)* | Postgres `public.flows` + `public.flow_runs`. | Overwrite-on-edit storage tests, `visibility: "system"` save-time rejection, `Rule R20`, `npm run gate` green. |
 | **Follow-up 2: Production Nodes** | Additional Base Nodes (generation nodes returning `{ url, mimeType }` only, separate Save node returning `mediaId`, etc.) added strictly inside `internal/nodes/` without modifying `internal/core/`. | Engine remains storage-agnostic and node-internals-agnostic. | Storage-agnostic engine test, `mediaId`-only history test, `npm run gate` green. |
 | **Post-V1 / Later (`DEFERRED`)** | Layer 2 Composites ("big nodes", base-only, no nesting) + composite versioning; Credentials Vault (AES-256-GCM AAD + OAuth2 PKCE) & Automation Integrations (Drive, Notion, Sheets, Telegram, Email); `condition`/`merge`/`loop`/`wait` & pipes/`$loop`/`$vars`/`$media`; Billing / Two-Phase Credits (`ADR-0018` exit); Durable Async Wait/Resume (`Engine v2`, `workflow_wait_tokens`, Stage-2 `#models/tools` async, Watchdog reconcile); Fair Dispatcher; `cancel` (charge completed/in-progress, refund rest); `pinData`/partial execution; Strangler cutover & retirement of legacy `workflow-engine`. | Full multi-worker durable backend stack (Sections 5–12 reference). | Dedicated ADRs & vertical-slice tickets per post-V1 milestone. |

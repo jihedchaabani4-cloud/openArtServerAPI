@@ -562,7 +562,7 @@ export function createFakeModelsPort(handler = null) {
   const calls = [];
   return {
     calls,
-    async executeLLM(params) {
+    async runModel(params) {
       calls.push(clone(params));
       if (typeof handler === "function") {
         return handler(params);
@@ -570,7 +570,7 @@ export function createFakeModelsPort(handler = null) {
       return {
         content: `echo:${params?.prompt ?? ""}`,
         raw: `echo:${params?.prompt ?? ""}`,
-        model: params?.model || "gemini-3.1-flash-lite",
+        model: params?.modelId || "gemini-3.1-flash-lite",
         durationMs: 1,
       };
     },

@@ -722,7 +722,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       activeRuns: null,
       history: null,
       models: {
-        executeLLM: async (req) => {
+        runModel: async (req) => {
           llmCalls.push(req);
           return { content: `DIRECT:${req.prompt}` };
         },
@@ -765,7 +765,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
     const { engine, history } = createTestFlowEngine({
       queue: null,
       activeRuns: null,
-      models: { executeLLM: async ({ prompt }) => ({ content: `SAVED:${prompt}` }) },
+      models: { runModel: async ({ prompt }) => ({ content: `SAVED:${prompt}` }) },
     });
     const recorded = await engine.runFlowDirect({
       userId: "u-direct",

@@ -58,9 +58,9 @@ _Avoid_: Asset, generation
 A single ephemeral execution instance of a `Workflow` inside the stateless `workflow-engine` during a worker job.
 _Avoid_: Asset, generation history
 
-**Standalone Workflow Engine (`workflow-engine`)**:
-System 6 (`src/systems/workflow-engine/`), a queue-free, database-free, domain-agnostic DAG executor governed by `Rule R18` that receives external capabilities solely through injected adapters.
-_Avoid_: Job runner, generation service
+**Standalone Workflow Engine (`workflow-engine`) — DEPRECATED (Planned for Future Removal)**:
+Legacy System 6 (`src/systems/workflow-engine/`), a queue-free, database-free, domain-agnostic DAG executor governed by `Rule R18` that receives external capabilities solely through injected adapters. Frozen legacy scheduled to be removed in the future once remaining `generation` consumers cut over to System 7 (`Flow Engine`, `src/systems/flow-engine/`).
+_Avoid_: Job runner, generation service, active flow engine
 
 **Character**:
 A standalone persistent AI persona belonging to a Project with typed media relations (`sheet` or `detail`) managed purely by the `characters` Layer 2 peer module inside `workspace`, with zero queue-dispatch coupling; generating a new sheet runs through `Generation` (`POST /v1/generations`).
@@ -87,8 +87,8 @@ An image transformation (`relight`, `angles`, `edit`, `remove_background`) submi
 _Avoid_: Workflow edit
 
 **Model Catalog Taxonomy**:
-The three-axis stateless model classification in System 2 (`models`) categorizing providers by `domain` (output type), `tasks` (closed backend task vocabulary), and auto-derived `modalities` / `requiredInputs`, plus static pricing metadata.
-_Avoid_: Frontend model registry
+The three-axis stateless model classification in System 2 (`models`) categorizing providers by `domain` (output type), `tasks` (closed backend task vocabulary), and auto-derived `modalities` / `requiredInputs`, plus static pricing metadata. All model execution (LLM, Vision, Image, Video) goes exclusively through the single unified `#models/tools` `runModel` entry point (`executeLLM` and `executeGeneration` have been removed).
+_Avoid_: Frontend model registry, `executeLLM`, `executeGeneration`
 
 **Dormant Billing System (`billing`)**:
 System 3 (`src/systems/billing/`), the standalone wallet, credit-ledger, and checkout subsystem intentionally kept intact in the repository but completely unwired from HTTP routes, workers, `identity`, `workspace`, and `generation` while core domain architecture is consolidated; no credit holds, settlements, or rollbacks execute on active requests.

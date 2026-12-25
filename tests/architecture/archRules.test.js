@@ -257,7 +257,7 @@ describe("Architecture Rules R10-R21 and Cycle Detector", () => {
       const badCore = makeFile(
         "src/systems/workflow-engine/internal/core/ExecutionEngine.js",
         [
-          `import { executeLLM } from "#models/tools";`,
+          `import { runModel } from "#models/tools";`,
           `import { redisConnection } from "#shared/redis";`,
           `import { Queue } from "bullmq";`,
           `import Redis from "ioredis";`,
@@ -298,7 +298,7 @@ describe("Architecture Rules R10-R21 and Cycle Detector", () => {
       const badService = makeFile(
         "src/systems/workspace/internal/elements/services/ElementAnalysisService.js",
         [
-          `import { executeLLM } from "#models/tools";`,
+          `import { runModel } from "#models/tools";`,
           `import { assertOwns } from "#identity/tools";`,
           `import { redisConnection } from "#shared/redis";`,
           `import { supabase } from "#shared/db/supabase.js";`,
@@ -364,7 +364,7 @@ describe("Architecture Rules R10-R21 and Cycle Detector", () => {
           `import express from "express";`,
           `import multer from "multer";`,
           `import cookieParser from "cookie-parser";`,
-          `import { executeLLM } from "#models/tools";`,
+          `import { runModel } from "#models/tools";`,
           `import { requireAuth } from "#identity/tools";`,
           `import { createMedia } from "#workspace/tools";`,
           `import { runWorkflow } from "#workflow-engine/tools";`,
@@ -435,7 +435,7 @@ describe("Architecture Rules R10-R21 and Cycle Detector", () => {
       const badNode = makeFile(
         "src/systems/flow-engine/internal/nodes/llmNode.js",
         [
-          `import { executeLLM } from "#models/tools";`,
+          `import { runModel } from "#models/tools";`,
           `import { redisConnection } from "#shared/redis";`,
           `import { FlowRunRepository } from "../db/flowRunRepository.js";`,
           `import { RunHistoryService } from "../services/RunHistoryService.js";`,

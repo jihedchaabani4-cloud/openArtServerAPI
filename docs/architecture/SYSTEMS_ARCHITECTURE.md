@@ -1,7 +1,7 @@
 # apiOpenArt — Business Systems & Internal Services Reference (`SYSTEMS_ARCHITECTURE.md`)
 
 > **Canonical Location:** `docs/architecture/SYSTEMS_ARCHITECTURE.md`  
-> **Architecture:** 6 Self-Contained Business Systems + 1 Segmented Shared Technical Kernel (`#shared` & `#shared/redis`) + 1 Main API Router (`src/api/`).
+> **Architecture:** 7 Self-Contained Business Systems + 1 Segmented Shared Technical Kernel (`#shared` & `#shared/redis`) + 1 Main API Router (`src/api/`).
 
 ---
 
@@ -30,7 +30,7 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 
 ---
 
-## 2. Detailed Specification of the 6 Business Systems
+## 2. Detailed Specification of the 7 Business Systems
 
 ### System 1: Generation (`src/systems/generation/`)
 - **Import Aliases:** `#generation/api`, `#generation/tools`
@@ -52,15 +52,15 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 
 ### System 2: Models Management (`src/systems/models/`)
 - **Import Aliases:** `#models/api`, `#models/tools`
-- **Role:** Standalone, pure black-box registry and execution adapter for all AI models (image, video, LLM), input schemas, conditional parameter rules, model pricing calculation, and external AI providers (WaveSpeed, Google GenAI, LTX, Runway). Zero database or Redis dependencies.
+- **Role:** Standalone, pure black-box registry and unified execution adapter for all AI models (LLM, Vision, image, video), input schemas, conditional parameter rules, model pricing calculation, and external AI providers (`fal`, `google`, `higgsfield`, `ltx`, `runway`). Zero database or Redis dependencies.
 - **Directory Structure & Internal Services:**
   - `public/api.js`: Mounts public read-only `/v1/models/*` catalog, Draft 2020-12 JSON Schema, and price estimation endpoints plus `v1OpenApiRoutes`.
-  - `public/tools.js`: Exposes `getModelConfig`, `getCatalog`, `getModelSchema`, `calculateCost`, `validateModelInputs`, `executeGeneration`, `executeLLM`, `reloadRegistry`, and the 5 canonical `Models*Error` classes.
+  - `public/tools.js`: Sealed **12-export** surface exposing `getModelConfig`, `getCatalog`, `getModelSchema`, `calculateCost`, `validateModelInputs`, unified **`runModel`** (replaces removed `executeLLM` and `executeGeneration` across every model domain), `reloadRegistry`, and the 5 canonical `Models*Error` classes.
   - `internal/controllers/`: `modelsController.js`.
-  - `internal/services/`: `LLMService.js`, `catalogQueries.js`, `catalogPresentation.js`, `credentialResolver.js`.
+  - `internal/services/`: `catalogQueries.js`, `catalogPresentation.js`, `credentialResolver.js` (plus legacy unexported `LLMService.js`).
   - `internal/registry/`: `modelRegistry.js`, `bindingResolver.js`.
   - `internal/execution/` & `internal/mapping/` & `internal/schema/` & `internal/pricing/`: `modelRunner.js`, `runtimeExecutor.js`, `circuitBreaker.js`, `idempotencyStore.js`, `errorNormalizer.js`, `parameterMapper.js`, `outputValidator.js`, `schemaValidator.js`, `conditionalRules.js`, `pricingEngine.js`, `jsonSchemaMapper.js`.
-  - `internal/runtime/`: Provider adapters (`wavespeed/`, `google/`, `ltx/`, `runway/`, `generic/`), `providerRuntimeRegistry.js`, `sseStreamReader.js`.
+  - `internal/runtime/`: Provider adapters (`fal/`, `google/`, `higgsfield/`, `ltx/`, `runway/`, `adapters/`), `providerRuntimeRegistry.js`, `sseStreamReader.js`.
   - `internal/manifests/`: JSON model & provider manifests (`manifests/`).
   - `internal/errors.js`: Unified model, binding, validation, and provider errors (`ModelsError`, `ModelsValidationError`, `ModelsNotFoundError`, `ModelsConfigurationError`, `ModelsProviderError`).
 - **Owned Database Tables:** None (config-driven via JSON manifests).
@@ -95,7 +95,7 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 - **Directory Structure & Internal Peer Modules:**
   - `public/api.js`: Sealed `/v1` HTTP gateway exposing all 7 routers (`projectsRouter`, `foldersRouter`, `trashRouter`, `mediaRouter`, `assetsRouter`, `charactersRouter`, `elementsRouter`), `createUploadMiddleware`, and `v1OpenApiRoutes` — delegating auth/rate-limiting lazily via `src/systems/workspace/internal/httpAuth.js`.
   - `public/tools.js`: Sealed composition barrel over `createWorkspaceSystem`, `createWorkspaceOwnershipResolvers`, the 7 peer `tools.js` entrypoints (`src/systems/workspace/internal/media/tools.js`, `src/systems/workspace/internal/projects/tools.js`, `src/systems/workspace/internal/folders/tools.js`, `src/systems/workspace/internal/characters/tools.js`, `src/systems/workspace/internal/elements/tools.js`, `src/systems/workspace/internal/assets/tools.js`, `src/systems/workspace/internal/trash/tools.js`), and `src/systems/workspace/internal/errors.js`.
-  - `internal/bootstrap.js`: Encapsulated `createWorkspaceSystem({ auth, executeVisionLLM, storageService, db })` wiring factory.
+  - `internal/bootstrap.js`: Encapsulated `createWorkspaceSystem({ auth, runModel, storageService, db })` wiring factory.
   - `internal/ownership.js` & `internal/ownershipResolvers.js`: Leaf ownership port + 7-table ownership resolver factory (delegates to host `auth.assertOwns` in `apiOpenArt`, auto-falls back to built-in resolvers in standalone hosts).
   - `internal/httpAuth.js`: Named lazy `requireAuth` & cached `rateLimit(policy)` wrappers (fail-closed `500` when unwired).
   - `internal/media/` (Layer 0): Pure entity-agnostic media module (`MediaRepository`, `MediaService`, `MediaLifecycleService`, `MediaUploadService`, `storage/`, `ingestion/`, `middleware/uploadMiddleware.js`, `controllers/mediaController.js`, `schemas.js`).
@@ -125,9 +125,10 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 
 ---
 
-### System 6: Workflow Engine (`src/systems/workflow-engine/`)
+### System 6: Workflow Engine (`src/systems/workflow-engine/`) — DEPRECATED (Planned for Future Removal)
 - **Import Aliases:** `#workflow-engine/tools` *(no `public/api.js` — pure internal library system)*
-- **Role:** Standalone, 100% queue-free, Redis-free, DB-free, single-execution DAG runner usable anywhere (inside a BullMQ worker, directly inside an HTTP service, or in a standalone script). Mechanically protected by `Rule R18`.
+- **Lifecycle Status:** **DEPRECATED — frozen legacy scheduled for future removal.** Do not add new workflow/flow features here; build all new flow execution capabilities inside System 7 (`src/systems/flow-engine/`) and migrate remaining `generation` consumers before deleting System 6.
+- **Role:** Legacy standalone, 100% queue-free, Redis-free, DB-free, single-execution DAG runner serving existing `/v1/generations` blueprints. Mechanically protected by `Rule R18`.
 - **Directory Structure & Internal Modules:**
   - `public/tools.js`: Sealed **11-export** black-box surface: `verifyInput`, `calculateCost`, `createWorkflowEngine`, `runWorkflow`, `configureWorkflowAdapters`, and the 6 neutral `Workflow*Error` classes.
   - `internal/core/`: `NodeRegistry.js`, `GraphCompiler.js` (instance-scoped `WeakMap` plan cache), `JobExecutionContext.js`, `WorkflowExecutor.js` (reuses engine's `GraphCompiler`), `ExecutionEngine.js` (pure single-execution runner with pre-Wave-1 adapter validation and per-instance/per-run `onSuccess`/`onFailure` hooks).
@@ -137,3 +138,20 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
   - `internal/workflows/`: `index.js` + 7 declarative V3 workflow blueprints (`imageGenerationV3.js`, `videoGenerationV3.js`, `characterSheetV3.js`, `imageEditV3.js`, `imageRelightV3.js`, `imageAnglesV3.js`, `imageRemoveBackgroundV3.js`).
   - `internal/errors.js`: `WorkflowEngineError`, `WorkflowValidationError`, `WorkflowCompilationError`, `WorkflowUpstreamError`, `WorkflowNotFoundError`, `WorkflowSafetyError`.
 - **Owned Database Tables:** None (100% stateless and DB-free).
+
+---
+
+### System 7: Flow Engine (`src/systems/flow-engine/`) — Active Next-Gen Engine (`ADR-0021`, `ADR-0022`, `Rule R21`)
+- **Import Aliases:** `#flow-engine/tools` *(tools-only system — zero `public/api.js`, zero Express/HTTP)*
+- **Dedicated Worker Process:** `flow-worker.js` (`npm run start:flow-worker` / `dev:flow-worker`) consumes BullMQ `flow-runs` via `workerTools.startFlowWorker()`.
+- **Role:** Clean-room, transport-agnostic, n8n-inspired declarative Flow execution engine replacing legacy `workflow-engine`. Backend callers validate and enqueue via `backendTools` (`validateFlow`, `startRun`, `getStatus`), dedicated workers execute via `workerTools` (`startFlowWorker`, `stopFlowWorker`), and standalone callers can invoke `directTools.runFlowDirect`.
+- **Directory Structure & Internal Modules:**
+  - `public/tools.js`: Sealed **23-export** surface exposing `createFlowEngineSystem`, top-level delegators (`validateFlow`, `startRun`, `getStatus`, `getRun`, `listRuns`, `deleteOldRuns`, `startFlowWorker`, `stopFlowWorker`, `runFlowDirect`), 4 frozen role-grouped namespaces (`backendTools`, `historyTools`, `workerTools`, `directTools`), and typed `Flow*Error` classes/helpers.
+  - `internal/schema/`: `flowSchema.js`, `flowValidator.js`, `expressionResolver.js` (zero-`eval` recursive descent).
+  - `internal/core/`: `NodeRegistry.js`, `NodeExecutionContext.js`, `FlowExecutor.js` (pure Worker-RAM sequential fail-fast execution; zero DB/Redis/BullMQ).
+  - `internal/nodes/`: `index.js`, `textNode.js` (`core.text@1`), `llmNode.js` (`ai.llm@1`, calls injected `#models/tools` `runModel`).
+  - `internal/services/`: `ActiveRunsStore.js` (Redis Hash `EXPIRE`), `RunHistoryService.js` (isolated 4-operation CRUD service over `public.flow_runs` + narrow write-only `history` port), `FlowManagerService.js`, `StuckRunSweeperService.js`.
+  - `internal/workers/`: `flowWorker.js` (BullMQ `flow-runs`, `concurrency: 3–6`, `attempts: 1`, `maxStalledCount: 0`).
+  - `internal/db/`: `flowRunRepository.js` (sole DB owner of `public.flow_runs`, imported exclusively by `RunHistoryService`).
+  - `internal/errors.js`: Unified `FlowEngineError` subclasses (`FlowValidationError`, `FlowForbiddenNodeError`, `FlowNotFoundError`, `FlowExecutionError`, `FlowTimeoutError`, `FlowInfrastructureError`).
+- **Owned Database Tables:** `flow_runs` (history-only; zero prompts, inputs, or intermediate payloads persisted).

@@ -14,8 +14,7 @@ import {
   getModelSchema,
   validateModelInputs,
   calculateCost,
-  executeGeneration,
-  executeLLM,
+  runModel,
   ModelsValidationError,
   ModelsNotFoundError,
 } from "#models/tools";
@@ -29,15 +28,14 @@ import { TaskFailedError, TaskTimedOutError } from "@runwayml/sdk";
 
 describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
   describe("1. Sealed Export Surface & Wallet Isolation", () => {
-    it("exports ONLY the exact 13 sealed public functions and canonical error classes", () => {
+    it("exports ONLY the exact 12 sealed public functions and canonical error classes (unified runModel, zero executeLLM/executeGeneration)", () => {
       const expectedExports = [
         "getCatalog",
         "getModelConfig",
         "getModelSchema",
         "validateModelInputs",
         "calculateCost",
-        "executeGeneration",
-        "executeLLM",
+        "runModel",
         "reloadRegistry",
         "ModelsError",
         "ModelsValidationError",
@@ -70,6 +68,8 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
         "estimatePrice",
         "calculateOperationCost",
         "run",
+        "executeGeneration",
+        "executeLLM",
         "LLMService",
         "PromptService",
         "PricingService",
@@ -317,27 +317,27 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
     });
   });
 
-  describe("4. executeGeneration Guards, Output Contract & Result Scrubbing", () => {
+  describe("4. runModel Guards, Output Contract & Result Scrubbing", () => {
     it("requires modelId (400) and userId (unless noCharge), rejects unknown provider params, and ignores provider knob overrides", async () => {
       await assert.rejects(
-        () => executeGeneration({ prompt: "hello" }),
+        () => runModel({ prompt: "hello" }),
         (err) => err instanceof ModelsValidationError && err.statusCode === 400
       );
 
       const firstModel = getCatalog()[0].id;
       await assert.rejects(
-        () => executeGeneration({ modelId: firstModel, prompt: "test prompt" }),
+        () => runModel({ modelId: firstModel, prompt: "test prompt" }),
         (err) => err.name === "MissingUserIdError" || /userId is required/i.test(err.message)
       );
 
       await assert.rejects(
-        () => executeGeneration({ modelId: "nanobana_pro", prompt: "test", params: { imageSize: "medium" }, userId: "u-1" }),
+        () => runModel({ modelId: "nanobana_pro", prompt: "test", params: { imageSize: "medium" }, userId: "u-1" }),
         (err) => err.code === "UNKNOWN_PARAMETER"
       );
 
       // Provider knob overrides in options must be ignored (nano_banana_2_1 routes to fal shape with image_urls / subscribe)
       const calls = [];
-      const res = await executeGeneration({
+      const res = await runModel({
         modelId: "nano_banana_2_1",
         prompt: "Override attempt",
         params: { resolution: "1k" },
@@ -365,7 +365,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
     it("throws OutputContractViolationError on empty output and ConfigIntegrityError on mutated planIdentity", async () => {
       await assert.rejects(
         () =>
-          executeGeneration({
+          runModel({
             modelId: "nano_banana_2_1",
             prompt: "Empty output test",
             userId: "u-empty",
@@ -376,7 +376,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
 
       await assert.rejects(
         () =>
-          executeGeneration({
+          runModel({
             modelId: "seedance_2_5",
             prompt: "Plan tamper test",
             params: { duration: 5 },
@@ -444,7 +444,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       };
 
       // 1. runway_gen4_image (textToImage + referenceImages + 1920:1080)
-      const imgRes = await executeGeneration({
+      const imgRes = await runModel({
         modelId: "runway_gen4_image",
         prompt: "Editorial portrait",
         params: { aspect_ratio: "16:9", resolution: "1080p", input_image: "https://cdn.example.com/ref1.png" },
@@ -463,7 +463,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       });
 
       // 2. veo_3_1 (imageToVideo with first + last frame)
-      const veoRes = await executeGeneration({
+      const veoRes = await runModel({
         modelId: "veo_3_1",
         prompt: "Smooth transition",
         params: {
@@ -494,7 +494,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       });
 
       // 3. seedance_2_5 dynamic T2V vs I2V routing
-      await executeGeneration({
+      await runModel({
         modelId: "seedance_2_5",
         prompt: "neon glide",
         params: { duration: 5, generate_audio: true },
@@ -505,7 +505,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       assert.strictEqual(calls[2].body.promptText, "neon glide");
       assert.strictEqual(calls[2].body.audio, true);
 
-      await executeGeneration({
+      await runModel({
         modelId: "seedance_2_5",
         prompt: "head turn",
         params: { input_image: "https://cdn.example.com/s.png", last_frame: "https://cdn.example.com/e.png", duration: 5 },
@@ -519,7 +519,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       ]);
 
       // 4. magnific_precision_upscaler_v2 (imageUpscale)
-      const upRes = await executeGeneration({
+      const upRes = await runModel({
         modelId: "magnific_precision_upscaler_v2",
         params: { input_image: "https://cdn.example.com/low.png", scale_factor: 4, flavor: "photo" },
         userId: "u-rw",
@@ -537,7 +537,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       });
 
       // 5. runway_act_two (characterPerformance)
-      const actRes = await executeGeneration({
+      const actRes = await runModel({
         modelId: "runway_act_two",
         params: {
           input_image: "https://cdn.example.com/char.png",
@@ -563,7 +563,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       });
 
       // 6. gpt_image_2 (quality preserved) & kling_4 V2V & kling_3_0_4k ratio
-      await executeGeneration({
+      await runModel({
         modelId: "gpt_image_2",
         prompt: "party hat",
         params: { input_image: "https://cdn.example.com/cat.png", resolution: "2k", quality: "high" },
@@ -573,7 +573,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       assert.strictEqual(calls[6].method, "textToImage");
       assert.strictEqual(calls[6].body.quality, "high");
 
-      await executeGeneration({
+      await runModel({
         modelId: "kling_4",
         prompt: "anime style",
         params: { input_video: "https://cdn.example.com/clip.mp4" },
@@ -582,7 +582,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       });
       assert.strictEqual(calls[7].method, "videoToVideo");
 
-      await executeGeneration({
+      await runModel({
         modelId: "kling_3_0_4k",
         prompt: "4k vista",
         params: { aspect_ratio: "16:9", resolution: "4k", duration: 5 },
@@ -594,7 +594,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       // Error classification: TaskFailedError (terminal, non-retryable), TaskTimedOutError (504), immediate 400 quota
       await assert.rejects(
         () =>
-          executeGeneration({
+          runModel({
             modelId: "runway_gen4_5",
             prompt: "fail",
             params: { duration: 5 },
@@ -622,7 +622,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
 
       await assert.rejects(
         () =>
-          executeGeneration({
+          runModel({
             modelId: "runway_gen4_5",
             prompt: "timeout",
             params: { duration: 5 },
@@ -650,7 +650,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
 
       await assert.rejects(
         () =>
-          executeGeneration({
+          runModel({
             modelId: "gpt_image_2_5_flare",
             prompt: "no credits",
             userId: "u-rw-err",
@@ -680,7 +680,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       });
 
       // 1. remove_background image output normalization
-      const rmbg = await executeGeneration({
+      const rmbg = await runModel({
         modelId: "bria_remove_background_2_0",
         params: { input_image: "https://cdn.example.com/subject.png" },
         userId: "u-fal",
@@ -694,7 +694,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       assert.strictEqual(rmbg.images[0].width, 1024);
 
       // 2. Topaz video precision upscale (video output + H264_output + numeric coercion)
-      const vid = await executeGeneration({
+      const vid = await runModel({
         modelId: "topaz_upscale_video_precision",
         params: { input_video: "https://cdn.example.com/clip.mp4", scale_factor: "2", target_fps: "60" },
         userId: "u-fal",
@@ -713,7 +713,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       assert.strictEqual(vid.videos[0].url, "https://v3.fal.media/files/upscaled.mp4");
 
       // 3. nano_banana_2_1 edit (image_urls merge, 1k->1K, medium->minimal)
-      const nano2 = await executeGeneration({
+      const nano2 = await runModel({
         modelId: "nano_banana_2_1",
         prompt: "Change jacket to red leather",
         params: {
@@ -738,7 +738,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       assert.strictEqual(nano2.images[0].url, "https://v3.fal.media/files/nano2-edit.png");
 
       // 4. nanobana_pro edit (2k->2K)
-      await executeGeneration({
+      await runModel({
         modelId: "nanobana_pro",
         prompt: "Futuristic city",
         params: { input_image: "https://cdn.example.com/base.png", resolution: "2k" },
@@ -766,7 +766,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       for (const tc of errorCases) {
         await assert.rejects(
           () =>
-            executeGeneration({
+            runModel({
               modelId: "bria_remove_background_2_0",
               params: { input_image: "https://cdn.example.com/a.png" },
               userId: "u-fal-err",
@@ -778,7 +778,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
 
       await assert.rejects(
         () =>
-          executeGeneration({
+          runModel({
             modelId: "bria_remove_background_2_0",
             params: { input_image: "https://cdn.example.com/a.png" },
             userId: "u-fal-to",
@@ -804,7 +804,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       };
 
       // 1. Cinema Studio 4.0 full camera/style + multimodal refs + withPolling
-      const cs = await executeGeneration({
+      const cs = await runModel({
         modelId: "cinema_studio_4",
         prompt: "Wide shot of <<<image_1>>> at sunset",
         params: {
@@ -828,7 +828,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       assert.strictEqual(calls[0].opts.input.camera_lens, "anamorphic");
 
       // 2. Genjutsu motion transfer
-      await executeGeneration({
+      await runModel({
         modelId: "genjutsu_motion_transfer",
         params: {
           input_video: "https://cdn.example.com/drive.mp4",
@@ -846,7 +846,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       });
 
       // 3. Kling 3.0 Turbo I2V strips unsupported aspect_ratio via allowedFields
-      await executeGeneration({
+      await runModel({
         modelId: "kling_3_0_turbo",
         prompt: "slow pan",
         params: { input_image: "https://cdn.example.com/start.jpg" },
@@ -858,7 +858,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       assert.strictEqual(calls[2].opts.input.image_url, "https://cdn.example.com/start.jpg");
 
       // 4. Kling 2.6 Pro maps generate_audio: false -> sound: "off"
-      await executeGeneration({
+      await runModel({
         modelId: "kling_2_6_pro",
         prompt: "ocean storm",
         params: { generate_audio: false },
@@ -868,11 +868,11 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       assert.strictEqual(calls[3].opts.input.sound, "off");
 
       // 5. Wan 3.0 multi-route T2V / I2V / R2V & Qwen Image 3 T2I / edit
-      await executeGeneration({ modelId: "wan_3_0", prompt: "t2v", userId: "u-hf", sdkClient: fakeSdkClient });
-      await executeGeneration({ modelId: "wan_3_0", prompt: "i2v", params: { input_image: "https://cdn.example.com/a.jpg" }, userId: "u-hf", sdkClient: fakeSdkClient });
-      await executeGeneration({ modelId: "wan_3_0", prompt: "r2v", params: { images: ["https://cdn.example.com/a.jpg"] }, userId: "u-hf", sdkClient: fakeSdkClient });
-      await executeGeneration({ modelId: "qwen_image_3", prompt: "oasis", userId: "u-hf", sdkClient: fakeSdkClient });
-      await executeGeneration({ modelId: "qwen_image_3", prompt: "night", params: { images: ["https://cdn.example.com/a.jpg"] }, userId: "u-hf", sdkClient: fakeSdkClient });
+      await runModel({ modelId: "wan_3_0", prompt: "t2v", userId: "u-hf", sdkClient: fakeSdkClient });
+      await runModel({ modelId: "wan_3_0", prompt: "i2v", params: { input_image: "https://cdn.example.com/a.jpg" }, userId: "u-hf", sdkClient: fakeSdkClient });
+      await runModel({ modelId: "wan_3_0", prompt: "r2v", params: { images: ["https://cdn.example.com/a.jpg"] }, userId: "u-hf", sdkClient: fakeSdkClient });
+      await runModel({ modelId: "qwen_image_3", prompt: "oasis", userId: "u-hf", sdkClient: fakeSdkClient });
+      await runModel({ modelId: "qwen_image_3", prompt: "night", params: { images: ["https://cdn.example.com/a.jpg"] }, userId: "u-hf", sdkClient: fakeSdkClient });
       assert.strictEqual(calls[4].endpoint, "alibaba/wan-3.0/text-to-video");
       assert.strictEqual(calls[5].endpoint, "alibaba/wan-3.0/image-to-video");
       assert.strictEqual(calls[6].endpoint, "alibaba/wan-3.0/reference-to-video");
@@ -882,7 +882,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       // Terminal NSFW & failed responses + SDK errors
       await assert.rejects(
         () =>
-          executeGeneration({
+          runModel({
             modelId: "soul_2",
             prompt: "blocked",
             userId: "u-hf-err",
@@ -893,7 +893,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
 
       await assert.rejects(
         () =>
-          executeGeneration({
+          runModel({
             modelId: "soul_2",
             prompt: "fail",
             userId: "u-hf-err",
@@ -912,7 +912,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       for (const tc of sdkErrors) {
         await assert.rejects(
           () =>
-            executeGeneration({
+            runModel({
               modelId: "soul_2",
               prompt: "test",
               userId: "u-hf-err",
@@ -924,7 +924,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
 
       await assert.rejects(
         () =>
-          executeGeneration({
+          runModel({
             modelId: "soul_2",
             prompt: "slow",
             userId: "u-hf-to",
@@ -977,7 +977,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
 
       try {
         const res = await runWithContext({ jobId: "bullmq-job-999" }, () =>
-          executeGeneration({
+          runModel({
             modelId: "ltx_2_3_pro",
             prompt: "Neon skyline",
             params: { duration: 8, resolution: "1080p", aspect_ratio: "16:9" },
@@ -1004,7 +1004,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
 
         // ltx_retake maps semantic input_video -> providerField video_uri
         let retakeBody = null;
-        await executeGeneration({
+        await runModel({
           modelId: "ltx_retake",
           prompt: "retake segment",
           params: { input_video: "https://cdn.example.com/input.mp4", start_time: 1.5, duration: 4 },
@@ -1030,7 +1030,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
         // Terminal insufficient_funds_error -> PROVIDER_QUOTA_EXCEEDED (503 scrubbed maintenance message)
         await assert.rejects(
           () =>
-            executeGeneration({
+            runModel({
               modelId: "ltx_2_3_fast",
               prompt: "quota fail",
               params: { duration: 8, resolution: "720p", aspect_ratio: "16:9" },
@@ -1066,14 +1066,14 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
     });
   });
 
-  describe("6. Retry-After Fast-Fail & Selective Circuit Breaker via executeGeneration", () => {
+  describe("6. Retry-After Fast-Fail & Selective Circuit Breaker via runModel", () => {
     it("respects Retry-After <= maxBackoffMs, fails fast when retryAfterMs > maxBackoffMs, and defaults to 0 retries", async () => {
       // 1. Default maxRetries=0 -> fails fast on 504 (1 attempt, 0 sleeps)
       let attempts = 0;
       let sleeps = [];
       await assert.rejects(
         () =>
-          executeGeneration({
+          runModel({
             modelId: "nano_banana_2_1",
             prompt: "default fast fail",
             userId: "u-retry-0",
@@ -1093,7 +1093,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       sleeps = [];
       await assert.rejects(
         () =>
-          executeGeneration({
+          runModel({
             modelId: "nano_banana_2_1",
             prompt: "long retry delay",
             userId: "u-retry-fast",
@@ -1116,7 +1116,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       // 3. Retry-After: "1" (1000ms) <= maxBackoffMs (2000ms) -> waits 1000ms and succeeds on attempt 2
       attempts = 0;
       sleeps = [];
-      const ok = await executeGeneration({
+      const ok = await runModel({
         modelId: "nano_banana_2_1",
         prompt: "short retry delay",
         userId: "u-retry-ok",
@@ -1149,7 +1149,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       for (let i = 0; i < 6; i++) {
         await assert.rejects(
           () =>
-            executeGeneration({
+            runModel({
               modelId: cbModel,
               prompt: "bad input",
               params: cbParams,
@@ -1166,7 +1166,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
 
       await assert.rejects(
         () =>
-          executeGeneration({
+          runModel({
             modelId: cbModel,
             prompt: "policy block",
             params: cbParams,
@@ -1198,7 +1198,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       for (const fault of upstreamFaults) {
         await assert.rejects(
           () =>
-            executeGeneration({
+            runModel({
               modelId: cbModel,
               prompt: "upstream fault",
               params: cbParams,
@@ -1219,7 +1219,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       let calledWhenOpen = false;
       await assert.rejects(
         () =>
-          executeGeneration({
+          runModel({
             modelId: cbModel,
             prompt: "blocked by open cb",
             params: cbParams,
@@ -1241,7 +1241,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
     });
   });
 
-  describe("7. executeLLM NoCharge Defense, UserId Enforcement, Timeout & Google Runner Abort", () => {
+  describe("7. runModel LLM/Vision NoCharge Defense, UserId Enforcement, Timeout & Google Runner Abort", () => {
     function makeMockExecutor(capturedOptions) {
       return {
         execute: async ({ options }) => {
@@ -1255,19 +1255,32 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       };
     }
 
-    it("rejects missing userId without approved internal reason, allows approved internal call, and neutralizes noCharge tampering", async () => {
+    it("rejects missing userId without approved internal reason, rejects spoofed noCharge, allows approved internal call, and neutralizes noCharge tampering", async () => {
       const captured = [];
       const mockExecutor = makeMockExecutor(captured);
 
       await assert.rejects(
-        () => executeLLM({ prompt: "Unauthenticated call", runtimeExecutor: mockExecutor }),
+        () => runModel({ modelId: "gemini-3.1-flash-lite", prompt: "Unauthenticated call", runtimeExecutor: mockExecutor }),
         /(userId is required|noCharge|internal)/i
       );
       assert.strictEqual(captured.length, 0);
 
       await assert.rejects(
         () =>
-          executeLLM({
+          runModel({
+            modelId: "gemini-3.1-flash-lite",
+            prompt: "Unauthenticated noCharge bypass",
+            noCharge: true,
+            runtimeExecutor: mockExecutor,
+          }),
+        (err) => err.code === "BILLING_CONTEXT_MISSING" && err.statusCode === 500
+      );
+      assert.strictEqual(captured.length, 0);
+
+      await assert.rejects(
+        () =>
+          runModel({
+            modelId: "gemini-3.1-flash-lite",
             prompt: "Spoofed internal reason",
             internal: true,
             reason: "hacker-custom-free-tier",
@@ -1277,7 +1290,8 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       );
       assert.strictEqual(captured.length, 0);
 
-      const internalRes = await executeLLM({
+      const internalRes = await runModel({
+        modelId: "gemini-3.1-flash-lite",
         prompt: "Internal moderation",
         isInternal: true,
         reason: "internal-platform-llm",
@@ -1289,7 +1303,8 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       assert.strictEqual(captured[0].noCharge, true);
       assert.strictEqual(captured[0].reason, "internal-platform-llm");
 
-      await executeLLM({
+      await runModel({
+        modelId: "gemini-3.1-flash-lite",
         prompt: "Paid user request",
         userId: "user-paid-123",
         runtimeExecutor: mockExecutor,
@@ -1298,7 +1313,8 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       assert.strictEqual(captured[1].noCharge, false);
 
       // Caller attempting to pass noCharge: true with userId has noCharge neutralized
-      await executeLLM({
+      await runModel({
+        modelId: "gemini-3.1-flash-lite",
         prompt: "Tampered request",
         userId: "user-paid-123",
         noCharge: true,
@@ -1314,7 +1330,8 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       const captured = [];
       const mockExecutor = makeMockExecutor(captured);
 
-      await executeLLM({
+      await runModel({
+        modelId: "gemini-3.1-flash-lite",
         prompt: "Quick prompt",
         userId: "u-to-fwd",
         timeoutMs: 15000,
@@ -1334,7 +1351,8 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       try {
         await assert.rejects(
           () =>
-            executeLLM({
+            runModel({
+              modelId: "gemini-3.1-flash-lite",
               prompt: "Hanging prompt",
               userId: "u-to-exp",
               timeoutMs: 35,
@@ -1346,7 +1364,7 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
         if (hangingTimer) clearTimeout(hangingTimer);
       }
 
-      // Real Google GenAI runner path through executeLLM with sdkClient
+      // Real Google GenAI runner path through runModel with sdkClient
       let capturedSignal = null;
       let googleTimer = null;
       const hangingGoogleClient = {
@@ -1364,7 +1382,8 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       try {
         await assert.rejects(
           () =>
-            executeLLM({
+            runModel({
+              modelId: "gemini-3.1-flash-lite",
               prompt: "Google timeout test",
               userId: "u-google-to",
               timeoutMs: 35,
@@ -1390,8 +1409,8 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
         },
       };
 
-      const res = await executeLLM({
-        model: "gemini-3.1-flash-lite",
+      const res = await runModel({
+        modelId: "gemini-3.1-flash-lite",
         prompt: "Keep this concise",
         userId: "u-max-tokens-explicit",
         maxTokens: 256,
@@ -1404,8 +1423,8 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
 
       const capturedOptions = [];
       const mockExecutor = makeMockExecutor(capturedOptions);
-      await executeLLM({
-        model: "gemini-3.1-flash-lite",
+      await runModel({
+        modelId: "gemini-3.1-flash-lite",
         prompt: "Check runner options isolation",
         userId: "u-max-tokens-opts",
         maxTokens: 256,
@@ -1429,21 +1448,21 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       };
 
       // Omitted, undefined, and null must all keep manifest default 2048
-      await executeLLM({
-        model: "gemini-3.1-flash-lite",
+      await runModel({
+        modelId: "gemini-3.1-flash-lite",
         prompt: "Omitted maxTokens",
         userId: "u-max-tokens-default",
         sdkClient: fakeGoogleClient,
       });
-      await executeLLM({
-        model: "gemini-3.1-flash-lite",
+      await runModel({
+        modelId: "gemini-3.1-flash-lite",
         prompt: "Undefined maxTokens",
         userId: "u-max-tokens-default",
         maxTokens: undefined,
         sdkClient: fakeGoogleClient,
       });
-      await executeLLM({
-        model: "gemini-3.1-flash-lite",
+      await runModel({
+        modelId: "gemini-3.1-flash-lite",
         prompt: "Null maxTokens",
         userId: "u-max-tokens-default",
         maxTokens: null,
@@ -1457,8 +1476,8 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
 
       // options.maxTokens fallback when top-level maxTokens is omitted
       const callerNestedOptions = { maxTokens: 128, caller: "flow-engine" };
-      await executeLLM({
-        model: "gemini-3.1-flash-lite",
+      await runModel({
+        modelId: "gemini-3.1-flash-lite",
         prompt: "Nested options maxTokens",
         userId: "u-max-tokens-nested",
         options: callerNestedOptions,
@@ -1468,8 +1487,8 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       assert.strictEqual(callerNestedOptions.maxTokens, 128, "Must not mutate caller-supplied options object");
 
       // Top-level maxTokens takes precedence over options.maxTokens
-      await executeLLM({
-        model: "gemini-3.1-flash-lite",
+      await runModel({
+        modelId: "gemini-3.1-flash-lite",
         prompt: "Top-level wins over nested",
         userId: "u-max-tokens-precedence",
         maxTokens: 512,
@@ -1481,8 +1500,8 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       // Verify options.maxTokens does not leak into runner options
       const capturedOptions = [];
       const mockExecutor = makeMockExecutor(capturedOptions);
-      await executeLLM({
-        model: "gemini-3.1-flash-lite",
+      await runModel({
+        modelId: "gemini-3.1-flash-lite",
         prompt: "Nested options leak check",
         userId: "u-max-tokens-nested-leak",
         options: { maxTokens: 128, caller: "flow-engine" },
@@ -1510,8 +1529,8 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       for (const invalidValue of [0, -5, 1.5, "abc", "", Number.NaN, Number.POSITIVE_INFINITY]) {
         await assert.rejects(
           () =>
-            executeLLM({
-              model: "gemini-3.1-flash-lite",
+            runModel({
+              modelId: "gemini-3.1-flash-lite",
               prompt: "Invalid maxTokens",
               userId: "u-max-tokens-invalid",
               maxTokens: invalidValue,
@@ -1529,8 +1548,8 @@ describe("System 2: Models Public Tools & Execution (#models/tools)", () => {
       // Also reject invalid maxTokens passed through options.maxTokens
       await assert.rejects(
         () =>
-          executeLLM({
-            model: "gemini-3.1-flash-lite",
+          runModel({
+            modelId: "gemini-3.1-flash-lite",
             prompt: "Invalid nested maxTokens",
             userId: "u-max-tokens-invalid-nested",
             options: { maxTokens: -10 },

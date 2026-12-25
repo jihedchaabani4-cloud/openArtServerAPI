@@ -2,9 +2,9 @@
  * Built-in V1 LLM Public Node (`ai.llm@1`, visibility: "public").
  *
  * Pure under Rule R21 (zero static `#models/tools` import): invokes injected
- * `ctx.models.executeLLM(...)` with `userId`, `systemInstruction`, `prompt`,
- * `maxTokens`, `timeoutMs`, and `abortSignal`, normalizing `{ content, text, raw }`
- * into `{ text }`. Safety-neutral in V1 (provider safety applies).
+ * `ctx.models.runModel(...)` with `modelId`, `prompt`, `systemPrompt`,
+ * `maxTokens`, `userId`, `timeoutMs`, and `abortSignal`, normalizing
+ * `{ content, text, raw }` into `{ text }`. Safety-neutral in V1.
  */
 import { z } from "#shared";
 import { FlowInfrastructureError } from "../errors.js";
@@ -56,8 +56,8 @@ export const llmNode = {
   }),
 
   async execute(ctx) {
-    if (!ctx.models || typeof ctx.models.executeLLM !== "function") {
-      throw new FlowInfrastructureError("Flow models port (executeLLM) is not configured", {
+    if (!ctx.models || typeof ctx.models.runModel !== "function") {
+      throw new FlowInfrastructureError("Flow models port (runModel) is not configured", {
         code: "FLOW_MODELS_PORT_UNAVAILABLE",
         kind: "permanent",
         statusCode: 500,
@@ -67,10 +67,10 @@ export const llmNode = {
 
     const { model, systemPrompt, prompt, maxTokens } = ctx.params;
 
-    const res = await ctx.models.executeLLM({
-      model,
+    const res = await ctx.models.runModel({
+      modelId: model,
       prompt,
-      ...(systemPrompt !== undefined ? { systemInstruction: systemPrompt } : {}),
+      ...(systemPrompt !== undefined ? { systemPrompt } : {}),
       ...(maxTokens !== undefined ? { maxTokens } : {}),
       userId: ctx.userId,
       timeoutMs: ctx.timeoutMs,

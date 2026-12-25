@@ -2,7 +2,7 @@
  * Public-seam tests for System 7 (`flow-engine`) — Ticket #52:
  * `ai.llm@1` Public Node, per-node 60s timeout clamped to run budget,
  * strict fail-fast with zero engine retries & downstream `skipped` summaries,
- * `transient`/`permanent` error taxonomy, and real `#models/tools` `executeLLM` contract.
+ * `transient`/`permanent` error taxonomy, and real `#models/tools` `runModel` contract.
  *
  * Strictly obeys ADR-0020 / Rule R20: zero `internal/**` imports, zero `fs` reads.
  */
@@ -16,21 +16,21 @@ import {
   isFlowEngineError,
   isTransientFlowError,
 } from "#flow-engine/tools";
-import { executeLLM } from "#models/tools";
+import { runModel } from "#models/tools";
 import { baseLogger } from "#shared";
 import { createTestFlowEngine } from "../../helpers/flowEngineFakes.js";
 
 describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast Taxonomy (#52)", () => {
   describe("1. Multi-step core.text -> ai.llm execution & FlowModelsPort contract", () => {
-    it("resolves $trigger and $node expressions across core.text -> ai.llm, passes default model, userId, systemInstruction, prompt, maxTokens, and returns { text }", async () => {
+    it("resolves $trigger and $node expressions across core.text -> ai.llm, passes default modelId, userId, systemPrompt, prompt, maxTokens, and returns { text }", async () => {
       const receivedCalls = [];
       const models = {
-        async executeLLM(params) {
+        async runModel(params) {
           receivedCalls.push(params);
           return {
             content: `Summary for ${params.prompt}`,
             raw: `Summary for ${params.prompt}`,
-            model: params.model,
+            model: params.modelId,
             durationMs: 42,
           };
         },
@@ -91,8 +91,8 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
 
         assert.equal(receivedCalls.length, 1);
         const call = receivedCalls[0];
-        assert.equal(call.model, "gemini-3.1-flash-lite");
-        assert.equal(call.systemInstruction, "You are a concise editor.");
+        assert.equal(call.modelId, "gemini-3.1-flash-lite");
+        assert.equal(call.systemPrompt, "You are a concise editor.");
         assert.equal(call.prompt, "Summarize: Pitch for solar bikes in Tunis");
         assert.equal(call.maxTokens, 256);
         assert.equal(call.userId, "user-llm-1");
@@ -110,7 +110,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       }
     });
 
-    it("omits systemInstruction and maxTokens when undefined and normalizes { content }, { text }, and { raw } responses into { text }", async () => {
+    it("omits systemPrompt and maxTokens when undefined and normalizes { content }, { text }, and { raw } responses into { text }", async () => {
       const responseQueue = [
         { content: "from-content" },
         { text: "from-text" },
@@ -118,7 +118,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       ];
       const receivedCalls = [];
       const models = {
-        async executeLLM(params) {
+        async runModel(params) {
           receivedCalls.push(params);
           return responseQueue.shift();
         },
@@ -153,7 +153,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
 
         assert.equal(receivedCalls.length, 3);
         for (const call of receivedCalls) {
-          assert.equal(Object.prototype.hasOwnProperty.call(call, "systemInstruction"), false);
+          assert.equal(Object.prototype.hasOwnProperty.call(call, "systemPrompt"), false);
           assert.equal(Object.prototype.hasOwnProperty.call(call, "maxTokens"), false);
         }
       } finally {
@@ -210,8 +210,8 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
     });
   });
 
-  describe("2. Cross-system boundary with real #models/tools executeLLM (zero live Google calls)", () => {
-    it("wires real #models/tools executeLLM directly (NODE_ENV=test sdkClient injection) and delivers config.maxOutputTokens, prompt, and AbortSignal", async () => {
+  describe("2. Cross-system boundary with real #models/tools runModel (zero live Google calls)", () => {
+    it("wires real #models/tools runModel directly (NODE_ENV=test sdkClient injection) and delivers config.maxOutputTokens, config.systemInstruction, prompt, and AbortSignal", async () => {
       const capturedSdkPayloads = [];
       const fakeGoogleClient = {
         models: {
@@ -224,7 +224,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
 
       // Tiny 3-line test-only wrapper injecting sdkClient; zero argument renaming or output glue
       const models = {
-        executeLLM: (args) => executeLLM({ ...args, sdkClient: fakeGoogleClient }),
+        runModel: (args) => runModel({ ...args, sdkClient: fakeGoogleClient }),
       };
 
       const { engine, queue } = createTestFlowEngine({ models });
@@ -272,9 +272,9 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         assert.equal(capturedSdkPayloads.length, 1);
         const payload1 = capturedSdkPayloads[0];
         assert.equal(payload1.config?.maxOutputTokens, 128);
+        assert.equal(payload1.config?.systemInstruction, "Answer in one line.");
         assert.ok(payload1.config?.abortSignal instanceof AbortSignal);
         const contents1 = JSON.stringify(payload1.contents);
-        assert.equal(contents1.includes("Answer in one line."), true);
         assert.equal(contents1.includes("Describe: Wind-powered ferries"), true);
 
         // 2. Omitted maxTokens preserves manifest default 2048
@@ -306,13 +306,13 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
   });
 
   describe("3. Per-node AbortSignal timeout & run budget clamping", () => {
-    it("aborts hung executeLLM on per-node timeout, fails with transient FlowTimeoutError, clears timers, and marks downstream nodes skipped", async () => {
+    it("aborts hung runModel on per-node timeout, fails with transient FlowTimeoutError, clears timers, and marks downstream nodes skipped", async () => {
       let llmCalls = 0;
       let capturedSignal = null;
       let downstreamExecuted = 0;
 
       const models = {
-        executeLLM({ abortSignal }) {
+        runModel({ abortSignal }) {
           llmCalls += 1;
           capturedSignal = abortSignal;
           // Intentionally hung promise that never resolves on its own
@@ -397,7 +397,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
     it("clamps ai.llm timeoutMs to remaining run deadline budget and fails fast if budget is already exhausted", async () => {
       const observedTimeouts = [];
       const models = {
-        async executeLLM(params) {
+        async runModel(params) {
           observedTimeouts.push(params.timeoutMs);
           return { content: "ok" };
         },
@@ -440,7 +440,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         assert.equal(view1.status, "completed");
         assert.deepEqual(observedTimeouts, [5_000]);
 
-        // 2. Run budget already exhausted before ai.llm starts -> fails with FLOW_RUN_TIMEOUT, executeLLM not called
+        // 2. Run budget already exhausted before ai.llm starts -> fails with FLOW_RUN_TIMEOUT, runModel not called
         advanceMs = 31_000;
         const exhaustedFlow = {
           schemaVersion: 1,
@@ -464,7 +464,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         assert.equal(view2.errorSummary.kind, "transient");
         assert.equal(view2.errorSummary.nodeId, "n_llm");
         assert.equal(view2.nodeSummaries.n_after.status, "skipped");
-        assert.equal(observedTimeouts.length, 1, "executeLLM must not be invoked when run budget is exhausted");
+        assert.equal(observedTimeouts.length, 1, "runModel must not be invoked when run budget is exhausted");
       } finally {
         await engine.stopFlowWorker();
       }
@@ -540,7 +540,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         let llmCalls = 0;
         let downstreamCalls = 0;
         const models = {
-          async executeLLM() {
+          async runModel() {
             llmCalls += 1;
             throw tc.makeError();
           },
@@ -574,7 +574,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
           const { runId } = await engine.startRun({ userId: "user-transient", flow });
           await queue.drain();
 
-          assert.equal(llmCalls, 1, `Expected exactly 1 executeLLM call (0 retries) for ${tc.name}`);
+          assert.equal(llmCalls, 1, `Expected exactly 1 runModel call (0 retries) for ${tc.name}`);
           assert.equal(downstreamCalls, 0, `Downstream must not run for ${tc.name}`);
 
           const view = await engine.getStatus({ userId: "user-transient", runId });
@@ -644,7 +644,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         let llmCalls = 0;
         let downstreamCalls = 0;
         const models = {
-          async executeLLM() {
+          async runModel() {
             llmCalls += 1;
             throw tc.makeError();
           },
@@ -676,7 +676,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
           const { runId } = await engine.startRun({ userId: "user-perm", flow });
           await queue.drain();
 
-          assert.equal(llmCalls, 1, `Expected exactly 1 executeLLM call (0 retries) for ${tc.name}`);
+          assert.equal(llmCalls, 1, `Expected exactly 1 runModel call (0 retries) for ${tc.name}`);
           assert.equal(downstreamCalls, 0, `Downstream must not run for ${tc.name}`);
 
           const view = await engine.getStatus({ userId: "user-perm", runId });
@@ -696,7 +696,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       }
     });
 
-    it("rejects invalid ai.llm params (empty/blank prompt or invalid maxTokens) with permanent FlowValidationError without calling executeLLM", async () => {
+    it("rejects invalid ai.llm params (empty/blank prompt or invalid maxTokens) with permanent FlowValidationError without calling runModel", async () => {
       const invalidParamsCases = [
         { name: "missing prompt", params: {} },
         { name: "empty prompt", params: { prompt: "" } },
@@ -710,7 +710,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       for (const tc of invalidParamsCases) {
         let llmCalls = 0;
         const models = {
-          async executeLLM() {
+          async runModel() {
             llmCalls += 1;
             return { content: "should not run" };
           },
@@ -734,7 +734,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
           const { runId } = await engine.startRun({ userId: "user-val", flow });
           await queue.drain();
 
-          assert.equal(llmCalls, 0, `executeLLM must not run for ${tc.name}`);
+          assert.equal(llmCalls, 0, `runModel must not run for ${tc.name}`);
           const view = await engine.getStatus({ userId: "user-val", runId });
           assert.equal(view.status, "failed");
           assert.equal(view.errorSummary.code, "FLOW_NODE_PARAMS_INVALID", `Wrong code for ${tc.name}`);
@@ -757,7 +757,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       };
 
       const models = {
-        async executeLLM() {
+        async runModel() {
           return {
             content: "SECRET_OUTPUT_SENTINEL_999",
             raw: "SECRET_OUTPUT_SENTINEL_999",

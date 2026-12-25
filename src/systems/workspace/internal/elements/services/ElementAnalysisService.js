@@ -3,7 +3,7 @@
  * ElementAnalysisService.js
  * Standalone AI Vision Analysis & Taste Profile Service.
  * Handles element media retrieval directly from `element_media`, multimodal LLM vision
- * inspection via injected `executeLLM` / `executeVisionLLM` port, JSON schema extraction, and `element` persistence.
+ * inspection via injected `runModel` port, JSON schema extraction, and `element` persistence.
  * Zero dependency on `public.workflow`, `public.workflow_media`, or `#models/tools`.
  */
 
@@ -55,19 +55,21 @@ function isValidHttpUrl(value) {
   return trimmed.startsWith("http://") || trimmed.startsWith("https://");
 }
 
+const DEFAULT_VISION_MODEL = "gemini-3.1-flash-lite";
+
 export class ElementAnalysisService {
   constructor({
     elementRepo = elementRepository,
     elementMediaRepo = elementMediaRepository,
     mediaRepo = null,
-    executeLLM = null,
+    runModel = null,
     executeVisionLLM = null,
   } = {}) {
     this.elementRepo = elementRepo || elementRepository;
     this.elementMediaRepo = elementMediaRepo || elementMediaRepository;
     this.mediaRepo = mediaRepo;
-    const resolvedExecutor = executeVisionLLM || executeLLM || null;
-    this.executeLLM = typeof resolvedExecutor === "function" ? resolvedExecutor : null;
+    const resolvedExecutor = runModel || executeVisionLLM || null;
+    this.runModel = typeof resolvedExecutor === "function" ? resolvedExecutor : null;
   }
 
   /**
@@ -229,10 +231,10 @@ export class ElementAnalysisService {
   }
 
   /**
-   * Delegates Vision LLM analysis to injected vision executor port (fails closed with 501 when unconfigured).
+   * Delegates Vision LLM analysis to injected `runModel` port (fails closed with 501 when unconfigured).
    */
   async runVisionLLMAnalysis(imageUrls, mode, userId = null) {
-    if (typeof this.executeLLM !== "function") {
+    if (typeof this.runModel !== "function") {
       throw new ElementsError(
         "VISION_ANALYSIS_UNAVAILABLE",
         "Element vision analysis is not configured in this host environment.",
@@ -248,10 +250,11 @@ export class ElementAnalysisService {
     const systemInstructions = ELEMENT_TYPE_PROMPTS[mode] || DEFAULT_TYPE_PROMPT;
     const promptText = "Analyze the attached reference images and return the requested JSON object matching the schema.";
 
-    const result = await this.executeLLM({
+    const result = await this.runModel({
+      modelId: DEFAULT_VISION_MODEL,
       images: imageUrls,
       prompt: promptText,
-      systemInstruction: systemInstructions,
+      systemPrompt: systemInstructions,
       jsonMode: true,
       userId,
     });

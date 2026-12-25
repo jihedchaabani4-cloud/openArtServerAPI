@@ -26,7 +26,7 @@ import {
 } from "#generation/tools";
 import { configureWorkflowAdapters } from "#workflow-engine/tools";
 import { createFlowEngineSystem } from "#flow-engine/tools";
-import { executeLLM } from "#models/tools";
+import { runModel } from "#models/tools";
 import {
     requireAuth,
     rateLimit,
@@ -101,7 +101,7 @@ const workspace = createWorkspaceSystem({
         assertOwns,
         assertOwnsAny,
     },
-    executeVisionLLM: executeLLM,
+    runModel,
 });
 
 // ─── DB (repository composition map: Workspace repos + GenerationRepository) ──
@@ -191,4 +191,4 @@ configureGeneration({
 });
 
 // ─── Flow Engine Default Runtime Binding (ADR-0021 / ADR-0022) ───────────────
-export const flowEngine = createFlowEngineSystem({ models: { executeLLM }, bindDefault: true });
+export const flowEngine = createFlowEngineSystem({ models: { runModel }, bindDefault: true });

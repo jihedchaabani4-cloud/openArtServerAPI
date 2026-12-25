@@ -73,7 +73,7 @@ export class ElementService {
         mediaService = null,
         elementMediaService = null,
         analysisService = null,
-        executeLLM = null,
+        runModel = null,
         executeVisionLLM = null,
         storageService = null,
         assertOwns: assertOwnsFn = assertOwns,
@@ -98,7 +98,7 @@ export class ElementService {
             elementRepo: this.db.elements,
             elementMediaRepo: this.db.elementMedia,
             mediaRepo: this.db.media,
-            executeLLM: executeVisionLLM || executeLLM,
+            runModel: runModel || executeVisionLLM,
         });
         this.assertOwns       = assertOwnsFn || assertOwns;
         this.resolveProjectId = typeof resolveProjectId === "function" ? resolveProjectId : null;

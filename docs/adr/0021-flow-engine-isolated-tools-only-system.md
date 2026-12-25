@@ -39,4 +39,5 @@
 
 - `tests/systems/flow-engine/**` obeys `Rule R20` immediately (zero `internal/**`, `src/container.js`, or `readFileSync` imports) using fast in-memory fakes for queue/Redis/history/models without requiring external services in `npm test`.
 - External backend layers own HTTP authentication, rate limits, per-user quotas, and OpenAPI exposure when wiring `#flow-engine/tools`.
-- Root `worker.js` stays untouched during V1 build; enabling background execution in production is a clean one-line call to `startFlowWorker()` from `#flow-engine/tools`.
+- Root `worker.js` stays untouched; background flow execution runs in the dedicated `flow-worker.js` process (`npm run start:flow-worker`) consuming `workerTools.startFlowWorker()`.
+- **2026-12-25 Refinement:** `#flow-engine/tools` also exposes `validateFlow`, `runFlowDirect`, and 4 frozen role-grouped namespaces (`backendTools`, `historyTools`, `workerTools`, `directTools`) so backend callers stay cleanly separated from worker execution. `#models/tools` permanently removed `executeLLM` and `executeGeneration` in favor of ONE unified `runModel` entry point consumed by `ai.llm`. Legacy `src/systems/workflow-engine/` (System 6) is marked **DEPRECATED** and planned for future removal once existing `generation` consumers cut over to `flow-engine`.

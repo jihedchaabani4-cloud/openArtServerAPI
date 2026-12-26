@@ -222,8 +222,13 @@ export function createFlowWorkerController({
 
   function createLiveControls(job) {
     const { runId, userId, flowId = null, enqueuedAt = null } = job || {};
+    let completed = false;
 
     return Object.freeze({
+      isCompleted() {
+        return completed;
+      },
+
       async markRunning() {
         if (!activeRuns || !runId) return;
         const startedAt = new Date(clock.now()).toISOString();
@@ -248,6 +253,7 @@ export function createFlowWorkerController({
       },
 
       async complete(outcome) {
+        completed = true;
         if (!activeRuns || !runId) return;
         if (outcome?.historyPersisted === true) {
           try {
@@ -284,33 +290,19 @@ export function createFlowWorkerController({
 
   async function defaultJobHandler(job, live) {
     await live.markRunning();
-    try {
-      const result = await executeFlow({
-        runId: job.runId,
-        userId: job.userId,
-        flowId: job.flowId ?? null,
-        flow: job.snapshot ?? job.flow,
-        input: job.input ?? {},
-        allowSystemNodes: job.allowSystemNodes === true,
-        idempotencyKey: job.idempotencyKey ?? null,
-        recordHistory: true,
-        onNodeStart: (nodeId) => live.markNode(nodeId),
-      });
-      await live.complete(result);
-      return result;
-    } catch (err) {
-      await live.complete({
-        status: "failed",
-        historyPersisted: false,
-        errorSummary: {
-          code: err?.code || "FLOW_EXECUTION_ERROR",
-          kind: err?.kind === "transient" ? "transient" : "permanent",
-          message: err?.message || "Flow job failed before execution completed",
-          nodeId: err?.nodeId ?? null,
-        },
-      });
-      throw err;
-    }
+    const result = await executeFlow({
+      runId: job.runId,
+      userId: job.userId,
+      flowId: job.flowId ?? null,
+      flow: job.snapshot ?? job.flow,
+      input: job.input ?? {},
+      allowSystemNodes: job.allowSystemNodes === true,
+      idempotencyKey: job.idempotencyKey ?? null,
+      recordHistory: true,
+      onNodeStart: (nodeId) => live.markNode(nodeId),
+    });
+    await live.complete(result);
+    return result;
   }
 
   async function stop() {
@@ -452,7 +444,25 @@ export function createFlowWorkerController({
         runId: job?.runId,
         userId: job?.userId,
       };
-      return runWithContext(traceCtx, () => handler(job, live));
+      return runWithContext(traceCtx, async () => {
+        try {
+          return await handler(job, live);
+        } catch (err) {
+          if (!live.isCompleted()) {
+            await live.complete({
+              status: "failed",
+              historyPersisted: false,
+              errorSummary: {
+                code: err?.code || "FLOW_EXECUTION_ERROR",
+                kind: err?.kind === "transient" ? "transient" : "permanent",
+                message: err?.message || "Flow job failed before completion",
+                nodeId: err?.nodeId ?? null,
+              },
+            });
+          }
+          throw err;
+        }
+      });
     };
 
     const currentStart = (async () => {

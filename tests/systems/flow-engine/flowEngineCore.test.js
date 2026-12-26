@@ -882,5 +882,27 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
     } finally {
       await worker.stop();
     }
+
+    // If a custom consumeJobs handler throws before live.complete(), consumeJobs automatically marks live status failed
+    const { engine: errEngine, queue: errQueue, activeRuns: errActive } = createTestFlowEngine();
+    const badAdded = await errEngine.addJob({ userId: "u-throw", flow });
+    const errWorker = await errEngine.consumeJobs(
+      async (job, live) => {
+        await live.markRunning();
+        throw new FlowValidationError("Corrupted job payload", { code: "FLOW_SCHEMA_INVALID" });
+      },
+      { concurrency: 4, sweepIntervalMs: 0, runInitialSweep: false }
+    );
+    try {
+      await assert.rejects(
+        () => errQueue.drain(),
+        (err) => err instanceof FlowValidationError && err.code === "FLOW_SCHEMA_INVALID"
+      );
+      const liveAfter = errActive.getLiveRaw(badAdded.runId);
+      assert.equal(liveAfter.status, "failed");
+      assert.equal(liveAfter.errorSummary.code, "FLOW_SCHEMA_INVALID");
+    } finally {
+      await errWorker.stop();
+    }
   });
 });

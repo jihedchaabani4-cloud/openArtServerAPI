@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import * as container from "../../src/container.js";
 import { db, assetService } from "../../src/container.js";
 import { consumeJobs, FlowValidationError } from "#flow-engine/tools";
-import { executeFlowJob } from "../../flow-worker.js";
 import express from "express";
 import http from "node:http";
 import v1Router from "../../src/api/v1/routes.js";
@@ -576,76 +575,5 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       () => consumeJobs({ concurrency: 99 }),
       (err) => err instanceof FlowValidationError && err.code === "FLOW_INVALID_CONCURRENCY"
     );
-  });
-
-  it("flow-worker.js executeFlowJob prepares job inputs, runs solely through base runFlow, updates live status, and cleans up on unexpected throws", async () => {
-    const events = [];
-    const live = {
-      async markRunning() {
-        events.push("markRunning");
-      },
-      async markNode(nodeId) {
-        events.push(`markNode:${nodeId}`);
-      },
-      async complete(outcome) {
-        events.push(`complete:${outcome.status}:${outcome.historyPersisted}`);
-      },
-    };
-
-    const capturedArgs = [];
-    const okResult = await executeFlowJob(
-      {
-        runId: "run-w-1",
-        userId: "user-w-1",
-        flowId: "flow-w-1",
-        snapshot: { schemaVersion: 1, nodes: [], connections: {} },
-        input: { topic: "tunis" },
-        allowSystemNodes: false,
-        idempotencyKey: "idem-w-1",
-      },
-      live,
-      {
-        runFlowFn: async (args) => {
-          capturedArgs.push(args);
-          await args.onNodeStart("n1");
-          return { runId: args.runId, status: "completed", historyPersisted: true, finalOutput: { n1: { text: "ok" } } };
-        },
-      }
-    );
-
-    assert.equal(okResult.status, "completed");
-    assert.deepEqual(events, ["markRunning", "markNode:n1", "complete:completed:true"]);
-    assert.equal(capturedArgs.length, 1);
-    assert.equal(capturedArgs[0].runId, "run-w-1");
-    assert.equal(capturedArgs[0].userId, "user-w-1");
-    assert.deepEqual(capturedArgs[0].input, { topic: "tunis" });
-    assert.equal(capturedArgs[0].recordHistory, true);
-
-    // Pre-completion throw (e.g. malformed job) still calls live.complete(failed) so Redis never leaks stuck running status
-    const failEvents = [];
-    const failLive = {
-      async markRunning() {
-        failEvents.push("markRunning");
-      },
-      async markNode() {},
-      async complete(outcome) {
-        failEvents.push(`complete:${outcome.status}:${outcome.errorSummary?.code}`);
-      },
-    };
-
-    await assert.rejects(
-      () =>
-        executeFlowJob(
-          { runId: "run-bad", userId: "user-w-1", flow: { bad: true } },
-          failLive,
-          {
-            runFlowFn: async () => {
-              throw new FlowValidationError("Corrupted flow", { code: "FLOW_SCHEMA_INVALID" });
-            },
-          }
-        ),
-      (err) => err instanceof FlowValidationError && err.code === "FLOW_SCHEMA_INVALID"
-    );
-    assert.deepEqual(failEvents, ["markRunning", "complete:failed:FLOW_SCHEMA_INVALID"]);
   });
 });

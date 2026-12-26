@@ -2,10 +2,10 @@
  * Built-in Image Generation Public Node (`media.image@1`, visibility: "public").
  *
  * Pure under Rule R21 (zero static `#models/tools` import):
- *   - Exposes 3 parameters: `prompt`, optional `media`, and `params` (containing
- *     `model` + model generation config such as `aspect_ratio`, `resolution`, etc.).
- *   - Does NOT expose `model` as a separate top-level node parameter and does NOT
- *     validate model-specific generation config; delegates directly to `#models/tools` `runModel`.
+ *   - Exposes 3 parameters: `prompt`, `config` (containing `model` + model
+ *     generation parameters), and optional `media` (strictly a list of http(s) URLs).
+ *   - Does NOT validate model-specific generation config; delegates directly to
+ *     `#models/tools` `runModel`.
  *   - Returns ONLY `{ url, status }` (no saving to Workspace/Storage).
  */
 import { z } from "#shared";
@@ -13,56 +13,11 @@ import { FlowExecutionError, FlowInfrastructureError, FlowValidationError } from
 
 export const DEFAULT_IMAGE_TIMEOUT_MS = 180_000;
 
-const MEDIA_ITEM_SCHEMA = z.union([
-  z.string(),
-  z.object({ url: z.string() }).passthrough(),
-]);
-
-const MEDIA_INPUT_SCHEMA = z
-  .union([
-    z.string(),
-    z.object({ url: z.string() }).passthrough(),
-    z.object({ images: z.array(MEDIA_ITEM_SCHEMA) }).passthrough(),
-    z.array(MEDIA_ITEM_SCHEMA),
-    z.null(),
-  ])
-  .optional();
-
-function extractUrlFromMediaItem(item) {
-  if (typeof item === "string") {
-    const trimmed = item.trim();
-    return trimmed.length > 0 ? trimmed : null;
-  }
-  if (item && typeof item === "object" && typeof item.url === "string") {
-    const trimmed = item.url.trim();
-    return trimmed.length > 0 ? trimmed : null;
-  }
-  return null;
-}
-
-export function normalizeMediaUrls(media) {
-  if (media === undefined || media === null) return [];
-  if (typeof media === "string") {
-    const u = extractUrlFromMediaItem(media);
-    return u ? [u] : [];
-  }
-  if (Array.isArray(media)) {
-    const urls = [];
-    for (const item of media) {
-      const u = extractUrlFromMediaItem(item);
-      if (u) urls.push(u);
-    }
-    return urls;
-  }
-  if (typeof media === "object") {
-    if (Array.isArray(media.images)) {
-      return normalizeMediaUrls(media.images);
-    }
-    const u = extractUrlFromMediaItem(media);
-    return u ? [u] : [];
-  }
-  return [];
-}
+const HTTP_URL_SCHEMA = z
+  .string()
+  .trim()
+  .url("Each media entry must be a valid URL")
+  .refine((v) => /^https?:\/\//i.test(v), "Each media entry must be an http(s) URL");
 
 function extractFirstImageUrl(res) {
   const rawList =
@@ -141,7 +96,7 @@ export const imageNode = {
     displayName: "Generate Image",
     category: "media",
     summary:
-      "Generates an image via the models port (runModel) using prompt, optional reference media, and generation params (including model + model config). Returns { url, status } only.",
+      "Generates an image via the models port (runModel) using prompt, config (model + model params), and optional media URL list. Returns { url, status } only.",
     capabilities: ["models.image"],
     defaultTimeoutMs: DEFAULT_IMAGE_TIMEOUT_MS,
     inputs: [{ key: "main", type: "main", displayName: "Input", required: false }],
@@ -156,18 +111,18 @@ export const imageNode = {
         required: true,
       },
       {
-        key: "media",
-        displayName: "Reference Media",
-        type: "media_list",
-        supportsExpressions: true,
-        required: false,
-      },
-      {
-        key: "params",
-        displayName: "Generation Params (model + config)",
+        key: "config",
+        displayName: "Generation Config (model + params)",
         type: "json",
         supportsExpressions: true,
         required: true,
+      },
+      {
+        key: "media",
+        displayName: "Media URLs",
+        type: "url_list",
+        supportsExpressions: true,
+        required: false,
       },
     ],
   },
@@ -178,15 +133,15 @@ export const imageNode = {
         .string()
         .min(1, "prompt must be a non-empty string")
         .refine((v) => v.trim().length > 0, "prompt must not be blank"),
-      media: MEDIA_INPUT_SCHEMA,
-      params: z
+      config: z
         .object({
           model: z
             .string()
-            .min(1, "params.model must be a non-empty string")
-            .refine((v) => v.trim().length > 0, "params.model must not be blank"),
+            .min(1, "config.model must be a non-empty string")
+            .refine((v) => v.trim().length > 0, "config.model must not be blank"),
         })
         .passthrough(),
+      media: z.array(HTTP_URL_SCHEMA).optional(),
       timeoutMs: z.number().positive().optional(),
     })
     .strict(),
@@ -201,8 +156,8 @@ export const imageNode = {
       });
     }
 
-    const { prompt, media, params: rawGenerationParams } = ctx.params;
-    const { model: rawModel, timeoutMs: _ignoredTimeout, ...forwardParams } = rawGenerationParams;
+    const { prompt, config, media } = ctx.params;
+    const { model: rawModel, timeoutMs: _ignoredTimeout, ...forwardParams } = config;
     const modelId = rawModel.trim();
 
     // Domain guard only — all model-specific generation config is validated by `#models/tools` `runModel`.
@@ -219,7 +174,7 @@ export const imageNode = {
       );
     }
 
-    const mediaUrls = normalizeMediaUrls(media);
+    const mediaUrls = Array.isArray(media) ? media : [];
     let forwardImages;
     if (
       mediaUrls.length > 0 &&

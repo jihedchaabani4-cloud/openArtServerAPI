@@ -575,7 +575,7 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     assert.ok(imageNode, "container.flowEngine must expose media.image via listNodeTypes()");
     assert.deepEqual(
       imageNode.properties.map((p) => p.key),
-      ["prompt", "media", "params"]
+      ["prompt", "config", "media"]
     );
 
     await assert.rejects(

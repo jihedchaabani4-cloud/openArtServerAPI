@@ -13,7 +13,7 @@ import { createTestFlowEngine } from "../../helpers/flowEngineFakes.js";
 
 describe("System 7: Flow Engine — media.image@1 Public Node", () => {
   describe("1. Node Catalog (listNodeTypes) contract", () => {
-    it("exposes media.image with exactly 3 params (prompt, media, params) — no top-level model param", async () => {
+    it("exposes media.image with exactly 3 params (prompt, config, media) — no top-level model param", async () => {
       const { engine } = createTestFlowEngine({
         models: { getCatalog, runModel },
       });
@@ -25,17 +25,18 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
       assert.equal(imageNode.visibility, "public");
       assert.deepEqual(
         imageNode.properties.map((p) => p.key),
-        ["prompt", "media", "params"]
+        ["prompt", "config", "media"]
       );
       assert.equal(imageNode.properties.some((p) => p.key === "model"), false);
       assert.equal(imageNode.properties[0].required, true);
-      assert.equal(imageNode.properties[1].required, false);
-      assert.equal(imageNode.properties[2].required, true);
+      assert.equal(imageNode.properties[1].required, true);
+      assert.equal(imageNode.properties[2].required, false);
+      assert.equal(imageNode.properties[2].type, "url_list");
     });
   });
 
-  describe("2. Parameter forwarding (prompt + media + params{model, ...config}) and { url, status } output only", () => {
-    it("forwards prompt, media, and params (model + arbitrary model config) straight to runModel and returns ONLY { url, status }", async () => {
+  describe("2. Parameter forwarding (prompt + config{model, ...} + optional media URL list) and { url, status } output only", () => {
+    it("forwards prompt, config (model + arbitrary model config), and media URL list straight to runModel and returns ONLY { url, status }", async () => {
       const receivedCalls = [];
       const { engine } = createTestFlowEngine({
         models: {
@@ -66,13 +67,13 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
             typeVersion: 1,
             params: {
               prompt: '{{ $node["n_prompt"].json.text }}',
-              media: ["https://cdn.test/ref-a.png", "https://cdn.test/ref-b.png"],
-              params: {
+              config: {
                 model: "gemini_image_3_1_flash",
                 aspect_ratio: "{{ $trigger.ratio }}",
                 resolution: "2k",
                 unvalidated_future_knob: "pass-through-ok",
               },
+              media: ["https://cdn.test/ref-a.png", "https://cdn.test/ref-b.png"],
             },
           },
         ],
@@ -105,7 +106,7 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
       assert.ok(receivedCalls[0].abortSignal instanceof AbortSignal);
     });
 
-    it("rejects top-level model param (model must live inside params) and supports chaining media.image -> media.image + input_image mapping", async () => {
+    it("accepts ONLY a list of http(s) URLs in media (rejects strings, objects, non-URLs, ftp) and supports chaining media.image -> media.image", async () => {
       const receivedCalls = [];
       let callCount = 0;
       const { engine } = createTestFlowEngine({
@@ -121,7 +122,42 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
         },
       });
 
-      // Top-level model param must be rejected (model belongs inside params)
+      // Invalid media shapes must be rejected strictly
+      for (const badMedia of [
+        "https://cdn.test/bare-string.png",
+        { url: "https://cdn.test/object.png" },
+        [{ url: "https://cdn.test/array-of-objects.png" }],
+        ["not-a-url"],
+        ["ftp://cdn.test/file.png"],
+        ["file:///etc/passwd"],
+        [123],
+        null,
+      ]) {
+        const badRes = await engine.runFlow({
+          userId: "u-media-strict",
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_bad_media",
+                type: "media.image",
+                typeVersion: 1,
+                params: {
+                  prompt: "Check media strictness",
+                  config: { model: "seedream_5_5" },
+                  media: badMedia,
+                },
+              },
+            ],
+            connections: {},
+          },
+        });
+        assert.equal(badRes.status, "failed", `Expected failure for media=${JSON.stringify(badMedia)}`);
+        assert.equal(badRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+      }
+      assert.equal(receivedCalls.length, 0);
+
+      // Top-level model param must also be rejected (model belongs inside config)
       const badTopLevelModel = await engine.runFlow({
         userId: "u-strict",
         flow: {
@@ -134,7 +170,7 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
               params: {
                 model: "seedream_5_5",
                 prompt: "Should reject top-level model",
-                params: { model: "seedream_5_5" },
+                config: { model: "seedream_5_5" },
               },
             },
           ],
@@ -145,7 +181,7 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
       assert.equal(badTopLevelModel.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
       assert.equal(receivedCalls.length, 0);
 
-      // Chained media.image -> media.image with input_image-only model (ideogram_4)
+      // Chained media.image -> media.image with media: ["{{ $json.url }}"] and input_image-only model (ideogram_4)
       const chainedFlow = {
         schemaVersion: 1,
         nodes: [
@@ -155,7 +191,7 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
             typeVersion: 1,
             params: {
               prompt: "Base portrait",
-              params: { model: "z_image_turbo", aspect_ratio: "1:1" },
+              config: { model: "z_image_turbo", aspect_ratio: "1:1" },
             },
           },
           {
@@ -164,8 +200,8 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
             typeVersion: 1,
             params: {
               prompt: "Stylize portrait",
-              media: "{{ $json.url }}",
-              params: { model: "ideogram_4", aspect_ratio: "1:1" },
+              config: { model: "ideogram_4", aspect_ratio: "1:1" },
+              media: ["{{ $json.url }}"],
             },
           },
         ],
@@ -198,7 +234,7 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
               id: "n_empty",
               type: "media.image",
               typeVersion: 1,
-              params: { prompt: "Empty", params: { model: "seedream_5_5" } },
+              params: { prompt: "Empty", config: { model: "seedream_5_5" } },
             },
           ],
           connections: {},
@@ -246,7 +282,7 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
               typeVersion: 1,
               params: {
                 prompt: "Futuristic Medina at dawn",
-                params: {
+                config: {
                   model: "seedream_5_5",
                   aspect_ratio: "16:9",
                   resolution: "2k",
@@ -278,7 +314,7 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
               typeVersion: 1,
               params: {
                 prompt: "Bad ratio test",
-                params: { model: "seedream_5_5", aspect_ratio: "99:1" },
+                config: { model: "seedream_5_5", aspect_ratio: "99:1" },
               },
             },
           ],
@@ -302,7 +338,7 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
               id: "n_unknown",
               type: "media.image",
               typeVersion: 1,
-              params: { prompt: "Hi", params: { model: "totally_unknown_image_model" } },
+              params: { prompt: "Hi", config: { model: "totally_unknown_image_model" } },
             },
           ],
           connections: {},
@@ -336,7 +372,7 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
                 id: "n_img",
                 type: "media.image",
                 typeVersion: 1,
-                params: { prompt: "hello", params: { model: wrongModel } },
+                params: { prompt: "hello", config: { model: wrongModel } },
               },
             ],
             connections: {},
@@ -348,11 +384,11 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
       }
       assert.equal(runModelCalls, 0);
 
-      // Missing params, missing params.model, or blank prompt fails schema validation
+      // Missing config, missing config.model, or blank prompt fails schema validation
       for (const badParams of [
-        { prompt: "no params" },
-        { prompt: "no model", params: { aspect_ratio: "1:1" } },
-        { prompt: "   ", params: { model: "seedream_5_5" } },
+        { prompt: "no config" },
+        { prompt: "no model", config: { aspect_ratio: "1:1" } },
+        { prompt: "   ", config: { model: "seedream_5_5" } },
       ]) {
         const res = await engine.runFlow({
           userId: "u-val",
@@ -374,7 +410,7 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
         flow: {
           schemaVersion: 1,
           nodes: [
-            { id: "n_img", type: "media.image", typeVersion: 1, params: { prompt: "retry check", params: { model: "seedream_5_5" } } },
+            { id: "n_img", type: "media.image", typeVersion: 1, params: { prompt: "retry check", config: { model: "seedream_5_5" } } },
             { id: "n_after", type: "core.text", typeVersion: 1, params: { text: "after" } },
           ],
           connections: { n_img: { main: [[{ node: "n_after", type: "main", index: 0 }]] } },
@@ -392,7 +428,7 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
         userId: "u-no-models",
         flow: {
           schemaVersion: 1,
-          nodes: [{ id: "n_img", type: "media.image", typeVersion: 1, params: { prompt: "hi", params: { model: "seedream_5_5" } } }],
+          nodes: [{ id: "n_img", type: "media.image", typeVersion: 1, params: { prompt: "hi", config: { model: "seedream_5_5" } } }],
           connections: {},
         },
       });

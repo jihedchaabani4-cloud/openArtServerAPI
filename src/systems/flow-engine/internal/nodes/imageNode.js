@@ -2,13 +2,11 @@
  * Built-in Image Generation Public Node (`media.image@1`, visibility: "public").
  *
  * Pure under Rule R21 (zero static `#models/tools` import):
- *   - Accepts `prompt`, optional reference `media`, and `model` + free-form
- *     generation `params` (nested under `params` or flat passthrough keys).
- *   - Does NOT validate model-specific generation config (`aspect_ratio`,
- *     `resolution`, `quality`, `seed`, etc.); delegates validation and execution
- *     directly to `#models/tools` `runModel(...)`.
- *   - Does NOT save generated files to Workspace/Storage — returns ONLY
- *     `{ url, mimeType }` (plus `images` array when a model returns > 1 image).
+ *   - Exposes 3 parameters: `prompt`, optional `media`, and `params` (containing
+ *     `model` + model generation config such as `aspect_ratio`, `resolution`, etc.).
+ *   - Does NOT expose `model` as a separate top-level node parameter and does NOT
+ *     validate model-specific generation config; delegates directly to `#models/tools` `runModel`.
+ *   - Returns ONLY `{ url, status }` (no saving to Workspace/Storage).
  */
 import { z } from "#shared";
 import { FlowExecutionError, FlowInfrastructureError, FlowValidationError } from "../errors.js";
@@ -66,26 +64,7 @@ export function normalizeMediaUrls(media) {
   return [];
 }
 
-function inferImageMimeType(url, outputFormat = null) {
-  if (typeof url === "string") {
-    const cleanPath = url.split("?")[0].split("#")[0].toLowerCase();
-    if (cleanPath.endsWith(".jpg") || cleanPath.endsWith(".jpeg")) return "image/jpeg";
-    if (cleanPath.endsWith(".webp")) return "image/webp";
-    if (cleanPath.endsWith(".gif")) return "image/gif";
-    if (cleanPath.endsWith(".avif")) return "image/avif";
-    if (cleanPath.endsWith(".png")) return "image/png";
-  }
-  if (typeof outputFormat === "string") {
-    const fmt = outputFormat.trim().toLowerCase();
-    if (fmt === "jpg" || fmt === "jpeg") return "image/jpeg";
-    if (fmt === "webp") return "image/webp";
-    if (fmt === "png") return "image/png";
-  }
-  return "image/png";
-}
-
-function extractImageOutputs(res, outputFormat = null) {
-  const candidates = [];
+function extractFirstImageUrl(res) {
   const rawList =
     Array.isArray(res?.images) && res.images.length > 0
       ? res.images
@@ -94,39 +73,24 @@ function extractImageOutputs(res, outputFormat = null) {
         : [];
 
   for (const item of rawList) {
-    if (typeof item === "string") {
-      const url = item.trim();
-      if (url) candidates.push({ url, mimeType: inferImageMimeType(url, outputFormat) });
-    } else if (item && typeof item === "object") {
+    if (typeof item === "string" && item.trim()) {
+      return item.trim();
+    }
+    if (item && typeof item === "object") {
       const rawUrl = item.url || item.imageUri || item.uri || item.src;
       if (typeof rawUrl === "string" && rawUrl.trim()) {
-        const url = rawUrl.trim();
-        const rawMime = item.mimeType || item.contentType || item.mime_type;
-        const mimeType =
-          typeof rawMime === "string" && rawMime.trim()
-            ? rawMime.trim()
-            : inferImageMimeType(url, outputFormat);
-        candidates.push({ url, mimeType });
+        return rawUrl.trim();
       }
     }
   }
 
-  if (candidates.length === 0) {
-    const topUrl =
-      (typeof res?.data?.url === "string" && res.data.url.trim()) ||
-      (typeof res?.url === "string" && res.url.trim()) ||
-      null;
-    if (topUrl) {
-      const rawMime = res?.data?.mimeType || res?.mimeType || res?.contentType;
-      const mimeType =
-        typeof rawMime === "string" && rawMime.trim()
-          ? rawMime.trim()
-          : inferImageMimeType(topUrl, outputFormat);
-      candidates.push({ url: topUrl, mimeType });
-    }
+  if (typeof res?.data?.url === "string" && res.data.url.trim()) {
+    return res.data.url.trim();
   }
-
-  return candidates;
+  if (typeof res?.url === "string" && res.url.trim()) {
+    return res.url.trim();
+  }
+  return null;
 }
 
 function findCatalogEntry(modelsPort, modelId) {
@@ -177,20 +141,12 @@ export const imageNode = {
     displayName: "Generate Image",
     category: "media",
     summary:
-      "Generates image(s) via the models port (runModel) using prompt, optional reference media, and model generation params. Returns { url, mimeType } without saving.",
+      "Generates an image via the models port (runModel) using prompt, optional reference media, and generation params (including model + model config). Returns { url, status } only.",
     capabilities: ["models.image"],
     defaultTimeoutMs: DEFAULT_IMAGE_TIMEOUT_MS,
     inputs: [{ key: "main", type: "main", displayName: "Input", required: false }],
     outputs: [{ key: "main", type: "main", displayName: "Image Output" }],
     properties: [
-      {
-        key: "model",
-        displayName: "Model",
-        type: "model_select",
-        modelDomain: "image",
-        supportsExpressions: true,
-        required: true,
-      },
       {
         key: "prompt",
         displayName: "Prompt",
@@ -208,37 +164,32 @@ export const imageNode = {
       },
       {
         key: "params",
-        displayName: "Generation Params",
+        displayName: "Generation Params (model + config)",
         type: "json",
         supportsExpressions: true,
-        required: false,
+        required: true,
       },
     ],
   },
 
   paramsSchema: z
     .object({
-      model: z.string().trim().min(1, "model must be a non-empty string").optional(),
       prompt: z
         .string()
         .min(1, "prompt must be a non-empty string")
         .refine((v) => v.trim().length > 0, "prompt must not be blank"),
       media: MEDIA_INPUT_SCHEMA,
-      params: z.record(z.string(), z.unknown()).optional(),
+      params: z
+        .object({
+          model: z
+            .string()
+            .min(1, "params.model must be a non-empty string")
+            .refine((v) => v.trim().length > 0, "params.model must not be blank"),
+        })
+        .passthrough(),
+      timeoutMs: z.number().positive().optional(),
     })
-    .passthrough()
-    .superRefine((data, ctx) => {
-      const nestedModel = data.params?.model;
-      const hasTopModel = typeof data.model === "string" && data.model.trim().length > 0;
-      const hasNestedModel = typeof nestedModel === "string" && nestedModel.trim().length > 0;
-      if (!hasTopModel && !hasNestedModel) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["model"],
-          message: "model is required (provide params.model or top-level model)",
-        });
-      }
-    }),
+    .strict(),
 
   async execute(ctx) {
     if (!ctx.models || typeof ctx.models.runModel !== "function") {
@@ -250,23 +201,11 @@ export const imageNode = {
       });
     }
 
-    const {
-      model: topLevelModel,
-      prompt,
-      media,
-      params: nestedParams,
-      timeoutMs: _ignoredNodeTimeoutMs,
-      ...extraTopLevelParams
-    } = ctx.params;
+    const { prompt, media, params: rawGenerationParams } = ctx.params;
+    const { model: rawModel, timeoutMs: _ignoredTimeout, ...forwardParams } = rawGenerationParams;
+    const modelId = rawModel.trim();
 
-    const cleanNested = nestedParams && typeof nestedParams === "object" ? { ...nestedParams } : {};
-    const nestedModel = typeof cleanNested.model === "string" ? cleanNested.model.trim() : "";
-    delete cleanNested.model;
-    delete cleanNested.timeoutMs;
-
-    const modelId = (typeof topLevelModel === "string" && topLevelModel.trim()) || nestedModel;
-
-    // Domain guard only — all model-specific generation params are validated by `#models/tools` `runModel`.
+    // Domain guard only — all model-specific generation config is validated by `#models/tools` `runModel`.
     const catalogEntry = findCatalogEntry(ctx.models, modelId);
     if (catalogEntry && catalogEntry.domain && catalogEntry.domain !== "image") {
       throw new FlowValidationError(
@@ -279,12 +218,6 @@ export const imageNode = {
         }
       );
     }
-
-    // Merge user-provided generation config without node-side schema restrictions
-    const forwardParams = {
-      ...cleanNested,
-      ...extraTopLevelParams,
-    };
 
     const mediaUrls = normalizeMediaUrls(media);
     let forwardImages;
@@ -321,8 +254,8 @@ export const imageNode = {
       throw err;
     }
 
-    const images = extractImageOutputs(res, forwardParams.output_format);
-    if (images.length === 0) {
+    const url = extractFirstImageUrl(res);
+    if (!url) {
       throw new FlowExecutionError(`Model "${modelId}" did not return a valid image URL`, {
         code: "FLOW_IMAGE_OUTPUT_MISSING",
         kind: "permanent",
@@ -332,7 +265,6 @@ export const imageNode = {
       });
     }
 
-    const jsonOutput = images.length === 1 ? images[0] : { ...images[0], images };
     const providerDurationMs =
       typeof res?.durationMs === "number" && Number.isFinite(res.durationMs)
         ? res.durationMs
@@ -340,7 +272,7 @@ export const imageNode = {
 
     return {
       kind: "output",
-      outputs: [[{ json: jsonOutput }]],
+      outputs: [[{ json: { url, status: "completed" } }]],
       ...(providerDurationMs !== undefined ? { providerDurationMs } : {}),
     };
   },

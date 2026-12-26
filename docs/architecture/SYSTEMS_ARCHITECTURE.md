@@ -116,7 +116,7 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
   - `public/tools.js`: Sealed **19-export** flat surface exposing `createFlowEngineSystem`, top-level tools (`listNodeTypes`, `validateFlow`, `runFlow`, `addJob`, `consumeJobs`, `getStatus`, `getRun`, `listRuns`, `deleteOldRuns`), and typed `Flow*Error` classes/helpers.
   - `internal/schema/`: `flowSchema.js`, `flowValidator.js`, `expressionResolver.js` (zero-`eval` recursive descent).
   - `internal/core/`: `NodeRegistry.js`, `NodeExecutionContext.js`, `FlowExecutor.js` (pure Worker-RAM sequential fail-fast execution; zero DB/Redis/BullMQ).
-  - `internal/nodes/`: `index.js`, `textNode.js` (`core.text@1`), `llmNode.js` (`ai.llm@1`, calls injected `#models/tools` `runModel`), `imageNode.js` (`media.image@1`, calls injected `#models/tools` `runModel` and returns `{ url, mimeType }` without saving).
+  - `internal/nodes/`: `index.js`, `textNode.js` (`core.text@1`), `llmNode.js` (`ai.llm@1`, calls injected `#models/tools` `runModel`), `imageNode.js` (`media.image@1`, calls injected `#models/tools` `runModel` and returns `{ url, status }` without saving).
   - `internal/services/`: `ActiveRunsStore.js` (Redis Hash `EXPIRE`), `RunHistoryService.js` (isolated 4-operation CRUD service over `public.flow_runs` + narrow write-only `history` port), `FlowManagerService.js`, `StuckRunSweeperService.js`.
   - `internal/workers/`: `flowWorker.js` (BullMQ `flow-runs`, `concurrency: 3–6`, `attempts: 1`, `maxStalledCount: 0`).
   - `internal/db/`: `flowRunRepository.js` (sole DB owner of `public.flow_runs`, imported exclusively by `RunHistoryService`).

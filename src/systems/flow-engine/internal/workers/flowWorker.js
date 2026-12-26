@@ -4,6 +4,7 @@
  * terminal transition (finishRun DB write before deleting Redis live status).
  */
 import { createLogger, envConfig, runWithContext, wrapWorkerJob } from "#shared";
+import { validateFlow as compileAndValidateFlow } from "../schema/flowValidator.js";
 import { FlowExecutor } from "../core/FlowExecutor.js";
 import { FlowInfrastructureError, FlowValidationError } from "../errors.js";
 import { sanitizeErrorSummary } from "../services/RunHistoryService.js";
@@ -29,7 +30,7 @@ const WORKER_STALLED_INTERVAL_MS = 60_000;
  * sockets or timers.
  *
  * Production Readiness Note (Redis / BullMQ):
- * Before enabling `startFlowWorker()` in production, verify Redis is configured with:
+ * Before enabling `consumeJobs()` in production, verify Redis is configured with:
  *   - `maxmemory-policy noeviction` (prevents silent eviction of BullMQ job/lock keys or idempotency keys)
  *   - AOF/RDB persistence enabled for queue durability across Redis restarts.
  */
@@ -217,19 +218,45 @@ export function createFlowWorkerController({
   let sweepTimer = null;
   let startPromise = null;
   let activeStartCancel = null;
+  let activeSignalCleanup = null;
   let stopPromise = null;
 
-  async function processJob(job) {
+  async function runJob(job) {
+    if (!job || typeof job !== "object" || Array.isArray(job)) {
+      throw new FlowValidationError("job must be a plain object", {
+        code: "FLOW_INVALID_JOB",
+      });
+    }
     const {
       runId,
       userId,
       flowId = null,
       snapshot,
+      flow,
       input = {},
       allowSystemNodes = false,
       idempotencyKey = null,
       traceContext = {},
     } = job;
+
+    if (typeof runId !== "string" || !runId.trim()) {
+      throw new FlowValidationError("job.runId must be a non-empty string", {
+        code: "FLOW_INVALID_RUN_ID",
+      });
+    }
+    if (typeof userId !== "string" || !userId.trim()) {
+      throw new FlowValidationError("job.userId must be a non-empty string", {
+        code: "FLOW_INVALID_USER_ID",
+      });
+    }
+
+    const resolvedSnapshot =
+      snapshot ??
+      compileAndValidateFlow(flow, {
+        registry,
+        allowSystemNodes: allowSystemNodes === true,
+      }).flow;
+
     const run = async () => {
       const startedAt = new Date(clock.now()).toISOString();
       if (activeRuns) {
@@ -264,7 +291,7 @@ export function createFlowWorkerController({
         runId,
         userId,
         flowId,
-        snapshot,
+        snapshot: resolvedSnapshot,
         input,
         allowSystemNodes: allowSystemNodes === true,
         idempotencyKey,
@@ -300,6 +327,22 @@ export function createFlowWorkerController({
           }
         }
       }
+
+      return {
+        runId,
+        userId,
+        flowId,
+        status: outcome.status,
+        isTerminal: true,
+        currentNode: null,
+        totalCostCredits: outcome.totalCostCredits,
+        finalOutput: outcome.finalOutput,
+        nodeSummaries: outcome.nodeSummaries,
+        errorSummary: outcome.errorSummary,
+        startedAt: outcome.startedAt,
+        finishedAt: outcome.finishedAt,
+        createdAt: job.enqueuedAt ?? outcome.startedAt,
+      };
     };
 
     return runWithContext({ ...(traceContext || {}), runId, userId }, run);
@@ -325,6 +368,10 @@ export function createFlowWorkerController({
       }
       running = false;
       activeHandle = null;
+      if (activeSignalCleanup) {
+        activeSignalCleanup();
+        activeSignalCleanup = null;
+      }
       if (sweepTimer) {
         clearInterval(sweepTimer);
         sweepTimer = null;
@@ -341,7 +388,37 @@ export function createFlowWorkerController({
     return stopPromise;
   }
 
-  async function start(opts = {}) {
+  async function consumeJobs(handlerOrOpts = undefined, maybeOpts = undefined) {
+    let handler = runJob;
+    let opts = {};
+
+    if (typeof handlerOrOpts === "function") {
+      handler = handlerOrOpts;
+      if (maybeOpts !== undefined && maybeOpts !== null) {
+        if (typeof maybeOpts !== "object" || Array.isArray(maybeOpts)) {
+          throw new FlowValidationError("consumeJobs options must be a plain object", {
+            code: "FLOW_INVALID_CONSUME_OPTIONS",
+          });
+        }
+        opts = maybeOpts;
+      }
+    } else if (handlerOrOpts !== undefined && handlerOrOpts !== null) {
+      if (typeof handlerOrOpts !== "object" || Array.isArray(handlerOrOpts)) {
+        throw new FlowValidationError("consumeJobs expects a job handler function or options object", {
+          code: "FLOW_INVALID_JOB_HANDLER",
+        });
+      }
+      opts = handlerOrOpts;
+      if (opts.handler !== undefined) {
+        if (typeof opts.handler !== "function") {
+          throw new FlowValidationError("consumeJobs handler must be a function", {
+            code: "FLOW_INVALID_JOB_HANDLER",
+          });
+        }
+        handler = opts.handler;
+      }
+    }
+
     if (!queue) {
       throw new FlowInfrastructureError("Flow queue port is not configured", {
         code: "FLOW_QUEUE_PORT_UNAVAILABLE",
@@ -373,12 +450,35 @@ export function createFlowWorkerController({
     const concurrency = resolveConcurrency(opts?.concurrency);
     const sweepIntervalMs = resolveSweepIntervalMs(opts?.sweepIntervalMs);
     const runInitialSweep = opts?.runInitialSweep === undefined ? true : Boolean(opts.runInitialSweep);
+    const signal = opts?.signal ?? null;
+
+    if (signal?.aborted) {
+      return Object.freeze({
+        get isRunning() {
+          return false;
+        },
+        concurrency,
+        sweepNow: () => resolvedSweeper.sweepNow(),
+        stop,
+      });
+    }
 
     let cancelled = false;
     const cancelStart = () => {
       cancelled = true;
     };
     activeStartCancel = cancelStart;
+
+    let signalCleanup = null;
+    if (signal && typeof signal.addEventListener === "function") {
+      const onAbort = () => {
+        cancelStart();
+        void stop();
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      signalCleanup = () => signal.removeEventListener("abort", onAbort);
+      activeSignalCleanup = signalCleanup;
+    }
 
     const currentStart = (async () => {
       let consumerStarted = false;
@@ -387,6 +487,10 @@ export function createFlowWorkerController({
           await resolvedSweeper.sweepSafe("boot");
         }
         if (cancelled) {
+          if (signalCleanup) {
+            signalCleanup();
+            if (activeSignalCleanup === signalCleanup) activeSignalCleanup = null;
+          }
           return Object.freeze({
             get isRunning() {
               return false;
@@ -397,11 +501,15 @@ export function createFlowWorkerController({
           });
         }
 
-        await queue.startConsumer(processJob, { concurrency });
+        await queue.startConsumer(handler, { concurrency });
         consumerStarted = true;
 
         if (cancelled) {
           await queue.stopConsumer();
+          if (signalCleanup) {
+            signalCleanup();
+            if (activeSignalCleanup === signalCleanup) activeSignalCleanup = null;
+          }
           return Object.freeze({
             get isRunning() {
               return false;
@@ -455,5 +563,5 @@ export function createFlowWorkerController({
     return currentStart;
   }
 
-  return Object.freeze({ start, stop });
+  return Object.freeze({ consumeJobs, runJob, stop });
 }

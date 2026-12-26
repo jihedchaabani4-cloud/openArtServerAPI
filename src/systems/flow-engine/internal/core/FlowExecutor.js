@@ -5,6 +5,7 @@
  * in `finally`. Writes lifecycle outcomes strictly through the narrow write-only
  * `history` port (`startRun`, `finishNode`, `finishRun`) and never reads history.
  */
+import { randomUUID } from "node:crypto";
 import { createLogger } from "#shared";
 import { createNodeExecutionContext } from "./NodeExecutionContext.js";
 import { computeTopologicalOrder } from "../schema/flowValidator.js";
@@ -21,6 +22,11 @@ import {
 const logger = createLogger("flow-engine");
 const MAX_RUN_TIMEOUT_SECONDS = 1800;
 const DEFAULT_RUN_TIMEOUT_MS = MAX_RUN_TIMEOUT_SECONDS * 1000;
+const NOOP_WRITE_ONLY_HISTORY = Object.freeze({
+  startRun: async () => ({ persisted: false }),
+  finishNode: async () => ({ persisted: false }),
+  finishRun: async () => ({ persisted: false }),
+});
 
 const TIMEOUT_ERROR_CODES = new Set([
   "PROVIDER_TIMEOUT",
@@ -122,11 +128,18 @@ function computeTerminalNodeIds(nodes, connections) {
 }
 
 export class FlowExecutor {
-  constructor({ registry, models = null, clock = { now: () => Date.now() }, history, onNodeStart = null, shouldStop = null }) {
+  constructor({
+    registry,
+    models = null,
+    clock = { now: () => Date.now() },
+    history = NOOP_WRITE_ONLY_HISTORY,
+    onNodeStart = null,
+    shouldStop = null,
+  }) {
     this._registry = registry;
     this._models = models;
     this._clock = clock;
-    this._history = history;
+    this._history = history || NOOP_WRITE_ONLY_HISTORY;
     this._onNodeStart = onNodeStart;
     this._shouldStop = shouldStop;
     this._stopRequested = false;
@@ -141,8 +154,8 @@ export class FlowExecutor {
   }
 
   async execute({
-    runId,
-    userId,
+    runId = randomUUID(),
+    userId = null,
     flowId = null,
     snapshot,
     input = {},

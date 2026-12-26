@@ -2,7 +2,7 @@ import { describe, it, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import * as container from "../../src/container.js";
 import { db, assetService } from "../../src/container.js";
-import { startFlowWorker, FlowValidationError } from "#flow-engine/tools";
+import { consumeJobs, FlowValidationError } from "#flow-engine/tools";
 import express from "express";
 import http from "node:http";
 import v1Router from "../../src/api/v1/routes.js";
@@ -548,23 +548,19 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     assert.ok(container.flowEngine, "container.flowEngine must be instantiated");
     assert.equal(Object.isFrozen(container.flowEngine), true);
     assert.deepEqual(Object.keys(container.flowEngine).sort(), [
-      "backend",
+      "addJob",
+      "consumeJobs",
       "deleteOldRuns",
-      "direct",
       "getRun",
       "getStatus",
-      "history",
       "listNodeTypes",
       "listRuns",
-      "runFlowDirect",
-      "startFlowWorker",
-      "startRun",
-      "stopFlowWorker",
+      "runFlow",
+      "runJob",
       "validateFlow",
-      "worker",
     ]);
 
-    const nodeTypes = await container.flowEngine.backend.listNodeTypes();
+    const nodeTypes = await container.flowEngine.listNodeTypes();
     const llmNode = nodeTypes.find((n) => n.name === "ai.llm");
     assert.ok(llmNode, "container.flowEngine must expose ai.llm via listNodeTypes()");
     assert.deepEqual(
@@ -577,7 +573,7 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     );
 
     await assert.rejects(
-      () => startFlowWorker({ concurrency: 99 }),
+      () => consumeJobs({ concurrency: 99 }),
       (err) => err instanceof FlowValidationError && err.code === "FLOW_INVALID_CONCURRENCY"
     );
   });

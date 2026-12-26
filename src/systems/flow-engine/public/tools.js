@@ -2,7 +2,10 @@
  * System 7: Flow Engine — Public Tools Gateway (`#flow-engine/tools`).
  *
  * Transport-agnostic, tools-only Business System (ADR-0021 / ADR-0022).
- * Zero Express routers, zero HTTP controllers, zero eager network I/O or timers.
+ * Exposes flat, general capability tools without caller-role buckets:
+ *   - Base single-run: `listNodeTypes`, `validateFlow`, `runFlow`
+ *   - Multi-job Redis queue: `addJob`, `getStatus`, `consumeJobs`, `runJob`
+ *   - Run history: `getRun`, `listRuns`, `deleteOldRuns`
  */
 import {
   FlowEngineError,
@@ -86,40 +89,17 @@ export function createFlowEngineSystem(config = {}) {
     clock,
   });
 
-  const backend = Object.freeze({
+  const handle = Object.freeze({
     listNodeTypes: (args) => manager.listNodeTypes(args),
     validateFlow: (args) => manager.validateFlow(args),
-    startRun: (args) => manager.startRun(args),
+    runFlow: (args) => manager.runFlow(args),
+    addJob: (args) => manager.addJob(args),
     getStatus: (args) => manager.getStatus(args),
-  });
-  const historyGroup = Object.freeze({
+    consumeJobs: (handlerOrOpts, maybeOpts) => worker.consumeJobs(handlerOrOpts, maybeOpts),
+    runJob: (job) => worker.runJob(job),
     getRun: (args) => manager.getRun(args),
     listRuns: (args) => manager.listRuns(args),
     deleteOldRuns: (args) => manager.deleteOldRuns(args),
-  });
-  const workerGroup = Object.freeze({
-    startFlowWorker: (opts) => worker.start(opts),
-    stopFlowWorker: () => worker.stop(),
-  });
-  const direct = Object.freeze({
-    runFlowDirect: (args) => manager.runFlowDirect(args),
-  });
-
-  const handle = Object.freeze({
-    backend,
-    history: historyGroup,
-    worker: workerGroup,
-    direct,
-    listNodeTypes: backend.listNodeTypes,
-    validateFlow: backend.validateFlow,
-    runFlowDirect: direct.runFlowDirect,
-    startRun: backend.startRun,
-    getStatus: backend.getStatus,
-    getRun: historyGroup.getRun,
-    listRuns: historyGroup.listRuns,
-    deleteOldRuns: historyGroup.deleteOldRuns,
-    startFlowWorker: workerGroup.startFlowWorker,
-    stopFlowWorker: workerGroup.stopFlowWorker,
   });
 
   if (bindDefault === true) {
@@ -137,16 +117,24 @@ export async function validateFlow(args) {
   return requireDefaultSystem().validateFlow(args);
 }
 
-export async function runFlowDirect(args) {
-  return requireDefaultSystem().runFlowDirect(args);
+export async function runFlow(args) {
+  return requireDefaultSystem().runFlow(args);
 }
 
-export async function startRun(args) {
-  return requireDefaultSystem().startRun(args);
+export async function addJob(args) {
+  return requireDefaultSystem().addJob(args);
 }
 
 export async function getStatus(args) {
   return requireDefaultSystem().getStatus(args);
+}
+
+export async function consumeJobs(handlerOrOpts, maybeOpts) {
+  return requireDefaultSystem().consumeJobs(handlerOrOpts, maybeOpts);
+}
+
+export async function runJob(job) {
+  return requireDefaultSystem().runJob(job);
 }
 
 export async function getRun(args) {
@@ -160,36 +148,6 @@ export async function listRuns(args) {
 export async function deleteOldRuns(args) {
   return requireDefaultSystem().deleteOldRuns(args);
 }
-
-export async function startFlowWorker(opts) {
-  return requireDefaultSystem().startFlowWorker(opts);
-}
-
-export async function stopFlowWorker() {
-  return requireDefaultSystem().stopFlowWorker();
-}
-
-export const backendTools = Object.freeze({
-  listNodeTypes,
-  validateFlow,
-  startRun,
-  getStatus,
-});
-
-export const historyTools = Object.freeze({
-  getRun,
-  listRuns,
-  deleteOldRuns,
-});
-
-export const workerTools = Object.freeze({
-  startFlowWorker,
-  stopFlowWorker,
-});
-
-export const directTools = Object.freeze({
-  runFlowDirect,
-});
 
 export {
   FlowEngineError,

@@ -1,11 +1,11 @@
 import "dotenv/config";
 import "./src/container.js";
 import { createLogger } from "#shared";
-import { workerTools } from "#flow-engine/tools";
+import { consumeJobs, runJob } from "#flow-engine/tools";
 
 const logger = createLogger("flow-worker");
 
-export const flowWorker = await workerTools.startFlowWorker();
+export const flowWorker = await consumeJobs((job) => runJob(job));
 
 let shuttingDown = false;
 async function shutdown(signal) {
@@ -13,7 +13,7 @@ async function shutdown(signal) {
   shuttingDown = true;
   logger.info({ signal }, "Shutting down flow-worker gracefully");
   try {
-    await workerTools.stopFlowWorker();
+    await flowWorker.stop();
     process.exit(0);
   } catch (err) {
     logger.error({ signal, err }, "Error during flow-worker graceful shutdown");

@@ -61,7 +61,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
       for (const tc of invalidCases) {
         const harness = createTestFlowEngine();
         await assert.rejects(
-          () => harness.engine.startRun({ userId: "u-val", flow: tc.flow }),
+          () => harness.engine.addJob({ userId: "u-val", flow: tc.flow }),
           (err) => err instanceof FlowValidationError && err.kind === "permanent" && !isTransientFlowError(err),
           `Expected FlowValidationError for case: ${tc.name}`
         );
@@ -84,7 +84,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         const harness = createTestFlowEngine();
         await assert.rejects(
           () =>
-            harness.engine.startRun({
+            harness.engine.addJob({
               userId: "u-proto-id",
               flow: {
                 schemaVersion: 1,
@@ -118,15 +118,15 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
 
       const harness51 = createTestFlowEngine();
       await assert.rejects(
-        () => harness51.engine.startRun({ userId: "u-limit", flow: makeChain(51) }),
+        () => harness51.engine.addJob({ userId: "u-limit", flow: makeChain(51) }),
         (err) => err instanceof FlowValidationError && err.code === "FLOW_LIMIT_EXCEEDED" && err.kind === "permanent"
       );
       assertPortsUntouched(harness51);
 
       const harness50 = createTestFlowEngine();
-      await harness50.engine.startFlowWorker();
+      const worker = await harness50.engine.consumeJobs();
       try {
-        const accepted = await harness50.engine.startRun({ userId: "u-limit", flow: makeChain(50) });
+        const accepted = await harness50.engine.addJob({ userId: "u-limit", flow: makeChain(50) });
         assert.equal(accepted.status, "pending");
         await harness50.queue.drain();
         const view = await harness50.engine.getStatus({ userId: "u-limit", runId: accepted.runId });
@@ -134,7 +134,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         assert.deepEqual(view.finalOutput, { n50: { text: "step-50" } });
         assert.equal(Object.keys(view.nodeSummaries).length, 50);
       } finally {
-        await harness50.engine.stopFlowWorker();
+        await worker.stop();
       }
     });
 
@@ -183,7 +183,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
       for (const tc of cyclicFlows) {
         const harness = createTestFlowEngine();
         await assert.rejects(
-          () => harness.engine.startRun({ userId: "u-cycle", flow: tc.flow }),
+          () => harness.engine.addJob({ userId: "u-cycle", flow: tc.flow }),
           (err) => err instanceof FlowValidationError && err.code === "CYCLE_DETECTED" && err.kind === "permanent",
           `Expected CYCLE_DETECTED for ${tc.name}`
         );
@@ -243,7 +243,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
       for (const tc of fanInFlows) {
         const harness = createTestFlowEngine();
         await assert.rejects(
-          () => harness.engine.startRun({ userId: "u-fanin", flow: tc.flow }),
+          () => harness.engine.addJob({ userId: "u-fanin", flow: tc.flow }),
           (err) => err instanceof FlowValidationError && err.code === "FAN_IN_UNSUPPORTED" && err.kind === "permanent",
           `Expected FAN_IN_UNSUPPORTED for ${tc.name}`
         );
@@ -256,7 +256,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
       const harness = createTestFlowEngine({
         extraNodes: [makeOrderTrackingNode(executionLog)],
       });
-      await harness.engine.startFlowWorker();
+      const worker = await harness.engine.consumeJobs();
 
       try {
         // 1. Out-of-order linear chain: declared [n3, n1, n2], connected n1 -> n2 -> n3
@@ -274,7 +274,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
           },
         };
 
-        const linearRun = await harness.engine.startRun({ userId: "u-dag", flow: linearFlow, input: { seed: "go" } });
+        const linearRun = await harness.engine.addJob({ userId: "u-dag", flow: linearFlow, input: { seed: "go" } });
         await harness.queue.drain();
         assert.deepEqual(executionLog, ["n1", "n2", "n3"]);
 
@@ -307,7 +307,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
           },
         };
 
-        const fanOutRun = await harness.engine.startRun({ userId: "u-dag", flow: fanOutFlow });
+        const fanOutRun = await harness.engine.addJob({ userId: "u-dag", flow: fanOutFlow });
         await harness.queue.drain();
         const fanOutView = await harness.engine.getStatus({ userId: "u-dag", runId: fanOutRun.runId });
         assert.equal(fanOutView.status, "completed");
@@ -318,7 +318,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
           leafA2: { text: "leaf-a2" },
         });
       } finally {
-        await harness.engine.stopFlowWorker();
+        await worker.stop();
       }
     });
   });
@@ -385,7 +385,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
           ? { userId: "u-sys", flow: flowWithSystemNode }
           : { userId: "u-sys", flow: flowWithSystemNode, allowSystemNodes: allowValue };
         await assert.rejects(
-          () => harness.engine.startRun(args),
+          () => harness.engine.addJob(args),
           (err) =>
             err instanceof FlowForbiddenNodeError &&
             err.statusCode === 403 &&
@@ -400,9 +400,9 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
 
       // Strictly allowSystemNodes: true executes cleanly
       const trusted = createTestFlowEngine({ extraNodes: [systemNode] });
-      await trusted.engine.startFlowWorker();
+      const worker = await trusted.engine.consumeJobs();
       try {
-        const accepted = await trusted.engine.startRun({
+        const accepted = await trusted.engine.addJob({
           userId: "u-sys",
           flow: flowWithSystemNode,
           allowSystemNodes: true,
@@ -412,7 +412,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         assert.equal(view.status, "completed");
         assert.deepEqual(view.finalOutput, { n_sys: { audited: true, upstream: "public-step" } });
       } finally {
-        await trusted.engine.stopFlowWorker();
+        await worker.stop();
       }
     });
   });
@@ -436,7 +436,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
       };
 
       const harness = createTestFlowEngine({ extraNodes: [producerNode] });
-      await harness.engine.startFlowWorker();
+      const worker = await harness.engine.consumeJobs();
 
       try {
         // Build 12-level nested trigger payload
@@ -486,7 +486,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
           },
         };
 
-        const accepted = await harness.engine.startRun({
+        const accepted = await harness.engine.addJob({
           userId: "u-expr",
           flow,
           input: {
@@ -504,7 +504,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
           n_branch_node: { text: "Ref=Hello Ada|Nested=prod|Plain={braces}" },
         });
       } finally {
-        await harness.engine.stopFlowWorker();
+        await worker.stop();
       }
     });
 
@@ -534,7 +534,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
       };
 
       const harness = createTestFlowEngine({ extraNodes: [captureNode] });
-      await harness.engine.startFlowWorker();
+      const worker = await harness.engine.consumeJobs();
 
       try {
         const flow = {
@@ -563,7 +563,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
           connections: {},
         };
 
-        const accepted = await harness.engine.startRun({
+        const accepted = await harness.engine.addJob({
           userId: "u-types",
           flow,
           input: {
@@ -590,7 +590,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         assert.deepEqual(receivedParams.nestedArr, [42, "tag=v1"]);
         assert.strictEqual(receivedParams.literalNum, 99);
       } finally {
-        await harness.engine.stopFlowWorker();
+        await worker.stop();
       }
     });
 
@@ -631,7 +631,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
       for (const tc of cases) {
         executed.length = 0;
         const harness = createTestFlowEngine({ extraNodes: [tracker] });
-        await harness.engine.startFlowWorker();
+        const worker = await harness.engine.consumeJobs();
         try {
           const flow = {
             schemaVersion: 1,
@@ -644,7 +644,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
             },
           };
 
-          const { runId } = await harness.engine.startRun({ userId: "u-miss", flow, input: tc.input });
+          const { runId } = await harness.engine.addJob({ userId: "u-miss", flow, input: tc.input });
           await harness.queue.drain();
 
           const view = await harness.engine.getStatus({ userId: "u-miss", runId });
@@ -655,13 +655,13 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
           assert.equal(view.errorSummary.message.includes(tc.expr.includes("{{") ? tc.expr.match(/\{\{.*?\}\}/)[0] : tc.expr), true, `Diagnostic must name unresolved expression for ${tc.name}`);
           assert.deepEqual(executed, [], "Downstream node must not execute after fail-fast expression failure");
         } finally {
-          await harness.engine.stopFlowWorker();
+          await worker.stop();
         }
       }
 
       // Missing $json when direct upstream emits empty items
       const harness = createTestFlowEngine({ extraNodes: [emptyProducer] });
-      await harness.engine.startFlowWorker();
+      const worker = await harness.engine.consumeJobs();
       try {
         const flow = {
           schemaVersion: 1,
@@ -673,7 +673,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
             n_empty: { main: [[{ node: "n_read", type: "main", index: 0 }]] },
           },
         };
-        const { runId } = await harness.engine.startRun({ userId: "u-miss", flow });
+        const { runId } = await harness.engine.addJob({ userId: "u-miss", flow });
         await harness.queue.drain();
         const view = await harness.engine.getStatus({ userId: "u-miss", runId });
         assert.equal(view.status, "failed");
@@ -681,7 +681,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         assert.equal(view.errorSummary.nodeId, "n_read");
         assert.equal(view.errorSummary.message.includes("{{ $json.text }}"), true);
       } finally {
-        await harness.engine.stopFlowWorker();
+        await worker.stop();
       }
     });
   });
@@ -763,7 +763,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
       for (const tc of refCases) {
         const harness = createTestFlowEngine();
         await assert.rejects(
-          () => harness.engine.startRun({ userId: "u-static", flow: tc.flow }),
+          () => harness.engine.addJob({ userId: "u-static", flow: tc.flow }),
           (err) => err instanceof FlowValidationError && err.code === tc.expectedCode && err.kind === "permanent",
           `Expected ${tc.expectedCode} for ${tc.name}`
         );
@@ -822,7 +822,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
           },
         };
         await assert.rejects(
-          () => harness.engine.startRun({ userId: "u-sec", flow }),
+          () => harness.engine.addJob({ userId: "u-sec", flow }),
           (err) => err instanceof FlowValidationError && err.code === tc.code && err.kind === "permanent",
           `Expected ${tc.code} for case: ${tc.name}`
         );
@@ -835,9 +835,9 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
       assert.equal(Buffer.byteLength(`{{ $trigger.${exactField} }}`, "utf8"), 2048);
 
       const okHarness = createTestFlowEngine();
-      await okHarness.engine.startFlowWorker();
+      const worker = await okHarness.engine.consumeJobs();
       try {
-        const { runId } = await okHarness.engine.startRun({
+        const { runId } = await okHarness.engine.addJob({
           userId: "u-sec",
           input: { [exactField]: "fit-2kb", short: "ok" },
           flow: {
@@ -855,7 +855,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         assert.equal(view.finalOutput.n_2k.text, "fit-2kb");
         assert.equal(view.finalOutput.n_big_tpl.text, `${"z".repeat(4000)}:ok`);
       } finally {
-        await okHarness.engine.stopFlowWorker();
+        await worker.stop();
       }
     });
   });
@@ -874,14 +874,14 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
       };
 
       const harness = createTestFlowEngine({ extraNodes: [tracker, byteCounterNode] });
-      await harness.engine.startFlowWorker();
+      const worker = await harness.engine.consumeJobs();
 
       try {
         // 1. Exact 65,536 UTF-8 bytes via 16,384 4-byte emojis resolved through expression -> succeeds
         const exactEmoji = "😀".repeat(16_384);
         assert.equal(Buffer.byteLength(exactEmoji, "utf8"), 65_536);
 
-        const okRun = await harness.engine.startRun({
+        const okRun = await harness.engine.addJob({
           userId: "u-utf8",
           input: { payload: exactEmoji },
           flow: {
@@ -903,7 +903,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         // 2. 65,540 UTF-8 bytes via multi-byte emoji mixed template (JS string .length is only 32,770 < 65,536!) -> fails
         executed.length = 0;
         const halfEmoji = "😀".repeat(8_192); // 32,768 bytes each
-        const overEmojiRun = await harness.engine.startRun({
+        const overEmojiRun = await harness.engine.addJob({
           userId: "u-utf8",
           input: { half: halfEmoji },
           flow: {
@@ -926,7 +926,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         assert.deepEqual(executed, [], "Downstream node must not execute after core.text 64 KB overflow");
 
         // 3. 65,537 ASCII bytes via standalone expression -> fails
-        const overAsciiRun = await harness.engine.startRun({
+        const overAsciiRun = await harness.engine.addJob({
           userId: "u-utf8",
           input: { payload: "a".repeat(65_537) },
           flow: {
@@ -941,7 +941,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         assert.equal(overAsciiView.errorSummary.code, "FLOW_TEXT_LIMIT_EXCEEDED");
         assert.equal(overAsciiView.errorSummary.nodeId, "n_ascii");
       } finally {
-        await harness.engine.stopFlowWorker();
+        await worker.stop();
       }
     });
   });

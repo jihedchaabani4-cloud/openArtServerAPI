@@ -14,14 +14,14 @@ import {
   createFlowEngineSystem,
   listNodeTypes,
   validateFlow,
-  runFlowDirect,
-  startRun,
+  runFlow,
+  addJob,
   getStatus,
+  consumeJobs,
+  runJob,
   getRun,
   listRuns,
   deleteOldRuns,
-  startFlowWorker,
-  stopFlowWorker,
   FlowEngineError,
   FlowValidationError,
   FlowForbiddenNodeError,
@@ -43,64 +43,60 @@ const EXPECTED_ADR_0021_EXPORTS = [
   "FlowNotFoundError",
   "FlowTimeoutError",
   "FlowValidationError",
-  "backendTools",
+  "addJob",
+  "consumeJobs",
   "createFlowEngineSystem",
   "deleteOldRuns",
-  "directTools",
   "getRun",
   "getStatus",
-  "historyTools",
   "isFlowEngineError",
   "isTransientFlowError",
   "listNodeTypes",
   "listRuns",
-  "runFlowDirect",
-  "startFlowWorker",
-  "startRun",
-  "stopFlowWorker",
+  "runFlow",
+  "runJob",
   "validateFlow",
-  "workerTools",
 ].sort();
 
 describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Concurrent Isolation (#54)", () => {
   describe("Slice 1 — Worker concurrency env default (Rule R3) & option validation", () => {
-    it("defaults startFlowWorker concurrency to envConfig.flowWorkerConcurrency (clamped 3..6) and rejects invalid explicit options", async () => {
+    it("defaults consumeJobs concurrency to envConfig.flowWorkerConcurrency (clamped 3..6) and rejects invalid explicit options", async () => {
       const origConcurrency = process.env.FLOW_WORKER_CONCURRENCY;
       try {
         // Default env fallback -> 4
         delete process.env.FLOW_WORKER_CONCURRENCY;
         const hDefault = createTestFlowEngine();
-        const wDefault = await hDefault.engine.startFlowWorker({ sweepIntervalMs: 0, runInitialSweep: false });
+        const wDefault = await hDefault.engine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: false });
         assert.equal(wDefault.concurrency, 4);
         assert.equal(hDefault.queue.getLastConcurrency(), 4);
-        await hDefault.engine.stopFlowWorker();
+        await wDefault.stop();
 
         // Explicit env value within 3..6 -> honored
         process.env.FLOW_WORKER_CONCURRENCY = "6";
         const hSix = createTestFlowEngine();
-        const wSix = await hSix.engine.startFlowWorker({ sweepIntervalMs: 0, runInitialSweep: false });
+        const wSix = await hSix.engine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: false });
         assert.equal(wSix.concurrency, 6);
         assert.equal(hSix.queue.getLastConcurrency(), 6);
-        await hSix.engine.stopFlowWorker();
+        await wSix.stop();
 
         // Out-of-range env value -> clamped into 3..6
         process.env.FLOW_WORKER_CONCURRENCY = "99";
         const hClampedHigh = createTestFlowEngine();
-        const wClampedHigh = await hClampedHigh.engine.startFlowWorker({ sweepIntervalMs: 0, runInitialSweep: false });
+        const wClampedHigh = await hClampedHigh.engine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: false });
         assert.equal(wClampedHigh.concurrency, 6);
-        await hClampedHigh.engine.stopFlowWorker();
+        await wClampedHigh.stop();
 
         process.env.FLOW_WORKER_CONCURRENCY = "1";
         const hClampedLow = createTestFlowEngine();
-        const wClampedLow = await hClampedLow.engine.startFlowWorker({ sweepIntervalMs: 0, runInitialSweep: false });
+        const wClampedLow = await hClampedLow.engine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: false });
         assert.equal(wClampedLow.concurrency, 3);
-        await hClampedLow.engine.stopFlowWorker();
+        await wClampedLow.stop();
 
         // Explicit invalid concurrency still fails with permanent FlowValidationError
         const hVal = createTestFlowEngine();
         for (const badConcurrency of [0, 2, 7, 4.2, "4", null, NaN, Infinity]) {
           await assert.rejects(
-            () => hVal.engine.startFlowWorker({ concurrency: badConcurrency, sweepIntervalMs: 0, runInitialSweep: false }),
+            () => hVal.engine.consumeJobs({ concurrency: badConcurrency, sweepIntervalMs: 0, runInitialSweep: false }),
             (err) => err instanceof FlowValidationError && err.kind === "permanent" && !isTransientFlowError(err)
           );
         }
@@ -108,7 +104,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         // Invalid sweepIntervalMs fails with permanent FlowValidationError
         for (const badInterval of [-1, -100, 1.5, "60000", null, NaN, Infinity]) {
           await assert.rejects(
-            () => hVal.engine.startFlowWorker({ sweepIntervalMs: badInterval, runInitialSweep: false }),
+            () => hVal.engine.consumeJobs({ sweepIntervalMs: badInterval, runInitialSweep: false }),
             (err) => err instanceof FlowValidationError && err.kind === "permanent" && !isTransientFlowError(err)
           );
         }
@@ -134,10 +130,10 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         },
       });
 
-      const handle = await engine.startFlowWorker({ concurrency: 4, sweepIntervalMs: 0, runInitialSweep: false });
+      const handle = await engine.consumeJobs({ concurrency: 4, sweepIntervalMs: 0, runInitialSweep: false });
       try {
         // 1. Enqueue a run and simulate a crash-drop (maxStalledCount: 0 -> never replayed)
-        const dropped = await engine.startRun({
+        const dropped = await engine.addJob({
           userId: "user-crash",
           flow: {
             schemaVersion: 1,
@@ -172,7 +168,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         );
 
         // Also create an untouched pending run at t = T0 (must NEVER be swept as stuck-running)
-        const pendingRun = await engine.startRun({
+        const pendingRun = await engine.addJob({
           userId: "user-crash",
           flow: {
             schemaVersion: 1,
@@ -242,7 +238,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         created_at: new Date(hBoot.clock.now() - 35 * 60 * 1000).toISOString(),
       });
 
-      const bootWorker = await hBoot.engine.startFlowWorker({ sweepIntervalMs: 0 });
+      const bootWorker = await hBoot.engine.consumeJobs({ sweepIntervalMs: 0 });
       try {
         const view = await hBoot.engine.getRun({ userId: "u-boot", runId: staleId });
         assert.equal(view.status, "failed");
@@ -255,10 +251,10 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       // 2. Failing boot sweep is non-fatal: worker still starts and executes jobs normally
       const hNonFatal = createTestFlowEngine();
       hNonFatal.history.setFailOnOperation("markStuckRunningAsFailed", new Error("Simulated transient DB outage on boot"));
-      const worker = await hNonFatal.engine.startFlowWorker({ sweepIntervalMs: 0, runInitialSweep: true });
+      const worker = await hNonFatal.engine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: true });
       try {
         assert.equal(worker.isRunning, true);
-        const accepted = await hNonFatal.engine.startRun({
+        const accepted = await hNonFatal.engine.addJob({
           userId: "u-boot-ok",
           flow: {
             schemaVersion: 1,
@@ -284,7 +280,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         started_at: new Date(hSkip.clock.now() - 40 * 60 * 1000).toISOString(),
         created_at: new Date(hSkip.clock.now() - 40 * 60 * 1000).toISOString(),
       });
-      const skipWorker = await hSkip.engine.startFlowWorker({ sweepIntervalMs: 0, runInitialSweep: false });
+      const skipWorker = await hSkip.engine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: false });
       try {
         assert.equal((await hSkip.engine.getRun({ userId: "u-skip", runId: skippedId })).status, "running");
         const swept = await skipWorker.sweepNow();
@@ -294,7 +290,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       }
     });
 
-    it("schedules a non-overlapping periodic sweeper interval, respects DISABLE_IN_PROCESS_REAPER, and awaits in-flight sweeps on stopFlowWorker", async () => {
+    it("schedules a non-overlapping periodic sweeper interval, respects DISABLE_IN_PROCESS_REAPER, and awaits in-flight sweeps on handle.stop()", async () => {
       const origReaper = process.env.DISABLE_IN_PROCESS_REAPER;
       try {
         delete process.env.DISABLE_IN_PROCESS_REAPER;
@@ -310,7 +306,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
           created_at: new Date(hPeriodic.clock.now() - 35 * 60 * 1000).toISOString(),
         });
 
-        const periodicWorker = await hPeriodic.engine.startFlowWorker({
+        const periodicWorker = await hPeriodic.engine.consumeJobs({
           sweepIntervalMs: 15,
           runInitialSweep: false,
         });
@@ -320,11 +316,11 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
           assert.equal(view.status, "failed");
           assert.equal(view.errorSummary.code, "FLOW_RUN_STUCK_TIMEOUT");
         } finally {
-          await hPeriodic.engine.stopFlowWorker();
+          await periodicWorker.stop();
         }
         assert.equal(periodicWorker.isRunning, false);
 
-        // 2. Non-overlapping guard & stopFlowWorker awaiting an in-flight sweep
+        // 2. Non-overlapping guard & handle.stop() awaiting an in-flight sweep
         let inFlight = 0;
         let maxConcurrentSweeps = 0;
         let sweepEntered;
@@ -355,7 +351,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         };
 
         const hOverlap = createTestFlowEngine({ history: slowHistory });
-        const overlapWorker = await hOverlap.engine.startFlowWorker({
+        const overlapWorker = await hOverlap.engine.consumeJobs({
           sweepIntervalMs: 10,
           runInitialSweep: false,
         });
@@ -366,11 +362,11 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         assert.equal(maxConcurrentSweeps, 1, "Sweeper ticks must never overlap");
 
         let stopResolved = false;
-        const stopPromise = hOverlap.engine.stopFlowWorker().then(() => {
+        const stopPromise = overlapWorker.stop().then(() => {
           stopResolved = true;
         });
         await new Promise((r) => setTimeout(r, 20));
-        assert.equal(stopResolved, false, "stopFlowWorker must await in-flight sweep before resolving");
+        assert.equal(stopResolved, false, "handle.stop() must await in-flight sweep before resolving");
 
         releaseSweep();
         await stopPromise;
@@ -390,7 +386,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
           created_at: new Date(hDisabled.clock.now() - 45 * 60 * 1000).toISOString(),
         });
 
-        const disabledWorker = await hDisabled.engine.startFlowWorker({
+        const disabledWorker = await hDisabled.engine.consumeJobs({
           sweepIntervalMs: 10,
           runInitialSweep: false,
         });
@@ -404,7 +400,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
           const manual = await disabledWorker.sweepNow();
           assert.deepEqual(manual, { sweptCount: 1, runIds: [disabledId] });
         } finally {
-          await hDisabled.engine.stopFlowWorker();
+          await disabledWorker.stop();
         }
       } finally {
         if (origReaper === undefined) {
@@ -415,12 +411,12 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       }
     });
 
-    it("deduplicates concurrent startFlowWorker() calls and cancels/tears down cleanly when stopFlowWorker() is called mid-start", async () => {
+    it("deduplicates concurrent consumeJobs() calls and cancels/tears down cleanly when AbortSignal aborts mid-start", async () => {
       const origReaper = process.env.DISABLE_IN_PROCESS_REAPER;
       try {
         delete process.env.DISABLE_IN_PROCESS_REAPER;
 
-        // 1. Concurrent Promise.all([startFlowWorker(), startFlowWorker()]) must only start 1 consumer and 1 sweep timer
+        // 1. Concurrent Promise.all([consumeJobs(), consumeJobs()]) must only start 1 consumer and 1 sweep timer
         let startConsumerCalls = 0;
         let stopConsumerCalls = 0;
         let sweepCalls = 0;
@@ -448,26 +444,26 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
 
         const hConc = createTestFlowEngine({ queue: slowQueue1, history: slowHistory1 });
         const [w1, w2] = await Promise.all([
-          hConc.engine.startFlowWorker({ concurrency: 4, sweepIntervalMs: 25, runInitialSweep: true }),
-          hConc.engine.startFlowWorker({ concurrency: 5, sweepIntervalMs: 25, runInitialSweep: true }),
+          hConc.engine.consumeJobs({ concurrency: 4, sweepIntervalMs: 25, runInitialSweep: true }),
+          hConc.engine.consumeJobs({ concurrency: 5, sweepIntervalMs: 25, runInitialSweep: true }),
         ]);
 
-        assert.strictEqual(w1, w2, "Concurrent startFlowWorker() calls must return the same active handle");
+        assert.strictEqual(w1, w2, "Concurrent consumeJobs() calls must return the same active handle");
         assert.equal(startConsumerCalls, 1, "Must invoke queue.startConsumer exactly once");
         assert.equal(w1.concurrency, 4);
         assert.equal(w1.isRunning, true);
 
-        await hConc.engine.stopFlowWorker();
+        await w1.stop();
         const sweepCountAfterStop = sweepCalls;
         await new Promise((r) => setTimeout(r, 70));
         assert.equal(
           sweepCalls,
           sweepCountAfterStop,
-          "Zero leaked setInterval timers may fire after stopFlowWorker()"
+          "Zero leaked setInterval timers may fire after stop()"
         );
         assert.equal(stopConsumerCalls, 1);
 
-        // 2. stopFlowWorker() called mid-start while boot sweep is awaiting
+        // 2. AbortSignal triggered mid-start while boot sweep is awaiting
         let bootEntered;
         let releaseBoot;
         const bootStarted = new Promise((r) => {
@@ -500,32 +496,28 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         };
 
         const hMidBoot = createTestFlowEngine({ queue: queue2, history: history2 });
-        const startPromise2 = hMidBoot.engine.startFlowWorker({
+        const ac2 = new AbortController();
+        const startPromise2 = hMidBoot.engine.consumeJobs({
           concurrency: 4,
           sweepIntervalMs: 15,
           runInitialSweep: true,
+          signal: ac2.signal,
         });
         await bootStarted;
 
-        let stopDone2 = false;
-        const stopPromise2 = hMidBoot.engine.stopFlowWorker().then(() => {
-          stopDone2 = true;
-        });
-        await new Promise((r) => setTimeout(r, 15));
-        assert.equal(stopDone2, false, "stopFlowWorker() must await in-flight startFlowWorker()");
-
+        ac2.abort();
         releaseBoot();
-        const [handle2] = await Promise.all([startPromise2, stopPromise2]);
-        assert.equal(stopDone2, true);
+        const handle2 = await startPromise2;
+        await handle2.stop();
         assert.equal(handle2.isRunning, false, "Cancelled startup must not leave worker running");
-        assert.equal(midStartConsumerCalls, 0, "Consumer must not start when stop was requested during boot sweep");
+        assert.equal(midStartConsumerCalls, 0, "Consumer must not start when signal aborted during boot sweep");
         assert.equal(base2.queue.isConsumerRunning(), false);
 
         const sweepsAfterMidBootStop = midSweepCount;
         await new Promise((r) => setTimeout(r, 50));
-        assert.equal(midSweepCount, sweepsAfterMidBootStop, "No sweep timer may leak after mid-boot stop");
+        assert.equal(midSweepCount, sweepsAfterMidBootStop, "No sweep timer may leak after mid-boot abort");
 
-        // 3. stopFlowWorker() called mid-start while queue.startConsumer is awaiting
+        // 3. AbortSignal triggered mid-start while queue.startConsumer is awaiting
         let consumerEntered;
         let releaseConsumer;
         const consumerStarted = new Promise((r) => {
@@ -559,29 +551,25 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         };
 
         const hMidConsumer = createTestFlowEngine({ queue: queue3, history: history3 });
-        const startPromise3 = hMidConsumer.engine.startFlowWorker({
+        const ac3 = new AbortController();
+        const startPromise3 = hMidConsumer.engine.consumeJobs({
           concurrency: 4,
           sweepIntervalMs: 15,
           runInitialSweep: false,
+          signal: ac3.signal,
         });
         await consumerStarted;
 
-        let stopDone3 = false;
-        const stopPromise3 = hMidConsumer.engine.stopFlowWorker().then(() => {
-          stopDone3 = true;
-        });
-        await new Promise((r) => setTimeout(r, 15));
-        assert.equal(stopDone3, false, "stopFlowWorker() must await in-flight queue.startConsumer()");
-
+        ac3.abort();
         releaseConsumer();
-        const [handle3] = await Promise.all([startPromise3, stopPromise3]);
-        assert.equal(stopDone3, true);
+        const handle3 = await startPromise3;
+        await handle3.stop();
         assert.equal(handle3.isRunning, false);
-        assert.equal(base3.queue.isConsumerRunning(), false, "Consumer started right before stop must be closed");
+        assert.equal(base3.queue.isConsumerRunning(), false, "Consumer started right before abort must be closed");
         assert.ok(consumerStops3 >= 1);
 
         await new Promise((r) => setTimeout(r, 50));
-        assert.equal(sweeps3, 0, "No sweep timer may start or fire after mid-consumer stop");
+        assert.equal(sweeps3, 0, "No sweep timer may start or fire after mid-consumer abort");
       } finally {
         if (origReaper === undefined) {
           delete process.env.DISABLE_IN_PROCESS_REAPER;
@@ -652,10 +640,10 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         ],
       });
 
-      const worker = await engine.startFlowWorker({ sweepIntervalMs: 0, runInitialSweep: false });
+      const worker = await engine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: false });
       try {
         // 1. ai.llm (defaultTimeoutMs 60s) inside a 1s run budget -> must fail with FLOW_RUN_TIMEOUT (not FLOW_NODE_TIMEOUT / FLOW_EXECUTION_ERROR)
-        const llmRun = await engine.startRun({
+        const llmRun = await engine.addJob({
           userId: "u-run-timeout",
           flow: {
             schemaVersion: 1,
@@ -685,7 +673,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         assert.equal(llmView.nodeSummaries.n_after.status, "skipped");
 
         // 2. Non-LLM node (no per-node default timeout) inside a 1s run budget -> also aborts with FLOW_RUN_TIMEOUT
-        const slowRun = await engine.startRun({
+        const slowRun = await engine.addJob({
           userId: "u-run-timeout",
           flow: {
             schemaVersion: 1,
@@ -713,7 +701,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         assert.equal(slowView.nodeSummaries.n_after.status, "skipped");
 
         // 3. Multi-node run where prior node consumed 920ms of a 1s budget -> remaining 80ms expires as FLOW_RUN_TIMEOUT (not FLOW_NODE_TIMEOUT)
-        const budgetRun = await engine.startRun({
+        const budgetRun = await engine.addJob({
           userId: "u-run-timeout",
           flow: {
             schemaVersion: 1,
@@ -750,51 +738,44 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       const prodDefaults = createFlowEngineSystem({ models: { runModel } });
       assert.equal(Object.isFrozen(prodDefaults), true);
       assert.deepEqual(Object.keys(prodDefaults).sort(), [
-        "backend",
+        "addJob",
+        "consumeJobs",
         "deleteOldRuns",
-        "direct",
         "getRun",
         "getStatus",
-        "history",
         "listNodeTypes",
         "listRuns",
-        "runFlowDirect",
-        "startFlowWorker",
-        "startRun",
-        "stopFlowWorker",
+        "runFlow",
+        "runJob",
         "validateFlow",
-        "worker",
       ]);
 
       // Passing invalid flow reaches schema validation (past _requirePortsForStart), proving lazy queue/activeRuns/history defaults are bound without opening sockets
       await assert.rejects(
-        () => prodDefaults.startRun({ userId: "u-lazy", flow: { schemaVersion: 99, nodes: [], connections: {} } }),
+        () => prodDefaults.addJob({ userId: "u-lazy", flow: { schemaVersion: 99, nodes: [], connections: {} } }),
         (err) => err instanceof FlowValidationError && err.code === "FLOW_SCHEMA_INVALID"
       );
 
       // Passing invalid concurrency reaches concurrency validation (past port checks) without starting BullMQ
       await assert.rejects(
-        () => prodDefaults.startFlowWorker({ concurrency: 2 }),
+        () => prodDefaults.consumeJobs({ concurrency: 2 }),
         (err) => err instanceof FlowValidationError && err.code === "FLOW_INVALID_CONCURRENCY"
       );
-
-      // Idempotent stopFlowWorker on an unstarted default engine does zero network I/O
-      await prodDefaults.stopFlowWorker();
 
       // Explicit null ports MUST still fail closed with permanent FlowInfrastructureError
       const noQueue = createTestFlowEngine({ queue: null });
       await assert.rejects(
-        () => noQueue.engine.startRun({ userId: "u-null", flow: { schemaVersion: 1, nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "a" } }], connections: {} } }),
+        () => noQueue.engine.addJob({ userId: "u-null", flow: { schemaVersion: 1, nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "a" } }], connections: {} } }),
         (err) => err instanceof FlowInfrastructureError && err.code === "FLOW_QUEUE_PORT_UNAVAILABLE" && err.kind === "permanent"
       );
       await assert.rejects(
-        () => noQueue.engine.startFlowWorker(),
+        () => noQueue.engine.consumeJobs(),
         (err) => err instanceof FlowInfrastructureError && err.code === "FLOW_QUEUE_PORT_UNAVAILABLE" && err.kind === "permanent"
       );
 
       const noActiveRuns = createTestFlowEngine({ activeRuns: null });
       await assert.rejects(
-        () => noActiveRuns.engine.startRun({ userId: "u-null", flow: { schemaVersion: 1, nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "a" } }], connections: {} } }),
+        () => noActiveRuns.engine.addJob({ userId: "u-null", flow: { schemaVersion: 1, nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "a" } }], connections: {} } }),
         (err) => err instanceof FlowInfrastructureError && err.code === "FLOW_ACTIVE_RUNS_PORT_UNAVAILABLE" && err.kind === "permanent"
       );
       await assert.rejects(
@@ -804,14 +785,14 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
 
       const noHistory = createTestFlowEngine({ history: null });
       await assert.rejects(
-        () => noHistory.engine.startRun({ userId: "u-null", flow: { schemaVersion: 1, nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "a" } }], connections: {} } }),
+        () => noHistory.engine.addJob({ userId: "u-null", flow: { schemaVersion: 1, nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "a" } }], connections: {} } }),
         (err) => err instanceof FlowInfrastructureError && err.code === "FLOW_HISTORY_PORT_UNAVAILABLE" && err.kind === "permanent"
       );
     });
 
-    it("seals exact 24 ADR-0021 exports, fails closed on unbound default delegators, and cold-boots cleanly in NODE_ENV=production with empty REDIS_URL", async () => {
+    it("seals exact 20 ADR-0021 exports, fails closed on unbound default delegators, and cold-boots cleanly in NODE_ENV=production with empty REDIS_URL", async () => {
       assert.deepEqual(Object.keys(flowEngineTools).sort(), EXPECTED_ADR_0021_EXPORTS);
-      assert.equal(Object.keys(flowEngineTools).length, 24);
+      assert.equal(Object.keys(flowEngineTools).length, 20);
 
       for (const ErrorCtor of [
         FlowValidationError,
@@ -835,6 +816,10 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         "FlowManagerService",
         "RunHistoryService",
         "flowWorker",
+        "backendTools",
+        "workerTools",
+        "historyTools",
+        "directTools",
         "router",
         "default",
       ]) {
@@ -845,14 +830,14 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       for (const call of [
         () => listNodeTypes(),
         () => validateFlow({ flow: { schemaVersion: 1, nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "hi" } }], connections: {} } }),
-        () => runFlowDirect({ userId: "u-1", flow: { schemaVersion: 1, nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "hi" } }], connections: {} } }),
-        () => startRun({ userId: "u-1", flow: { schemaVersion: 1, nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "hi" } }], connections: {} } }),
+        () => runFlow({ flow: { schemaVersion: 1, nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "hi" } }], connections: {} } }),
+        () => addJob({ userId: "u-1", flow: { schemaVersion: 1, nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "hi" } }], connections: {} } }),
         () => getStatus({ userId: "u-1", runId: randomUUID() }),
+        () => consumeJobs(),
+        () => runJob({ runId: randomUUID(), userId: "u-1", flow: { schemaVersion: 1, nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "hi" } }], connections: {} } }),
         () => getRun({ userId: "u-1", runId: randomUUID() }),
         () => listRuns({ userId: "u-1" }),
         () => deleteOldRuns({ olderThan: "2026-01-01T00:00:00.000Z" }),
-        () => startFlowWorker(),
-        () => stopFlowWorker(),
       ]) {
         await assert.rejects(
           call,
@@ -873,17 +858,16 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         const handle = tools.createFlowEngineSystem({ models: { runModel }, bindDefault: true });
         let schemaCode = null;
         try {
-          await tools.startRun({ userId: "u-prod", flow: { schemaVersion: 99, nodes: [], connections: {} } });
+          await tools.addJob({ userId: "u-prod", flow: { schemaVersion: 99, nodes: [], connections: {} } });
         } catch (err) {
           schemaCode = err.code;
         }
         let concurrencyCode = null;
         try {
-          await tools.startFlowWorker({ concurrency: 99 });
+          await tools.consumeJobs({ concurrency: 99 });
         } catch (err) {
           concurrencyCode = err.code;
         }
-        await tools.stopFlowWorker();
         console.log("RESULT:" + JSON.stringify({
           exportCount: Object.keys(tools).length,
           frozen: Object.isFrozen(handle),
@@ -912,7 +896,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       const line = res.stdout.split(/\r?\n/).find((l) => l.startsWith("RESULT:"));
       assert.ok(line, `Missing RESULT line in stdout: ${res.stdout}`);
       assert.deepEqual(JSON.parse(line.slice("RESULT:".length)), {
-        exportCount: 24,
+        exportCount: 20,
         frozen: true,
         schemaCode: "FLOW_SCHEMA_INVALID",
         concurrencyCode: "FLOW_INVALID_CONCURRENCY",
@@ -981,7 +965,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       };
 
       const { engine, queue, activeRuns, history } = createTestFlowEngine({ models });
-      const worker = await engine.startFlowWorker({ concurrency: 4, sweepIntervalMs: 0, runInitialSweep: false });
+      const worker = await engine.consumeJobs({ concurrency: 4, sweepIntervalMs: 0, runInitialSweep: false });
 
       const buildFlow = () => ({
         schemaVersion: 1,
@@ -1021,7 +1005,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         // Start all 4 runs simultaneously via Promise.all
         const accepted = await Promise.all(
           specs.map((spec) =>
-            engine.startRun({
+            engine.addJob({
               userId: spec.userId,
               flow: buildFlow(),
               input: {

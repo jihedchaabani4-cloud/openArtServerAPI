@@ -97,8 +97,8 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         const history = createInMemoryFlowRunRepository({ clock });
         tools.createFlowEngineSystem({ clock, queue, activeRuns, history, bindDefault: true });
 
-        await tools.startFlowWorker({ concurrency: 3 });
-        const accepted = await tools.startRun({
+        const worker = await tools.consumeJobs({ concurrency: 3 });
+        const accepted = await tools.addJob({
           userId: "u-bound",
           flow: {
             schemaVersion: 1,
@@ -112,7 +112,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         const page = await tools.listRuns({ userId: "u-bound", limit: 10 });
         clock.advanceBy(60_000);
         const deleted = await tools.deleteOldRuns({ olderThan: new Date(clock.now()).toISOString() });
-        await tools.stopFlowWorker();
+        await worker.stop();
 
         console.log("RESULT:" + JSON.stringify({
           gotStatus: run.status,
@@ -138,26 +138,26 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
 
     it("supports getRun and keyset-paginated listRuns (created_at DESC, id DESC) omitting heavy fields and isolating tenants", async () => {
       const { engine, clock, queue } = createTestFlowEngine();
-      await engine.startFlowWorker();
+      const worker = await engine.consumeJobs();
 
       try {
         // Create 5 runs for user-a (including 2 sharing the exact same created_at timestamp to test id DESC tie-breaker)
         const createdIds = [];
-        const r1 = await engine.startRun({ userId: "user-a", flow: makeTextFlow("run-1") });
+        const r1 = await engine.addJob({ userId: "user-a", flow: makeTextFlow("run-1") });
         createdIds.push(r1.runId);
         clock.advanceBy(1000);
-        const r2 = await engine.startRun({ userId: "user-a", flow: makeTextFlow("run-2") });
-        const r3 = await engine.startRun({ userId: "user-a", flow: makeTextFlow("run-3") });
+        const r2 = await engine.addJob({ userId: "user-a", flow: makeTextFlow("run-2") });
+        const r3 = await engine.addJob({ userId: "user-a", flow: makeTextFlow("run-3") });
         createdIds.push(r2.runId, r3.runId);
         clock.advanceBy(1000);
-        const r4 = await engine.startRun({ userId: "user-a", flow: makeTextFlow("run-4") });
+        const r4 = await engine.addJob({ userId: "user-a", flow: makeTextFlow("run-4") });
         createdIds.push(r4.runId);
         clock.advanceBy(1000);
-        const r5 = await engine.startRun({ userId: "user-a", flow: makeTextFlow("run-5") });
+        const r5 = await engine.addJob({ userId: "user-a", flow: makeTextFlow("run-5") });
         createdIds.push(r5.runId);
 
         // Interleave a run belonging to user-b
-        const other = await engine.startRun({ userId: "user-b", flow: makeTextFlow("private-b") });
+        const other = await engine.addJob({ userId: "user-b", flow: makeTextFlow("private-b") });
         await queue.drain();
 
         // Direct getRun returns full FlowRunView and enforces tenant isolation
@@ -224,27 +224,27 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
           );
         }
       } finally {
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
     });
 
     it("deleteOldRuns deletes ONLY terminal rows (completed/failed) older than olderThan and preserves pending/running/waiting rows", async () => {
       const { engine, clock, queue, history } = createTestFlowEngine();
-      await engine.startFlowWorker();
+      const worker = await engine.consumeJobs();
 
       try {
         // Old completed run (t = 0)
-        const oldCompleted = await engine.startRun({ userId: "u-ret", flow: makeTextFlow("old-ok") });
+        const oldCompleted = await engine.addJob({ userId: "u-ret", flow: makeTextFlow("old-ok") });
         await queue.drain();
 
         // Old failed run (t = +1s)
         clock.advanceBy(1000);
-        const oldFailed = await engine.startRun({ userId: "u-ret", flow: makeTextFlow("x".repeat(65_537)) });
+        const oldFailed = await engine.addJob({ userId: "u-ret", flow: makeTextFlow("x".repeat(65_537)) });
         await queue.drain();
 
         // Old pending run (t = +2s — never drained)
         clock.advanceBy(1000);
-        const oldPending = await engine.startRun({ userId: "u-ret", flow: makeTextFlow("still-pending") });
+        const oldPending = await engine.addJob({ userId: "u-ret", flow: makeTextFlow("still-pending") });
 
         // Old running & waiting rows seeded directly at old timestamp
         const oldRunningId = randomUUID();
@@ -268,17 +268,17 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         clock.advanceBy(60_000);
         const cutoffIso = new Date(clock.now()).toISOString();
         clock.advanceBy(5_000);
-        const freshCompleted = await engine.startRun({ userId: "u-ret", flow: makeTextFlow("fresh-ok") });
+        const freshCompleted = await engine.addJob({ userId: "u-ret", flow: makeTextFlow("fresh-ok") });
         // Drain only freshCompleted (leaving oldPending queued) by seeding freshCompleted via real run?
         // Actually drain oldPending? No: put freshCompleted via a dedicated second engine sharing history so oldPending stays pending!
         const freshHarness = createTestFlowEngine({ clock, history });
-        await freshHarness.engine.startFlowWorker();
-        const realFreshCompleted = await freshHarness.engine.startRun({
+        const freshWorker = await freshHarness.engine.consumeJobs();
+        const realFreshCompleted = await freshHarness.engine.addJob({
           userId: "u-ret",
           flow: makeTextFlow("real-fresh-completed"),
         });
         await freshHarness.queue.drain();
-        await freshHarness.engine.stopFlowWorker();
+        await freshWorker.stop();
         assert.ok(freshCompleted.runId);
 
         const res = await engine.deleteOldRuns({ olderThan: cutoffIso });
@@ -303,7 +303,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
           );
         }
       } finally {
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
     });
 
@@ -427,7 +427,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
   describe("Slice 2 — 64 KB final_output cap, zero-prompt/input/intermediate audit, and write-failure resilience", () => {
     it("caps multi-leaf fan-out core.text final_output > 65,536 UTF-8 bytes and stores zero $trigger or intermediate payloads", async () => {
       const { engine, queue, history } = createTestFlowEngine();
-      await engine.startFlowWorker();
+      const worker = await engine.consumeJobs();
 
       try {
         // Fan-out: n_root (intermediate) -> n_leaf_a (~40 KB) and n_leaf_b (~40 KB multi-byte UTF-8)
@@ -461,7 +461,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
           },
         };
 
-        const accepted = await engine.startRun({
+        const accepted = await engine.addJob({
           userId: "u-cap",
           flow: fanOutFlow,
           input: { secretInput: "TOP_SECRET_TRIGGER_VALUE" },
@@ -489,7 +489,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
           assert.deepEqual(Object.keys(summary).sort(), ["cost", "error", "finishedAt", "startedAt", "status"]);
         }
       } finally {
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
     });
 
@@ -539,7 +539,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         ],
       });
 
-      await engine.startFlowWorker();
+      const worker = await engine.consumeJobs();
       try {
         const flow = {
           schemaVersion: 1,
@@ -553,7 +553,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
           },
         };
 
-        const accepted = await engine.startRun({
+        const accepted = await engine.addJob({
           userId: "u-strip",
           flow,
           input: { k: "TRIGGER_SECRET_K" },
@@ -585,7 +585,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
           },
         });
       } finally {
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
     });
 
@@ -615,9 +615,9 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         ],
       });
 
-      await engine.startFlowWorker({ sweepIntervalMs: 0, runInitialSweep: false });
+      const worker = await engine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: false });
       try {
-        const accepted = await engine.startRun({
+        const accepted = await engine.addJob({
           userId: "u-shared-ref",
           flow: {
             schemaVersion: 1,
@@ -640,19 +640,19 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
           false
         );
       } finally {
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
     });
 
     it("swallows finalizeRun DB failures, keeps short-TTL zero-output Redis fallback, and degrades getStatus cleanly even when DB row stays stale-running", async () => {
       const { engine, queue, activeRuns, history } = createTestFlowEngine();
-      await engine.startFlowWorker();
+      const worker = await engine.consumeJobs();
 
       try {
         // Inject failure ONLY on finalizeRun so insertRun, markRunning, and updateNodeSummary succeed!
         history.setFailOnOperation("finalizeRun", new Error("Simulated Postgres connection reset on finalizeRun"));
 
-        const accepted = await engine.startRun({
+        const accepted = await engine.addJob({
           userId: "u-res",
           flow: makeTextFlow("SENSITIVE_OUTPUT_SHOULD_NOT_BE_IN_REDIS"),
           input: { triggerTag: "TRIGGER_PAYLOAD_SHOULD_NOT_BE_IN_REDIS" },
@@ -684,13 +684,13 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         assert.equal(degradedView.isTerminal, true);
         history.setFailReads(false);
       } finally {
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
     });
 
     it("preserves short-TTL terminal Redis fallback when insertRun and markRunning fail transiently and finalizeRun updates 0 rows after DB recovery", async () => {
       const { engine, queue, activeRuns, history } = createTestFlowEngine();
-      await engine.startFlowWorker();
+      const worker = await engine.consumeJobs();
 
       try {
         // Both insertRun (intake) and markRunning (worker start) fail transiently, leaving 0 DB rows.
@@ -698,7 +698,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         history.setFailOnOperation("insertRun", new Error("Simulated transient Postgres outage at intake"));
         history.setFailOnOperation("markRunning", new Error("Simulated transient Postgres outage at markRunning"));
 
-        const accepted = await engine.startRun({
+        const accepted = await engine.addJob({
           userId: "u-zero-row",
           flow: makeTextFlow("completed-with-no-db-row"),
         });
@@ -720,7 +720,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         assert.equal(statusView.isTerminal, true);
         assert.equal(statusView.runId, accepted.runId);
       } finally {
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
     });
 
@@ -753,9 +753,9 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         ],
       });
 
-      const worker = await engine.startFlowWorker({ sweepIntervalMs: 0, runInitialSweep: false });
+      const worker = await engine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: false });
       try {
-        const accepted = await engine.startRun({
+        const accepted = await engine.addJob({
           userId: "u-late",
           flow: {
             schemaVersion: 1,
@@ -800,7 +800,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
 
       for (const badKey of ["", "   ", "\t\n", "k".repeat(256), 123, { key: "x" }, true]) {
         await assert.rejects(
-          () => engine.startRun({ userId: "u-bad-key", flow: makeTextFlow(), idempotencyKey: badKey }),
+          () => engine.addJob({ userId: "u-bad-key", flow: makeTextFlow(), idempotencyKey: badKey }),
           (err) => err instanceof FlowValidationError && err.kind === "permanent" && !isTransientFlowError(err)
         );
       }
@@ -810,7 +810,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
       assert.deepEqual(history.getAllRows(), []);
 
       // Boundary: exact 255-char key is accepted
-      const accepted = await engine.startRun({
+      const accepted = await engine.addJob({
         userId: "u-ok-key",
         flow: makeTextFlow("boundary-ok"),
         idempotencyKey: "k".repeat(255),
@@ -821,13 +821,13 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
 
     it("deduplicates concurrent calls, post-completion replays, and post-TTL replays while keeping tenants isolated", async () => {
       const { engine, clock, queue, activeRuns } = createTestFlowEngine();
-      await engine.startFlowWorker();
+      const worker = await engine.consumeJobs();
 
       try {
         // 1. Concurrent calls with identical (userId, idempotencyKey)
         const [a, b] = await Promise.all([
-          engine.startRun({ userId: "u-idem", flow: makeTextFlow("once"), idempotencyKey: "req-conc-1" }),
-          engine.startRun({ userId: "u-idem", flow: makeTextFlow("once"), idempotencyKey: "req-conc-1" }),
+          engine.addJob({ userId: "u-idem", flow: makeTextFlow("once"), idempotencyKey: "req-conc-1" }),
+          engine.addJob({ userId: "u-idem", flow: makeTextFlow("once"), idempotencyKey: "req-conc-1" }),
         ]);
 
         assert.equal(a.runId, b.runId);
@@ -838,28 +838,28 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         await queue.drain();
 
         // 2. Post-completion replay while Redis idempotency key is still alive
-        const afterDone = await engine.startRun({
+        const afterDone = await engine.addJob({
           userId: "u-idem",
           flow: makeTextFlow("once"),
           idempotencyKey: "req-conc-1",
         });
-        assert.deepEqual(afterDone, { runId: a.runId, status: "completed", deduplicated: true });
+        assert.deepEqual(afterDone, { runId: a.runId, status: "completed", queued: false, deduplicated: true });
         assert.equal(queue.getEnqueuedJobs().length, 1);
 
         // 3. Advance clock past 24h Redis idempotency TTL -> durable history catches the replay
         clock.advanceBy(25 * 60 * 60 * 1000);
         assert.equal(activeRuns.hasIdempotencyKey("u-idem", "req-conc-1"), false);
 
-        const afterTtl = await engine.startRun({
+        const afterTtl = await engine.addJob({
           userId: "u-idem",
           flow: makeTextFlow("once"),
           idempotencyKey: "req-conc-1",
         });
-        assert.deepEqual(afterTtl, { runId: a.runId, status: "completed", deduplicated: true });
+        assert.deepEqual(afterTtl, { runId: a.runId, status: "completed", queued: false, deduplicated: true });
         assert.equal(queue.getEnqueuedJobs().length, 1);
 
         // 4. Different user with the exact same idempotencyKey gets an independent fresh run
-        const otherTenant = await engine.startRun({
+        const otherTenant = await engine.addJob({
           userId: "u-other",
           flow: makeTextFlow("other-user"),
           idempotencyKey: "req-conc-1",
@@ -869,16 +869,16 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         assert.equal(otherTenant.deduplicated, false);
         assert.equal(queue.getEnqueuedJobs().length, 2);
       } finally {
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
     });
 
     it("recovers cleanly from a Postgres 23505 unique conflict race without enqueuing a duplicate job", async () => {
       const { engine, queue, activeRuns, history } = createTestFlowEngine();
-      await engine.startFlowWorker();
+      const worker = await engine.consumeJobs();
 
       try {
-        const first = await engine.startRun({
+        const first = await engine.addJob({
           userId: "u-race",
           flow: makeTextFlow("winner"),
           idempotencyKey: "req-23505",
@@ -896,29 +896,29 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
           return null;
         });
 
-        const racer = await engine.startRun({
+        const racer = await engine.addJob({
           userId: "u-race",
           flow: makeTextFlow("loser"),
           idempotencyKey: "req-23505",
         });
-        assert.deepEqual(racer, { runId: first.runId, status: "completed", deduplicated: true });
+        assert.deepEqual(racer, { runId: first.runId, status: "completed", queued: false, deduplicated: true });
         assert.equal(queue.getEnqueuedJobs().length, 1, "Must never enqueue a duplicate job on 23505 race");
         assert.deepEqual(activeRuns.dump(), {}, "Speculative live status must be cleaned up after 23505 recovery");
       } finally {
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
     });
 
     it("compensates enqueue failure by releasing Redis & DB idempotency claims so retrying the same key succeeds", async () => {
       const { engine, queue, activeRuns, history } = createTestFlowEngine();
-      await engine.startFlowWorker();
+      const worker = await engine.consumeJobs();
 
       try {
         queue.setFailNextEnqueue(new Error("Simulated BullMQ Redis connection refused"));
 
         await assert.rejects(
           () =>
-            engine.startRun({
+            engine.addJob({
               userId: "u-comp",
               flow: makeTextFlow("retry-will-succeed"),
               idempotencyKey: "req-retry-1",
@@ -943,7 +943,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         assert.equal(failedRows[0].client_idempotency_key, null);
 
         // Retrying with the EXACT same idempotencyKey now succeeds cleanly
-        const retry = await engine.startRun({
+        const retry = await engine.addJob({
           userId: "u-comp",
           flow: makeTextFlow("retry-will-succeed"),
           idempotencyKey: "req-retry-1",
@@ -958,14 +958,14 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         assert.deepEqual(completed.finalOutput, { n_text: { text: "retry-will-succeed" } });
 
         // Subsequent replay deduplicates against the succeeded retry
-        const replay = await engine.startRun({
+        const replay = await engine.addJob({
           userId: "u-comp",
           flow: makeTextFlow("retry-will-succeed"),
           idempotencyKey: "req-retry-1",
         });
-        assert.deepEqual(replay, { runId: retry.runId, status: "completed", deduplicated: true });
+        assert.deepEqual(replay, { runId: retry.runId, status: "completed", queued: false, deduplicated: true });
       } finally {
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
     });
 
@@ -975,7 +975,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
 
       await assert.rejects(
         () =>
-          engine.startRun({
+          engine.addJob({
             userId: "u-redis-down",
             flow: makeTextFlow("blocked"),
             idempotencyKey: "req-redis-down",
@@ -1007,7 +1007,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
 
       await assert.rejects(
         () =>
-          engineNoHistory.startRun({
+          engineNoHistory.addJob({
             userId: "u-null-race",
             flow: makeTextFlow("x"),
             idempotencyKey: "req-null-race-1",
@@ -1069,12 +1069,12 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         history: h2.history,
       });
 
-      const resolved = await engineWithHistory.startRun({
+      const resolved = await engineWithHistory.addJob({
         userId: "u-null-race-2",
         flow: makeTextFlow("x"),
         idempotencyKey: "req-null-race-2",
       });
-      assert.deepEqual(resolved, { runId: existingId, status: "completed", deduplicated: true });
+      assert.deepEqual(resolved, { runId: existingId, status: "completed", queued: false, deduplicated: true });
       assert.equal(setIdemCalls, 1, "Must rebind atomically via setIdempotency");
       assert.equal(releaseIdemCalls, 0, "Must NOT use non-atomic DEL + SET NX to rebind");
     });
@@ -1097,10 +1097,10 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
       };
 
       const { engine, activeRuns } = createTestFlowEngine({ clock, queue, history: delayedHistory });
-      await engine.startFlowWorker({ sweepIntervalMs: 0, runInitialSweep: false });
+      const worker = await engine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: false });
 
       try {
-        const original = await engine.startRun({
+        const original = await engine.addJob({
           userId: "u-post-ttl",
           flow: makeTextFlow("durable-original"),
           idempotencyKey: "req-post-ttl-conc",
@@ -1126,12 +1126,12 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
 
         delayLookup = true;
         const [r1, r2] = await Promise.all([
-          engine.startRun({
+          engine.addJob({
             userId: "u-post-ttl",
             flow: makeTextFlow("replay-1"),
             idempotencyKey: "req-post-ttl-conc",
           }),
-          engine.startRun({
+          engine.addJob({
             userId: "u-post-ttl",
             flow: makeTextFlow("replay-2"),
             idempotencyKey: "req-post-ttl-conc",
@@ -1139,13 +1139,13 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         ]);
 
         // BOTH concurrent callers MUST receive the exact original durable runId — zero phantom runId!
-        assert.deepEqual(r1, { runId: original.runId, status: "completed", deduplicated: true });
-        assert.deepEqual(r2, { runId: original.runId, status: "completed", deduplicated: true });
+        assert.deepEqual(r1, { runId: original.runId, status: "completed", queued: false, deduplicated: true });
+        assert.deepEqual(r2, { runId: original.runId, status: "completed", queued: false, deduplicated: true });
         assert.equal(queue.getEnqueuedJobs().length, 1);
         assert.ok(setIdemCount >= 1, "Post-TTL replay must rebind via atomic setIdempotency");
         assert.equal(releaseCount, 0, "Post-TTL rebind must NOT call releaseIdempotency (DEL)");
       } finally {
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
     });
   });
@@ -1200,9 +1200,9 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         ],
       });
 
-      await engine.startFlowWorker();
+      const worker = await engine.consumeJobs();
       try {
-        const accepted = await engine.startRun({
+        const accepted = await engine.addJob({
           userId: "u-live",
           flow: {
             schemaVersion: 1,
@@ -1255,17 +1255,17 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
           (err) => err instanceof FlowNotFoundError && err.statusCode === 404
         );
       } finally {
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
     });
 
     it("falls back transparently to RunHistoryService on Redis TTL expiry and Redis read outages, and deletes live key on persisted failure", async () => {
       const { engine, clock, queue, activeRuns, history } = createTestFlowEngine();
-      await engine.startFlowWorker();
+      const worker = await engine.consumeJobs();
 
       try {
         // 1. Redis TTL expiry while run is still pending in history
-        const pendingRun = await engine.startRun({ userId: "u-ttl", flow: makeTextFlow("pending-ttl") });
+        const pendingRun = await engine.addJob({ userId: "u-ttl", flow: makeTextFlow("pending-ttl") });
         assert.equal(activeRuns.hasLiveStatus(pendingRun.runId), true);
 
         // Advance past 3600s live status TTL
@@ -1278,7 +1278,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         assert.deepEqual(Object.keys(afterExpiry).sort(), EXPECTED_VIEW_KEYS);
 
         // 2. Simulated Redis read outage falls back cleanly to RunHistoryService
-        const outageRun = await engine.startRun({ userId: "u-outage", flow: makeTextFlow("outage-ok") });
+        const outageRun = await engine.addJob({ userId: "u-outage", flow: makeTextFlow("outage-ok") });
         activeRuns.setFailReads(true);
         const duringOutage = await engine.getStatus({ userId: "u-outage", runId: outageRun.runId });
         assert.equal(duringOutage.status, "pending");
@@ -1290,7 +1290,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         activeRuns.setFailReads(false);
 
         // 3. Persisted failed run also deletes live key immediately and returns errorSummary from history
-        const failingRun = await engine.startRun({
+        const failingRun = await engine.addJob({
           userId: "u-fail",
           flow: makeTextFlow("z".repeat(65_537), "n_too_big"),
         });
@@ -1339,7 +1339,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         assert.deepEqual(preferred.finalOutput, { n_text: { text: "full-output-from-db" } });
         assert.equal(preferred.nodeSummaries.n_text.status, "completed");
       } finally {
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
     });
 
@@ -1365,9 +1365,9 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
 
       // Part A: Verify flowWorker passes 3600s TTL refresh on running & onNodeStart
       const { engine, clock, queue, activeRuns } = createTestFlowEngine({ extraNodes: [holdNode] });
-      await engine.startFlowWorker({ sweepIntervalMs: 0, runInitialSweep: false });
+      const worker = await engine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: false });
       try {
-        const accepted = await engine.startRun({
+        const accepted = await engine.addJob({
           userId: "u-ttl-refresh",
           flow: {
             schemaVersion: 1,
@@ -1394,7 +1394,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         releaseNode();
         await drainPromise;
       } finally {
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
 
       // Part B: Verify production RedisActiveRunsAdapter uses a single atomic Lua EVAL (no separate exists/hset)
@@ -1498,10 +1498,10 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
           ],
         });
 
-        await realRedisEngine.startFlowWorker({ sweepIntervalMs: 0, runInitialSweep: false });
+        const realRedisWorker = await realRedisEngine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: false });
         try {
           // 1. Live key present -> atomic Lua EVAL updates hash and refreshes TTL to 3600
-          const presentRun = await realRedisEngine.startRun({
+          const presentRun = await realRedisEngine.addJob({
             userId: "u-lua",
             flow: {
               schemaVersion: 1,
@@ -1526,7 +1526,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
           await drainPresent;
 
           // 2. Expired/swept key missing before worker starts -> atomic Lua EVAL is a strict no-op (zero resurrection)
-          const expiredRun = await realRedisEngine.startRun({
+          const expiredRun = await realRedisEngine.addJob({
             userId: "u-lua",
             flow: makeTextFlow("expired-key-no-resurrect"),
           });
@@ -1540,7 +1540,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
           assert.equal(nonAtomicExistsCalls, 0);
           assert.equal(nonAtomicHsetCalls, 0);
         } finally {
-          await realRedisEngine.stopFlowWorker();
+          await realRedisWorker.stop();
         }
       } finally {
         redisConnection.multi = origMulti;

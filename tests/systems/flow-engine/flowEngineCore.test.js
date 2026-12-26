@@ -4,20 +4,16 @@ import { spawnSync } from "node:child_process";
 import * as flowEngineTools from "#flow-engine/tools";
 import {
   createFlowEngineSystem,
-  backendTools,
-  historyTools,
-  workerTools,
-  directTools,
   listNodeTypes,
   validateFlow,
-  runFlowDirect,
-  startRun,
+  runFlow,
+  addJob,
   getStatus,
+  consumeJobs,
+  runJob,
   getRun,
   listRuns,
   deleteOldRuns,
-  startFlowWorker,
-  stopFlowWorker,
   FlowEngineError,
   FlowValidationError,
   FlowForbiddenNodeError,
@@ -38,23 +34,19 @@ const EXPECTED_EXPORTS = [
   "FlowNotFoundError",
   "FlowTimeoutError",
   "FlowValidationError",
-  "backendTools",
+  "addJob",
+  "consumeJobs",
   "createFlowEngineSystem",
   "deleteOldRuns",
-  "directTools",
   "getRun",
   "getStatus",
-  "historyTools",
   "isFlowEngineError",
   "isTransientFlowError",
   "listNodeTypes",
   "listRuns",
-  "runFlowDirect",
-  "startFlowWorker",
-  "startRun",
-  "stopFlowWorker",
+  "runFlow",
+  "runJob",
   "validateFlow",
-  "workerTools",
 ].sort();
 
 function makeTextFlow(text = "Hello Flow Engine", nodeId = "n_text") {
@@ -83,6 +75,14 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       "FlowManagerService",
       "RunHistoryService",
       "flowWorker",
+      "backendTools",
+      "workerTools",
+      "historyTools",
+      "directTools",
+      "startRun",
+      "runFlowDirect",
+      "startFlowWorker",
+      "stopFlowWorker",
       "router",
       "default",
     ]) {
@@ -120,20 +120,16 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
     assert.deepEqual(payload, {
       frozen: true,
       keys: [
-        "backend",
+        "addJob",
+        "consumeJobs",
         "deleteOldRuns",
-        "direct",
         "getRun",
         "getStatus",
-        "history",
         "listNodeTypes",
         "listRuns",
-        "runFlowDirect",
-        "startFlowWorker",
-        "startRun",
-        "stopFlowWorker",
+        "runFlow",
+        "runJob",
         "validateFlow",
-        "worker",
       ],
     });
   });
@@ -142,14 +138,14 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
     for (const call of [
       () => listNodeTypes(),
       () => validateFlow({ flow: makeTextFlow() }),
-      () => runFlowDirect({ userId: "u-1", flow: makeTextFlow() }),
-      () => startRun({ userId: "u-1", flow: makeTextFlow() }),
+      () => runFlow({ flow: makeTextFlow() }),
+      () => addJob({ userId: "u-1", flow: makeTextFlow() }),
       () => getStatus({ userId: "u-1", runId: "r-1" }),
+      () => consumeJobs((job) => runJob(job)),
+      () => runJob({ runId: "r-1", userId: "u-1", flow: makeTextFlow() }),
       () => getRun({ userId: "u-1", runId: "r-1" }),
       () => listRuns({ userId: "u-1" }),
       () => deleteOldRuns({ olderThan: "2026-01-01T00:00:00.000Z" }),
-      () => startFlowWorker(),
-      () => stopFlowWorker(),
     ]) {
       await assert.rejects(
         call,
@@ -178,7 +174,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
     const bare = createFlowEngineSystem({ queue: null, activeRuns: null, history: null });
 
     await assert.rejects(
-      () => bare.startRun({ userId: "u-1", flow: makeTextFlow() }),
+      () => bare.addJob({ userId: "u-1", flow: makeTextFlow() }),
       (err) => err instanceof FlowInfrastructureError && err.kind === "permanent"
     );
     await assert.rejects(
@@ -186,14 +182,14 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       (err) => err instanceof FlowInfrastructureError && err.kind === "permanent"
     );
     await assert.rejects(
-      () => bare.startFlowWorker(),
+      () => bare.consumeJobs(),
       (err) => err instanceof FlowInfrastructureError && err.kind === "permanent"
     );
 
     // Missing history port specifically fails closed with zero dangling live status written
     const partial = createTestFlowEngine({ history: null });
     await assert.rejects(
-      () => partial.engine.startRun({ userId: "u-1", flow: makeTextFlow() }),
+      () => partial.engine.addJob({ userId: "u-1", flow: makeTextFlow() }),
       (err) => err instanceof FlowInfrastructureError && err.code === "FLOW_HISTORY_PORT_UNAVAILABLE"
     );
     assert.deepEqual(partial.activeRuns.dump(), {});
@@ -209,8 +205,8 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       const history = createInMemoryFlowRunRepository();
       tools.createFlowEngineSystem({ queue, activeRuns, history, bindDefault: true });
 
-      await tools.startFlowWorker({ concurrency: 3 });
-      const accepted = await tools.startRun({
+      const worker = await tools.consumeJobs((job) => tools.runJob(job), { concurrency: 3 });
+      const accepted = await tools.addJob({
         userId: "u-default",
         flow: {
           schemaVersion: 1,
@@ -220,8 +216,8 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       });
       await queue.drain();
       const view = await tools.getStatus({ userId: "u-default", runId: accepted.runId });
-      await tools.stopFlowWorker();
-      console.log("RESULT:" + JSON.stringify({ acceptedStatus: accepted.status, finalStatus: view.status, text: view.finalOutput.n1.text }));
+      await worker.stop();
+      console.log("RESULT:" + JSON.stringify({ acceptedStatus: accepted.status, queued: accepted.queued, finalStatus: view.status, text: view.finalOutput.n1.text }));
     `;
 
     const res = spawnSync(process.execPath, ["--import", "./tests/setup-env.js", "--input-type=module"], {
@@ -233,7 +229,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
     const resultLine = res.stdout.split(/\r?\n/).find((l) => l.startsWith("RESULT:"));
     assert.ok(resultLine, `Missing RESULT line in stdout: ${res.stdout}`);
     const parsed = JSON.parse(resultLine.slice("RESULT:".length));
-    assert.deepEqual(parsed, { acceptedStatus: "pending", finalStatus: "completed", text: "bound-ok" });
+    assert.deepEqual(parsed, { acceptedStatus: "pending", queued: true, finalStatus: "completed", text: "bound-ok" });
   });
 
   it("executes a single-node core.text Flow end-to-end (pending -> running -> completed) with race-free live cleanup", async () => {
@@ -265,19 +261,20 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       ],
     });
 
-    const worker = await engine.startFlowWorker({ concurrency: 4 });
+    const worker = await engine.consumeJobs((job) => engine.runJob(job), { concurrency: 4 });
     assert.equal(worker.isRunning, true);
     assert.equal(worker.concurrency, 4);
 
     try {
-      // 1. Standard core.text flow returns pending immediately before worker executes
-      const accepted = await engine.startRun({
+      // 1. Standard core.text flow returns pending + queued: true immediately before worker executes
+      const accepted = await engine.addJob({
         userId: "user-a",
         flow: makeTextFlow("Hello Flow Engine", "n_text"),
         input: { secretPrompt: "must-never-persist" },
       });
 
       assert.equal(accepted.status, "pending");
+      assert.equal(accepted.queued, true);
       assert.equal(accepted.deduplicated, false);
       assert.equal(typeof accepted.runId, "string");
       assert.equal(queue.pendingCount(), 1);
@@ -315,7 +312,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       assert.equal(JSON.stringify(rawRow).includes("must-never-persist"), false);
 
       // 2. Observe mid-execution "running" transition and currentNode
-      const gatedAccepted = await engine.startRun({
+      const gatedAccepted = await engine.addJob({
         userId: "user-a",
         flow: {
           schemaVersion: 1,
@@ -339,22 +336,22 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       assert.equal(gatedDone.status, "completed");
       assert.deepEqual(gatedDone.finalOutput, { n_gate: { text: "gated-ok" } });
     } finally {
-      await engine.stopFlowWorker();
+      await worker.stop();
     }
     assert.equal(worker.isRunning, false);
   });
 
-  it("isolates start-time flow and input snapshots from post-startRun caller mutation", async () => {
+  it("isolates start-time flow and input snapshots from post-addJob caller mutation", async () => {
     const { engine, queue } = createTestFlowEngine();
-    await engine.startFlowWorker();
+    const worker = await engine.consumeJobs();
 
     try {
       const flow = makeTextFlow("Original immutable text", "n_text");
       const input = { nested: { label: "original" } };
 
-      const accepted = await engine.startRun({ userId: "user-snap", flow, input });
+      const accepted = await engine.addJob({ userId: "user-snap", flow, input });
 
-      // Mutate caller objects immediately after startRun resolves
+      // Mutate caller objects immediately after addJob resolves
       flow.nodes[0].params.text = "MUTATED AFTER START";
       flow.nodes.push({ id: "n_injected", type: "core.text", typeVersion: 1, params: { text: "injected" } });
       input.nested.label = "MUTATED";
@@ -366,13 +363,13 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       assert.deepEqual(view.finalOutput, { n_text: { text: "Original immutable text" } });
       assert.deepEqual(Object.keys(view.nodeSummaries), ["n_text"]);
     } finally {
-      await engine.stopFlowWorker();
+      await worker.stop();
     }
   });
 
   it("throws permanent 404 FlowNotFoundError for unknown runId or foreign-tenant userId (live and historical)", async () => {
     const { engine, queue } = createTestFlowEngine();
-    await engine.startFlowWorker();
+    const worker = await engine.consumeJobs();
 
     try {
       await assert.rejects(
@@ -380,7 +377,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
         (err) => err instanceof FlowNotFoundError && err.statusCode === 404 && err.kind === "permanent"
       );
 
-      const { runId } = await engine.startRun({ userId: "user-a", flow: makeTextFlow("Private") });
+      const { runId } = await engine.addJob({ userId: "user-a", flow: makeTextFlow("Private") });
 
       // Foreign user blocked while live in ActiveRunsStore
       await assert.rejects(
@@ -396,28 +393,28 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
         (err) => err instanceof FlowNotFoundError && err.statusCode === 404 && err.kind === "permanent"
       );
     } finally {
-      await engine.stopFlowWorker();
+      await worker.stop();
     }
   });
 
-  it("validates worker concurrency strictly within 3..6 and guarantees idempotent startFlowWorker / stopFlowWorker", async () => {
+  it("validates worker concurrency strictly within 3..6 and guarantees idempotent consumeJobs / stop", async () => {
     const { engine, queue } = createTestFlowEngine();
 
     for (const invalid of [0, 2, 7, 3.5, "4", null, NaN]) {
       await assert.rejects(
-        () => engine.startFlowWorker({ concurrency: invalid }),
+        () => engine.consumeJobs({ concurrency: invalid }),
         (err) => err instanceof FlowValidationError && err.kind === "permanent"
       );
     }
 
-    const h1 = await engine.startFlowWorker({ concurrency: 5 });
-    const h2 = await engine.startFlowWorker({ concurrency: 3 });
-    assert.strictEqual(h1, h2, "Idempotent startFlowWorker returns existing active handle");
+    const h1 = await engine.consumeJobs({ concurrency: 5 });
+    const h2 = await engine.consumeJobs({ concurrency: 3 });
+    assert.strictEqual(h1, h2, "Idempotent consumeJobs returns existing active handle");
     assert.equal(queue.getLastConcurrency(), 5);
     assert.equal(h1.isRunning, true);
 
-    await engine.stopFlowWorker();
-    await engine.stopFlowWorker();
+    await h1.stop();
+    await h1.stop();
     assert.equal(h1.isRunning, false);
     assert.equal(queue.isConsumerRunning(), false);
   });
@@ -450,7 +447,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       ],
     });
 
-    await engine.startFlowWorker();
+    const worker = await engine.consumeJobs();
     try {
       // System Node rejected fail-closed by default
       const sysFlow = {
@@ -461,19 +458,19 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       };
 
       await assert.rejects(
-        () => engine.startRun({ userId: "user-a", flow: sysFlow }),
+        () => engine.addJob({ userId: "user-a", flow: sysFlow }),
         (err) => err instanceof FlowForbiddenNodeError && err.statusCode === 403 && err.kind === "permanent"
       );
 
       // Explicitly trusted caller can invoke System Node
-      const trusted = await engine.startRun({ userId: "user-a", flow: sysFlow, allowSystemNodes: true });
+      const trusted = await engine.addJob({ userId: "user-a", flow: sysFlow, allowSystemNodes: true });
       await queue.drain();
       const trustedView = await engine.getStatus({ userId: "user-a", runId: trusted.runId });
       assert.equal(trustedView.status, "completed");
       assert.deepEqual(trustedView.finalOutput, { n_sys: { ok: true } });
 
       // core.text > 64 KB UTF-8 fails node cleanly with permanent FlowValidationError summary
-      const oversized = await engine.startRun({
+      const oversized = await engine.addJob({
         userId: "user-a",
         flow: makeTextFlow("a".repeat(65_537), "n_big"),
       });
@@ -484,19 +481,19 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       assert.equal(bigView.errorSummary.kind, "permanent");
       assert.equal(bigView.errorSummary.nodeId, "n_big");
     } finally {
-      await engine.stopFlowWorker();
+      await worker.stop();
     }
   });
 
   it("isolates concurrent multi-tenant runs, swallows failing history writes, and compensates enqueue failures", async () => {
     const { engine, queue, activeRuns, history } = createTestFlowEngine();
-    await engine.startFlowWorker({ concurrency: 4 });
+    const worker = await engine.consumeJobs({ concurrency: 4 });
 
     try {
       // 1. Concurrent multi-tenant runs (Cat vs. Car)
       const [catRun, carRun] = await Promise.all([
-        engine.startRun({ userId: "tenant-cat", flow: makeTextFlow("Cat output", "n_out") }),
-        engine.startRun({ userId: "tenant-car", flow: makeTextFlow("Car output", "n_out") }),
+        engine.addJob({ userId: "tenant-cat", flow: makeTextFlow("Cat output", "n_out") }),
+        engine.addJob({ userId: "tenant-car", flow: makeTextFlow("Car output", "n_out") }),
       ]);
       await queue.drain();
 
@@ -509,7 +506,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
 
       // 2. Failing history writes never fail a run; terminal fallback record answers getStatus
       history.setFailAllWrites(true);
-      const resilient = await engine.startRun({ userId: "tenant-resilient", flow: makeTextFlow("Still works") });
+      const resilient = await engine.addJob({ userId: "tenant-resilient", flow: makeTextFlow("Still works") });
       await queue.drain();
 
       const resilientView = await engine.getStatus({ userId: "tenant-resilient", runId: resilient.runId });
@@ -521,7 +518,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       // 3. Enqueue failure compensates live status and throws transient FlowInfrastructureError
       queue.setFailNextEnqueue(new Error("Redis ECONNREFUSED"));
       await assert.rejects(
-        () => engine.startRun({ userId: "tenant-err", flow: makeTextFlow("Will not enqueue") }),
+        () => engine.addJob({ userId: "tenant-err", flow: makeTextFlow("Will not enqueue") }),
         (err) => err instanceof FlowInfrastructureError && isTransientFlowError(err)
       );
       assert.equal(
@@ -530,7 +527,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
         "Live status must be cleaned up on enqueue failure"
       );
     } finally {
-      await engine.stopFlowWorker();
+      await worker.stop();
     }
   });
 
@@ -589,10 +586,10 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       ],
     });
 
-    await engine.startFlowWorker();
+    const worker = await engine.consumeJobs();
     try {
       // 1. Sealed NodeExecutionContext check
-      const inspectRun = await engine.startRun({
+      const inspectRun = await engine.addJob({
         userId: "u-ctx",
         input: { tag: "from-trigger" },
         flow: {
@@ -632,14 +629,14 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
         ],
         connections: {},
       };
-      const cappedRun = await engine.startRun({ userId: "u-ctx", flow: twoLargeTerminals });
+      const cappedRun = await engine.addJob({ userId: "u-ctx", flow: twoLargeTerminals });
       await queue.drain();
       const cappedView = await engine.getStatus({ userId: "u-ctx", runId: cappedRun.runId });
       assert.equal(cappedView.status, "completed");
       assert.equal(cappedView.finalOutput._truncated, true);
       assert.ok(Buffer.byteLength(JSON.stringify(cappedView.finalOutput), "utf8") <= 65_536);
     } finally {
-      await engine.stopFlowWorker();
+      await worker.stop();
     }
   });
 
@@ -719,7 +716,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
     assert.equal((await pureEngine.validateFlow({ flow: sysFlow, allowSystemNodes: true })).valid, true);
   });
 
-  it("runFlowDirect executes flows directly in-process without Redis, BullMQ, or Postgres by default, and optionally records history", async () => {
+  it("runFlow executes single flows directly without Redis, DB, or userId by default, and optionally records history", async () => {
     const llmCalls = [];
     const directOnly = createFlowEngineSystem({
       queue: null,
@@ -733,6 +730,30 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       },
     });
 
+    // 1. Pure single-run core.text flow with ZERO userId, ZERO Redis, ZERO DB
+    const pureTextFlow = {
+      schemaVersion: 1,
+      nodes: [
+        { id: "n_text", type: "core.text", typeVersion: 1, params: { text: "Hi {{ $trigger.who }}" } },
+      ],
+      connections: {},
+    };
+    const pureView = await directOnly.runFlow({ flow: pureTextFlow, input: { who: "World" } });
+    assert.equal(pureView.status, "completed");
+    assert.equal(pureView.isTerminal, true);
+    assert.equal(pureView.userId, null);
+    assert.deepEqual(pureView.finalOutput, { n_text: { text: "Hi World" } });
+
+    // Blank userId string still fails validation, and recordHistory: true requires userId
+    await assert.rejects(
+      () => directOnly.runFlow({ userId: "   ", flow: pureTextFlow }),
+      (err) => err instanceof FlowValidationError && err.code === "FLOW_INVALID_USER_ID"
+    );
+    await assert.rejects(
+      () => directOnly.runFlow({ flow: pureTextFlow, recordHistory: true }),
+      (err) => err instanceof FlowValidationError && err.code === "FLOW_INVALID_USER_ID"
+    );
+
     const chainFlow = {
       schemaVersion: 1,
       nodes: [
@@ -744,7 +765,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       },
     };
 
-    const view = await directOnly.runFlowDirect({
+    const view = await directOnly.runFlow({
       userId: "u-direct",
       flow: chainFlow,
       input: { name: "OpenArt" },
@@ -761,7 +782,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
 
     // recordHistory: true with history: null fails closed cleanly
     await assert.rejects(
-      () => directOnly.runFlowDirect({ userId: "u-direct", flow: chainFlow, input: { name: "X" }, recordHistory: true }),
+      () => directOnly.runFlow({ userId: "u-direct", flow: chainFlow, input: { name: "X" }, recordHistory: true }),
       (err) => err instanceof FlowInfrastructureError && err.code === "FLOW_HISTORY_PORT_UNAVAILABLE"
     );
 
@@ -771,7 +792,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       activeRuns: null,
       models: { runModel: async ({ prompt }) => ({ content: `SAVED:${prompt}` }) },
     });
-    const recorded = await engine.runFlowDirect({
+    const recorded = await engine.runFlow({
       userId: "u-direct",
       flow: chainFlow,
       input: { name: "Saved" },
@@ -783,40 +804,50 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
     assert.equal(history.getRawRow(recorded.runId).final_output.n_llm.text, "SAVED:Hello Saved");
   });
 
-  it("exposes frozen role-grouped tool namespaces (backendTools, historyTools, workerTools, directTools) separating Backend intake from Worker execution", async () => {
-    assert.equal(Object.isFrozen(backendTools), true);
-    assert.equal(Object.isFrozen(historyTools), true);
-    assert.equal(Object.isFrozen(workerTools), true);
-    assert.equal(Object.isFrozen(directTools), true);
-    assert.deepEqual(Object.keys(backendTools).sort(), ["getStatus", "listNodeTypes", "startRun", "validateFlow"]);
-    assert.deepEqual(Object.keys(historyTools).sort(), ["deleteOldRuns", "getRun", "listRuns"]);
-    assert.deepEqual(Object.keys(workerTools).sort(), ["startFlowWorker", "stopFlowWorker"]);
-    assert.deepEqual(Object.keys(directTools).sort(), ["runFlowDirect"]);
-
+  it("composes addJob + consumeJobs(handler) + runJob freely so callers control multi-job execution without role buckets", async () => {
     const { engine, queue } = createTestFlowEngine();
-    assert.deepEqual(Object.keys(engine.backend).sort(), ["getStatus", "listNodeTypes", "startRun", "validateFlow"]);
-    assert.deepEqual(Object.keys(engine.history).sort(), ["deleteOldRuns", "getRun", "listRuns"]);
-    assert.deepEqual(Object.keys(engine.worker).sort(), ["startFlowWorker", "stopFlowWorker"]);
-    assert.deepEqual(Object.keys(engine.direct).sort(), ["runFlowDirect"]);
+    assert.deepEqual(Object.keys(engine).sort(), [
+      "addJob",
+      "consumeJobs",
+      "deleteOldRuns",
+      "getRun",
+      "getStatus",
+      "listNodeTypes",
+      "listRuns",
+      "runFlow",
+      "runJob",
+      "validateFlow",
+    ]);
 
-    const flow = makeTextFlow("Split namespaces work");
-    const check = await engine.backend.validateFlow({ flow });
+    const flow = makeTextFlow("Composable tools work");
+    const check = await engine.validateFlow({ flow });
     assert.equal(check.valid, true);
 
-    const started = await engine.backend.startRun({ userId: "u-split", flow });
-    assert.equal(started.status, "pending");
+    const added = await engine.addJob({ userId: "u-compose", flow });
+    assert.equal(added.status, "pending");
+    assert.equal(added.queued, true);
+    assert.equal(added.deduplicated, false);
 
-    await engine.worker.startFlowWorker({ sweepIntervalMs: 0, runInitialSweep: false });
+    const seenRunIds = [];
+    const worker = await engine.consumeJobs(
+      async (job) => {
+        seenRunIds.push(job.runId);
+        return engine.runJob(job);
+      },
+      { concurrency: 4, sweepIntervalMs: 0, runInitialSweep: false }
+    );
     try {
       await queue.drain();
-      const status = await engine.backend.getStatus({ userId: "u-split", runId: started.runId });
-      assert.equal(status.status, "completed");
-      assert.deepEqual(status.finalOutput, { n_text: { text: "Split namespaces work" } });
+      assert.deepEqual(seenRunIds, [added.runId]);
 
-      const hist = await engine.history.getRun({ userId: "u-split", runId: started.runId });
-      assert.equal(hist.runId, started.runId);
+      const status = await engine.getStatus({ userId: "u-compose", runId: added.runId });
+      assert.equal(status.status, "completed");
+      assert.deepEqual(status.finalOutput, { n_text: { text: "Composable tools work" } });
+
+      const hist = await engine.getRun({ userId: "u-compose", runId: added.runId });
+      assert.equal(hist.runId, added.runId);
     } finally {
-      await engine.worker.stopFlowWorker();
+      await worker.stop();
     }
   });
 });

@@ -37,7 +37,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       };
 
       const { engine, queue, history } = createTestFlowEngine({ models });
-      await engine.startFlowWorker();
+      const worker = await engine.consumeJobs();
 
       try {
         const flow = {
@@ -65,7 +65,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
           },
         };
 
-        const accepted = await engine.startRun({
+        const accepted = await engine.addJob({
           userId: "user-llm-1",
           flow,
           input: {
@@ -104,7 +104,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         assert.equal(summariesJson.includes("solar bikes"), false);
         assert.equal(summariesJson.includes("concise editor"), false);
       } finally {
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
     });
 
@@ -123,7 +123,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       };
 
       const { engine, queue } = createTestFlowEngine({ models });
-      await engine.startFlowWorker();
+      const worker = await engine.consumeJobs();
 
       try {
         for (const expected of ["from-content", "from-text", "from-raw"]) {
@@ -141,7 +141,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
             connections: {},
           };
 
-          const { runId } = await engine.startRun({ userId: "user-norm", flow });
+          const { runId } = await engine.addJob({ userId: "user-norm", flow });
           await queue.drain();
 
           const view = await engine.getStatus({ userId: "user-norm", runId });
@@ -154,14 +154,14 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
           assert.equal(Object.prototype.hasOwnProperty.call(call, "systemPrompt"), false);
         }
       } finally {
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
     });
 
     it("fails closed with permanent FlowInfrastructureError (FLOW_MODELS_PORT_UNAVAILABLE) when ports.models is missing", async () => {
       for (const badModels of [null, {}]) {
         const { engine, queue } = createTestFlowEngine({ models: badModels });
-        await engine.startFlowWorker();
+        const worker = await engine.consumeJobs();
 
         try {
           const flow = {
@@ -176,7 +176,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
             },
           };
 
-          const { runId } = await engine.startRun({ userId: "user-no-models", flow });
+          const { runId } = await engine.addJob({ userId: "user-no-models", flow });
           await queue.drain();
 
           const view = await engine.getStatus({ userId: "user-no-models", runId });
@@ -201,7 +201,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
             true
           );
         } finally {
-          await engine.stopFlowWorker();
+          await worker.stop();
         }
       }
     });
@@ -227,7 +227,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       };
 
       const { engine, queue } = createTestFlowEngine({ models });
-      await engine.startFlowWorker();
+      const worker = await engine.consumeJobs();
 
       try {
         // 1. Default model ("gemini-3.1-flash-lite") + systemPrompt + upstream $node ref
@@ -256,7 +256,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
           },
         };
 
-        const run1 = await engine.startRun({
+        const run1 = await engine.addJob({
           userId: "user-real-models",
           flow: explicitFlow,
           input: { noun: "ferries" },
@@ -290,7 +290,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
           connections: {},
         };
 
-        const run2 = await engine.startRun({ userId: "user-real-models", flow: promptOnlyFlow });
+        const run2 = await engine.addJob({ userId: "user-real-models", flow: promptOnlyFlow });
         await queue.drain();
 
         const view2 = await engine.getStatus({ userId: "user-real-models", runId: run2.runId });
@@ -299,7 +299,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         assert.equal(capturedSdkPayloads[1].config?.maxOutputTokens, 2048);
         assert.equal(capturedSdkPayloads[1].config?.systemInstruction, undefined);
       } finally {
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
     });
   });
@@ -329,7 +329,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       };
 
       const { engine, queue } = createTestFlowEngine({ models, extraNodes: [downstreamProbe] });
-      await engine.startFlowWorker();
+      const worker = await engine.consumeJobs();
 
       try {
         const flow = {
@@ -349,7 +349,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         };
 
         const startedAt = performance.now();
-        const { runId } = await engine.startRun({ userId: "user-timeout", flow });
+        const { runId } = await engine.addJob({ userId: "user-timeout", flow });
         await queue.drain();
         const elapsedMs = performance.now() - startedAt;
 
@@ -389,7 +389,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         const sampleTimeout = new FlowTimeoutError("timed out", { code: "FLOW_NODE_TIMEOUT", nodeId: "n_llm" });
         assert.equal(isTransientFlowError(sampleTimeout), view.errorSummary.kind === "transient");
       } finally {
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
     });
 
@@ -417,7 +417,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         ],
       });
 
-      await engine.startFlowWorker();
+      const worker = await engine.consumeJobs();
       try {
         // 1. Run budget 30s < 60s default -> clamped to 30_000ms; after 25s spent -> clamped to 5_000ms
         advanceMs = 25_000;
@@ -433,7 +433,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
           },
         };
 
-        const run1 = await engine.startRun({ userId: "user-budget", flow: clampedFlow });
+        const run1 = await engine.addJob({ userId: "user-budget", flow: clampedFlow });
         await queue.drain();
         const view1 = await engine.getStatus({ userId: "user-budget", runId: run1.runId });
         assert.equal(view1.status, "completed");
@@ -455,7 +455,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
           },
         };
 
-        const run2 = await engine.startRun({ userId: "user-budget", flow: exhaustedFlow });
+        const run2 = await engine.addJob({ userId: "user-budget", flow: exhaustedFlow });
         await queue.drain();
         const view2 = await engine.getStatus({ userId: "user-budget", runId: run2.runId });
         assert.equal(view2.status, "failed");
@@ -465,7 +465,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         assert.equal(view2.nodeSummaries.n_after.status, "skipped");
         assert.equal(observedTimeouts.length, 1, "runModel must not be invoked when run budget is exhausted");
       } finally {
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
     });
   });
@@ -554,7 +554,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         };
 
         const { engine, queue } = createTestFlowEngine({ models, extraNodes: [probe] });
-        await engine.startFlowWorker();
+        const worker = await engine.consumeJobs();
         try {
           const flow = {
             schemaVersion: 1,
@@ -570,7 +570,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
             },
           };
 
-          const { runId } = await engine.startRun({ userId: "user-transient", flow });
+          const { runId } = await engine.addJob({ userId: "user-transient", flow });
           await queue.drain();
 
           assert.equal(llmCalls, 1, `Expected exactly 1 runModel call (0 retries) for ${tc.name}`);
@@ -592,7 +592,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
               : new FlowExecutionError(view.errorSummary.message, { kind: "transient", nodeId: "n_llm" });
           assert.equal(isTransientFlowError(sample), view.errorSummary.kind === "transient");
         } finally {
-          await engine.stopFlowWorker();
+          await worker.stop();
         }
       }
     });
@@ -658,7 +658,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         };
 
         const { engine, queue } = createTestFlowEngine({ models, extraNodes: [probe] });
-        await engine.startFlowWorker();
+        const worker = await engine.consumeJobs();
         try {
           const flow = {
             schemaVersion: 1,
@@ -672,7 +672,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
             },
           };
 
-          const { runId } = await engine.startRun({ userId: "user-perm", flow });
+          const { runId } = await engine.addJob({ userId: "user-perm", flow });
           await queue.drain();
 
           assert.equal(llmCalls, 1, `Expected exactly 1 runModel call (0 retries) for ${tc.name}`);
@@ -690,7 +690,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
           const sample = new FlowExecutionError(view.errorSummary.message, { kind: "permanent", nodeId: "n_llm" });
           assert.equal(isTransientFlowError(sample), view.errorSummary.kind === "transient");
         } finally {
-          await engine.stopFlowWorker();
+          await worker.stop();
         }
       }
     });
@@ -715,7 +715,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         };
 
         const { engine, queue } = createTestFlowEngine({ models });
-        await engine.startFlowWorker();
+        const worker = await engine.consumeJobs();
         try {
           const flow = {
             schemaVersion: 1,
@@ -729,7 +729,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
             },
           };
 
-          const { runId } = await engine.startRun({ userId: "user-val", flow });
+          const { runId } = await engine.addJob({ userId: "user-val", flow });
           await queue.drain();
 
           assert.equal(llmCalls, 0, `runModel must not run for ${tc.name}`);
@@ -741,7 +741,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
           assert.equal(view.nodeSummaries.n_down.status, "skipped");
           assert.equal(isTransientFlowError(new FlowValidationError("invalid")), false);
         } finally {
-          await engine.stopFlowWorker();
+          await worker.stop();
         }
       }
     });
@@ -765,7 +765,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       };
 
       const { engine, queue } = createTestFlowEngine({ models });
-      await engine.startFlowWorker();
+      const worker = await engine.consumeJobs();
       try {
         const flow = {
           schemaVersion: 1,
@@ -787,7 +787,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
           },
         };
 
-        const { runId } = await engine.startRun({ userId: "user-log", flow });
+        const { runId } = await engine.addJob({ userId: "user-log", flow });
         await queue.drain();
 
         const nodeCompletedLogs = capturedLogs.filter((entry) => entry.msg === "FLOW_NODE_COMPLETED" || String(entry.msg).includes("FLOW_NODE_COMPLETED"));
@@ -808,7 +808,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         assert.equal(allSerializedLogs.includes("SECRET_OUTPUT_SENTINEL_999"), false);
       } finally {
         baseLogger.info = origInfo;
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
     });
   });
@@ -828,7 +828,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         extraNodes: [secretSystemNode],
       });
 
-      const publicNodes = await engine.backend.listNodeTypes();
+      const publicNodes = await engine.listNodeTypes();
       assert.equal(publicNodes.some((n) => n.name === "sys.internal"), false, "System nodes must stay hidden by default");
 
       const llmDesc = publicNodes.find((n) => n.name === "ai.llm");
@@ -852,7 +852,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       assert.equal(modelProp.options.some((o) => o.value === "kling_3_0_pro"), false);
 
       // includeSystem: true reveals system nodes
-      const allNodes = await engine.backend.listNodeTypes({ includeSystem: true });
+      const allNodes = await engine.listNodeTypes({ includeSystem: true });
       assert.equal(allNodes.some((n) => n.name === "sys.internal"), true);
     });
 
@@ -874,7 +874,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       };
 
       const { engine, queue } = createTestFlowEngine({ models });
-      await engine.startFlowWorker();
+      const worker = await engine.consumeJobs();
       try {
         const nodes = await engine.listNodeTypes();
         const llmOptions = nodes.find((n) => n.name === "ai.llm").properties.find((p) => p.key === "model").options;
@@ -898,7 +898,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
           connections: {},
         };
 
-        const run1 = await engine.startRun({
+        const run1 = await engine.addJob({
           userId: "user-llm-select",
           flow,
           input: { model: chosenModel, subject: "harbor sunrise" },
@@ -912,7 +912,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         assert.equal(capturedPayloads[0].model, "gemini-3.6-flash");
         assert.equal(capturedPayloads[0].config?.systemInstruction, "Be concise.");
 
-        const run2 = await engine.startRun({
+        const run2 = await engine.addJob({
           userId: "user-llm-select",
           flow,
           input: { model: "gemini_2_0_flash", subject: "desert dusk" },
@@ -925,7 +925,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         assert.equal(capturedPayloads.length, 2);
         assert.equal(capturedPayloads[1].model, "gemini-2.0-flash");
       } finally {
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
     });
 
@@ -940,7 +940,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       };
 
       const { engine, queue } = createTestFlowEngine({ models });
-      await engine.startFlowWorker();
+      const worker = await engine.consumeJobs();
       try {
         const cases = [
           { model: "kling_3_0_pro", expectedCode: "FLOW_MODEL_DOMAIN_MISMATCH" },
@@ -961,7 +961,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
             },
           };
 
-          const { runId } = await engine.startRun({ userId: "user-domain-check", flow });
+          const { runId } = await engine.addJob({ userId: "user-domain-check", flow });
           await queue.drain();
 
           const view = await engine.getStatus({ userId: "user-domain-check", runId });
@@ -974,7 +974,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
 
         assert.equal(runModelCalls, 0, "runModel must never be called for wrong-domain or unknown models");
       } finally {
-        await engine.stopFlowWorker();
+        await worker.stop();
       }
     });
   });

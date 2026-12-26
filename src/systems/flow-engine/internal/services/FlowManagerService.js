@@ -150,16 +150,23 @@ export class FlowManagerService {
     };
   }
 
-  async runFlowDirect({
-    userId,
+  async runFlow({
     flow,
     input = {},
+    userId = null,
+    runId = null,
+    flowId = null,
+    idempotencyKey = null,
     allowSystemNodes = false,
     recordHistory = false,
+    onNodeStart = null,
     signal = null,
   } = {}) {
-    if (typeof userId !== "string" || !userId.trim()) {
+    if (userId !== null && userId !== undefined && (typeof userId !== "string" || !userId.trim())) {
       throw new FlowValidationError("userId must be a non-empty string", { code: "FLOW_INVALID_USER_ID" });
+    }
+    if (runId !== null && runId !== undefined && (typeof runId !== "string" || !runId.trim())) {
+      throw new FlowValidationError("runId must be a non-empty string", { code: "FLOW_INVALID_RUN_ID" });
     }
     if (input !== null && (typeof input !== "object" || Array.isArray(input))) {
       throw new FlowValidationError("input must be a plain JSON object", { code: "FLOW_INVALID_INPUT" });
@@ -167,6 +174,16 @@ export class FlowManagerService {
     if (typeof recordHistory !== "boolean") {
       throw new FlowValidationError("recordHistory must be a boolean", { code: "FLOW_INVALID_RECORD_HISTORY" });
     }
+    if (onNodeStart !== null && onNodeStart !== undefined && typeof onNodeStart !== "function") {
+      throw new FlowValidationError("onNodeStart must be a function", { code: "FLOW_INVALID_HOOK" });
+    }
+    const resolvedUserId = typeof userId === "string" ? userId.trim() : null;
+    if (recordHistory === true && !resolvedUserId) {
+      throw new FlowValidationError("userId must be a non-empty string when recordHistory is true", {
+        code: "FLOW_INVALID_USER_ID",
+      });
+    }
+    const normalizedIdempotencyKey = normalizeIdempotencyKey(idempotencyKey);
 
     const validated = compileAndValidateFlow(flow, {
       registry: this._registry,
@@ -177,7 +194,7 @@ export class FlowManagerService {
       this._history.assertConfigured();
     }
 
-    const runId = randomUUID();
+    const resolvedRunId = typeof runId === "string" ? runId.trim() : randomUUID();
     const createdAt = new Date(this._clock.now()).toISOString();
     const frozenSnapshot = deepFreeze(structuredClone(validated.flow));
     const frozenInput = deepFreeze(structuredClone(input ?? {}));
@@ -186,15 +203,15 @@ export class FlowManagerService {
     if (recordHistory === true) {
       try {
         await this._history.startRun({
-          runId,
-          userId,
-          flowId: null,
-          idempotencyKey: null,
+          runId: resolvedRunId,
+          userId: resolvedUserId,
+          flowId: flowId ?? null,
+          idempotencyKey: normalizedIdempotencyKey,
           status: "pending",
           createdAt,
         });
       } catch (err) {
-        logger.error({ runId, userId, err }, "FLOW_DIRECT_HISTORY_INSERT_FAILED_SWALLOWED");
+        logger.error({ runId: resolvedRunId, userId: resolvedUserId, err }, "FLOW_DIRECT_HISTORY_INSERT_FAILED_SWALLOWED");
       }
       historyPort = this._history.asWriteOnlyPort();
     }
@@ -204,23 +221,24 @@ export class FlowManagerService {
       models: this._models,
       clock: this._clock,
       history: historyPort,
+      onNodeStart: onNodeStart ?? null,
     });
 
     const result = await executor.execute({
-      runId,
-      userId,
-      flowId: null,
+      runId: resolvedRunId,
+      userId: resolvedUserId,
+      flowId: flowId ?? null,
       snapshot: frozenSnapshot,
       input: frozenInput,
       allowSystemNodes: allowSystemNodes === true,
-      idempotencyKey: null,
+      idempotencyKey: normalizedIdempotencyKey,
       signal,
     });
 
     return {
-      runId,
-      userId,
-      flowId: null,
+      runId: resolvedRunId,
+      userId: resolvedUserId,
+      flowId: flowId ?? null,
       status: result.status,
       isTerminal: true,
       currentNode: null,
@@ -314,7 +332,7 @@ export class FlowManagerService {
     }
   }
 
-  async startRun({ userId, flow, input = {}, idempotencyKey = null, allowSystemNodes = false } = {}) {
+  async addJob({ userId, flow, input = {}, idempotencyKey = null, allowSystemNodes = false } = {}) {
     if (typeof userId !== "string" || !userId.trim()) {
       throw new FlowValidationError("userId must be a non-empty string", { code: "FLOW_INVALID_USER_ID" });
     }
@@ -347,7 +365,7 @@ export class FlowManagerService {
         }
         if (existingRedisRunId) {
           const existingStatus = await this._resolveExistingRunStatus(userId, existingRedisRunId);
-          return { runId: existingRedisRunId, status: existingStatus, deduplicated: true };
+          return { runId: existingRedisRunId, status: existingStatus, queued: false, deduplicated: true };
         }
       }
 
@@ -367,6 +385,7 @@ export class FlowManagerService {
         return {
           runId: existingHistory.runId,
           status: existingHistory.status,
+          queued: false,
           deduplicated: true,
         };
       }
@@ -408,6 +427,7 @@ export class FlowManagerService {
             return {
               runId: fallbackHistory.runId,
               status: fallbackHistory.status,
+              queued: false,
               deduplicated: true,
             };
           }
@@ -420,7 +440,7 @@ export class FlowManagerService {
         }
 
         const existingStatus = await this._resolveExistingRunStatus(userId, existingRunId);
-        return { runId: existingRunId, status: existingStatus, deduplicated: true };
+        return { runId: existingRunId, status: existingStatus, queued: false, deduplicated: true };
       }
       claimedIdempotency = true;
     }
@@ -475,6 +495,7 @@ export class FlowManagerService {
         return {
           runId: existing.runId,
           status: existing.status,
+          queued: false,
           deduplicated: true,
         };
       }
@@ -528,7 +549,7 @@ export class FlowManagerService {
     }
 
     logger.info({ runId, userId }, "FLOW_RUN_ENQUEUED");
-    return { runId, status: "pending", deduplicated: false };
+    return { runId, status: "pending", queued: true, deduplicated: false };
   }
 
   async getStatus({ userId, runId } = {}) {

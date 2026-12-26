@@ -12,7 +12,7 @@ Creating new top-level code directories (such as `controllers/`, `routes/`, `lib
 ```text
 apiOpenArt/
 ├── index.js                          # Process 0: HTTP API Server bootstrap (Express, /health, /ready, /v1/*)
-├── flow-worker.js                    # Process 1: Dedicated Flow Engine Worker bootstrap (consumeJobs + runJob)
+├── flow-worker.js                    # Process 1: Dedicated Flow Engine Worker bootstrap (consumeJobs -> runFlow)
 ├── package.json                      # Subpath imports (#shared, #shared/redis, #<system>/api, #<system>/tools)
 ├── arch-baseline.json                # Must ALWAYS remain {} (0 violations)
 ├── CLAUDE.md / AGENTS.md             # This file — Master Agent Instructions
@@ -91,7 +91,7 @@ src/systems/<system>/
 11. **Unified `#models/tools` Execution (`runModel` ONLY — `executeLLM` & `executeGeneration` Removed):**
     `executeLLM` and `executeGeneration` have been **permanently removed** from `#models/tools`. `models` exposes ONE unified model execution function — **`runModel({ modelId, prompt, systemPrompt, params, maxTokens, images, jsonMode, references, userId, timeoutMs, abortSignal })`** — across every model domain (LLM, Vision, Image, Video). Every caller and node chooses its model explicitly via `modelId` and invokes `runModel`. Never reintroduce, import, or reference `executeLLM` or `executeGeneration`.
 12. **Legacy `workflow-engine` & `generation` Permanently Removed — Build Exclusively on `flow-engine`:**
-    Legacy `workflow-engine`, legacy `generation`, and the old root worker have been **permanently removed**. Build all flow, node, and AI generation orchestration strictly inside `src/systems/flow-engine/` (`#flow-engine/tools`: flat general tools — base single-run `listNodeTypes`/`validateFlow`/`runFlow`, multi-job Redis queue `addJob`/`getStatus`/`consumeJobs`/`runJob`, and history `getRun`/`listRuns`/`deleteOldRuns`). Never reintroduce `workflow-engine`.
+    Legacy `workflow-engine`, legacy `generation`, and the old root worker have been **permanently removed**. Build all flow, node, and AI generation orchestration strictly inside `src/systems/flow-engine/` (`#flow-engine/tools`: flat general tools — base single-run `listNodeTypes`/`validateFlow`/`runFlow` [sole execution tool], multi-job Redis queue `addJob`/`consumeJobs`/`getStatus`, and history `getRun`/`listRuns`/`deleteOldRuns`). Never reintroduce `workflow-engine`.
 
 ---
 

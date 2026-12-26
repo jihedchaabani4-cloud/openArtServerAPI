@@ -110,10 +110,10 @@ Every Business System inside `src/systems/<system>/` is a strict black box. It o
 
 ### System 5: Flow Engine (`src/systems/flow-engine/`) — Active Next-Gen Engine (`ADR-0021`, `ADR-0022`, `Rule R21`)
 - **Import Aliases:** `#flow-engine/tools` *(tools-only system — zero `public/api.js`, zero Express/HTTP)*
-- **Dedicated Worker Process:** `flow-worker.js` (`npm run start:flow-worker` / `dev:flow-worker`) consumes BullMQ `flow-runs` via `consumeJobs((job) => runJob(job))`.
-- **Role:** Clean-room, transport-agnostic, n8n-inspired declarative Flow execution engine replacing legacy `workflow-engine`. Exposes flat, general capability tools without caller-role buckets: base single-run (`listNodeTypes`, `validateFlow`, `runFlow`), optional multi-job Redis queue (`addJob`, `getStatus`, `consumeJobs`, `runJob`), and run history (`getRun`, `listRuns`, `deleteOldRuns`).
+- **Dedicated Worker Process:** `flow-worker.js` (`npm run start:flow-worker` / `dev:flow-worker`) consumes BullMQ `flow-runs` via `consumeJobs` and executes every job through the sole base `runFlow` tool.
+- **Role:** Clean-room, transport-agnostic, n8n-inspired declarative Flow execution engine replacing legacy `workflow-engine`. Exposes flat, general capability tools without caller-role buckets: base single-run (`listNodeTypes`, `validateFlow`, `runFlow` — sole execution tool), optional multi-job Redis queue (`addJob`, `consumeJobs`, `getStatus`), and run history (`getRun`, `listRuns`, `deleteOldRuns`).
 - **Directory Structure & Internal Modules:**
-  - `public/tools.js`: Sealed **20-export** flat surface exposing `createFlowEngineSystem`, top-level tools (`listNodeTypes`, `validateFlow`, `runFlow`, `addJob`, `getStatus`, `consumeJobs`, `runJob`, `getRun`, `listRuns`, `deleteOldRuns`), and typed `Flow*Error` classes/helpers.
+  - `public/tools.js`: Sealed **19-export** flat surface exposing `createFlowEngineSystem`, top-level tools (`listNodeTypes`, `validateFlow`, `runFlow`, `addJob`, `consumeJobs`, `getStatus`, `getRun`, `listRuns`, `deleteOldRuns`), and typed `Flow*Error` classes/helpers.
   - `internal/schema/`: `flowSchema.js`, `flowValidator.js`, `expressionResolver.js` (zero-`eval` recursive descent).
   - `internal/core/`: `NodeRegistry.js`, `NodeExecutionContext.js`, `FlowExecutor.js` (pure Worker-RAM sequential fail-fast execution; zero DB/Redis/BullMQ).
   - `internal/nodes/`: `index.js`, `textNode.js` (`core.text@1`), `llmNode.js` (`ai.llm@1`, calls injected `#models/tools` `runModel`).

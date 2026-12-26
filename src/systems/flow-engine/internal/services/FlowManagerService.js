@@ -199,22 +199,7 @@ export class FlowManagerService {
     const frozenSnapshot = deepFreeze(structuredClone(validated.flow));
     const frozenInput = deepFreeze(structuredClone(input ?? {}));
 
-    let historyPort = NOOP_WRITE_ONLY_HISTORY;
-    if (recordHistory === true) {
-      try {
-        await this._history.startRun({
-          runId: resolvedRunId,
-          userId: resolvedUserId,
-          flowId: flowId ?? null,
-          idempotencyKey: normalizedIdempotencyKey,
-          status: "pending",
-          createdAt,
-        });
-      } catch (err) {
-        logger.error({ runId: resolvedRunId, userId: resolvedUserId, err }, "FLOW_DIRECT_HISTORY_INSERT_FAILED_SWALLOWED");
-      }
-      historyPort = this._history.asWriteOnlyPort();
-    }
+    const historyPort = recordHistory === true ? this._history.asWriteOnlyPort() : NOOP_WRITE_ONLY_HISTORY;
 
     const executor = new FlowExecutor({
       registry: this._registry,
@@ -249,6 +234,7 @@ export class FlowManagerService {
       startedAt: result.startedAt,
       finishedAt: result.finishedAt,
       createdAt,
+      historyPersisted: Boolean(result.historyPersisted),
     };
   }
 

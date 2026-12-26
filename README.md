@@ -13,7 +13,7 @@ Start with these unified reference documents before modifying any code:
 
 ## Worker Processes
 
-- **Flow Engine Worker**: `npm run start:flow-worker` (or `npm run dev:flow-worker` in development). Entry point: `flow-worker.js` (bootstraps `src/container.js` then runs `consumeJobs((job) => runJob(job))` from `#flow-engine/tools`).
+- **Flow Engine Worker**: `npm run start:flow-worker` (or `npm run dev:flow-worker` in development). Entry point: `flow-worker.js` (bootstraps `src/container.js`, consumes Redis jobs via `consumeJobs`, and executes each flow via the single base `runFlow` tool from `#flow-engine/tools`).
 
 ## Environment Variables
 

@@ -10,7 +10,6 @@ import {
   addJob,
   getStatus,
   consumeJobs,
-  runJob,
   getRun,
   listRuns,
   deleteOldRuns,
@@ -45,7 +44,6 @@ const EXPECTED_EXPORTS = [
   "listNodeTypes",
   "listRuns",
   "runFlow",
-  "runJob",
   "validateFlow",
 ].sort();
 
@@ -81,6 +79,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       "directTools",
       "startRun",
       "runFlowDirect",
+      "runJob",
       "startFlowWorker",
       "stopFlowWorker",
       "router",
@@ -128,7 +127,6 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
         "listNodeTypes",
         "listRuns",
         "runFlow",
-        "runJob",
         "validateFlow",
       ],
     });
@@ -141,8 +139,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       () => runFlow({ flow: makeTextFlow() }),
       () => addJob({ userId: "u-1", flow: makeTextFlow() }),
       () => getStatus({ userId: "u-1", runId: "r-1" }),
-      () => consumeJobs((job) => runJob(job)),
-      () => runJob({ runId: "r-1", userId: "u-1", flow: makeTextFlow() }),
+      () => consumeJobs(),
       () => getRun({ userId: "u-1", runId: "r-1" }),
       () => listRuns({ userId: "u-1" }),
       () => deleteOldRuns({ olderThan: "2026-01-01T00:00:00.000Z" }),
@@ -205,7 +202,20 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       const history = createInMemoryFlowRunRepository();
       tools.createFlowEngineSystem({ queue, activeRuns, history, bindDefault: true });
 
-      const worker = await tools.consumeJobs((job) => tools.runJob(job), { concurrency: 3 });
+      const worker = await tools.consumeJobs(async (job, live) => {
+        await live.markRunning();
+        const result = await tools.runFlow({
+          runId: job.runId,
+          userId: job.userId,
+          flow: job.snapshot,
+          input: job.input,
+          allowSystemNodes: job.allowSystemNodes,
+          recordHistory: true,
+          onNodeStart: (nodeId) => live.markNode(nodeId),
+        });
+        await live.complete(result);
+        return result;
+      }, { concurrency: 3 });
       const accepted = await tools.addJob({
         userId: "u-default",
         flow: {
@@ -261,7 +271,20 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       ],
     });
 
-    const worker = await engine.consumeJobs((job) => engine.runJob(job), { concurrency: 4 });
+    const worker = await engine.consumeJobs(async (job, live) => {
+      await live.markRunning();
+      const result = await engine.runFlow({
+        runId: job.runId,
+        userId: job.userId,
+        flow: job.snapshot,
+        input: job.input,
+        allowSystemNodes: job.allowSystemNodes,
+        recordHistory: true,
+        onNodeStart: (nodeId) => live.markNode(nodeId),
+      });
+      await live.complete(result);
+      return result;
+    }, { concurrency: 4 });
     assert.equal(worker.isRunning, true);
     assert.equal(worker.concurrency, 4);
 
@@ -804,7 +827,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
     assert.equal(history.getRawRow(recorded.runId).final_output.n_llm.text, "SAVED:Hello Saved");
   });
 
-  it("composes addJob + consumeJobs(handler) + runJob freely so callers control multi-job execution without role buckets", async () => {
+  it("composes addJob + consumeJobs(handler) + single base runFlow freely so workers manage multi-job runs without duplicate run tools", async () => {
     const { engine, queue } = createTestFlowEngine();
     assert.deepEqual(Object.keys(engine).sort(), [
       "addJob",
@@ -815,7 +838,6 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       "listNodeTypes",
       "listRuns",
       "runFlow",
-      "runJob",
       "validateFlow",
     ]);
 
@@ -830,9 +852,20 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
 
     const seenRunIds = [];
     const worker = await engine.consumeJobs(
-      async (job) => {
+      async (job, live) => {
         seenRunIds.push(job.runId);
-        return engine.runJob(job);
+        await live.markRunning();
+        const result = await engine.runFlow({
+          runId: job.runId,
+          userId: job.userId,
+          flow: job.snapshot,
+          input: job.input,
+          allowSystemNodes: job.allowSystemNodes,
+          recordHistory: true,
+          onNodeStart: (nodeId) => live.markNode(nodeId),
+        });
+        await live.complete(result);
+        return result;
       },
       { concurrency: 4, sweepIntervalMs: 0, runInitialSweep: false }
     );

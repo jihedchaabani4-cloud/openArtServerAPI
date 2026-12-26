@@ -3,8 +3,8 @@
  *
  * Transport-agnostic, tools-only Business System (ADR-0021 / ADR-0022).
  * Exposes flat, general capability tools without caller-role buckets:
- *   - Base single-run: `listNodeTypes`, `validateFlow`, `runFlow`
- *   - Multi-job Redis queue: `addJob`, `getStatus`, `consumeJobs`, `runJob`
+ *   - Base single-run: `listNodeTypes`, `validateFlow`, `runFlow` (sole execution tool)
+ *   - Multi-job Redis queue: `addJob`, `consumeJobs`, `getStatus`
  *   - Run history: `getRun`, `listRuns`, `deleteOldRuns`
  */
 import {
@@ -80,12 +80,11 @@ export function createFlowEngineSystem(config = {}) {
     clock,
   });
   const worker = createFlowWorkerController({
-    registry,
     queue: resolvedQueue,
     activeRuns: resolvedActiveRuns,
     runHistoryService,
     sweeper,
-    models,
+    executeFlow: (args) => manager.runFlow(args),
     clock,
   });
 
@@ -94,9 +93,8 @@ export function createFlowEngineSystem(config = {}) {
     validateFlow: (args) => manager.validateFlow(args),
     runFlow: (args) => manager.runFlow(args),
     addJob: (args) => manager.addJob(args),
-    getStatus: (args) => manager.getStatus(args),
     consumeJobs: (handlerOrOpts, maybeOpts) => worker.consumeJobs(handlerOrOpts, maybeOpts),
-    runJob: (job) => worker.runJob(job),
+    getStatus: (args) => manager.getStatus(args),
     getRun: (args) => manager.getRun(args),
     listRuns: (args) => manager.listRuns(args),
     deleteOldRuns: (args) => manager.deleteOldRuns(args),
@@ -125,16 +123,12 @@ export async function addJob(args) {
   return requireDefaultSystem().addJob(args);
 }
 
-export async function getStatus(args) {
-  return requireDefaultSystem().getStatus(args);
-}
-
 export async function consumeJobs(handlerOrOpts, maybeOpts) {
   return requireDefaultSystem().consumeJobs(handlerOrOpts, maybeOpts);
 }
 
-export async function runJob(job) {
-  return requireDefaultSystem().runJob(job);
+export async function getStatus(args) {
+  return requireDefaultSystem().getStatus(args);
 }
 
 export async function getRun(args) {

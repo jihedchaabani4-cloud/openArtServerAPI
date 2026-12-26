@@ -1,11 +1,11 @@
 /**
- * Flow Worker lifecycle controller connecting FlowQueuePort -> per-run FlowExecutor.
- * Enforces explicit concurrency in 3..6, idempotent start/stop, and race-free
- * terminal transition (finishRun DB write before deleting Redis live status).
+ * Flow Queue Consumer & Live Job Lifecycle Controller.
+ *
+ * Pulls jobs from Redis (`flow-runs`) with concurrency 3..6, provides live Redis
+ * status controls `(job, live)` to the caller's handler, and delegates execution
+ * exclusively to the single base `runFlow` tool (zero duplicate FlowExecutor paths).
  */
 import { createLogger, envConfig, runWithContext, wrapWorkerJob } from "#shared";
-import { validateFlow as compileAndValidateFlow } from "../schema/flowValidator.js";
-import { FlowExecutor } from "../core/FlowExecutor.js";
 import { FlowInfrastructureError, FlowValidationError } from "../errors.js";
 import { sanitizeErrorSummary } from "../services/RunHistoryService.js";
 import { StuckRunSweeperService } from "../services/StuckRunSweeperService.js";
@@ -197,12 +197,11 @@ function resolveSweepIntervalMs(rawInterval) {
 }
 
 export function createFlowWorkerController({
-  registry,
   queue = null,
   activeRuns = null,
   runHistoryService,
   sweeper = null,
-  models = null,
+  executeFlow,
   clock,
 }) {
   const resolvedSweeper =
@@ -221,45 +220,13 @@ export function createFlowWorkerController({
   let activeSignalCleanup = null;
   let stopPromise = null;
 
-  async function runJob(job) {
-    if (!job || typeof job !== "object" || Array.isArray(job)) {
-      throw new FlowValidationError("job must be a plain object", {
-        code: "FLOW_INVALID_JOB",
-      });
-    }
-    const {
-      runId,
-      userId,
-      flowId = null,
-      snapshot,
-      flow,
-      input = {},
-      allowSystemNodes = false,
-      idempotencyKey = null,
-      traceContext = {},
-    } = job;
+  function createLiveControls(job) {
+    const { runId, userId, flowId = null, enqueuedAt = null } = job || {};
 
-    if (typeof runId !== "string" || !runId.trim()) {
-      throw new FlowValidationError("job.runId must be a non-empty string", {
-        code: "FLOW_INVALID_RUN_ID",
-      });
-    }
-    if (typeof userId !== "string" || !userId.trim()) {
-      throw new FlowValidationError("job.userId must be a non-empty string", {
-        code: "FLOW_INVALID_USER_ID",
-      });
-    }
-
-    const resolvedSnapshot =
-      snapshot ??
-      compileAndValidateFlow(flow, {
-        registry,
-        allowSystemNodes: allowSystemNodes === true,
-      }).flow;
-
-    const run = async () => {
-      const startedAt = new Date(clock.now()).toISOString();
-      if (activeRuns) {
+    return Object.freeze({
+      async markRunning() {
+        if (!activeRuns || !runId) return;
+        const startedAt = new Date(clock.now()).toISOString();
         try {
           await activeRuns.updateLiveStatus(
             runId,
@@ -269,36 +236,20 @@ export function createFlowWorkerController({
         } catch (err) {
           logger.warn({ runId, userId, err }, "FLOW_LIVE_STATUS_MARK_RUNNING_FAILED");
         }
-      }
+      },
 
-      const executor = new FlowExecutor({
-        registry,
-        models,
-        clock,
-        history: runHistoryService.asWriteOnlyPort(),
-        onNodeStart: activeRuns
-          ? async (nodeId) => {
-              await activeRuns.updateLiveStatus(
-                runId,
-                { status: "running", currentNode: nodeId },
-                LIVE_STATUS_TTL_SECONDS
-              );
-            }
-          : null,
-      });
+      async markNode(nodeId) {
+        if (!activeRuns || !runId) return;
+        await activeRuns.updateLiveStatus(
+          runId,
+          { status: "running", currentNode: nodeId },
+          LIVE_STATUS_TTL_SECONDS
+        );
+      },
 
-      const outcome = await executor.execute({
-        runId,
-        userId,
-        flowId,
-        snapshot: resolvedSnapshot,
-        input,
-        allowSystemNodes: allowSystemNodes === true,
-        idempotencyKey,
-      });
-
-      if (activeRuns) {
-        if (outcome.historyPersisted === true) {
+      async complete(outcome) {
+        if (!activeRuns || !runId) return;
+        if (outcome?.historyPersisted === true) {
           try {
             await activeRuns.deleteLiveStatus(runId);
           } catch (err) {
@@ -306,6 +257,7 @@ export function createFlowWorkerController({
           }
         } else {
           // Only write short-TTL terminal status record when DB finishRun failed transiently (zero prompts/inputs/outputs).
+          const fallbackNow = new Date(clock.now()).toISOString();
           try {
             await activeRuns.setLiveStatus(
               runId,
@@ -313,12 +265,12 @@ export function createFlowWorkerController({
                 runId,
                 userId,
                 flowId,
-                status: outcome.status,
+                status: outcome?.status === "completed" ? "completed" : "failed",
                 currentNode: null,
-                startedAt: outcome.startedAt,
-                finishedAt: outcome.finishedAt,
-                createdAt: job.enqueuedAt ?? outcome.startedAt,
-                errorSummary: sanitizeErrorSummary(outcome.errorSummary),
+                startedAt: outcome?.startedAt ?? fallbackNow,
+                finishedAt: outcome?.finishedAt ?? fallbackNow,
+                createdAt: enqueuedAt ?? outcome?.startedAt ?? fallbackNow,
+                errorSummary: sanitizeErrorSummary(outcome?.errorSummary ?? null),
               },
               TERMINAL_FALLBACK_TTL_SECONDS
             );
@@ -326,26 +278,25 @@ export function createFlowWorkerController({
             logger.warn({ runId, userId, err }, "FLOW_LIVE_STATUS_TERMINAL_FALLBACK_FAILED");
           }
         }
-      }
+      },
+    });
+  }
 
-      return {
-        runId,
-        userId,
-        flowId,
-        status: outcome.status,
-        isTerminal: true,
-        currentNode: null,
-        totalCostCredits: outcome.totalCostCredits,
-        finalOutput: outcome.finalOutput,
-        nodeSummaries: outcome.nodeSummaries,
-        errorSummary: outcome.errorSummary,
-        startedAt: outcome.startedAt,
-        finishedAt: outcome.finishedAt,
-        createdAt: job.enqueuedAt ?? outcome.startedAt,
-      };
-    };
-
-    return runWithContext({ ...(traceContext || {}), runId, userId }, run);
+  async function defaultJobHandler(job, live) {
+    await live.markRunning();
+    const result = await executeFlow({
+      runId: job.runId,
+      userId: job.userId,
+      flowId: job.flowId ?? null,
+      flow: job.snapshot ?? job.flow,
+      input: job.input ?? {},
+      allowSystemNodes: job.allowSystemNodes === true,
+      idempotencyKey: job.idempotencyKey ?? null,
+      recordHistory: true,
+      onNodeStart: (nodeId) => live.markNode(nodeId),
+    });
+    await live.complete(result);
+    return result;
   }
 
   async function stop() {
@@ -389,7 +340,7 @@ export function createFlowWorkerController({
   }
 
   async function consumeJobs(handlerOrOpts = undefined, maybeOpts = undefined) {
-    let handler = runJob;
+    let handler = defaultJobHandler;
     let opts = {};
 
     if (typeof handlerOrOpts === "function") {
@@ -480,6 +431,16 @@ export function createFlowWorkerController({
       activeSignalCleanup = signalCleanup;
     }
 
+    const wrappedHandler = async (job) => {
+      const live = createLiveControls(job);
+      const traceCtx = {
+        ...(job?.traceContext || {}),
+        runId: job?.runId,
+        userId: job?.userId,
+      };
+      return runWithContext(traceCtx, () => handler(job, live));
+    };
+
     const currentStart = (async () => {
       let consumerStarted = false;
       try {
@@ -501,7 +462,7 @@ export function createFlowWorkerController({
           });
         }
 
-        await queue.startConsumer(handler, { concurrency });
+        await queue.startConsumer(wrappedHandler, { concurrency });
         consumerStarted = true;
 
         if (cancelled) {
@@ -563,5 +524,5 @@ export function createFlowWorkerController({
     return currentStart;
   }
 
-  return Object.freeze({ consumeJobs, runJob, stop });
+  return Object.freeze({ consumeJobs, stop });
 }

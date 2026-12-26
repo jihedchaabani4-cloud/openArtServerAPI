@@ -18,7 +18,6 @@ import {
   addJob,
   getStatus,
   consumeJobs,
-  runJob,
   getRun,
   listRuns,
   deleteOldRuns,
@@ -54,7 +53,6 @@ const EXPECTED_ADR_0021_EXPORTS = [
   "listNodeTypes",
   "listRuns",
   "runFlow",
-  "runJob",
   "validateFlow",
 ].sort();
 
@@ -746,7 +744,6 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         "listNodeTypes",
         "listRuns",
         "runFlow",
-        "runJob",
         "validateFlow",
       ]);
 
@@ -790,9 +787,9 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       );
     });
 
-    it("seals exact 20 ADR-0021 exports, fails closed on unbound default delegators, and cold-boots cleanly in NODE_ENV=production with empty REDIS_URL", async () => {
+    it("seals exact 19 ADR-0021 exports, fails closed on unbound default delegators, and cold-boots cleanly in NODE_ENV=production with empty REDIS_URL", async () => {
       assert.deepEqual(Object.keys(flowEngineTools).sort(), EXPECTED_ADR_0021_EXPORTS);
-      assert.equal(Object.keys(flowEngineTools).length, 20);
+      assert.equal(Object.keys(flowEngineTools).length, 19);
 
       for (const ErrorCtor of [
         FlowValidationError,
@@ -820,13 +817,14 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         "workerTools",
         "historyTools",
         "directTools",
+        "runJob",
         "router",
         "default",
       ]) {
         assert.equal(flowEngineTools[leaked], undefined, `Must not leak internal symbol "${leaked}"`);
       }
 
-      // All 10 unbound default delegators fail closed with permanent FLOW_ENGINE_NOT_CONFIGURED
+      // All 9 unbound default delegators fail closed with permanent FLOW_ENGINE_NOT_CONFIGURED
       for (const call of [
         () => listNodeTypes(),
         () => validateFlow({ flow: { schemaVersion: 1, nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "hi" } }], connections: {} } }),
@@ -834,7 +832,6 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         () => addJob({ userId: "u-1", flow: { schemaVersion: 1, nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "hi" } }], connections: {} } }),
         () => getStatus({ userId: "u-1", runId: randomUUID() }),
         () => consumeJobs(),
-        () => runJob({ runId: randomUUID(), userId: "u-1", flow: { schemaVersion: 1, nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "hi" } }], connections: {} } }),
         () => getRun({ userId: "u-1", runId: randomUUID() }),
         () => listRuns({ userId: "u-1" }),
         () => deleteOldRuns({ olderThan: "2026-01-01T00:00:00.000Z" }),
@@ -896,7 +893,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       const line = res.stdout.split(/\r?\n/).find((l) => l.startsWith("RESULT:"));
       assert.ok(line, `Missing RESULT line in stdout: ${res.stdout}`);
       assert.deepEqual(JSON.parse(line.slice("RESULT:".length)), {
-        exportCount: 20,
+        exportCount: 19,
         frozen: true,
         schemaCode: "FLOW_SCHEMA_INVALID",
         concurrencyCode: "FLOW_INVALID_CONCURRENCY",

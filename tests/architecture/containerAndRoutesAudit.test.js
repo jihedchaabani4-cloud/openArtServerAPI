@@ -556,7 +556,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       "listNodeTypes",
       "listRuns",
       "runFlow",
-      "runJob",
       "validateFlow",
     ]);
 

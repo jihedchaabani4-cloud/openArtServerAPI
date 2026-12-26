@@ -1,11 +1,26 @@
 import "dotenv/config";
 import "./src/container.js";
 import { createLogger } from "#shared";
-import { consumeJobs, runJob } from "#flow-engine/tools";
+import { consumeJobs, runFlow } from "#flow-engine/tools";
 
 const logger = createLogger("flow-worker");
 
-export const flowWorker = await consumeJobs((job) => runJob(job));
+export const flowWorker = await consumeJobs(async (job, live) => {
+  await live.markRunning();
+  const result = await runFlow({
+    runId: job.runId,
+    userId: job.userId,
+    flowId: job.flowId,
+    flow: job.snapshot,
+    input: job.input,
+    allowSystemNodes: job.allowSystemNodes,
+    idempotencyKey: job.idempotencyKey,
+    recordHistory: true,
+    onNodeStart: (nodeId) => live.markNode(nodeId),
+  });
+  await live.complete(result);
+  return result;
+});
 
 let shuttingDown = false;
 async function shutdown(signal) {

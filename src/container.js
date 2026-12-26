@@ -10,7 +10,7 @@ import {
     ensureDefaultProject,
 } from "#workspace/tools";
 import { createFlowEngineSystem } from "#flow-engine/tools";
-import { runModel, validateModelInputs, getCatalog } from "#models/tools";
+import { runModel, validateModelInputs, getCatalog, getModelSchema } from "#models/tools";
 import {
     requireAuth,
     rateLimit,
@@ -125,6 +125,6 @@ export const elementMediaService = workspace.elementMediaService;
 
 // ─── Flow Engine Default Runtime Binding (ADR-0021 / ADR-0022) ───────────────
 export const flowEngine = createFlowEngineSystem({
-    models: { runModel, validateModelInputs, getCatalog },
+    models: { runModel, validateModelInputs, getCatalog, getModelSchema },
     bindDefault: true,
 });

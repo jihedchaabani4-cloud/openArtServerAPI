@@ -8,14 +8,14 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { FlowValidationError, isTransientFlowError } from "#flow-engine/tools";
-import { getCatalog, runModel } from "#models/tools";
+import { getCatalog, getModelSchema, runModel, validateModelInputs } from "#models/tools";
 import { createTestFlowEngine } from "../../helpers/flowEngineFakes.js";
 
 describe("System 7: Flow Engine — media.image@1 Public Node", () => {
   describe("1. Node Catalog (listNodeTypes) contract", () => {
-    it("exposes media.image with exactly 3 params (prompt, config, media) — no top-level model param", async () => {
+    it("exposes media.image with 4 params (model, prompt, config, media) and dynamically populates active image models", async () => {
       const { engine } = createTestFlowEngine({
-        models: { getCatalog, runModel },
+        models: { getCatalog, getModelSchema, validateModelInputs, runModel },
       });
 
       const nodes = await engine.listNodeTypes();
@@ -25,22 +25,36 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
       assert.equal(imageNode.visibility, "public");
       assert.deepEqual(
         imageNode.properties.map((p) => p.key),
-        ["prompt", "config", "media"]
+        ["model", "prompt", "config", "media"]
       );
-      assert.equal(imageNode.properties.some((p) => p.key === "model"), false);
-      assert.equal(imageNode.properties[0].required, true);
+
+      const modelProp = imageNode.properties[0];
+      assert.equal(modelProp.type, "model_select");
+      assert.equal(modelProp.modelDomain, "image");
+      assert.equal(modelProp.required, true);
+      assert.ok(Array.isArray(modelProp.options) && modelProp.options.length >= 20);
+      assert.ok(modelProp.options.some((o) => o.value === "gemini_image_3_1_flash"));
+      assert.ok(modelProp.options.some((o) => o.value === "seedream_5_5"));
+      assert.ok(modelProp.options.some((o) => o.value === "z_image_turbo"));
+      // Must NOT leak non-image models into media.image options
+      assert.equal(modelProp.options.some((o) => o.value === "gemini_3_1_flash_lite"), false);
+      assert.equal(modelProp.options.some((o) => o.value === "kling_3_0_pro"), false);
+
       assert.equal(imageNode.properties[1].required, true);
       assert.equal(imageNode.properties[2].required, false);
-      assert.equal(imageNode.properties[2].type, "url_list");
+      assert.equal(imageNode.properties[3].required, false);
+      assert.equal(imageNode.properties[3].type, "url_list");
     });
   });
 
-  describe("2. Parameter forwarding (prompt + config{model, ...} + optional media URL list) and { url, status } output only", () => {
-    it("forwards prompt, config (model + arbitrary model config), and media URL list straight to runModel and returns ONLY { url, status }", async () => {
+  describe("2. Config filtering & security (strips extra/foreign/reserved config keys, keeps model-valid config, returns { url, status })", () => {
+    it("filters config to keep ONLY keys belonging to the selected model and strips extra keys from other models + reserved bypass keys", async () => {
       const receivedCalls = [];
       const { engine } = createTestFlowEngine({
         models: {
           getCatalog,
+          getModelSchema,
+          validateModelInputs,
           async runModel(req) {
             receivedCalls.push(req);
             return {
@@ -52,6 +66,8 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
         },
       });
 
+      // z_image_turbo supports: prompt, resolution, aspect_ratio, seed, prompt_extend
+      // It does NOT support: background, output_format, rendering_speed, unknown_extra, or images/prompt inside config
       const flow = {
         schemaVersion: 1,
         nodes: [
@@ -66,14 +82,22 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
             type: "media.image",
             typeVersion: 1,
             params: {
+              model: "z_image_turbo",
               prompt: '{{ $node["n_prompt"].json.text }}',
               config: {
-                model: "gemini_image_3_1_flash",
                 aspect_ratio: "{{ $trigger.ratio }}",
-                resolution: "2k",
-                unvalidated_future_knob: "pass-through-ok",
+                resolution: "1k",
+                seed: 42,
+                // Extra keys from another model / unknown / reserved bypass attempts -> must ALL be stripped!
+                background: "transparent",
+                output_format: "png",
+                rendering_speed: "fast",
+                totally_extra_key: "strip-me",
+                model: "seedream_5_5",
+                prompt: "INJECTED_PROMPT",
+                images: ["file:///etc/passwd"],
+                input_image: "file:///etc/passwd",
               },
-              media: ["https://cdn.test/ref-a.png", "https://cdn.test/ref-b.png"],
             },
           },
         ],
@@ -83,7 +107,7 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
       };
 
       const res = await engine.runFlow({
-        userId: "u-img-1",
+        userId: "u-filter",
         flow,
         input: { subject: "Sidi Bou Said", ratio: "16:9" },
       });
@@ -94,24 +118,26 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
       });
       assert.deepEqual(Object.keys(res.finalOutput.n_img).sort(), ["status", "url"]);
       assert.equal(receivedCalls.length, 1);
-      assert.equal(receivedCalls[0].modelId, "gemini_image_3_1_flash");
+      assert.equal(receivedCalls[0].modelId, "z_image_turbo");
       assert.equal(receivedCalls[0].prompt, "Cinematic shot of Sidi Bou Said");
-      assert.deepEqual(receivedCalls[0].images, ["https://cdn.test/ref-a.png", "https://cdn.test/ref-b.png"]);
+      assert.equal(receivedCalls[0].images, undefined);
       assert.deepEqual(receivedCalls[0].params, {
         aspect_ratio: "16:9",
-        resolution: "2k",
-        unvalidated_future_knob: "pass-through-ok",
+        resolution: "1k",
+        seed: 42,
       });
-      assert.equal(receivedCalls[0].userId, "u-img-1");
+      assert.equal(receivedCalls[0].userId, "u-filter");
       assert.ok(receivedCalls[0].abortSignal instanceof AbortSignal);
     });
 
-    it("accepts ONLY a list of http(s) URLs in media (rejects strings, objects, non-URLs, ftp) and supports chaining media.image -> media.image", async () => {
+    it("enforces strict http(s) URL list for media, blocks media on text-to-image-only models, and maps single URL to input_image for input_image-only models", async () => {
       const receivedCalls = [];
       let callCount = 0;
       const { engine } = createTestFlowEngine({
         models: {
           getCatalog,
+          getModelSchema,
+          validateModelInputs,
           async runModel(req) {
             receivedCalls.push(req);
             callCount += 1;
@@ -143,8 +169,8 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
                 type: "media.image",
                 typeVersion: 1,
                 params: {
+                  model: "seedream_5_5",
                   prompt: "Check media strictness",
-                  config: { model: "seedream_5_5" },
                   media: badMedia,
                 },
               },
@@ -155,30 +181,52 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
         assert.equal(badRes.status, "failed", `Expected failure for media=${JSON.stringify(badMedia)}`);
         assert.equal(badRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
       }
-      assert.equal(receivedCalls.length, 0);
 
-      // Top-level model param must also be rejected (model belongs inside config)
-      const badTopLevelModel = await engine.runFlow({
-        userId: "u-strict",
+      // Text-to-image-only model (z_image_turbo) rejects reference media fail-closed
+      const t2iMediaRes = await engine.runFlow({
+        userId: "u-media-strict",
         flow: {
           schemaVersion: 1,
           nodes: [
             {
-              id: "n_bad",
+              id: "n_t2i",
               type: "media.image",
               typeVersion: 1,
               params: {
-                model: "seedream_5_5",
-                prompt: "Should reject top-level model",
-                config: { model: "seedream_5_5" },
+                model: "z_image_turbo",
+                prompt: "No media supported",
+                media: ["https://cdn.test/ref.png"],
               },
             },
           ],
           connections: {},
         },
       });
-      assert.equal(badTopLevelModel.status, "failed");
-      assert.equal(badTopLevelModel.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+      assert.equal(t2iMediaRes.status, "failed");
+      assert.equal(t2iMediaRes.errorSummary.code, "FLOW_MODEL_PARAMS_INVALID");
+
+      // input_image-only model (ideogram_4) rejects > 1 reference media URL
+      const tooManyMediaRes = await engine.runFlow({
+        userId: "u-media-strict",
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_two",
+              type: "media.image",
+              typeVersion: 1,
+              params: {
+                model: "ideogram_4",
+                prompt: "Too many refs",
+                media: ["https://cdn.test/a.png", "https://cdn.test/b.png"],
+              },
+            },
+          ],
+          connections: {},
+        },
+      });
+      assert.equal(tooManyMediaRes.status, "failed");
+      assert.equal(tooManyMediaRes.errorSummary.code, "FLOW_MODEL_PARAMS_INVALID");
       assert.equal(receivedCalls.length, 0);
 
       // Chained media.image -> media.image with media: ["{{ $json.url }}"] and input_image-only model (ideogram_4)
@@ -190,8 +238,9 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
             type: "media.image",
             typeVersion: 1,
             params: {
+              model: "z_image_turbo",
               prompt: "Base portrait",
-              config: { model: "z_image_turbo", aspect_ratio: "1:1" },
+              config: { aspect_ratio: "1:1" },
             },
           },
           {
@@ -199,8 +248,9 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
             type: "media.image",
             typeVersion: 1,
             params: {
+              model: "ideogram_4",
               prompt: "Stylize portrait",
-              config: { model: "ideogram_4", aspect_ratio: "1:1" },
+              config: { aspect_ratio: "1:1", background: "transparent" }, // background stripped automatically!
               media: ["{{ $json.url }}"],
             },
           },
@@ -218,12 +268,15 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
       assert.equal(receivedCalls.length, 2);
       assert.equal(receivedCalls[0].images, undefined);
       assert.equal(receivedCalls[1].images, undefined);
-      assert.equal(receivedCalls[1].params.input_image, "https://provider.cdn/gen-1.png");
+      assert.deepEqual(receivedCalls[1].params, {
+        aspect_ratio: "1:1",
+        input_image: "https://provider.cdn/gen-1.png",
+      });
     });
 
     it("fails cleanly with FLOW_IMAGE_OUTPUT_MISSING when model returns no URL", async () => {
       const { engine } = createTestFlowEngine({
-        models: { async runModel() { return { images: [] }; } },
+        models: { getCatalog, getModelSchema, validateModelInputs, async runModel() { return { images: [] }; } },
       });
       const res = await engine.runFlow({
         userId: "u-empty",
@@ -234,7 +287,7 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
               id: "n_empty",
               type: "media.image",
               typeVersion: 1,
-              params: { prompt: "Empty", config: { model: "seedream_5_5" } },
+              params: { model: "seedream_5_5", prompt: "Empty" },
             },
           ],
           connections: {},
@@ -246,8 +299,8 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
     });
   });
 
-  describe("3. Real #models/tools runModel validation & execution boundary (zero live network calls)", () => {
-    it("executes real #models/tools runModel for seedream_5_5 and delegates parameter validation (e.g. bad aspect_ratio) directly to runModel", async () => {
+  describe("3. Real #models/tools runModel security, filtering & execution boundary (zero live network calls)", () => {
+    it("filters extra config keys, executes real #models/tools runModel (including aliases), and rejects invalid values for valid model keys", async () => {
       const capturedExecutions = [];
       const fakeRuntimeExecutor = {
         async execute(req) {
@@ -261,6 +314,8 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
       const { engine } = createTestFlowEngine({
         models: {
           getCatalog,
+          getModelSchema,
+          validateModelInputs,
           runModel: (args) =>
             runModel({
               ...args,
@@ -270,7 +325,7 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
         },
       });
 
-      // 1. Valid model params pass through media.image -> runModel -> provider payload
+      // 1. Alias "seedream-5.5" + valid keys + extra foreign key ("rendering_speed") -> extra stripped, valid runs cleanly!
       const validRes = await engine.runFlow({
         userId: "u-real-img",
         flow: {
@@ -281,12 +336,13 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
               type: "media.image",
               typeVersion: 1,
               params: {
+                model: "seedream-5.5",
                 prompt: "Futuristic Medina at dawn",
                 config: {
-                  model: "seedream_5_5",
                   aspect_ratio: "16:9",
                   resolution: "2k",
                   output_format: "png",
+                  rendering_speed: "extra-from-ideogram-must-be-filtered",
                 },
               },
             },
@@ -300,9 +356,9 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
         n_img: { url: "https://runway.cdn/generated/final-image.png", status: "completed" },
       });
       assert.equal(capturedExecutions.length, 1);
-      assert.equal(capturedExecutions[0].modelId, "seedream_5_5");
+      assert.equal(capturedExecutions[0].modelId, "seedream-5.5");
 
-      // 2. Invalid model-specific param (bad aspect_ratio) is caught by real #models/tools runModel
+      // 2. Valid key for seedream_5_5 (aspect_ratio) with INVALID enum value ("99:1") -> rejected fail-closed!
       const badRatioRes = await engine.runFlow({
         userId: "u-real-img",
         flow: {
@@ -313,8 +369,9 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
               type: "media.image",
               typeVersion: 1,
               params: {
+                model: "seedream_5_5",
                 prompt: "Bad ratio test",
-                config: { model: "seedream_5_5", aspect_ratio: "99:1" },
+                config: { aspect_ratio: "99:1" },
               },
             },
           ],
@@ -326,9 +383,9 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
       assert.equal(badRatioRes.errorSummary.code, "FLOW_MODEL_PARAMS_INVALID");
       assert.equal(badRatioRes.errorSummary.kind, "permanent");
       assert.equal(badRatioRes.errorSummary.nodeId, "n_bad_ratio");
-      assert.equal(capturedExecutions.length, 1, "Provider must not be called when runModel rejects invalid params");
+      assert.equal(capturedExecutions.length, 1, "Provider must not be called when model config value is invalid");
 
-      // 3. Unknown model ID fails with permanent FLOW_MODEL_NOT_FOUND from runModel
+      // 3. Unknown model ID fails closed with FLOW_MODEL_NOT_FOUND
       const unknownModelRes = await engine.runFlow({
         userId: "u-real-img",
         flow: {
@@ -338,7 +395,7 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
               id: "n_unknown",
               type: "media.image",
               typeVersion: 1,
-              params: { prompt: "Hi", config: { model: "totally_unknown_image_model" } },
+              params: { model: "totally_unknown_image_model", prompt: "Hi" },
             },
           ],
           connections: {},
@@ -349,11 +406,13 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
       assert.equal(unknownModelRes.errorSummary.kind, "permanent");
     });
 
-    it("rejects non-image models (LLM / video), missing models port, invalid base params, and preserves transient upstream errors with zero retries", async () => {
+    it("rejects non-image models (LLM / video / alias), missing models port, invalid base params, and preserves transient upstream errors with zero retries", async () => {
       let runModelCalls = 0;
       const { engine } = createTestFlowEngine({
         models: {
           getCatalog,
+          getModelSchema,
+          validateModelInputs,
           async runModel() {
             runModelCalls += 1;
             throw Object.assign(new Error("Upstream rate limit"), { statusCode: 429, code: "RATE_LIMITED" });
@@ -361,8 +420,8 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
         },
       });
 
-      // Non-image domain model rejected before runModel
-      for (const wrongModel of ["gemini_3_1_flash_lite", "kling_3_0_pro"]) {
+      // Non-image domain models (both canonical IDs AND aliases!) rejected before runModel
+      for (const wrongModel of ["gemini_3_1_flash_lite", "gemini-3.1-flash-lite", "kling_3_0_pro"]) {
         const res = await engine.runFlow({
           userId: "u-domain",
           flow: {
@@ -372,23 +431,23 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
                 id: "n_img",
                 type: "media.image",
                 typeVersion: 1,
-                params: { prompt: "hello", config: { model: wrongModel } },
+                params: { model: wrongModel, prompt: "hello" },
               },
             ],
             connections: {},
           },
         });
-        assert.equal(res.status, "failed");
+        assert.equal(res.status, "failed", `Expected domain rejection for "${wrongModel}"`);
         assert.equal(res.errorSummary.code, "FLOW_MODEL_DOMAIN_MISMATCH");
         assert.equal(res.errorSummary.kind, "permanent");
       }
       assert.equal(runModelCalls, 0);
 
-      // Missing config, missing config.model, or blank prompt fails schema validation
+      // Missing model or blank prompt fails schema validation
       for (const badParams of [
-        { prompt: "no config" },
-        { prompt: "no model", config: { aspect_ratio: "1:1" } },
-        { prompt: "   ", config: { model: "seedream_5_5" } },
+        { prompt: "no model" },
+        { model: "   ", prompt: "blank model" },
+        { model: "seedream_5_5", prompt: "   " },
       ]) {
         const res = await engine.runFlow({
           userId: "u-val",
@@ -410,7 +469,7 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
         flow: {
           schemaVersion: 1,
           nodes: [
-            { id: "n_img", type: "media.image", typeVersion: 1, params: { prompt: "retry check", config: { model: "seedream_5_5" } } },
+            { id: "n_img", type: "media.image", typeVersion: 1, params: { model: "seedream_5_5", prompt: "retry check" } },
             { id: "n_after", type: "core.text", typeVersion: 1, params: { text: "after" } },
           ],
           connections: { n_img: { main: [[{ node: "n_after", type: "main", index: 0 }]] } },
@@ -428,7 +487,7 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
         userId: "u-no-models",
         flow: {
           schemaVersion: 1,
-          nodes: [{ id: "n_img", type: "media.image", typeVersion: 1, params: { prompt: "hi", config: { model: "seedream_5_5" } } }],
+          nodes: [{ id: "n_img", type: "media.image", typeVersion: 1, params: { model: "seedream_5_5", prompt: "hi" } }],
           connections: {},
         },
       });

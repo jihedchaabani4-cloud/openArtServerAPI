@@ -571,6 +571,17 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       "ai.llm model property must dynamically hydrate LLM options from #models/tools"
     );
 
+    const imageNode = nodeTypes.find((n) => n.name === "media.image");
+    assert.ok(imageNode, "container.flowEngine must expose media.image via listNodeTypes()");
+    assert.deepEqual(
+      imageNode.properties.map((p) => p.key),
+      ["model", "prompt", "media", "params"]
+    );
+    assert.ok(
+      Array.isArray(imageNode.properties[0].options) && imageNode.properties[0].options.length >= 20,
+      "media.image model property must dynamically hydrate image model options from #models/tools"
+    );
+
     await assert.rejects(
       () => consumeJobs({ concurrency: 99 }),
       (err) => err instanceof FlowValidationError && err.code === "FLOW_INVALID_CONCURRENCY"

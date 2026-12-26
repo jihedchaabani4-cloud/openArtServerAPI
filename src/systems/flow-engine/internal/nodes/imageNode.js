@@ -16,6 +16,8 @@ import { z } from "#shared";
 import { FlowExecutionError, FlowInfrastructureError, FlowValidationError } from "../errors.js";
 
 export const DEFAULT_IMAGE_TIMEOUT_MS = 180_000;
+export const MAX_IMAGE_PROMPT_BYTES = 16_384;
+export const MAX_IMAGE_MEDIA_URLS = 14;
 
 const INACTIVE_MODEL_STATUSES = new Set(["maintenance", "deprecated", "disabled"]);
 const RESERVED_CONFIG_KEYS = new Set([
@@ -24,17 +26,87 @@ const RESERVED_CONFIG_KEYS = new Set([
   "images",
   "input_image",
   "reference_images",
+  "output_count",
+  "batch_size",
   "timeoutMs",
   "__proto__",
   "constructor",
   "prototype",
 ]);
 
+function isPrivateOrLocalHostname(rawHost) {
+  if (!rawHost) return true;
+  const host = rawHost.toLowerCase().replace(/\.+$/, "").replace(/^\[|\]$/g, "");
+  if (!host) return true;
+
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host === "::1" ||
+    host === "::" ||
+    host === "0:0:0:0:0:0:0:1" ||
+    host === "0:0:0:0:0:0:0:0"
+  ) {
+    return true;
+  }
+
+  // IPv6 unique local (fc00::/7 -> fc/fd), link-local (fe80::/10 -> fe8/fe9/fea/feb), or IPv4-mapped (::ffff:)
+  if (host.includes(":")) {
+    if (/^(fc|fd)/i.test(host) || /^fe[89ab]/i.test(host)) {
+      return true;
+    }
+    const mappedV4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
+    if (mappedV4) {
+      return isPrivateOrLocalHostname(mappedV4[1]);
+    }
+    if (/^::ffff:[0-9a-f]{1,4}:[0-9a-f]{1,4}$/i.test(host)) {
+      return true;
+    }
+    return false;
+  }
+
+  // Pure integer / hex / octal IPv4 encodings (e.g., 2130706433, 0x7f000001) -> reject fail-closed
+  if (/^(0x[0-9a-f]+|\d+)$/i.test(host)) {
+    return true;
+  }
+
+  // Standard dotted IPv4
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4Match) {
+    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+
+  return false;
+}
+
+function isSafePublicHttpUrl(raw) {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return false;
+    }
+    if (parsed.username || parsed.password) {
+      return false;
+    }
+    return !isPrivateOrLocalHostname(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 const HTTP_URL_SCHEMA = z
   .string()
   .trim()
   .url("Each media entry must be a valid URL")
-  .refine((v) => /^https?:\/\//i.test(v), "Each media entry must be an http(s) URL");
+  .refine(isSafePublicHttpUrl, "Each media entry must be a public http(s) URL");
 
 function extractFirstImageUrl(res) {
   const rawList =
@@ -216,9 +288,16 @@ export const imageNode = {
       prompt: z
         .string()
         .min(1, "prompt must be a non-empty string")
-        .refine((v) => v.trim().length > 0, "prompt must not be blank"),
+        .refine((v) => v.trim().length > 0, "prompt must not be blank")
+        .refine(
+          (v) => Buffer.byteLength(v, "utf8") <= MAX_IMAGE_PROMPT_BYTES,
+          `prompt must not exceed ${MAX_IMAGE_PROMPT_BYTES} UTF-8 bytes`
+        ),
       config: z.record(z.string(), z.unknown()).default({}),
-      media: z.array(HTTP_URL_SCHEMA).optional(),
+      media: z
+        .array(HTTP_URL_SCHEMA)
+        .max(MAX_IMAGE_MEDIA_URLS, `media must contain at most ${MAX_IMAGE_MEDIA_URLS} URLs`)
+        .optional(),
       timeoutMs: z.number().positive().optional(),
     })
     .strict(),

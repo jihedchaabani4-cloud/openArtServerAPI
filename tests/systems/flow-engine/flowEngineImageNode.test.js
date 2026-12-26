@@ -92,6 +92,8 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
                 background: "transparent",
                 output_format: "png",
                 rendering_speed: "fast",
+                output_count: 4,
+                batch_size: 4,
                 totally_extra_key: "strip-me",
                 model: "seedream_5_5",
                 prompt: "INJECTED_PROMPT",
@@ -148,7 +150,7 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
         },
       });
 
-      // Invalid media shapes must be rejected strictly
+      // Invalid media shapes & private/loopback SSRF URLs must be rejected strictly
       for (const badMedia of [
         "https://cdn.test/bare-string.png",
         { url: "https://cdn.test/object.png" },
@@ -156,6 +158,16 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
         ["not-a-url"],
         ["ftp://cdn.test/file.png"],
         ["file:///etc/passwd"],
+        ["http://localhost:3000/secret.png"],
+        ["http://127.0.0.1/secret.png"],
+        ["http://169.254.169.254/latest/meta-data/"],
+        ["http://10.0.0.5/internal.png"],
+        ["http://192.168.1.10/lan.png"],
+        ["http://172.16.0.1/private.png"],
+        ["http://[::1]/loopback.png"],
+        ["http://[::ffff:127.0.0.1]/mapped.png"],
+        ["https://user:pass@cdn.test/creds.png"],
+        Array.from({ length: 15 }, (_, i) => `https://cdn.test/ref-${i}.png`),
         [123],
         null,
       ]) {
@@ -342,6 +354,7 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
                   aspect_ratio: "16:9",
                   resolution: "2k",
                   output_format: "png",
+                  output_count: 4,
                   rendering_speed: "extra-from-ideogram-must-be-filtered",
                 },
               },
@@ -443,11 +456,12 @@ describe("System 7: Flow Engine — media.image@1 Public Node", () => {
       }
       assert.equal(runModelCalls, 0);
 
-      // Missing model or blank prompt fails schema validation
+      // Missing model, blank prompt, or > 16 KB prompt fails schema validation
       for (const badParams of [
         { prompt: "no model" },
         { model: "   ", prompt: "blank model" },
         { model: "seedream_5_5", prompt: "   " },
+        { model: "seedream_5_5", prompt: "a".repeat(16_385) },
       ]) {
         const res = await engine.runFlow({
           userId: "u-val",

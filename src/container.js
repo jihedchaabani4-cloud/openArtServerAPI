@@ -8,6 +8,7 @@ import {
     createWorkspaceSystem,
     createWorkspaceOwnershipResolvers,
     ensureDefaultProject,
+    saveMedia,
 } from "#workspace/tools";
 import { createFlowEngineSystem } from "#flow-engine/tools";
 import { runModel, validateModelInputs, getCatalog, getModelSchema } from "#models/tools";
@@ -126,5 +127,6 @@ export const elementMediaService = workspace.elementMediaService;
 // ─── Flow Engine Default Runtime Binding (ADR-0021 / ADR-0022) ───────────────
 export const flowEngine = createFlowEngineSystem({
     models: { runModel, validateModelInputs, getCatalog, getModelSchema },
+    workspace: { saveMedia },
     bindDefault: true,
 });

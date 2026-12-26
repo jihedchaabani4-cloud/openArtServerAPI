@@ -131,6 +131,7 @@ export class FlowExecutor {
   constructor({
     registry,
     models = null,
+    workspace = null,
     clock = { now: () => Date.now() },
     history = NOOP_WRITE_ONLY_HISTORY,
     onNodeStart = null,
@@ -138,6 +139,7 @@ export class FlowExecutor {
   }) {
     this._registry = registry;
     this._models = models;
+    this._workspace = workspace;
     this._clock = clock;
     this._history = history || NOOP_WRITE_ONLY_HISTORY;
     this._onNodeStart = onNodeStart;
@@ -346,6 +348,7 @@ export class FlowExecutor {
           signal: nodeController.signal,
           timeoutMs: nodeTimeoutMs,
           models: this._models,
+          workspace: this._workspace,
         });
 
         const nodeStartPerf = performance.now();

@@ -44,6 +44,7 @@ function requireDefaultSystem() {
 export function createFlowEngineSystem(config = {}) {
   const {
     models = null,
+    workspace = null,
     queue = undefined,
     activeRuns = undefined,
     history = undefined,
@@ -72,6 +73,7 @@ export function createFlowEngineSystem(config = {}) {
     activeRuns: resolvedActiveRuns,
     runHistoryService,
     models,
+    workspace,
     clock,
   });
   const sweeper = new StuckRunSweeperService({

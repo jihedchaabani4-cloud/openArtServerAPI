@@ -2,7 +2,7 @@
  * Sealed per-node execution context.
  *
  * Exposes ONLY plain resolved params, run/user/node identity, input items,
- * AbortSignal, timeoutMs, scoped logger, and scoped models port.
+ * AbortSignal, timeoutMs, scoped logger, and scoped models & workspace ports.
  * Never exposes history, activeRuns, queue, runData, or DB/Redis clients.
  */
 import { createLogger } from "#shared";
@@ -18,6 +18,7 @@ export function createNodeExecutionContext({
   signal,
   timeoutMs,
   models = null,
+  workspace = null,
 }) {
   const safeItems = Object.freeze(Array.isArray(inputItems) ? [...inputItems] : []);
   const safeParams = Object.freeze({ ...(params && typeof params === "object" ? params : {}) });
@@ -32,6 +33,7 @@ export function createNodeExecutionContext({
     timeoutMs,
     logger: nodeLogger,
     models: models ?? null,
+    workspace: workspace ?? null,
     getInputItems() {
       return safeItems;
     },

@@ -76,6 +76,10 @@ function requireNonEmptyString(value, fieldName, operation) {
     return trimmed;
 }
 
+export function getAssetRepository() {
+    return resolveAssetRepository();
+}
+
 export function getAssetMediaRepository() {
     if (!_assetMediaRepo) {
         _assetMediaRepo = new AssetMediaRepository();

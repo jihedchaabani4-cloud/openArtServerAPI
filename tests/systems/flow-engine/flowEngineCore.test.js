@@ -634,6 +634,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
         "signal",
         "timeoutMs",
         "userId",
+        "workspace",
       ]);
 
       // 2. ActiveRunsStore transient read outage falls back transparently to RunHistoryService

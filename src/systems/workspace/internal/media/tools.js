@@ -247,6 +247,7 @@ export async function completeMedia({
     stepId = null,
     mediaRepository = null,
     onCompleted = null,
+    allowOverwrite = false,
 } = {}) {
     if (!mediaId) throw new MediaValidationError("mediaId is required for completeMedia");
     if (!url) throw new MediaValidationError("url is required for completeMedia");
@@ -268,7 +269,9 @@ export async function completeMedia({
         existingMedia = await repo.findById(mediaId).catch(() => null);
     }
 
-    assertPlaceholderCompletable(existingMedia, mediaId);
+    if (allowOverwrite !== true) {
+        assertPlaceholderCompletable(existingMedia, mediaId);
+    }
 
     const meta = metadata && typeof metadata === "object" ? metadata : {};
     let mergedConfig;
@@ -412,13 +415,14 @@ export async function persistExternalMedia({
     mediaRepository = null,
     uploadService = null,
     onCompleted = null,
+    allowOverwrite = false,
 } = {}) {
     if (!mediaId) throw new MediaValidationError("mediaId is required for persistExternalMedia");
     if (!source) throw new MediaValidationError("source is required for persistExternalMedia");
     if (!userId) throw new MediaValidationError("userId is required for persistExternalMedia");
 
     const repo = mediaRepository || getMediaRepository();
-    if (typeof repo?.findById === "function") {
+    if (allowOverwrite !== true && typeof repo?.findById === "function") {
         const existingMedia = await repo.findById(mediaId).catch(() => null);
         assertPlaceholderCompletable(existingMedia, mediaId);
     }
@@ -502,6 +506,7 @@ export async function persistExternalMedia({
             stepId,
             mediaRepository: repo,
             onCompleted,
+            allowOverwrite,
         });
 
         const isAudioOutput =

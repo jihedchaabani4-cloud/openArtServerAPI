@@ -78,6 +78,7 @@ export class FlowManagerService {
     activeRuns = null,
     runHistoryService,
     models = null,
+    workspace = null,
     clock = { now: () => Date.now() },
   }) {
     this._registry = registry;
@@ -85,6 +86,7 @@ export class FlowManagerService {
     this._activeRuns = activeRuns;
     this._history = runHistoryService;
     this._models = models;
+    this._workspace = workspace;
     this._clock = clock;
   }
 
@@ -204,6 +206,7 @@ export class FlowManagerService {
     const executor = new FlowExecutor({
       registry: this._registry,
       models: this._models,
+      workspace: this._workspace,
       clock: this._clock,
       history: historyPort,
       onNodeStart: onNodeStart ?? null,

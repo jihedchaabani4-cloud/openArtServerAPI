@@ -564,12 +564,37 @@ export function createFakeModelsPort(handler = null) {
   };
 }
 
+export function createFakeWorkspacePort(handler = null) {
+  const calls = [];
+  let seq = 0;
+  return {
+    calls,
+    async saveMedia(params) {
+      calls.push(clone(params));
+      if (typeof handler === "function") {
+        return handler(params);
+      }
+      seq += 1;
+      const isUpdate = Boolean(params?.mediaId);
+      const mediaId = isUpdate ? params.mediaId : `saved-media-${seq}`;
+      const assetId = isUpdate ? null : `saved-asset-${seq}`;
+      return {
+        mediaId,
+        assetId,
+        url: `https://storage.test/object/public/generated_images/${params.userId}/uploads/${mediaId}.png`,
+        status: "completed",
+      };
+    },
+  };
+}
+
 export function createTestFlowEngine(overrides = {}) {
   const clock = overrides.clock ?? createFakeClock();
   const queue = overrides.queue ?? createInMemoryFlowQueue();
   const activeRuns = overrides.activeRuns ?? createInMemoryActiveRunsStore({ clock });
   const history = overrides.history ?? createInMemoryFlowRunRepository({ clock });
   const models = overrides.models ?? createFakeModelsPort();
+  const workspace = "workspace" in overrides ? overrides.workspace : createFakeWorkspacePort();
 
   const engine = createFlowEngineSystem({
     clock,
@@ -577,8 +602,9 @@ export function createTestFlowEngine(overrides = {}) {
     activeRuns,
     history,
     models,
+    workspace,
     ...overrides,
   });
 
-  return { engine, clock, queue, activeRuns, history, models };
+  return { engine, clock, queue, activeRuns, history, models, workspace };
 }

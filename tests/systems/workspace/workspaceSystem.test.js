@@ -190,6 +190,7 @@ describe("Unified Workspace System — Sealed Public Surface Contract (ADR-0019)
             "removeElementMedia",
             "resolveMediaMetadata",
             "resolveProjectId",
+            "saveMedia",
             "setAssetPrimaryMedia",
             "setCharacterSheetMedia",
             "setElementCover",

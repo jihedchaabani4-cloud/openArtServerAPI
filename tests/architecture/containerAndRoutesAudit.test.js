@@ -582,6 +582,20 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       "media.image model property must dynamically hydrate image model options from #models/tools"
     );
 
+    assert.equal(
+      nodeTypes.some((n) => n.name === "workspace.save_media"),
+      false,
+      "workspace.save_media is a system node and must stay hidden from default public listNodeTypes()"
+    );
+    const allNodeTypes = await container.flowEngine.listNodeTypes({ includeSystem: true });
+    const saveMediaNode = allNodeTypes.find((n) => n.name === "workspace.save_media");
+    assert.ok(saveMediaNode, "container.flowEngine must expose workspace.save_media when includeSystem is true");
+    assert.equal(saveMediaNode.visibility, "system");
+    assert.deepEqual(
+      saveMediaNode.properties.map((p) => p.key),
+      ["url", "projectId", "folderId", "mediaId", "displayName"]
+    );
+
     await assert.rejects(
       () => consumeJobs({ concurrency: 99 }),
       (err) => err instanceof FlowValidationError && err.code === "FLOW_INVALID_CONCURRENCY"

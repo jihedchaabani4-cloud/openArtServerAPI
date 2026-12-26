@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { supabase, supabaseAdmin } from "./assetClient.js";
 import { createLogger } from "#shared";
 import { createMediaInAsset } from "./assetMediaLinker.js";
@@ -244,8 +245,11 @@ export async function createAssetPlaceholderAtomic(
             ? assetsRepo.createAsset.bind(assetsRepo)
             : assetsRepo?.createWorkflow?.bind(assetsRepo);
 
-    await createContainerFn({
-        id: resolvedAssetId,
+    const effectiveAssetId = resolvedAssetId || randomUUID();
+    const effectiveMediaId = mediaId || randomUUID();
+
+    const createdAsset = await createContainerFn({
+        id: effectiveAssetId,
         project_id: projectId,
         display_name: displayName,
         source_type: resolvedSourceType,
@@ -255,10 +259,12 @@ export async function createAssetPlaceholderAtomic(
         folder_id: folderId,
         user_id: userId,
     });
+    const finalAssetId = createdAsset?.id || effectiveAssetId;
 
-    await db.media.createMedia({
-        id: mediaId,
+    const createdMedia = await db.media.createMedia({
+        id: effectiveMediaId,
         project_id: projectId,
+        user_id: userId,
         step_id: stepId,
         url: null,
         width,
@@ -268,11 +274,12 @@ export async function createAssetPlaceholderAtomic(
         ...(resolvedMediaType ? { media_type: resolvedMediaType } : {}),
         ...(metadata && typeof metadata === "object" ? { metadata } : {}),
     });
+    const finalMediaId = createdMedia?.id || effectiveMediaId;
 
     await createMediaInAsset(db, {
-        assetId: resolvedAssetId,
-        workflowId: resolvedAssetId,
-        mediaId,
+        assetId: finalAssetId,
+        workflowId: finalAssetId,
+        mediaId: finalMediaId,
         stepId,
         sourceType: resolvedSourceType,
         workflowType: resolvedSourceType.toUpperCase(),
@@ -282,9 +289,9 @@ export async function createAssetPlaceholderAtomic(
     });
 
     return {
-        assetId: resolvedAssetId,
-        workflowId: resolvedAssetId,
-        mediaId,
+        assetId: finalAssetId,
+        workflowId: finalAssetId,
+        mediaId: finalMediaId,
         versionNumber: 1,
         role: resolvedRole,
         sourceType: resolvedSourceType,

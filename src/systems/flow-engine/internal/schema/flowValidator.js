@@ -13,7 +13,7 @@ import { parseFlowDocument } from "./flowSchema.js";
 import { collectParamExpressions } from "./expressionResolver.js";
 import { FlowForbiddenNodeError, FlowValidationError } from "../errors.js";
 
-export function computeTopologicalOrder(nodes, connections = {}) {
+export function computeTopologicalOrder(nodes, connections = {}, { registry = null } = {}) {
   const nodeById = new Map();
   const declarationIndex = new Map();
   const inDegree = new Map();
@@ -21,6 +21,7 @@ export function computeTopologicalOrder(nodes, connections = {}) {
   const adjacency = new Map();
   const directUpstream = new Map();
   const directUpstreamEdge = new Map();
+  const incomingEdges = new Map();
 
   for (let i = 0; i < nodes.length; i += 1) {
     const node = nodes[i];
@@ -29,6 +30,7 @@ export function computeTopologicalOrder(nodes, connections = {}) {
     inDegree.set(node.id, 0);
     originalInDegree.set(node.id, 0);
     adjacency.set(node.id, []);
+    incomingEdges.set(node.id, []);
   }
 
   for (const [sourceId, channels] of Object.entries(connections || {})) {
@@ -53,12 +55,15 @@ export function computeTopologicalOrder(nodes, connections = {}) {
             context: { sourceId, targetId },
           });
         }
+        const inputPort = Number.isInteger(target?.index) && target.index >= 0 ? target.index : 0;
         adjacency.get(sourceId).push(targetId);
         inDegree.set(targetId, inDegree.get(targetId) + 1);
         originalInDegree.set(targetId, originalInDegree.get(targetId) + 1);
+        const edge = { sourceId, outputPort: portIndex, inputPort };
+        incomingEdges.get(targetId).push(edge);
         if (!directUpstream.has(targetId)) {
           directUpstream.set(targetId, sourceId);
-          directUpstreamEdge.set(targetId, { sourceId, outputPort: portIndex });
+          directUpstreamEdge.set(targetId, edge);
         }
       }
     }
@@ -111,18 +116,21 @@ export function computeTopologicalOrder(nodes, connections = {}) {
   for (const node of nodes) {
     const incoming = originalInDegree.get(node.id);
     if (incoming > 1) {
-      throw new FlowValidationError(
-        `Node "${node.id}" has ${incoming} incoming main edges; V1 supports at most 1 incoming main edge per node`,
-        {
-          code: "FAN_IN_UNSUPPORTED",
-          nodeId: node.id,
-          context: { incomingEdges: incoming },
-        }
-      );
+      const def = registry?.get(node.type, node.typeVersion);
+      if (def?.allowMultipleInputs !== true) {
+        throw new FlowValidationError(
+          `Node "${node.id}" has ${incoming} incoming main edges; V1 supports at most 1 incoming main edge per node`,
+          {
+            code: "FAN_IN_UNSUPPORTED",
+            nodeId: node.id,
+            context: { incomingEdges: incoming },
+          }
+        );
+      }
     }
   }
 
-  return { orderedIds, nodeById, directUpstream, directUpstreamEdge };
+  return { orderedIds, nodeById, directUpstream, directUpstreamEdge, incomingEdges };
 }
 
 export function validateFlow(rawFlow, { registry, allowSystemNodes = false } = {}) {
@@ -144,7 +152,9 @@ export function validateFlow(rawFlow, { registry, allowSystemNodes = false } = {
     }
   }
 
-  const { orderedIds, nodeById, directUpstream } = computeTopologicalOrder(flow.nodes, flow.connections);
+  const { orderedIds, nodeById, directUpstream } = computeTopologicalOrder(flow.nodes, flow.connections, {
+    registry,
+  });
 
   const topoIndex = new Map();
   for (let i = 0; i < orderedIds.length; i += 1) {

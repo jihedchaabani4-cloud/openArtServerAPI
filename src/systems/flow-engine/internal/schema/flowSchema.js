@@ -18,10 +18,12 @@ export const FORBIDDEN_PROTOTYPE_KEYS = Object.freeze(
   ])
 );
 
+export const MAX_NODE_INPUT_INDEX = 31;
+
 export const FlowConnectionTargetSchema = z.object({
   node: z.string().min(1),
   type: z.literal("main").default("main"),
-  index: z.number().int().min(0).default(0),
+  index: z.number().int().min(0).max(MAX_NODE_INPUT_INDEX).default(0),
 });
 
 export const FlowNodeSchema = z.object({

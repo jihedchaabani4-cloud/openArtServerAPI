@@ -206,7 +206,9 @@ export class FlowExecutor {
 
       const nodes = snapshot.nodes || [];
       const connections = snapshot.connections || {};
-      const { orderedIds, nodeById, directUpstreamEdge } = computeTopologicalOrder(nodes, connections);
+      const { orderedIds, nodeById, incomingEdges } = computeTopologicalOrder(nodes, connections, {
+        registry: this._registry,
+      });
       orderedNodes = orderedIds.map((id) => nodeById.get(id));
 
       for (const node of orderedNodes) {
@@ -230,17 +232,38 @@ export class FlowExecutor {
             : new FlowTimeoutError("Flow run aborted or timed out", { code: "FLOW_RUN_TIMEOUT", nodeId: node.id });
         }
 
-        const upstreamEdge = directUpstreamEdge.get(node.id) ?? null;
-        if (upstreamEdge) {
-          const upstreamEntry = portOutputs.get(upstreamEdge.sourceId);
-          const incomingFromPort = Array.isArray(upstreamEntry?.ports?.[upstreamEdge.outputPort])
-            ? upstreamEntry.ports[upstreamEdge.outputPort]
-            : [];
-          const shouldSkipBranch =
-            skippedNodes.has(upstreamEdge.sourceId) ||
-            (upstreamEntry?.isBranch === true && incomingFromPort.length === 0);
+        const edges = incomingEdges.get(node.id) || [];
+        let inputPorts = null;
+        let inputItems = [];
+        const triggerPayload = input && typeof input === "object" ? input : {};
 
-          if (shouldSkipBranch) {
+        if (edges.length === 0) {
+          inputItems = [{ json: triggerPayload }];
+          inputPorts = [inputItems];
+        } else {
+          let maxInputPort = 0;
+          for (const edge of edges) {
+            if (edge.inputPort > maxInputPort) maxInputPort = edge.inputPort;
+          }
+          const collectedPorts = Array.from({ length: maxInputPort + 1 }, () => []);
+          let activeEdgeCount = 0;
+
+          for (const edge of edges) {
+            const upstreamEntry = portOutputs.get(edge.sourceId);
+            const incomingFromPort = Array.isArray(upstreamEntry?.ports?.[edge.outputPort])
+              ? upstreamEntry.ports[edge.outputPort]
+              : [];
+            const edgeInactive =
+              skippedNodes.has(edge.sourceId) ||
+              (upstreamEntry?.isBranch === true && incomingFromPort.length === 0);
+
+            if (!edgeInactive) {
+              activeEdgeCount += 1;
+              collectedPorts[edge.inputPort].push(...incomingFromPort);
+            }
+          }
+
+          if (activeEdgeCount === 0) {
             skippedNodes.add(node.id);
             portOutputs.set(node.id, { isBranch: true, ports: [] });
             runData.set(node.id, []);
@@ -257,6 +280,9 @@ export class FlowExecutor {
             currentNodeStartedAt = null;
             continue;
           }
+
+          inputPorts = collectedPorts;
+          inputItems = collectedPorts.find((p) => p.length > 0) || collectedPorts[0] || [];
         }
 
         if (typeof this._onNodeStart === "function") {
@@ -280,11 +306,6 @@ export class FlowExecutor {
             { nodeId: node.id }
           );
         }
-
-        const triggerPayload = input && typeof input === "object" ? input : {};
-        const inputItems = upstreamEdge
-          ? (portOutputs.get(upstreamEdge.sourceId)?.ports?.[upstreamEdge.outputPort] || [])
-          : [{ json: triggerPayload }];
 
         const resolvedRawParams = resolveNodeParams(node.params ?? {}, {
           trigger: triggerPayload,
@@ -378,6 +399,7 @@ export class FlowExecutor {
           nodeId: node.id,
           params: parsedParams.data,
           inputItems,
+          inputPorts,
           signal: nodeController.signal,
           timeoutMs: nodeTimeoutMs,
           models: this._models,

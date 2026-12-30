@@ -626,6 +626,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       assert.deepEqual(observedCtxKeys, [
         "getInputItem",
         "getInputItems",
+        "getInputPorts",
         "logger",
         "models",
         "nodeId",

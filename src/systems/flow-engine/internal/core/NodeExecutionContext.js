@@ -15,12 +15,18 @@ export function createNodeExecutionContext({
   nodeId,
   params = {},
   inputItems = [],
+  inputPorts = null,
   signal,
   timeoutMs,
   models = null,
   workspace = null,
 }) {
   const safeItems = Object.freeze(Array.isArray(inputItems) ? [...inputItems] : []);
+  const safePorts = Object.freeze(
+    Array.isArray(inputPorts)
+      ? inputPorts.map((p) => Object.freeze(Array.isArray(p) ? [...p] : []))
+      : [safeItems]
+  );
   const safeParams = Object.freeze({ ...(params && typeof params === "object" ? params : {}) });
   const nodeLogger = baseLogger.child({ runId, userId, nodeId });
 
@@ -34,11 +40,18 @@ export function createNodeExecutionContext({
     logger: nodeLogger,
     models: models ?? null,
     workspace: workspace ?? null,
-    getInputItems() {
-      return safeItems;
+    getInputItems(inputIndex) {
+      if (inputIndex === undefined) {
+        return safeItems;
+      }
+      return safePorts[inputIndex] ?? Object.freeze([]);
     },
-    getInputItem(index = 0) {
-      return safeItems[index] ?? null;
+    getInputItem(index = 0, inputIndex) {
+      const items = inputIndex === undefined ? safeItems : (safePorts[inputIndex] ?? []);
+      return items[index] ?? null;
+    },
+    getInputPorts() {
+      return safePorts;
     },
   });
 }

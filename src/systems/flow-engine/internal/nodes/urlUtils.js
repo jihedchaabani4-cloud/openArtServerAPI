@@ -23,16 +23,25 @@ export function isPrivateOrLocalHostname(rawHost) {
     return true;
   }
 
-  // IPv6 unique local (fc00::/7 -> fc/fd), link-local (fe80::/10 -> fe8/fe9/fea/feb), or IPv4-mapped (::ffff:)
+  // IPv6 unique local (fc00::/7 -> fc/fd), link-local (fe80::/10 -> fe8..feb), multicast (ff00::/8),
+  // NAT64 (64:ff9b::/96, 64:ff9b:1::/48), IPv4-translated (::ffff:0:/96), IPv4-mapped (::ffff:),
+  // IPv4-compatible / unspecified-prefix (::/96 -> ::<hex> or ::<ipv4>), discard (100::/64)
   if (host.includes(":")) {
-    if (/^(fc|fd)/i.test(host) || /^fe[89ab]/i.test(host)) {
+    if (/^(fc|fd|ff)/i.test(host) || /^fe[89ab]/i.test(host)) {
       return true;
     }
-    const mappedV4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
+    if (/^64:ff9b(?::1)?:/i.test(host) || /^100::/i.test(host)) {
+      return true;
+    }
+    const mappedV4 = /^::(?:ffff:(?:0:)?)?(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
     if (mappedV4) {
       return isPrivateOrLocalHostname(mappedV4[1]);
     }
-    if (/^::ffff:[0-9a-f]{1,4}:[0-9a-f]{1,4}$/i.test(host)) {
+    // IPv4-mapped (::ffff:xxxx:xxxx), IPv4-translated (::ffff:0:xxxx:xxxx), or IPv4-compatible (::xxxx:xxxx)
+    if (
+      /^::ffff:(?:0:)?[0-9a-f]{1,4}:[0-9a-f]{1,4}$/i.test(host) ||
+      /^::[0-9a-f]{1,4}(?::[0-9a-f]{1,4})?$/i.test(host)
+    ) {
       return true;
     }
     return false;
@@ -46,11 +55,13 @@ export function isPrivateOrLocalHostname(rawHost) {
   // Standard dotted IPv4
   const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   if (ipv4Match) {
-    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
-    if (a === 0 || a === 10 || a === 127) return true;
+    const [a, b, c] = [Number(ipv4Match[1]), Number(ipv4Match[2]), Number(ipv4Match[3])];
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
     if (a === 169 && b === 254) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
+    if (a === 192 && b === 0 && c === 0) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
     return false;
   }

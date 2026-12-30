@@ -147,6 +147,27 @@ export class FlowManagerService {
       return options;
     };
 
+    const getAllActiveModelOptions = () => {
+      const cacheKey = "all";
+      if (catalogCache.has(cacheKey)) {
+        return catalogCache.get(cacheKey);
+      }
+      let options = [];
+      if (typeof this._models?.getCatalog === "function") {
+        const entries = this._models.getCatalog({ includeSystem: true }) || [];
+        options = entries
+          .filter((m) => (m.status || "active") === "active")
+          .map((m) => ({
+            value: m.id,
+            label: m.displayName || m.id,
+            domain: m.domain,
+            ...(m.description ? { description: m.description } : {}),
+          }));
+      }
+      catalogCache.set(cacheKey, options);
+      return options;
+    };
+
     return defs.map((def) => {
       const desc = structuredClone(def.description);
       if (Array.isArray(desc.properties)) {
@@ -164,6 +185,10 @@ export class FlowManagerService {
                 options: getModelOptionsForDomain(prop.modelDomain),
               };
             }
+            return {
+              ...prop,
+              options: getAllActiveModelOptions(),
+            };
           }
           return prop;
         });

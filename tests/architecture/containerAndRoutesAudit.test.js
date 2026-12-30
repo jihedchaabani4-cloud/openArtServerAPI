@@ -712,6 +712,19 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       ]
     );
 
+    const runModelNode = nodeTypes.find((n) => n.name === "models.run");
+    assert.ok(runModelNode, "container.flowEngine must expose models.run via listNodeTypes()");
+    assert.equal(runModelNode.visibility, "public");
+    assert.equal(runModelNode.layer, "base");
+    assert.deepEqual(
+      runModelNode.properties.map((p) => p.key),
+      ["model", "config"]
+    );
+    assert.ok(
+      Array.isArray(runModelNode.properties[0].options) && runModelNode.properties[0].options.length >= 100,
+      "models.run model property must dynamically hydrate >= 100 active models from #models/tools"
+    );
+
     assert.equal(
       nodeTypes.some((n) => n.name === "workspace.save_media"),
       false,

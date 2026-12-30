@@ -3,7 +3,7 @@
  *
  * Pure n8n v3.5-style Edit Fields (Set) node under Rule R21 (imports ONLY `#shared` and `../errors.js`):
  *   - Supports `mode: "manual"` (ordered `assignments[]` with optional type conversion + dot notation)
- *     and `mode: "raw"` (`jsonOutput` plain object with recursive expression values).
+ *     and `mode: "raw"` (`jsonOutput` plain object or JSON string with recursive expression values).
  *   - Supports `includeOtherFields` (`false` default — drops unmapped incoming fields like n8n),
  *     plus `include: "all" | "selected" | "except"` with `includeFields` / `excludeFields`.
  *   - Supports `options.dotNotation` (`true` default) and `options.ignoreConversionErrors` (`false` default).
@@ -14,12 +14,17 @@ import { FlowValidationError } from "../errors.js";
 
 export const DEFAULT_SET_TIMEOUT_MS = 5_000;
 export const MAX_SET_ASSIGNMENTS = 50;
+export const MAX_SET_JSON_BYTES = 256 * 1024;
 const MAX_DOT_DEPTH = 10;
 const MAX_JSON_DEPTH = 20;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function isPlainObject(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }
 
 function setOwnProp(target, key, value) {
@@ -51,6 +56,9 @@ function sanitizeValueRecursive(value, nodeId, depth = 0) {
     return value.map((item) => sanitizeValueRecursive(item, nodeId, depth + 1));
   }
   if (isPlainObject(value)) {
+    for (const ownKey of Object.getOwnPropertyNames(value)) {
+      assertSafeKey(ownKey, nodeId);
+    }
     const out = {};
     for (const [k, v] of Object.entries(value)) {
       assertSafeKey(k, nodeId);
@@ -58,7 +66,51 @@ function sanitizeValueRecursive(value, nodeId, depth = 0) {
     }
     return out;
   }
+  if (value !== null && typeof value === "object") {
+    for (const ownKey of Object.getOwnPropertyNames(value)) {
+      assertSafeKey(ownKey, nodeId);
+    }
+    try {
+      return structuredClone(value);
+    } catch {
+      throw new FlowValidationError("core.set value is not cloneable", {
+        code: "FLOW_NODE_PARAMS_INVALID",
+        nodeId,
+      });
+    }
+  }
   return value;
+}
+
+function parseAndSanitizeRawJsonOutput(rawOutput, nodeId = null) {
+  let candidate = rawOutput;
+  if (typeof candidate === "string") {
+    const rawBytes = Buffer.byteLength(candidate, "utf8");
+    if (rawBytes > MAX_SET_JSON_BYTES) {
+      throw new FlowValidationError(
+        `jsonOutput exceeds maximum size of ${MAX_SET_JSON_BYTES} UTF-8 bytes (got ${rawBytes})`,
+        { code: "FLOW_NODE_PARAMS_INVALID", nodeId }
+      );
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(candidate);
+    } catch {
+      throw new FlowValidationError("jsonOutput string must be valid JSON representing a plain object", {
+        code: "FLOW_NODE_PARAMS_INVALID",
+        nodeId,
+      });
+    }
+    candidate = parsed;
+  }
+  if (!isPlainObject(candidate)) {
+    throw new FlowValidationError('mode "raw" requires a jsonOutput plain object or JSON object string', {
+      code: "FLOW_NODE_PARAMS_INVALID",
+      nodeId,
+    });
+  }
+  // Strictly outside JSON.parse try/catch so prototype-key and depth errors are never masked
+  return sanitizeValueRecursive(candidate, nodeId, 0);
 }
 
 function coerceAssignmentValue(value, type, { ignoreConversionErrors, fieldName, nodeId }) {
@@ -108,6 +160,13 @@ function coerceAssignmentValue(value, type, { ignoreConversionErrors, fieldName,
     case "object": {
       if (isPlainObject(value)) return sanitizeValueRecursive(value, nodeId);
       if (typeof value === "string") {
+        const rawBytes = Buffer.byteLength(value, "utf8");
+        if (rawBytes > MAX_SET_JSON_BYTES) {
+          throw new FlowValidationError(
+            `Field "${fieldName}" JSON string exceeds maximum size of ${MAX_SET_JSON_BYTES} UTF-8 bytes (got ${rawBytes})`,
+            { code: "FLOW_NODE_PARAMS_INVALID", nodeId }
+          );
+        }
         let parsed;
         try {
           parsed = JSON.parse(value);
@@ -121,6 +180,13 @@ function coerceAssignmentValue(value, type, { ignoreConversionErrors, fieldName,
     case "array": {
       if (Array.isArray(value)) return sanitizeValueRecursive(value, nodeId);
       if (typeof value === "string") {
+        const rawBytes = Buffer.byteLength(value, "utf8");
+        if (rawBytes > MAX_SET_JSON_BYTES) {
+          throw new FlowValidationError(
+            `Field "${fieldName}" JSON string exceeds maximum size of ${MAX_SET_JSON_BYTES} UTF-8 bytes (got ${rawBytes})`,
+            { code: "FLOW_NODE_PARAMS_INVALID", nodeId }
+          );
+        }
         let parsed;
         try {
           parsed = JSON.parse(value);
@@ -210,8 +276,14 @@ const SetOptionsSchema = z
   .strict()
   .default({ dotNotation: true, ignoreConversionErrors: false });
 
+// Preserve raw plain objects (including own `__proto__` keys) rather than letting `z.record` strip them silently
+const PlainObjectSchema = z.custom((value) => isPlainObject(value), {
+  message: "jsonOutput must be a plain JSON object or JSON string",
+});
+
 export const setNode = {
   defaultTimeoutMs: DEFAULT_SET_TIMEOUT_MS,
+  runPerItem: true,
 
   description: {
     name: "core.set",
@@ -299,7 +371,7 @@ export const setNode = {
         .array(AssignmentSchema)
         .max(MAX_SET_ASSIGNMENTS, `assignments must contain at most ${MAX_SET_ASSIGNMENTS} entries`)
         .optional(),
-      jsonOutput: z.record(z.string(), z.unknown()).optional(),
+      jsonOutput: z.union([PlainObjectSchema, z.string()]).optional(),
       includeOtherFields: z.boolean().default(false),
       include: z.enum(["all", "selected", "except"]).default("all"),
       includeFields: z.array(z.string().trim().min(1).max(128)).max(MAX_SET_ASSIGNMENTS).optional(),
@@ -318,12 +390,26 @@ export const setNode = {
           });
         }
       } else if (val.mode === "raw") {
-        if (!isPlainObject(val.jsonOutput)) {
+        if (val.jsonOutput === undefined) {
           ctx.addIssue({
             code: "custom",
             path: ["jsonOutput"],
-            message: 'mode "raw" requires a jsonOutput plain object',
+            message: 'mode "raw" requires a jsonOutput plain object or JSON object string',
           });
+        } else {
+          try {
+            parseAndSanitizeRawJsonOutput(val.jsonOutput, null);
+          } catch (err) {
+            if (err instanceof FlowValidationError) {
+              ctx.addIssue({
+                code: "custom",
+                path: ["jsonOutput"],
+                message: err.message,
+              });
+            } else {
+              throw err;
+            }
+          }
         }
       }
 
@@ -380,7 +466,7 @@ export const setNode = {
         });
       }
     } else {
-      const sanitized = sanitizeValueRecursive(jsonOutput, ctx.nodeId);
+      const sanitized = parseAndSanitizeRawJsonOutput(jsonOutput, ctx.nodeId);
       for (const [k, v] of Object.entries(sanitized)) {
         setOwnProp(output, k, v);
       }

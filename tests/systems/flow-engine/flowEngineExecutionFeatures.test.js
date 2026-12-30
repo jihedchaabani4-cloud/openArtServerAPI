@@ -1,0 +1,1172 @@
+/**
+ * Public-seam tests for P0 n8n-aligned Flow Engine execution upgrades:
+ *   1. Zero-eval expression language upgrades (integer array indexing, string `.length`,
+ *      `$itemIndex`, `$now`, `$today`, `$input`, inline `??` coalescing, paired-item
+ *      `$node["id"].json` alignment, non-plain literal param preservation).
+ *   2. n8n node-level execution settings (`FlowNodeSchema.strict()`, `disabled`, `onError`,
+ *      `alwaysOutputData`, `executeOnce`).
+ *   3. Clean zero-item handling (no phantom `{}` on `core.if` / `core.switch`) & multi-item
+ *      terminal `finalOutput`.
+ *   4. Static graph connection validation (`FLOW_INVALID_OUTPUT_PORT`, `FLOW_INVALID_INPUT_PORT`,
+ *      `FLOW_DUPLICATE_CONNECTION`).
+ *
+ * Strictly obeys ADR-0020 / Rule R20:
+ *   - Imports ONLY `#flow-engine/tools`, `node:*`, and `tests/helpers/*`.
+ *   - Zero `internal/**`, zero `src/container.js`, zero `fs` reads.
+ */
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { FlowValidationError, FlowForbiddenNodeError } from "#flow-engine/tools";
+import { createTestFlowEngine, createFakeClock } from "../../helpers/flowEngineFakes.js";
+
+const emitListNode = {
+  description: {
+    name: "test.emit_list",
+    version: 1,
+    visibility: "public",
+    displayName: "Emit List",
+  },
+  paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+  async execute(ctx) {
+    return {
+      kind: "output",
+      outputs: [(ctx.params.items || []).map((json) => ({ json }))],
+    };
+  },
+};
+
+const collectAllNode = {
+  description: {
+    name: "test.collect_all",
+    version: 1,
+    visibility: "public",
+    displayName: "Collect All",
+  },
+  paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+  async execute(ctx) {
+    return {
+      kind: "output",
+      outputs: [[{ json: { items: ctx.getInputItems().map((it) => it.json) } }]],
+    };
+  },
+};
+
+const emptyOutputNode = {
+  description: {
+    name: "test.empty_out",
+    version: 1,
+    visibility: "public",
+    displayName: "Empty Output",
+  },
+  paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+  async execute() {
+    return { kind: "output", outputs: [[]] };
+  },
+};
+
+describe("System 7: Flow Engine — P0 n8n-Aligned Execution & Expression Upgrades", () => {
+  describe("1. Zero-eval expression language upgrades", () => {
+    it("supports integer bracket & dot array indexing and string .length while rejecting string brackets and invalid indices", async () => {
+      const { engine } = createTestFlowEngine();
+
+      const res = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_prep",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "raw",
+                jsonOutput: {
+                  images: ["https://cdn/1.png", "https://cdn/2.png"],
+                },
+              },
+            },
+            {
+              id: "n_out",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                assignments: [
+                  { name: "firstBracket", value: "{{ $trigger.items[0] }}" },
+                  { name: "nestedMatrix", value: "{{ $trigger.matrix[1][0] }}" },
+                  { name: "dotIndex", value: "{{ $trigger.items.1 }}" },
+                  { name: "dotObjectProp", value: "{{ $trigger.objs.0.url }}" },
+                  { name: "nodeArrayIndex", value: '{{ $node["n_prep"].json.images[1] }}' },
+                  { name: "titleLen", value: "{{ $trigger.title.length }}" },
+                  { name: "arrLen", value: "{{ $trigger.items.length }}" },
+                ],
+              },
+            },
+          ],
+          connections: {
+            n_prep: { main: [[{ node: "n_out", type: "main", index: 0 }]] },
+          },
+        },
+        input: {
+          items: ["alpha", "beta"],
+          matrix: [
+            [10, 20],
+            [30, 40],
+          ],
+          objs: [{ url: "https://cdn/a.png" }],
+          title: "OpenArt",
+        },
+      });
+
+      assert.equal(res.status, "completed");
+      assert.deepEqual(res.finalOutput.n_out, {
+        firstBracket: "alpha",
+        nestedMatrix: 30,
+        dotIndex: "beta",
+        dotObjectProp: "https://cdn/a.png",
+        nodeArrayIndex: "https://cdn/2.png",
+        titleLen: 7,
+        arrLen: 2,
+      });
+
+      // Out-of-bounds fails with EXPRESSION_VALUE_MISSING under allowMissingValues: false
+      const oobRes = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n1", type: "core.text", typeVersion: 1, params: { text: "{{ $trigger.items[5] }}" } },
+          ],
+          connections: {},
+        },
+        input: { items: ["only-one"] },
+      });
+      assert.equal(oobRes.status, "failed");
+      assert.equal(oobRes.errorSummary.code, "EXPRESSION_VALUE_MISSING");
+
+      // String methods must remain blocked (never exposed)
+      const strMethod = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n1", type: "core.text", typeVersion: 1, params: { text: "{{ $trigger.title.toUpperCase }}" } },
+          ],
+          connections: {},
+        },
+        input: { title: "hello" },
+      });
+      assert.equal(strMethod.status, "failed");
+      assert.equal(strMethod.errorSummary.code, "EXPRESSION_VALUE_MISSING");
+
+      // Invalid bracket / index syntax rejected statically
+      for (const badExpr of [
+        '{{ $trigger["a"] }}',
+        "{{ $trigger.items[-1] }}",
+        "{{ $trigger.items[1.5] }}",
+        "{{ $trigger.items[foo] }}",
+        "{{ $trigger.items[] }}",
+        "{{ $trigger.items.0abc }}",
+      ]) {
+        await assert.rejects(
+          () =>
+            engine.validateFlow({
+              flow: {
+                schemaVersion: 1,
+                nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: badExpr } }],
+                connections: {},
+              },
+            }),
+          (err) => err instanceof FlowValidationError && err.code === "EXPRESSION_SYNTAX_ERROR",
+          `Expected EXPRESSION_SYNTAX_ERROR for ${badExpr}`
+        );
+      }
+    });
+
+    it("supports $itemIndex, deterministic $now / $today, $input selectors, and paired-item $node['id'].json alignment", async () => {
+      const fixedClock = createFakeClock(Date.parse("2026-07-15T14:32:10.000Z"));
+      const { engine } = createTestFlowEngine({
+        clock: fixedClock,
+        extraNodes: [emitListNode, collectAllNode],
+      });
+
+      const res = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_cfg",
+              type: "core.set",
+              typeVersion: 1,
+              params: { mode: "raw", jsonOutput: { env: "prod" } },
+            },
+            {
+              id: "n_src",
+              type: "test.emit_list",
+              typeVersion: 1,
+              params: {
+                items: [
+                  { id: "a", tag: "first-tag" },
+                  { id: "b", tag: "second-tag" },
+                  { id: "c", tag: "third-tag" },
+                ],
+              },
+            },
+            {
+              id: "n_transform",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                assignments: [
+                  { name: "idx", value: "{{ $itemIndex }}" },
+                  { name: "now", value: "{{ $now }}" },
+                  { name: "today", value: "{{ $today }}" },
+                  { name: "currentId", value: "{{ $input.item.json.id }}" },
+                  { name: "firstId", value: "{{ $input.first.json.id }}" },
+                  { name: "lastId", value: "{{ $input.last.json.id }}" },
+                  { name: "secondId", value: "{{ $input.all[1].json.id }}" },
+                  { name: "total", value: "{{ $input.length }}" },
+                  // Paired-item alignment with multi-item n_src AND fallback to single-item n_cfg!
+                  { name: "pairedTag", value: '{{ $node["n_src"].json.tag }}' },
+                  { name: "sharedEnv", value: '{{ $node["n_cfg"].json.env }}' },
+                ],
+              },
+            },
+          ],
+          connections: {
+            n_cfg: { main: [[{ node: "n_src", type: "main", index: 0 }]] },
+            n_src: { main: [[{ node: "n_transform", type: "main", index: 0 }]] },
+          },
+        },
+        input: {},
+      });
+
+      assert.equal(res.status, "completed");
+      // Terminal multi-item output returns full array (Upgrade 3!)
+      assert.ok(Array.isArray(res.finalOutput.n_transform));
+      assert.equal(res.finalOutput.n_transform.length, 3);
+      assert.deepEqual(res.finalOutput.n_transform, [
+        {
+          idx: 0,
+          now: "2026-07-15T14:32:10.000Z",
+          today: "2026-07-15T00:00:00.000Z",
+          currentId: "a",
+          firstId: "a",
+          lastId: "c",
+          secondId: "b",
+          total: 3,
+          pairedTag: "first-tag",
+          sharedEnv: "prod",
+        },
+        {
+          idx: 1,
+          now: "2026-07-15T14:32:10.000Z",
+          today: "2026-07-15T00:00:00.000Z",
+          currentId: "b",
+          firstId: "a",
+          lastId: "c",
+          secondId: "b",
+          total: 3,
+          pairedTag: "second-tag",
+          sharedEnv: "prod",
+        },
+        {
+          idx: 2,
+          now: "2026-07-15T14:32:10.000Z",
+          today: "2026-07-15T00:00:00.000Z",
+          currentId: "c",
+          firstId: "a",
+          lastId: "c",
+          secondId: "b",
+          total: 3,
+          pairedTag: "third-tag",
+          sharedEnv: "prod",
+        },
+      ]);
+
+      // Reject invalid/bare $input & function call forms
+      for (const badExpr of [
+        "{{ $input }}",
+        "{{ $input.item }}",
+        "{{ $input.item.json }}",
+        "{{ $input.first() }}",
+        "{{ $input.last.json }}",
+        "{{ $input.all[0] }}",
+        "{{ $input.all[0].json }}",
+        "{{ $itemIndex.foo }}",
+        "{{ $now.foo }}",
+      ]) {
+        await assert.rejects(
+          () =>
+            engine.validateFlow({
+              flow: {
+                schemaVersion: 1,
+                nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: badExpr } }],
+                connections: {},
+              },
+            }),
+          (err) => err instanceof FlowValidationError && err.code === "EXPRESSION_SYNTAX_ERROR",
+          `Expected EXPRESSION_SYNTAX_ERROR for ${badExpr}`
+        );
+      }
+    });
+
+    it("supports inline ?? nullish coalescing with native literals, chained fallbacks, and static node-ref checks across all operands", async () => {
+      const { engine } = createTestFlowEngine();
+
+      const res = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_set",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                assignments: [
+                  { name: "missingStr", value: '{{ $trigger.missing ?? "default-str" }}' },
+                  { name: "singleQuote", value: "{{ $trigger.nullVal ?? 'single-str' }}" },
+                  { name: "keepZero", value: "{{ $trigger.zero ?? 99 }}" },
+                  { name: "keepFalse", value: "{{ $trigger.flag ?? true }}" },
+                  { name: "keepEmpty", value: '{{ $trigger.empty ?? "non-empty" }}' },
+                  { name: "negFloat", value: "{{ $trigger.missing ?? -3.5 }}" },
+                  { name: "nullLiteral", value: "{{ $trigger.missing ?? null }}" },
+                  { name: "oobFallback", value: '{{ $trigger.arr[9] ?? "oob-default" }}' },
+                  { name: "chain", value: '{{ $trigger.a ?? $trigger.b ?? $trigger.c ?? "last" }}' },
+                  { name: "mixed", value: 'Hello {{ $trigger.user ?? "guest" }}!' },
+                ],
+              },
+            },
+          ],
+          connections: {},
+        },
+        input: {
+          nullVal: null,
+          zero: 0,
+          flag: false,
+          empty: "",
+          arr: ["x"],
+          c: "from-c",
+        },
+      });
+
+      assert.equal(res.status, "completed");
+      assert.deepEqual(res.finalOutput.n_set, {
+        missingStr: "default-str",
+        singleQuote: "single-str",
+        keepZero: 0,
+        keepFalse: false,
+        keepEmpty: "",
+        negFloat: -3.5,
+        nullLiteral: null,
+        oobFallback: "oob-default",
+        chain: "from-c",
+        mixed: "Hello guest!",
+      });
+
+      // Final missing operand still fails with EXPRESSION_VALUE_MISSING
+      const allMissing = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n1", type: "core.text", typeVersion: 1, params: { text: "{{ $trigger.a ?? $trigger.b }}" } },
+          ],
+          connections: {},
+        },
+        input: {},
+      });
+      assert.equal(allMissing.status, "failed");
+      assert.equal(allMissing.errorSummary.code, "EXPRESSION_VALUE_MISSING");
+
+      // Static validation catches unknown & forward $node references inside fallback branches of ??
+      await assert.rejects(
+        () =>
+          engine.validateFlow({
+            flow: {
+              schemaVersion: 1,
+              nodes: [
+                {
+                  id: "n1",
+                  type: "core.text",
+                  typeVersion: 1,
+                  params: { text: '{{ $trigger.a ?? $node["ghost"].json.x }}' },
+                },
+              ],
+              connections: {},
+            },
+          }),
+        (err) => err instanceof FlowValidationError && err.code === "UNKNOWN_NODE_REFERENCE"
+      );
+
+      await assert.rejects(
+        () =>
+          engine.validateFlow({
+            flow: {
+              schemaVersion: 1,
+              nodes: [
+                {
+                  id: "n1",
+                  type: "core.text",
+                  typeVersion: 1,
+                  params: { text: '{{ $trigger.a ?? $node["n2"].json.text }}' },
+                },
+                { id: "n2", type: "core.text", typeVersion: 1, params: { text: "later" } },
+              ],
+              connections: { n1: { main: [[{ node: "n2", type: "main", index: 0 }]] } },
+            },
+          }),
+        (err) => err instanceof FlowValidationError && err.code === "FORWARD_REFERENCE_FORBIDDEN"
+      );
+    });
+
+    it("preserves non-plain literal objects (Date) inside node.params without turning them into {}", async () => {
+      const { engine } = createTestFlowEngine();
+      const literalDate = new Date("2026-08-01T00:00:00.000Z");
+
+      const res = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_set",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "raw",
+                jsonOutput: { createdAt: literalDate, label: "ok" },
+              },
+            },
+          ],
+          connections: {},
+        },
+        input: {},
+      });
+
+      assert.equal(res.status, "completed");
+      assert.ok(res.finalOutput.n_set.createdAt instanceof Date);
+      assert.equal(res.finalOutput.n_set.createdAt.toISOString(), literalDate.toISOString());
+    });
+  });
+
+  describe("2. n8n node-level execution settings (strict schema, disabled, onError, alwaysOutputData, executeOnce)", () => {
+    it("rejects unknown typo keys on node objects via FlowNodeSchema.strict()", async () => {
+      const { engine } = createTestFlowEngine();
+      await assert.rejects(
+        () =>
+          engine.validateFlow({
+            flow: {
+              schemaVersion: 1,
+              nodes: [
+                {
+                  id: "n1",
+                  type: "core.text",
+                  typeVersion: 1,
+                  params: { text: "hi" },
+                  disabld: true,
+                },
+              ],
+              connections: {},
+            },
+          }),
+        (err) => err instanceof FlowValidationError && err.code === "FLOW_SCHEMA_INVALID"
+      );
+    });
+
+    it("bypasses disabled nodes, records status 'skipped', and passes incoming data unchanged to downstream", async () => {
+      let sideEffectRan = false;
+      const failIfExecutedNode = {
+        description: {
+          name: "test.boom_if_run",
+          version: 1,
+          visibility: "public",
+          displayName: "Boom If Run",
+          outputs: [{ key: "main", type: "main", displayName: "Out" }],
+        },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute() {
+          sideEffectRan = true;
+          throw new Error("Disabled node must NEVER execute");
+        },
+      };
+
+      const { engine } = createTestFlowEngine({ extraNodes: [failIfExecutedNode] });
+      const res = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_seed",
+              type: "core.set",
+              typeVersion: 1,
+              params: { mode: "raw", jsonOutput: { msg: "passed-through" } },
+            },
+            {
+              id: "n_disabled",
+              type: "test.boom_if_run",
+              typeVersion: 1,
+              disabled: true,
+              onError: "continueErrorOutput",
+              params: { bad: "{{ $trigger.missingDoesNotEvenResolve }}" },
+            },
+            {
+              id: "n_after",
+              type: "core.text",
+              typeVersion: 1,
+              params: { text: "got:{{ $json.msg }}" },
+            },
+            {
+              id: "n_err_port",
+              type: "core.text",
+              typeVersion: 1,
+              params: { text: "err-must-skip" },
+            },
+          ],
+          connections: {
+            n_seed: { main: [[{ node: "n_disabled", type: "main", index: 0 }]] },
+            n_disabled: {
+              main: [
+                [{ node: "n_after", type: "main", index: 0 }],
+                [{ node: "n_err_port", type: "main", index: 0 }],
+              ],
+            },
+          },
+        },
+        input: {},
+      });
+
+      assert.equal(res.status, "completed");
+      assert.equal(sideEffectRan, false);
+      assert.equal(res.nodeSummaries.n_disabled.status, "skipped");
+      assert.equal(res.nodeSummaries.n_err_port.status, "skipped");
+      assert.deepEqual(res.finalOutput, { n_after: { text: "got:passed-through" } });
+    });
+
+    it("supports onError: 'continueRegularOutput' in both single-item and runPerItem modes", async () => {
+      const { engine } = createTestFlowEngine({ extraNodes: [emitListNode, collectAllNode] });
+
+      // Single-item operational error continues on port 0 with { error }
+      const singleRes = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_fail",
+              type: "core.text",
+              typeVersion: 1,
+              onError: "continueRegularOutput",
+              params: { text: "{{ $trigger.missingKey }}" },
+            },
+            {
+              id: "n_after",
+              type: "core.text",
+              typeVersion: 1,
+              params: { text: "recovered:{{ $json.error.code }}" },
+            },
+          ],
+          connections: {
+            n_fail: { main: [[{ node: "n_after", type: "main", index: 0 }]] },
+          },
+        },
+        input: {},
+      });
+
+      assert.equal(singleRes.status, "completed");
+      assert.equal(singleRes.nodeSummaries.n_fail.status, "completed");
+      assert.equal(singleRes.nodeSummaries.n_fail.error.code, "EXPRESSION_VALUE_MISSING");
+      assert.deepEqual(singleRes.finalOutput, { n_after: { text: "recovered:EXPRESSION_VALUE_MISSING" } });
+
+      // runPerItem mixed batch: item 0 succeeds, item 1 fails type conversion, item 2 succeeds
+      const batchRes = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_src",
+              type: "test.emit_list",
+              typeVersion: 1,
+              params: { items: [{ v: "10" }, { v: "bad-num" }, { v: "30" }] },
+            },
+            {
+              id: "n_set",
+              type: "core.set",
+              typeVersion: 1,
+              onError: "continueRegularOutput",
+              params: {
+                mode: "manual",
+                assignments: [{ name: "num", value: "{{ $json.v }}", type: "number" }],
+              },
+            },
+          ],
+          connections: {
+            n_src: { main: [[{ node: "n_set", type: "main", index: 0 }]] },
+          },
+        },
+        input: {},
+      });
+
+      assert.equal(batchRes.status, "completed");
+      assert.equal(batchRes.finalOutput.n_set.length, 3);
+      assert.deepEqual(batchRes.finalOutput.n_set[0], { num: 10 });
+      assert.equal(batchRes.finalOutput.n_set[1].error.code, "FLOW_SET_TYPE_CONVERSION_FAILED");
+      assert.deepEqual(batchRes.finalOutput.n_set[2], { num: 30 });
+    });
+
+    it("supports onError: 'continueErrorOutput' (single-item, core.if port 2, and runPerItem split) and NEVER catches forbidden/timeout/stop errors", async () => {
+      const slowNode = {
+        description: {
+          name: "test.slow",
+          version: 1,
+          visibility: "public",
+          displayName: "Slow Node",
+          outputs: [{ key: "main", type: "main", displayName: "Out" }],
+        },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute(ctx) {
+          await new Promise((resolve) => {
+            const t = setTimeout(resolve, ctx.params.delayMs ?? 500);
+            ctx.signal.addEventListener("abort", () => {
+              clearTimeout(t);
+              resolve();
+            });
+          });
+          return { kind: "output", outputs: [[{ json: { ok: true } }]] };
+        },
+      };
+
+      const { engine } = createTestFlowEngine({ extraNodes: [emitListNode, collectAllNode, slowNode] });
+
+      // 1. Single-item 1-output node: success -> port 0 active, error port 1 skipped; failure -> port 0 skipped, error port 1 active
+      const makeSingleErrorPortFlow = (input) =>
+        engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_op",
+                type: "core.text",
+                typeVersion: 1,
+                onError: "continueErrorOutput",
+                params: { text: "{{ $trigger.val }}" },
+              },
+              { id: "n_ok", type: "core.text", typeVersion: 1, params: { text: "ok:{{ $json.text }}" } },
+              { id: "n_err", type: "core.text", typeVersion: 1, params: { text: "err:{{ $json.error.code }}" } },
+            ],
+            connections: {
+              n_op: {
+                main: [
+                  [{ node: "n_ok", type: "main", index: 0 }],
+                  [{ node: "n_err", type: "main", index: 0 }],
+                ],
+              },
+            },
+          },
+          input,
+        });
+
+      const okCase = await makeSingleErrorPortFlow({ val: "hello" });
+      assert.equal(okCase.status, "completed");
+      assert.deepEqual(okCase.finalOutput, { n_ok: { text: "ok:hello" } });
+      assert.equal(okCase.nodeSummaries.n_err.status, "skipped");
+
+      const errCase = await makeSingleErrorPortFlow({});
+      assert.equal(errCase.status, "completed");
+      assert.deepEqual(errCase.finalOutput, { n_err: { text: "err:EXPRESSION_VALUE_MISSING" } });
+      assert.equal(errCase.nodeSummaries.n_ok.status, "skipped");
+
+      // 2. 2-output core.if with onError: 'continueErrorOutput' -> error routes to port 2
+      const ifErrRes = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_if",
+              type: "core.if",
+              typeVersion: 1,
+              onError: "continueErrorOutput",
+              params: { conditions: [] }, // triggers FLOW_NODE_PARAMS_INVALID
+            },
+            { id: "n_true", type: "core.text", typeVersion: 1, params: { text: "t" } },
+            { id: "n_false", type: "core.text", typeVersion: 1, params: { text: "f" } },
+            { id: "n_err", type: "core.text", typeVersion: 1, params: { text: "if-err:{{ $json.error.code }}" } },
+          ],
+          connections: {
+            n_if: {
+              main: [
+                [{ node: "n_true", type: "main", index: 0 }],
+                [{ node: "n_false", type: "main", index: 0 }],
+                [{ node: "n_err", type: "main", index: 0 }],
+              ],
+            },
+          },
+        },
+        input: {},
+      });
+      assert.equal(ifErrRes.status, "completed");
+      assert.deepEqual(ifErrRes.finalOutput, { n_err: { text: "if-err:FLOW_NODE_PARAMS_INVALID" } });
+      assert.equal(ifErrRes.nodeSummaries.n_true.status, "skipped");
+      assert.equal(ifErrRes.nodeSummaries.n_false.status, "skipped");
+
+      // 3. runPerItem split: valid items -> port 0, failed item -> error port 1
+      const splitErrRes = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_src",
+              type: "test.emit_list",
+              typeVersion: 1,
+              params: { items: [{ v: "1" }, { v: "nope" }, { v: "3" }] },
+            },
+            {
+              id: "n_set",
+              type: "core.set",
+              typeVersion: 1,
+              onError: "continueErrorOutput",
+              params: {
+                mode: "manual",
+                assignments: [{ name: "n", value: "{{ $json.v }}", type: "number" }],
+              },
+            },
+            { id: "n_ok_col", type: "test.collect_all", typeVersion: 1, params: {} },
+            { id: "n_err_col", type: "test.collect_all", typeVersion: 1, params: {} },
+          ],
+          connections: {
+            n_src: { main: [[{ node: "n_set", type: "main", index: 0 }]] },
+            n_set: {
+              main: [
+                [{ node: "n_ok_col", type: "main", index: 0 }],
+                [{ node: "n_err_col", type: "main", index: 0 }],
+              ],
+            },
+          },
+        },
+        input: {},
+      });
+      assert.equal(splitErrRes.status, "completed");
+      assert.deepEqual(splitErrRes.finalOutput.n_ok_col.items, [{ n: 1 }, { n: 3 }]);
+      assert.equal(splitErrRes.finalOutput.n_err_col.items.length, 1);
+      assert.equal(splitErrRes.finalOutput.n_err_col.items[0].error.code, "FLOW_SET_TYPE_CONVERSION_FAILED");
+
+      // 4. Security invariant: FLOW_FORBIDDEN_NODE is NEVER bypassed by onError
+      await assert.rejects(
+        () =>
+          engine.runFlow({
+            allowSystemNodes: false,
+            flow: {
+              schemaVersion: 1,
+              nodes: [
+                {
+                  id: "n_sys",
+                  type: "workspace.save_media",
+                  typeVersion: 1,
+                  onError: "continueRegularOutput",
+                  params: { url: "https://example.com/a.png", projectId: "p1" },
+                },
+              ],
+              connections: {},
+            },
+            input: {},
+          }),
+        (err) => err instanceof FlowForbiddenNodeError && err.code === "FLOW_FORBIDDEN_NODE"
+      );
+
+      // 5. Run budget invariant: FLOW_RUN_TIMEOUT (via external AbortSignal) is NEVER swallowed by onError
+      const ac = new AbortController();
+      setTimeout(() => ac.abort(), 30);
+      const runTimeoutRes = await engine.runFlow({
+        signal: ac.signal,
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_slow",
+              type: "test.slow",
+              typeVersion: 1,
+              onError: "continueRegularOutput",
+              params: { delayMs: 2000 },
+            },
+          ],
+          connections: {},
+        },
+        input: {},
+      });
+      assert.equal(runTimeoutRes.status, "failed");
+      assert.equal(runTimeoutRes.errorSummary.code, "FLOW_RUN_TIMEOUT");
+    });
+
+    it("supports alwaysOutputData (without overriding error port routing) and executeOnce on runPerItem nodes", async () => {
+      const { engine } = createTestFlowEngine({ extraNodes: [emitListNode, emptyOutputNode] });
+
+      // alwaysOutputData: true emits [{ json: {} }] when output port 0 is empty so downstream runs
+      const alwaysRes = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n_l", type: "test.emit_list", typeVersion: 1, params: { items: [{ id: 1 }] } },
+            { id: "n_r", type: "test.emit_list", typeVersion: 1, params: { items: [{ id: 2 }] } },
+            {
+              id: "n_merge",
+              type: "core.merge",
+              typeVersion: 1,
+              alwaysOutputData: true,
+              params: {
+                mode: "combine",
+                combineBy: "combineByFields",
+                joinMode: "keepMatches",
+                mergeByFields: [{ field1: "id", field2: "id" }],
+              },
+            },
+            { id: "n_after", type: "core.text", typeVersion: 1, params: { text: "continued" } },
+          ],
+          connections: {
+            n_l: { main: [[{ node: "n_merge", type: "main", index: 0 }]] },
+            n_r: { main: [[{ node: "n_merge", type: "main", index: 1 }]] },
+            n_merge: { main: [[{ node: "n_after", type: "main", index: 0 }]] },
+          },
+        },
+        input: {},
+      });
+      assert.equal(alwaysRes.status, "completed");
+      assert.deepEqual(alwaysRes.finalOutput, { n_after: { text: "continued" } });
+
+      // alwaysOutputData: true must NOT synthesize {} on port 0 when error routed to error port
+      const alwaysWithErr = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_op",
+              type: "core.text",
+              typeVersion: 1,
+              onError: "continueErrorOutput",
+              alwaysOutputData: true,
+              params: { text: "{{ $trigger.missing }}" },
+            },
+            { id: "n_ok", type: "core.text", typeVersion: 1, params: { text: "should-skip" } },
+            { id: "n_err", type: "core.text", typeVersion: 1, params: { text: "err:{{ $json.error.code }}" } },
+          ],
+          connections: {
+            n_op: {
+              main: [
+                [{ node: "n_ok", type: "main", index: 0 }],
+                [{ node: "n_err", type: "main", index: 0 }],
+              ],
+            },
+          },
+        },
+        input: {},
+      });
+      assert.equal(alwaysWithErr.status, "completed");
+      assert.equal(alwaysWithErr.nodeSummaries.n_ok.status, "skipped");
+      assert.deepEqual(alwaysWithErr.finalOutput, { n_err: { text: "err:EXPRESSION_VALUE_MISSING" } });
+
+      // alwaysOutputData: true on core.if(false) must NOT inject {} into port 0 when port 1 already has output
+      const ifFalseAlways = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_if",
+              type: "core.if",
+              typeVersion: 1,
+              alwaysOutputData: true,
+              params: { conditions: [{ leftValue: "{{ $trigger.ok }}", operator: "equals", rightValue: true }] },
+            },
+            { id: "n_true", type: "core.text", typeVersion: 1, params: { text: "branch-true" } },
+            { id: "n_false", type: "core.text", typeVersion: 1, params: { text: "branch-false" } },
+          ],
+          connections: {
+            n_if: {
+              main: [
+                [{ node: "n_true", type: "main", index: 0 }],
+                [{ node: "n_false", type: "main", index: 0 }],
+              ],
+            },
+          },
+        },
+        input: { ok: false },
+      });
+      assert.equal(ifFalseAlways.status, "completed");
+      assert.equal(ifFalseAlways.nodeSummaries.n_true.status, "skipped");
+      assert.equal(ifFalseAlways.nodeSummaries.n_false.status, "completed");
+      assert.deepEqual(ifFalseAlways.finalOutput, { n_false: { text: "branch-false" } });
+
+      // alwaysOutputData: true on core.if receiving 0 items (ALL standard ports empty) injects {} on port 0
+      const ifZeroAlways = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n_empty", type: "test.empty_out", typeVersion: 1, params: {} },
+            {
+              id: "n_if",
+              type: "core.if",
+              typeVersion: 1,
+              alwaysOutputData: true,
+              params: { conditions: [{ leftValue: 1, operator: "equals", rightValue: 1 }] },
+            },
+            { id: "n_true", type: "core.text", typeVersion: 1, params: { text: "always-emitted" } },
+            { id: "n_false", type: "core.text", typeVersion: 1, params: { text: "branch-false" } },
+          ],
+          connections: {
+            n_empty: { main: [[{ node: "n_if", type: "main", index: 0 }]] },
+            n_if: {
+              main: [
+                [{ node: "n_true", type: "main", index: 0 }],
+                [{ node: "n_false", type: "main", index: 0 }],
+              ],
+            },
+          },
+        },
+        input: {},
+      });
+      assert.equal(ifZeroAlways.status, "completed");
+      assert.equal(ifZeroAlways.nodeSummaries.n_true.status, "completed");
+      assert.equal(ifZeroAlways.nodeSummaries.n_false.status, "skipped");
+      assert.deepEqual(ifZeroAlways.finalOutput, { n_true: { text: "always-emitted" } });
+
+      // executeOnce: true runs runPerItem core.set ONCE using item 0 only
+      const onceRes = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_src",
+              type: "test.emit_list",
+              typeVersion: 1,
+              params: { items: [{ id: 1 }, { id: 2 }, { id: 3 }] },
+            },
+            {
+              id: "n_set",
+              type: "core.set",
+              typeVersion: 1,
+              executeOnce: true,
+              params: {
+                mode: "manual",
+                assignments: [{ name: "only", value: "{{ $json.id }}" }],
+              },
+            },
+          ],
+          connections: {
+            n_src: { main: [[{ node: "n_set", type: "main", index: 0 }]] },
+          },
+        },
+        input: {},
+      });
+      assert.equal(onceRes.status, "completed");
+      assert.deepEqual(onceRes.finalOutput.n_set, { only: 1 });
+    });
+  });
+
+  describe("3. Zero-item phantom fix & multi-item terminal output", () => {
+    it("emits empty branches (zero phantom {}) from core.if and core.switch when upstream emits 0 items", async () => {
+      const { engine } = createTestFlowEngine({ extraNodes: [emptyOutputNode] });
+
+      const ifZero = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n_empty", type: "test.empty_out", typeVersion: 1, params: {} },
+            {
+              id: "n_if",
+              type: "core.if",
+              typeVersion: 1,
+              params: { conditions: [{ leftValue: 1, operator: "equals", rightValue: 1 }] },
+            },
+            { id: "n_t", type: "core.text", typeVersion: 1, params: { text: "ran_t" } },
+            { id: "n_f", type: "core.text", typeVersion: 1, params: { text: "ran_f" } },
+          ],
+          connections: {
+            n_empty: { main: [[{ node: "n_if", type: "main", index: 0 }]] },
+            n_if: {
+              main: [
+                [{ node: "n_t", type: "main", index: 0 }],
+                [{ node: "n_f", type: "main", index: 0 }],
+              ],
+            },
+          },
+        },
+        input: {},
+      });
+      assert.equal(ifZero.status, "completed");
+      assert.deepEqual(ifZero.finalOutput, {});
+      assert.equal(ifZero.nodeSummaries.n_t.status, "skipped");
+      assert.equal(ifZero.nodeSummaries.n_f.status, "skipped");
+
+      const switchZero = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n_empty", type: "test.empty_out", typeVersion: 1, params: {} },
+            {
+              id: "n_sw",
+              type: "core.switch",
+              typeVersion: 1,
+              params: {
+                options: { fallbackOutput: "extra" },
+                rules: [{ conditions: [{ leftValue: 1, operator: "equals", rightValue: 2 }] }],
+              },
+            },
+            { id: "n_r0", type: "core.text", typeVersion: 1, params: { text: "r0" } },
+            { id: "n_fb", type: "core.text", typeVersion: 1, params: { text: "fb" } },
+          ],
+          connections: {
+            n_empty: { main: [[{ node: "n_sw", type: "main", index: 0 }]] },
+            n_sw: {
+              main: [
+                [{ node: "n_r0", type: "main", index: 0 }],
+                [{ node: "n_fb", type: "main", index: 0 }],
+              ],
+            },
+          },
+        },
+        input: {},
+      });
+      assert.equal(switchZero.status, "completed");
+      assert.deepEqual(switchZero.finalOutput, {});
+      assert.equal(switchZero.nodeSummaries.n_r0.status, "skipped");
+      assert.equal(switchZero.nodeSummaries.n_fb.status, "skipped");
+    });
+
+    it("returns a plain object for 1-item terminal output and full array for multi-item terminal output", async () => {
+      const { engine } = createTestFlowEngine({ extraNodes: [emitListNode] });
+
+      const single = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [{ id: "n1", type: "test.emit_list", typeVersion: 1, params: { items: [{ id: 1 }] } }],
+          connections: {},
+        },
+        input: {},
+      });
+      assert.equal(single.status, "completed");
+      assert.deepEqual(single.finalOutput, { n1: { id: 1 } });
+
+      const multi = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n1",
+              type: "test.emit_list",
+              typeVersion: 1,
+              params: { items: [{ id: 1 }, { id: 2 }, { id: 3 }] },
+            },
+          ],
+          connections: {},
+        },
+        input: {},
+      });
+      assert.equal(multi.status, "completed");
+      assert.deepEqual(multi.finalOutput, { n1: [{ id: 1 }, { id: 2 }, { id: 3 }] });
+    });
+  });
+
+  describe("4. Static graph connection validation", () => {
+    it("enforces output port bounds, input port bounds, and duplicate connection rejection", async () => {
+      const { engine } = createTestFlowEngine();
+
+      // Output port 1 on 1-output core.text without continueErrorOutput -> FLOW_INVALID_OUTPUT_PORT
+      await assert.rejects(
+        () =>
+          engine.validateFlow({
+            flow: {
+              schemaVersion: 1,
+              nodes: [
+                { id: "a", type: "core.text", typeVersion: 1, params: { text: "1" } },
+                { id: "b", type: "core.text", typeVersion: 1, params: { text: "2" } },
+              ],
+              connections: {
+                a: { main: [[], [{ node: "b", type: "main", index: 0 }]] },
+              },
+            },
+          }),
+        (err) => err instanceof FlowValidationError && err.code === "FLOW_INVALID_OUTPUT_PORT"
+      );
+
+      // Output port 1 on core.text WITH onError: 'continueErrorOutput' -> valid!
+      const validErrPort = await engine.validateFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "a",
+              type: "core.text",
+              typeVersion: 1,
+              onError: "continueErrorOutput",
+              params: { text: "1" },
+            },
+            { id: "b", type: "core.text", typeVersion: 1, params: { text: "2" } },
+          ],
+          connections: {
+            a: { main: [[], [{ node: "b", type: "main", index: 0 }]] },
+          },
+        },
+      });
+      assert.equal(validErrPort.valid, true);
+
+      // Input port > 0 on single-input node -> FLOW_INVALID_INPUT_PORT
+      await assert.rejects(
+        () =>
+          engine.validateFlow({
+            flow: {
+              schemaVersion: 1,
+              nodes: [
+                { id: "a", type: "core.text", typeVersion: 1, params: { text: "1" } },
+                { id: "b", type: "core.text", typeVersion: 1, params: { text: "2" } },
+              ],
+              connections: {
+                a: { main: [[{ node: "b", type: "main", index: 1 }]] },
+              },
+            },
+          }),
+        (err) => err instanceof FlowValidationError && err.code === "FLOW_INVALID_INPUT_PORT"
+      );
+
+      // Duplicate exact connection into multi-input core.merge -> FLOW_DUPLICATE_CONNECTION
+      await assert.rejects(
+        () =>
+          engine.validateFlow({
+            flow: {
+              schemaVersion: 1,
+              nodes: [
+                { id: "a", type: "core.text", typeVersion: 1, params: { text: "1" } },
+                { id: "m", type: "core.merge", typeVersion: 1, params: { mode: "append" } },
+              ],
+              connections: {
+                a: {
+                  main: [
+                    [
+                      { node: "m", type: "main", index: 0 },
+                      { node: "m", type: "main", index: 0 },
+                    ],
+                  ],
+                },
+              },
+            },
+          }),
+        (err) => err instanceof FlowValidationError && err.code === "FLOW_DUPLICATE_CONNECTION"
+      );
+
+      // Distinct input ports on core.merge from same source -> valid!
+      const distinctPorts = await engine.validateFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "a", type: "core.text", typeVersion: 1, params: { text: "1" } },
+            { id: "m", type: "core.merge", typeVersion: 1, params: { mode: "append" } },
+          ],
+          connections: {
+            a: {
+              main: [
+                [
+                  { node: "m", type: "main", index: 0 },
+                  { node: "m", type: "main", index: 1 },
+                ],
+              ],
+            },
+          },
+        },
+      });
+      assert.equal(distinctPorts.valid, true);
+    });
+  });
+});

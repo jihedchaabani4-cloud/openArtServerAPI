@@ -33,6 +33,9 @@ export function computeTopologicalOrder(nodes, connections = {}, { registry = nu
     incomingEdges.set(node.id, []);
   }
 
+  const seenEdges = new Set();
+  const duplicateEdges = [];
+
   for (const [sourceId, channels] of Object.entries(connections || {})) {
     if (!nodeById.has(sourceId)) {
       throw new FlowValidationError(`Connection references unknown source node "${sourceId}"`, {
@@ -40,12 +43,34 @@ export function computeTopologicalOrder(nodes, connections = {}, { registry = nu
         context: { sourceId },
       });
     }
+    const sourceNode = nodeById.get(sourceId);
+    const sourceDef = registry ? registry.get(sourceNode.type, sourceNode.typeVersion) : null;
+    const hasStaticOutputBounds =
+      sourceDef &&
+      sourceDef.description?.dynamicOutputs !== true &&
+      Array.isArray(sourceDef.description?.outputs);
+    const maxOutputs = hasStaticOutputBounds
+      ? sourceDef.description.outputs.length + (sourceNode.onError === "continueErrorOutput" ? 1 : 0)
+      : null;
+
     const mainPorts = channels?.main;
     if (!Array.isArray(mainPorts)) continue;
 
     for (let portIndex = 0; portIndex < mainPorts.length; portIndex += 1) {
       const portTargets = mainPorts[portIndex];
       if (!Array.isArray(portTargets)) continue;
+
+      if (maxOutputs !== null && portIndex >= maxOutputs && portTargets.length > 0) {
+        throw new FlowValidationError(
+          `Connection from "${sourceId}" uses invalid output port index ${portIndex} (node supports ${maxOutputs} output port(s))`,
+          {
+            code: "FLOW_INVALID_OUTPUT_PORT",
+            nodeId: sourceId,
+            context: { sourceId, outputPort: portIndex, maxOutputs },
+          }
+        );
+      }
+
       for (const target of portTargets) {
         const targetId = target?.node;
         if (!nodeById.has(targetId)) {
@@ -56,6 +81,29 @@ export function computeTopologicalOrder(nodes, connections = {}, { registry = nu
           });
         }
         const inputPort = Number.isInteger(target?.index) && target.index >= 0 ? target.index : 0;
+
+        if (registry) {
+          const targetNode = nodeById.get(targetId);
+          const targetDef = registry.get(targetNode.type, targetNode.typeVersion);
+          if (targetDef && targetDef.allowMultipleInputs !== true && inputPort > 0) {
+            throw new FlowValidationError(
+              `Connection to "${targetId}" uses invalid input port index ${inputPort} (single-input node only accepts input port 0)`,
+              {
+                code: "FLOW_INVALID_INPUT_PORT",
+                nodeId: targetId,
+                context: { sourceId, targetId, inputPort },
+              }
+            );
+          }
+        }
+
+        const edgeKey = `${sourceId}:${portIndex}->${targetId}:${inputPort}`;
+        if (seenEdges.has(edgeKey)) {
+          duplicateEdges.push({ sourceId, outputPort: portIndex, targetId, inputPort });
+        } else {
+          seenEdges.add(edgeKey);
+        }
+
         adjacency.get(sourceId).push(targetId);
         inDegree.set(targetId, inDegree.get(targetId) + 1);
         originalInDegree.set(targetId, originalInDegree.get(targetId) + 1);
@@ -128,6 +176,18 @@ export function computeTopologicalOrder(nodes, connections = {}, { registry = nu
         );
       }
     }
+  }
+
+  if (duplicateEdges.length > 0) {
+    const dup = duplicateEdges[0];
+    throw new FlowValidationError(
+      `Duplicate connection from "${dup.sourceId}" (port ${dup.outputPort}) to "${dup.targetId}" (port ${dup.inputPort})`,
+      {
+        code: "FLOW_DUPLICATE_CONNECTION",
+        nodeId: dup.sourceId,
+        context: dup,
+      }
+    );
   }
 
   return { orderedIds, nodeById, directUpstream, directUpstreamEdge, incomingEdges };

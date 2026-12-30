@@ -364,4 +364,195 @@ describe("System 7: Flow Engine — core.if@1 Conditional Branching Base Node", 
       );
     });
   });
+
+  describe("4. Multi-item per-item splitting and conditionUtils edge-case regressions", () => {
+    it("splits multi-item lists item-by-item into true and false ports instead of routing the whole batch by item 0", async () => {
+      const emitListNode = {
+        description: { name: "test.emit_list", version: 1, visibility: "public", displayName: "Emit List" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v }) },
+        async execute(ctx) {
+          return { kind: "output", outputs: [(ctx.params.items || []).map((json) => ({ json }))] };
+        },
+      };
+      const collectAllNode = {
+        description: { name: "test.collect_all", version: 1, visibility: "public", displayName: "Collect All" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v }) },
+        async execute(ctx) {
+          return { kind: "output", outputs: [[{ json: { items: ctx.getInputItems().map((it) => it.json) } }]] };
+        },
+      };
+
+      const { engine } = createTestFlowEngine({ extraNodes: [emitListNode, collectAllNode] });
+      const makeSplitFlow = (items) => ({
+        schemaVersion: 1,
+        nodes: [
+          { id: "n_src", type: "test.emit_list", typeVersion: 1, params: { items } },
+          {
+            id: "n_if",
+            type: "core.if",
+            typeVersion: 1,
+            params: {
+              conditions: [{ leftValue: "{{ $json.tier }}", operator: "equals", rightValue: "vip" }],
+            },
+          },
+          { id: "n_true_out", type: "test.collect_all", typeVersion: 1, params: {} },
+          { id: "n_false_out", type: "test.collect_all", typeVersion: 1, params: {} },
+        ],
+        connections: {
+          n_src: { main: [[{ node: "n_if", type: "main", index: 0 }]] },
+          n_if: {
+            main: [
+              [{ node: "n_true_out", type: "main", index: 0 }],
+              [{ node: "n_false_out", type: "main", index: 0 }],
+            ],
+          },
+        },
+      });
+
+      const mixed = await engine.runFlow({
+        flow: makeSplitFlow([
+          { id: 1, tier: "vip" },
+          { id: 2, tier: "free" },
+          { id: 3, tier: "vip" },
+        ]),
+        input: {},
+      });
+      assert.equal(mixed.status, "completed");
+      assert.deepEqual(mixed.finalOutput.n_true_out.items, [
+        { id: 1, tier: "vip" },
+        { id: 3, tier: "vip" },
+      ]);
+      assert.deepEqual(mixed.finalOutput.n_false_out.items, [{ id: 2, tier: "free" }]);
+
+      // When every item matches true, false port remains skipped cleanly
+      const allTrue = await engine.runFlow({
+        flow: makeSplitFlow([
+          { id: 1, tier: "vip" },
+          { id: 2, tier: "vip" },
+        ]),
+        input: {},
+      });
+      assert.equal(allTrue.status, "completed");
+      assert.deepEqual(allTrue.finalOutput.n_true_out.items, [
+        { id: 1, tier: "vip" },
+        { id: 2, tier: "vip" },
+      ]);
+      assert.equal(allTrue.nodeSummaries.n_false_out.status, "skipped");
+    });
+
+    it("fixes loose non-finite numbers, numeric string transitivity, '0'/'1' booleans, Date/Map/Set/RegExp empty checks, and notContains on undefined/null", async () => {
+      const { engine } = createTestFlowEngine();
+
+      const cases = [
+        {
+          name: "loose NaN == NaN is false",
+          input: { a: Number.NaN, b: Number.NaN },
+          params: {
+            conditions: [{ leftValue: "{{ $trigger.a }}", operator: "equals", rightValue: "{{ $trigger.b }}" }],
+            options: { typeValidation: "loose" },
+          },
+          expectBranch: "n_false",
+        },
+        {
+          name: "loose NaN == 'NaN' is false",
+          input: { a: Number.NaN },
+          params: {
+            conditions: [{ leftValue: "{{ $trigger.a }}", operator: "equals", rightValue: "NaN" }],
+            options: { typeValidation: "loose" },
+          },
+          expectBranch: "n_false",
+        },
+        {
+          name: "loose Infinity == 'Infinity' is false",
+          input: { a: Number.POSITIVE_INFINITY },
+          params: {
+            conditions: [{ leftValue: "{{ $trigger.a }}", operator: "equals", rightValue: "Infinity" }],
+            options: { typeValidation: "loose" },
+          },
+          expectBranch: "n_false",
+        },
+        {
+          name: "loose -Infinity == '-Infinity' is false",
+          input: { a: Number.NEGATIVE_INFINITY },
+          params: {
+            conditions: [{ leftValue: "{{ $trigger.a }}", operator: "equals", rightValue: "-Infinity" }],
+            options: { typeValidation: "loose" },
+          },
+          expectBranch: "n_false",
+        },
+        {
+          name: "loose numeric strings '5' == '05' is true (transitivity)",
+          input: { a: "5", b: "05" },
+          params: {
+            conditions: [{ leftValue: "{{ $trigger.a }}", operator: "equals", rightValue: "{{ $trigger.b }}" }],
+            options: { typeValidation: "loose" },
+          },
+          expectBranch: "n_true",
+        },
+        {
+          name: "loose boolean coercion accepts '1' and '0' strings",
+          input: { yesStr: "1", noStr: "0", blank: "" },
+          params: {
+            combinator: "and",
+            conditions: [
+              { leftValue: "{{ $trigger.yesStr }}", operator: "equals", rightValue: true },
+              { leftValue: "{{ $trigger.noStr }}", operator: "equals", rightValue: false },
+              { leftValue: "{{ $trigger.blank }}", operator: "notEquals", rightValue: false },
+            ],
+            options: { typeValidation: "loose" },
+          },
+          expectBranch: "n_true",
+        },
+        {
+          name: "isEmptyValue: valid Date, non-empty Map/Set, and RegExp are NOT empty; invalid Date and empty Map/Set/plain object ARE empty",
+          input: {
+            validDate: new Date("2026-06-01T00:00:00.000Z"),
+            invalidDate: new Date("invalid"),
+            emptyMap: new Map(),
+            fullMap: new Map([["k", 1]]),
+            emptySet: new Set(),
+            fullSet: new Set([1]),
+            regex: /abc/,
+            emptyObj: {},
+          },
+          params: {
+            combinator: "and",
+            conditions: [
+              { leftValue: "{{ $trigger.validDate }}", operator: "notEmpty" },
+              { leftValue: "{{ $trigger.invalidDate }}", operator: "empty" },
+              { leftValue: "{{ $trigger.emptyMap }}", operator: "empty" },
+              { leftValue: "{{ $trigger.fullMap }}", operator: "notEmpty" },
+              { leftValue: "{{ $trigger.emptySet }}", operator: "empty" },
+              { leftValue: "{{ $trigger.fullSet }}", operator: "notEmpty" },
+              { leftValue: "{{ $trigger.regex }}", operator: "notEmpty" },
+              { leftValue: "{{ $trigger.emptyObj }}", operator: "empty" },
+            ],
+          },
+          expectBranch: "n_true",
+        },
+        {
+          name: "notContains returns true when leftValue is missing (undefined) or null",
+          input: { nullVal: null },
+          params: {
+            combinator: "and",
+            conditions: [
+              { leftValue: "{{ $trigger.missingField }}", operator: "notContains", rightValue: "banned" },
+              { leftValue: "{{ $trigger.nullVal }}", operator: "notContains", rightValue: "banned" },
+            ],
+          },
+          expectBranch: "n_true",
+        },
+      ];
+
+      for (const tc of cases) {
+        const res = await engine.runFlow({ input: tc.input, flow: makeIfBranchFlow(tc.params) });
+        assert.equal(res.status, "completed", `Case "${tc.name}" failed: ${JSON.stringify(res.errorSummary)}`);
+        assert.deepEqual(
+          Object.keys(res.finalOutput),
+          [tc.expectBranch],
+          `Case "${tc.name}" routed to wrong branch: ${JSON.stringify(res.finalOutput)}`
+        );
+      }
+    });
+  });
 });

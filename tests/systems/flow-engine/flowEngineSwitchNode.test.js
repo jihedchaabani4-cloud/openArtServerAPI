@@ -338,4 +338,144 @@ describe("System 7: Flow Engine — core.switch@1 Multi-Output Routing Base Node
       );
     });
   });
+
+  describe("4. Multi-item per-item routing and allMatchingOutputs branch isolation", () => {
+    it("splits multi-item lists per item across matching rule ports and extra fallback port", async () => {
+      const emitListNode = {
+        description: { name: "test.emit_list", version: 1, visibility: "public", displayName: "Emit List" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v }) },
+        async execute(ctx) {
+          return { kind: "output", outputs: [(ctx.params.items || []).map((json) => ({ json }))] };
+        },
+      };
+      const collectAllNode = {
+        description: { name: "test.collect_all", version: 1, visibility: "public", displayName: "Collect All" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v }) },
+        async execute(ctx) {
+          return { kind: "output", outputs: [[{ json: { items: ctx.getInputItems().map((it) => it.json) } }]] };
+        },
+      };
+
+      const { engine } = createTestFlowEngine({ extraNodes: [emitListNode, collectAllNode] });
+      const flow = {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: "n_src",
+            type: "test.emit_list",
+            typeVersion: 1,
+            params: {
+              items: [
+                { id: 1, plan: "vip" },
+                { id: 2, plan: "pro" },
+                { id: 3, plan: "unknown" },
+                { id: 4, plan: "vip" },
+              ],
+            },
+          },
+          {
+            id: "n_switch",
+            type: "core.switch",
+            typeVersion: 1,
+            params: {
+              options: { fallbackOutput: "extra" },
+              rules: [
+                { conditions: [{ leftValue: "{{ $json.plan }}", operator: "equals", rightValue: "vip" }] },
+                { conditions: [{ leftValue: "{{ $json.plan }}", operator: "equals", rightValue: "pro" }] },
+                { conditions: [{ leftValue: "{{ $json.plan }}", operator: "equals", rightValue: "enterprise" }] },
+              ],
+            },
+          },
+          { id: "n_vip", type: "test.collect_all", typeVersion: 1, params: {} },
+          { id: "n_pro", type: "test.collect_all", typeVersion: 1, params: {} },
+          { id: "n_ent", type: "test.collect_all", typeVersion: 1, params: {} },
+          { id: "n_fb", type: "test.collect_all", typeVersion: 1, params: {} },
+        ],
+        connections: {
+          n_src: { main: [[{ node: "n_switch", type: "main", index: 0 }]] },
+          n_switch: {
+            main: [
+              [{ node: "n_vip", type: "main", index: 0 }],
+              [{ node: "n_pro", type: "main", index: 0 }],
+              [{ node: "n_ent", type: "main", index: 0 }],
+              [{ node: "n_fb", type: "main", index: 0 }],
+            ],
+          },
+        },
+      };
+
+      const res = await engine.runFlow({ flow, input: {} });
+      assert.equal(res.status, "completed");
+      assert.deepEqual(res.finalOutput.n_vip.items, [
+        { id: 1, plan: "vip" },
+        { id: 4, plan: "vip" },
+      ]);
+      assert.deepEqual(res.finalOutput.n_pro.items, [{ id: 2, plan: "pro" }]);
+      assert.equal(res.nodeSummaries.n_ent.status, "skipped");
+      assert.deepEqual(res.finalOutput.n_fb.items, [{ id: 3, plan: "unknown" }]);
+    });
+
+    it("clones items per matching branch when allMatchingOutputs is true so parallel branches never share mutable refs", async () => {
+      const mutateNode = {
+        description: { name: "test.mutate", version: 1, visibility: "public", displayName: "Mutate" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v }) },
+        async execute(ctx) {
+          const item = ctx.getInputItem(0);
+          item.json.meta.flag = "mutated_by_branch_0";
+          return { kind: "output", outputs: [[{ json: { flag: item.json.meta.flag } }]] };
+        },
+      };
+      const inspectNode = {
+        description: { name: "test.inspect_meta", version: 1, visibility: "public", displayName: "Inspect Meta" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v }) },
+        async execute(ctx) {
+          const item = ctx.getInputItem(0);
+          return { kind: "output", outputs: [[{ json: { flag: item.json.meta.flag } }]] };
+        },
+      };
+
+      const { engine } = createTestFlowEngine({ extraNodes: [mutateNode, inspectNode] });
+      const res = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_seed",
+              type: "core.set",
+              typeVersion: 1,
+              params: { mode: "raw", jsonOutput: { score: 95, meta: { flag: "clean" } } },
+            },
+            {
+              id: "n_sw",
+              type: "core.switch",
+              typeVersion: 1,
+              params: {
+                options: { allMatchingOutputs: true },
+                rules: [
+                  { conditions: [{ leftValue: "{{ $json.score }}", operator: "gte", rightValue: 50 }] },
+                  { conditions: [{ leftValue: "{{ $json.score }}", operator: "gte", rightValue: 90 }] },
+                ],
+              },
+            },
+            { id: "n_b0", type: "test.mutate", typeVersion: 1, params: {} },
+            { id: "n_b1", type: "test.inspect_meta", typeVersion: 1, params: {} },
+          ],
+          connections: {
+            n_seed: { main: [[{ node: "n_sw", type: "main", index: 0 }]] },
+            n_sw: {
+              main: [
+                [{ node: "n_b0", type: "main", index: 0 }],
+                [{ node: "n_b1", type: "main", index: 0 }],
+              ],
+            },
+          },
+        },
+        input: {},
+      });
+
+      assert.equal(res.status, "completed");
+      assert.deepEqual(res.finalOutput.n_b0, { flag: "mutated_by_branch_0" });
+      assert.deepEqual(res.finalOutput.n_b1, { flag: "clean" });
+    });
+  });
 });

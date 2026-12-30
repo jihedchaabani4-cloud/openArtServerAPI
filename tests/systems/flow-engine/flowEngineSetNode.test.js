@@ -396,4 +396,246 @@ describe("System 7: Flow Engine — core.set@1 Edit Fields (Set) Base Node", () 
       assert.equal(protoJsonStr.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
     });
   });
+
+  describe("5. Multi-item transformation, raw JSON strings, Date preservation, and top-level __proto__ security", () => {
+    it("transforms every item in a multi-item input list instead of dropping items 1..N-1", async () => {
+      const emitListNode = {
+        description: { name: "test.emit_list", version: 1, visibility: "public", displayName: "Emit List" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v }) },
+        async execute(ctx) {
+          return { kind: "output", outputs: [(ctx.params.items || []).map((json) => ({ json }))] };
+        },
+      };
+      const collectAllNode = {
+        description: { name: "test.collect_all", version: 1, visibility: "public", displayName: "Collect All" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v }) },
+        async execute(ctx) {
+          return { kind: "output", outputs: [[{ json: { items: ctx.getInputItems().map((it) => it.json) } }]] };
+        },
+      };
+
+      const { engine } = createTestFlowEngine({ extraNodes: [emitListNode, collectAllNode] });
+      const res = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_src",
+              type: "test.emit_list",
+              typeVersion: 1,
+              params: {
+                items: [
+                  { id: 1, name: "alpha" },
+                  { id: 2, name: "beta" },
+                  { id: 3, name: "gamma" },
+                ],
+              },
+            },
+            {
+              id: "n_set",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                includeOtherFields: true,
+                assignments: [{ name: "label", value: "item-{{ $json.id }}:{{ $json.name }}" }],
+              },
+            },
+            { id: "n_collect", type: "test.collect_all", typeVersion: 1, params: {} },
+          ],
+          connections: {
+            n_src: { main: [[{ node: "n_set", type: "main", index: 0 }]] },
+            n_set: { main: [[{ node: "n_collect", type: "main", index: 0 }]] },
+          },
+        },
+        input: {},
+      });
+
+      assert.equal(res.status, "completed");
+      assert.deepEqual(res.finalOutput.n_collect.items, [
+        { id: 1, name: "alpha", label: "item-1:alpha" },
+        { id: 2, name: "beta", label: "item-2:beta" },
+        { id: 3, name: "gamma", label: "item-3:gamma" },
+      ]);
+    });
+
+    it("supports mode: 'raw' with JSON strings (n8n v3.5 parity) and preserves Date instances without turning them into {}", async () => {
+      const { engine } = createTestFlowEngine();
+
+      // Raw mode with JSON string via $trigger (avoids }} delimiter collisions)
+      const rawJsonStr = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_set",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "raw",
+                jsonOutput: "{{ $trigger.payloadStr }}",
+              },
+            },
+          ],
+          connections: {},
+        },
+        input: { payloadStr: '{"status":"ready","nested":{"fps":24}}' },
+      });
+      assert.equal(rawJsonStr.status, "completed");
+      assert.deepEqual(rawJsonStr.finalOutput.n_set, { status: "ready", nested: { fps: 24 } });
+
+      // Preserves Date instances in manual mode, raw mode, and includeOtherFields
+      const sampleDate = new Date("2026-06-15T12:30:00.000Z");
+      const dateRes = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_set1",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                assignments: [{ name: "createdAt", value: "{{ $trigger.ts }}" }],
+              },
+            },
+            {
+              id: "n_set2",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "raw",
+                includeOtherFields: true,
+                jsonOutput: { updatedAt: "{{ $trigger.ts }}" },
+              },
+            },
+          ],
+          connections: {
+            n_set1: { main: [[{ node: "n_set2", type: "main", index: 0 }]] },
+          },
+        },
+        input: { ts: sampleDate },
+      });
+      assert.equal(dateRes.status, "completed");
+      assert.ok(dateRes.finalOutput.n_set2.createdAt instanceof Date);
+      assert.ok(dateRes.finalOutput.n_set2.updatedAt instanceof Date);
+      assert.equal(dateRes.finalOutput.n_set2.createdAt.toISOString(), sampleDate.toISOString());
+      assert.equal(dateRes.finalOutput.n_set2.updatedAt.toISOString(), sampleDate.toISOString());
+    });
+
+    it("fails closed on top-level __proto__ in raw jsonOutput (object & JSON string), invalid raw JSON strings, and oversized JSON strings", async () => {
+      const { engine } = createTestFlowEngine();
+
+      // Top-level __proto__ on raw plain object (must NOT be silently stripped by Zod!)
+      const topLevelProtoObj = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_set",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "raw",
+                jsonOutput: JSON.parse('{"__proto__":{"polluted":true},"ok":1}'),
+              },
+            },
+          ],
+          connections: {},
+        },
+        input: {},
+      });
+      assert.equal(topLevelProtoObj.status, "failed");
+      assert.equal(topLevelProtoObj.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+      assert.match(topLevelProtoObj.errorSummary.message, /Forbidden field key/i);
+      assert.equal(({}).polluted, undefined);
+
+      // Top-level __proto__ inside raw JSON string (error must NOT be masked as invalid JSON!)
+      const topLevelProtoStr = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_set",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "raw",
+                jsonOutput: "{{ $trigger.raw }}",
+              },
+            },
+          ],
+          connections: {},
+        },
+        input: { raw: '{"__proto__":{"polluted":true},"ok":1}' },
+      });
+      assert.equal(topLevelProtoStr.status, "failed");
+      assert.equal(topLevelProtoStr.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+      assert.match(topLevelProtoStr.errorSummary.message, /Forbidden field key/i);
+      assert.equal(({}).polluted, undefined);
+
+      // Raw mode rejects JSON array strings and malformed JSON strings
+      for (const badRaw of ["[1,2,3]", "{invalid"]) {
+        const res = await engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_set",
+                type: "core.set",
+                typeVersion: 1,
+                params: { mode: "raw", jsonOutput: "{{ $trigger.raw }}" },
+              },
+            ],
+            connections: {},
+          },
+          input: { raw: badRaw },
+        });
+        assert.equal(res.status, "failed");
+        assert.equal(res.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+      }
+
+      // Bounded 256 KB byte cap enforced BEFORE JSON.parse in both raw mode and assignment coercion (even with ignoreConversionErrors)
+      const hugeJson = JSON.stringify({ data: "x".repeat(260 * 1024) });
+      const hugeRawRes = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_set",
+              type: "core.set",
+              typeVersion: 1,
+              params: { mode: "raw", jsonOutput: "{{ $trigger.huge }}" },
+            },
+          ],
+          connections: {},
+        },
+        input: { huge: hugeJson },
+      });
+      assert.equal(hugeRawRes.status, "failed");
+      assert.equal(hugeRawRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+
+      const hugeAssignRes = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_set",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                options: { ignoreConversionErrors: true },
+                assignments: [{ name: "obj", value: "{{ $trigger.huge }}", type: "object" }],
+              },
+            },
+          ],
+          connections: {},
+        },
+        input: { huge: hugeJson },
+      });
+      assert.equal(hugeAssignRes.status, "failed");
+      assert.equal(hugeAssignRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+    });
+  });
 });

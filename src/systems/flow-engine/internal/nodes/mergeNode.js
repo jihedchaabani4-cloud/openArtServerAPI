@@ -8,7 +8,7 @@
  *       - `append`: concatenates items from all input ports in order (ideal for re-converging
  *         `core.if` / `core.switch` branches into a single shared downstream pipeline).
  *       - `combine`: merges fields across inputs via `combineByPosition`, `combineByFields`
- *         (`keepMatches` | `enrichInput1` | `enrichInput2` | `keepEverything`), or `combineAll`.
+ *         (`keepMatches` | `keepNonMatches` | `enrichInput1` | `enrichInput2` | `keepEverything`), or `combineAll`.
  *       - `chooseBranch`: forwards items from a single chosen input port (`useDataOfInput`).
  *   - Enforces prototype-key safety and bounded output cardinality (`MAX_MERGE_OUTPUT_ITEMS = 1000`).
  */
@@ -19,10 +19,16 @@ export const DEFAULT_MERGE_TIMEOUT_MS = 5_000;
 export const MAX_MERGE_INPUTS = 10;
 export const MAX_MERGE_FIELDS = 10;
 export const MAX_MERGE_OUTPUT_ITEMS = 1_000;
+export const MAX_MERGE_DEPTH = 20;
+const MAX_DOT_DEPTH = 10;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function isPlainObject(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }
 
 function setOwnProp(target, key, value) {
@@ -34,22 +40,62 @@ function setOwnProp(target, key, value) {
   });
 }
 
-function cloneSafeJson(obj) {
-  if (!isPlainObject(obj)) return {};
-  const out = {};
-  for (const [k, v] of Object.entries(obj)) {
-    if (FORBIDDEN_KEYS.has(k)) continue;
-    setOwnProp(out, k, structuredClone(v));
+function assertSafeKey(key, nodeId) {
+  if (FORBIDDEN_KEYS.has(key)) {
+    throw new FlowValidationError(`Forbidden field key "${key}" in core.merge`, {
+      code: "FLOW_NODE_PARAMS_INVALID",
+      nodeId,
+    });
   }
-  return out;
 }
 
-function mergeJsonObjects(objects, clashHandling = "preferLast") {
+function sanitizeValueRecursive(value, nodeId, depth = 0) {
+  if (depth > MAX_MERGE_DEPTH) {
+    throw new FlowValidationError(`core.merge value exceeds maximum nesting depth (${MAX_MERGE_DEPTH})`, {
+      code: "FLOW_NODE_PARAMS_INVALID",
+      nodeId,
+    });
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeValueRecursive(item, nodeId, depth + 1));
+  }
+  if (isPlainObject(value)) {
+    for (const ownKey of Object.getOwnPropertyNames(value)) {
+      assertSafeKey(ownKey, nodeId);
+    }
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      assertSafeKey(k, nodeId);
+      setOwnProp(out, k, sanitizeValueRecursive(v, nodeId, depth + 1));
+    }
+    return out;
+  }
+  if (value !== null && typeof value === "object") {
+    for (const ownKey of Object.getOwnPropertyNames(value)) {
+      assertSafeKey(ownKey, nodeId);
+    }
+    try {
+      return structuredClone(value);
+    } catch {
+      throw new FlowValidationError("core.merge value is not cloneable", {
+        code: "FLOW_NODE_PARAMS_INVALID",
+        nodeId,
+      });
+    }
+  }
+  return value;
+}
+
+function cloneSafeJson(obj, nodeId = null) {
+  if (!isPlainObject(obj)) return {};
+  return sanitizeValueRecursive(obj, nodeId, 0);
+}
+
+function mergePreSanitizedObjects(objects, clashHandling = "preferLast") {
   const out = {};
   for (const obj of objects) {
     if (!isPlainObject(obj)) continue;
     for (const [k, v] of Object.entries(obj)) {
-      if (FORBIDDEN_KEYS.has(k)) continue;
       if (clashHandling === "preferFirst" && Object.prototype.hasOwnProperty.call(out, k)) {
         continue;
       }
@@ -57,6 +103,15 @@ function mergeJsonObjects(objects, clashHandling = "preferLast") {
     }
   }
   return out;
+}
+
+function mergeJsonObjects(objects, clashHandling = "preferLast", nodeId = null) {
+  const sanitizedObjs = [];
+  for (const obj of objects) {
+    if (!isPlainObject(obj)) continue;
+    sanitizedObjs.push(sanitizeValueRecursive(obj, nodeId, 0));
+  }
+  return mergePreSanitizedObjects(sanitizedObjs, clashHandling);
 }
 
 function assertValidFieldPath(rawPath, { disableDotNotation, nodeId }) {
@@ -71,6 +126,12 @@ function assertValidFieldPath(rawPath, { disableDotNotation, nodeId }) {
   }
 
   const segments = rawPath.split(".");
+  if (segments.length > MAX_DOT_DEPTH) {
+    throw new FlowValidationError(
+      `Field path "${rawPath}" exceeds maximum dot-notation depth (${MAX_DOT_DEPTH})`,
+      { code: "FLOW_NODE_PARAMS_INVALID", nodeId }
+    );
+  }
   for (const seg of segments) {
     if (seg.length === 0 || FORBIDDEN_KEYS.has(seg)) {
       throw new FlowValidationError(`Invalid or forbidden field path "${rawPath}" in core.merge`, {
@@ -96,10 +157,17 @@ function readFieldPath(obj, rawPath, { disableDotNotation, nodeId }) {
 }
 
 function fieldValuesMatch(a, b, fuzzyCompare) {
+  if (a === undefined || b === undefined) return false;
+  if (
+    (typeof a === "number" && !Number.isFinite(a)) ||
+    (typeof b === "number" && !Number.isFinite(b))
+  ) {
+    return false;
+  }
   if (a === b) return true;
   if (!fuzzyCompare) return false;
-  if (a === null || a === undefined || b === null || b === undefined) {
-    return (a === null || a === undefined) && (b === null || b === undefined);
+  if (a === null || b === null) {
+    return a === null && b === null;
   }
   if (typeof a === "object" || typeof b === "object") return false;
   return String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
@@ -195,6 +263,7 @@ export const mergeNode = {
         default: "keepMatches",
         options: [
           { value: "keepMatches", label: "Keep Matches (Inner Join)" },
+          { value: "keepNonMatches", label: "Keep Non-Matches (Anti-Join)" },
           { value: "enrichInput1", label: "Enrich Input 1 (Left Join)" },
           { value: "enrichInput2", label: "Enrich Input 2 (Right Join)" },
           { value: "keepEverything", label: "Keep Everything (Full Outer Join)" },
@@ -232,7 +301,7 @@ export const mergeNode = {
         .default("combineByPosition"),
       mergeByFields: z.array(MergeByFieldSchema).min(1).max(MAX_MERGE_FIELDS).optional(),
       joinMode: z
-        .enum(["keepMatches", "enrichInput1", "enrichInput2", "keepEverything"])
+        .enum(["keepMatches", "keepNonMatches", "enrichInput1", "enrichInput2", "keepEverything"])
         .default("keepMatches"),
       useDataOfInput: z.number().int().min(0).max(MAX_MERGE_INPUTS - 1).default(0),
       numberInputs: z.number().int().min(2).max(MAX_MERGE_INPUTS).default(2),
@@ -250,56 +319,81 @@ export const mergeNode = {
           });
         }
       }
+      if (val.mode === "chooseBranch" && val.useDataOfInput >= val.numberInputs) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["useDataOfInput"],
+          message: `useDataOfInput (${val.useDataOfInput}) must be less than numberInputs (${val.numberInputs})`,
+        });
+      }
     }),
 
   async execute(ctx) {
     const { mode, combineBy, mergeByFields, joinMode, useDataOfInput, options } = ctx.params;
     const ports = ctx.getInputPorts();
+    const wiredPorts = ports.filter((p) => Array.isArray(p));
     let resultItems = [];
 
     if (mode === "append") {
-      for (const portItems of ports) {
+      for (const portItems of wiredPorts) {
         for (const item of portItems) {
-          resultItems.push({ json: cloneSafeJson(item?.json) });
-          assertOutputCap(resultItems.length, ctx.nodeId);
+          assertOutputCap(resultItems.length + 1, ctx.nodeId);
+          resultItems.push({ json: cloneSafeJson(item?.json, ctx.nodeId) });
         }
       }
     } else if (mode === "chooseBranch") {
-      const chosen = ports[useDataOfInput] || [];
-      resultItems = chosen.map((item) => ({ json: cloneSafeJson(item?.json) }));
+      const chosen = Array.isArray(ports[useDataOfInput]) ? ports[useDataOfInput] : [];
+      assertOutputCap(chosen.length, ctx.nodeId);
+      resultItems = chosen.map((item) => ({ json: cloneSafeJson(item?.json, ctx.nodeId) }));
     } else if (mode === "combine") {
       if (combineBy === "combineByPosition") {
-        if (ports.length > 0) {
-          const lengths = ports.map((p) => p.length);
+        if (wiredPorts.length > 0) {
+          const lengths = wiredPorts.map((p) => p.length);
           const count = options.includeUnpaired ? Math.max(...lengths) : Math.min(...lengths);
           assertOutputCap(count, ctx.nodeId);
           for (let i = 0; i < count; i += 1) {
             const objs = [];
-            for (const portItems of ports) {
+            for (const portItems of wiredPorts) {
               if (i < portItems.length && isPlainObject(portItems[i]?.json)) {
                 objs.push(portItems[i].json);
               }
             }
-            resultItems.push({ json: mergeJsonObjects(objs, options.clashHandling) });
+            resultItems.push({ json: mergeJsonObjects(objs, options.clashHandling, ctx.nodeId) });
           }
         }
       } else if (combineBy === "combineAll") {
-        const input1 = ports[0] || [];
-        const input2 = ports[1] || [];
-        assertOutputCap(input1.length * input2.length, ctx.nodeId);
-        for (const item1 of input1) {
-          for (const item2 of input2) {
+        if (wiredPorts.length > 0 && !wiredPorts.some((p) => p.length === 0)) {
+          let totalCombinations = 1;
+          for (const portItems of wiredPorts) {
+            totalCombinations *= portItems.length;
+            assertOutputCap(totalCombinations, ctx.nodeId);
+          }
+
+          const safePortJsons = wiredPorts.map((portItems) =>
+            portItems.map((item) => cloneSafeJson(item?.json, ctx.nodeId))
+          );
+          let combos = [[]];
+          for (const portJsons of safePortJsons) {
+            const next = [];
+            for (const prefix of combos) {
+              for (const obj of portJsons) {
+                next.push([...prefix, obj]);
+              }
+            }
+            combos = next;
+          }
+          for (const objs of combos) {
             resultItems.push({
-              json: mergeJsonObjects([item1?.json, item2?.json], options.clashHandling),
+              json: mergePreSanitizedObjects(objs, options.clashHandling),
             });
           }
         }
       } else if (combineBy === "combineByFields") {
-        const input1 = ports[0] || [];
-        const input2 = ports[1] || [];
+        const rawInput1 = Array.isArray(ports[0]) ? ports[0] : [];
+        const rawInput2 = Array.isArray(ports[1]) ? ports[1] : [];
         const matchedInput2Indices = new Set();
 
-        // Pre-validate field paths even when inputs are empty so forbidden keys always fail closed
+        // Pre-validate field paths even when inputs are empty so forbidden keys & depth limits always fail closed
         for (const pair of mergeByFields) {
           readFieldPath({}, pair.field1, {
             disableDotNotation: options.disableDotNotation,
@@ -311,13 +405,16 @@ export const mergeNode = {
           });
         }
 
-        const isPairMatch = (item1, item2) =>
+        const input1 = rawInput1.map((item) => cloneSafeJson(item?.json, ctx.nodeId));
+        const input2 = rawInput2.map((item) => cloneSafeJson(item?.json, ctx.nodeId));
+
+        const isPairMatch = (json1, json2) =>
           mergeByFields.every((pair) => {
-            const v1 = readFieldPath(item1?.json, pair.field1, {
+            const v1 = readFieldPath(json1, pair.field1, {
               disableDotNotation: options.disableDotNotation,
               nodeId: ctx.nodeId,
             });
-            const v2 = readFieldPath(item2?.json, pair.field2, {
+            const v2 = readFieldPath(json2, pair.field2, {
               disableDotNotation: options.disableDotNotation,
               nodeId: ctx.nodeId,
             });
@@ -325,47 +422,52 @@ export const mergeNode = {
           });
 
         if (joinMode === "enrichInput2") {
-          for (const item2 of input2) {
+          for (const json2 of input2) {
             let found = false;
-            for (const item1 of input1) {
-              if (isPairMatch(item1, item2)) {
+            for (const json1 of input1) {
+              if (isPairMatch(json1, json2)) {
                 found = true;
+                assertOutputCap(resultItems.length + 1, ctx.nodeId);
                 resultItems.push({
-                  json: mergeJsonObjects([item1?.json, item2?.json], options.clashHandling),
+                  json: mergePreSanitizedObjects([json1, json2], options.clashHandling),
                 });
-                assertOutputCap(resultItems.length, ctx.nodeId);
               }
             }
             if (!found) {
-              resultItems.push({ json: cloneSafeJson(item2?.json) });
-              assertOutputCap(resultItems.length, ctx.nodeId);
+              assertOutputCap(resultItems.length + 1, ctx.nodeId);
+              resultItems.push({ json: structuredClone(json2) });
             }
           }
         } else {
-          for (const item1 of input1) {
+          for (const json1 of input1) {
             let found = false;
             for (let j = 0; j < input2.length; j += 1) {
-              const item2 = input2[j];
-              if (isPairMatch(item1, item2)) {
+              const json2 = input2[j];
+              if (isPairMatch(json1, json2)) {
                 found = true;
                 matchedInput2Indices.add(j);
-                resultItems.push({
-                  json: mergeJsonObjects([item1?.json, item2?.json], options.clashHandling),
-                });
-                assertOutputCap(resultItems.length, ctx.nodeId);
+                if (joinMode !== "keepNonMatches") {
+                  assertOutputCap(resultItems.length + 1, ctx.nodeId);
+                  resultItems.push({
+                    json: mergePreSanitizedObjects([json1, json2], options.clashHandling),
+                  });
+                }
               }
             }
-            if (!found && (joinMode === "enrichInput1" || joinMode === "keepEverything")) {
-              resultItems.push({ json: cloneSafeJson(item1?.json) });
-              assertOutputCap(resultItems.length, ctx.nodeId);
+            if (
+              !found &&
+              (joinMode === "enrichInput1" || joinMode === "keepEverything" || joinMode === "keepNonMatches")
+            ) {
+              assertOutputCap(resultItems.length + 1, ctx.nodeId);
+              resultItems.push({ json: structuredClone(json1) });
             }
           }
 
-          if (joinMode === "keepEverything") {
+          if (joinMode === "keepEverything" || joinMode === "keepNonMatches") {
             for (let j = 0; j < input2.length; j += 1) {
               if (!matchedInput2Indices.has(j)) {
-                resultItems.push({ json: cloneSafeJson(input2[j]?.json) });
-                assertOutputCap(resultItems.length, ctx.nodeId);
+                assertOutputCap(resultItems.length + 1, ctx.nodeId);
+                resultItems.push({ json: structuredClone(input2[j]) });
               }
             }
           }

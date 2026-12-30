@@ -356,7 +356,7 @@ describe("System 7: Flow Engine — core.merge@1 Multi-Input Merge Base Node", (
 
     it("supports chooseBranch mode and cleanly skips downstream when chosen input port is empty", async () => {
       const { engine } = createTestFlowEngine();
-      const makeChooseFlow = (useDataOfInput) => ({
+      const makeChooseFlow = (useDataOfInput, numberInputs = 2) => ({
         schemaVersion: 1,
         nodes: [
           { id: "n_a", type: "core.text", typeVersion: 1, params: { text: "from-0" } },
@@ -365,7 +365,7 @@ describe("System 7: Flow Engine — core.merge@1 Multi-Input Merge Base Node", (
             id: "n_merge",
             type: "core.merge",
             typeVersion: 1,
-            params: { mode: "chooseBranch", useDataOfInput },
+            params: { mode: "chooseBranch", useDataOfInput, numberInputs },
           },
           { id: "n_after", type: "core.text", typeVersion: 1, params: { text: "got:{{ $json.text }}" } },
         ],
@@ -376,15 +376,20 @@ describe("System 7: Flow Engine — core.merge@1 Multi-Input Merge Base Node", (
         },
       });
 
-      const pick1 = await engine.runFlow({ flow: makeChooseFlow(1), input: {} });
+      const pick1 = await engine.runFlow({ flow: makeChooseFlow(1, 2), input: {} });
       assert.equal(pick1.status, "completed");
       assert.deepEqual(pick1.finalOutput, { n_after: { text: "got:from-1" } });
 
-      // Port 2 has no wired input -> returns empty branch, cleanly skipping n_after
-      const pickEmpty = await engine.runFlow({ flow: makeChooseFlow(2), input: {} });
+      // Port 2 is within numberInputs=3 but unwired -> returns empty branch, cleanly skipping n_after
+      const pickEmpty = await engine.runFlow({ flow: makeChooseFlow(2, 3), input: {} });
       assert.equal(pickEmpty.status, "completed");
       assert.deepEqual(pickEmpty.finalOutput, {});
       assert.equal(pickEmpty.nodeSummaries.n_after.status, "skipped");
+
+      // useDataOfInput >= numberInputs fails schema validation
+      const outOfRange = await engine.runFlow({ flow: makeChooseFlow(2, 2), input: {} });
+      assert.equal(outOfRange.status, "failed");
+      assert.equal(outOfRange.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
     });
   });
 
@@ -472,6 +477,365 @@ describe("System 7: Flow Engine — core.merge@1 Multi-Input Merge Base Node", (
       });
       assert.equal(protoField.status, "failed");
       assert.equal(protoField.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+    });
+  });
+
+  describe("5. Regression tests — keyless joins, keepNonMatches, 3-input combineAll, sparse ports, output caps, and deep security", () => {
+    const emitListNode = {
+      description: { name: "test.emit_list", version: 1, visibility: "public", displayName: "Emit List" },
+      paramsSchema: { safeParse: (v) => ({ success: true, data: v }) },
+      async execute(ctx) {
+        return { kind: "output", outputs: [(ctx.params.items || []).map((json) => ({ json }))] };
+      },
+    };
+    const collectAllNode = {
+      description: { name: "test.collect_all", version: 1, visibility: "public", displayName: "Collect All" },
+      paramsSchema: { safeParse: (v) => ({ success: true, data: v }) },
+      async execute(ctx) {
+        return { kind: "output", outputs: [[{ json: { items: ctx.getInputItems().map((it) => it.json) } }]] };
+      },
+    };
+
+    it("never matches undefined/missing join keys in combineByFields (strict or fuzzy) and supports keepNonMatches anti-join", async () => {
+      const { engine } = createTestFlowEngine({ extraNodes: [emitListNode, collectAllNode] });
+
+      const runTwoInputMerge = (leftItems, rightItems, mergeParams) =>
+        engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              { id: "n_l", type: "test.emit_list", typeVersion: 1, params: { items: leftItems } },
+              { id: "n_r", type: "test.emit_list", typeVersion: 1, params: { items: rightItems } },
+              { id: "n_m", type: "core.merge", typeVersion: 1, params: mergeParams },
+              { id: "n_c", type: "test.collect_all", typeVersion: 1, params: {} },
+            ],
+            connections: {
+              n_l: { main: [[{ node: "n_m", type: "main", index: 0 }]] },
+              n_r: { main: [[{ node: "n_m", type: "main", index: 1 }]] },
+              n_m: { main: [[{ node: "n_c", type: "main", index: 0 }]] },
+            },
+          },
+          input: {},
+        });
+
+      // Keyless items must NOT Cartesian-match each other (strict or fuzzy) nor match null
+      for (const fuzzyCompare of [false, true]) {
+        const res = await runTwoInputMerge(
+          [{ name: "A" }, { name: "B" }],
+          [{ label: "X" }, { id: null, label: "Y" }],
+          {
+            mode: "combine",
+            combineBy: "combineByFields",
+            joinMode: "keepMatches",
+            mergeByFields: [{ field1: "id", field2: "id" }],
+            options: { fuzzyCompare },
+          }
+        );
+        assert.equal(res.status, "completed");
+        assert.equal(res.nodeSummaries.n_c.status, "skipped");
+      }
+
+      // keepNonMatches (anti-join): emits only unmatched items from input 1 and input 2
+      const antiJoin = await runTwoInputMerge(
+        [
+          { id: 1, name: "Gojo" },
+          { id: 2, name: "Sukuna" },
+        ],
+        [
+          { userId: "1", power: "Infinity" },
+          { userId: "3", power: "Ten Shadows" },
+        ],
+        {
+          mode: "combine",
+          combineBy: "combineByFields",
+          joinMode: "keepNonMatches",
+          mergeByFields: [{ field1: "id", field2: "userId" }],
+          options: { fuzzyCompare: true },
+        }
+      );
+      assert.equal(antiJoin.status, "completed");
+      assert.deepEqual(antiJoin.finalOutput.n_c.items, [
+        { id: 2, name: "Sukuna" },
+        { userId: "3", power: "Ten Shadows" },
+      ]);
+
+      // disableDotNotation matches literal dotted keys
+      const literalDot = await runTwoInputMerge(
+        [{ "user.id": "u1", role: "admin" }],
+        [{ "user.id": "u1", region: "EU" }],
+        {
+          mode: "combine",
+          combineBy: "combineByFields",
+          joinMode: "keepMatches",
+          mergeByFields: [{ field1: "user.id", field2: "user.id" }],
+          options: { disableDotNotation: true },
+        }
+      );
+      assert.equal(literalDot.status, "completed");
+      assert.deepEqual(literalDot.finalOutput.n_c.items, [{ "user.id": "u1", role: "admin", region: "EU" }]);
+
+      // MAX_DOT_DEPTH (10) enforced on mergeByFields dot paths
+      const tooDeepPath = await runTwoInputMerge([], [], {
+        mode: "combine",
+        combineBy: "combineByFields",
+        mergeByFields: [{ field1: "a.b.c.d.e.f.g.h.i.j.k", field2: "id" }],
+      });
+      assert.equal(tooDeepPath.status, "failed");
+      assert.equal(tooDeepPath.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+    });
+
+    it("supports 3-input combineAll, includeUnpaired: true, sparse unwired ports without breaking skipped branches, and enforces MAX_MERGE_OUTPUT_ITEMS", async () => {
+      const { engine } = createTestFlowEngine({ extraNodes: [emitListNode, collectAllNode] });
+
+      // 3-input combineAll (2 x 2 x 2 = 8 combinations)
+      const threeWayAll = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n0", type: "test.emit_list", typeVersion: 1, params: { items: [{ a: 1 }, { a: 2 }] } },
+            { id: "n1", type: "test.emit_list", typeVersion: 1, params: { items: [{ b: "x" }, { b: "y" }] } },
+            { id: "n2", type: "test.emit_list", typeVersion: 1, params: { items: [{ c: true }, { c: false }] } },
+            {
+              id: "n_m",
+              type: "core.merge",
+              typeVersion: 1,
+              params: { mode: "combine", combineBy: "combineAll", numberInputs: 3 },
+            },
+            { id: "n_c", type: "test.collect_all", typeVersion: 1, params: {} },
+          ],
+          connections: {
+            n0: { main: [[{ node: "n_m", type: "main", index: 0 }]] },
+            n1: { main: [[{ node: "n_m", type: "main", index: 1 }]] },
+            n2: { main: [[{ node: "n_m", type: "main", index: 2 }]] },
+            n_m: { main: [[{ node: "n_c", type: "main", index: 0 }]] },
+          },
+        },
+        input: {},
+      });
+      assert.equal(threeWayAll.status, "completed");
+      assert.equal(threeWayAll.finalOutput.n_c.items.length, 8);
+      assert.deepEqual(threeWayAll.finalOutput.n_c.items[0], { a: 1, b: "x", c: true });
+      assert.deepEqual(threeWayAll.finalOutput.n_c.items[7], { a: 2, b: "y", c: false });
+
+      // combineByPosition with includeUnpaired: true keeps tail items from longer port
+      const unpaired = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n0", type: "test.emit_list", typeVersion: 1, params: { items: [{ a: 1 }, { a: 2 }] } },
+            { id: "n1", type: "test.emit_list", typeVersion: 1, params: { items: [{ b: 10 }] } },
+            {
+              id: "n_m",
+              type: "core.merge",
+              typeVersion: 1,
+              params: { mode: "combine", combineBy: "combineByPosition", options: { includeUnpaired: true } },
+            },
+            { id: "n_c", type: "test.collect_all", typeVersion: 1, params: {} },
+          ],
+          connections: {
+            n0: { main: [[{ node: "n_m", type: "main", index: 0 }]] },
+            n1: { main: [[{ node: "n_m", type: "main", index: 1 }]] },
+            n_m: { main: [[{ node: "n_c", type: "main", index: 0 }]] },
+          },
+        },
+        input: {},
+      });
+      assert.equal(unpaired.status, "completed");
+      assert.deepEqual(unpaired.finalOutput.n_c.items, [{ a: 1, b: 10 }, { a: 2 }]);
+
+      // Sparse unwired middle port (ports 0 and 2 wired; port 1 unwired) still pairs cleanly
+      const sparsePorts = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n0", type: "test.emit_list", typeVersion: 1, params: { items: [{ a: 1 }] } },
+            { id: "n2", type: "test.emit_list", typeVersion: 1, params: { items: [{ c: 3 }] } },
+            {
+              id: "n_m",
+              type: "core.merge",
+              typeVersion: 1,
+              params: { mode: "combine", combineBy: "combineByPosition", numberInputs: 3 },
+            },
+            { id: "n_c", type: "test.collect_all", typeVersion: 1, params: {} },
+          ],
+          connections: {
+            n0: { main: [[{ node: "n_m", type: "main", index: 0 }]] },
+            n2: { main: [[{ node: "n_m", type: "main", index: 2 }]] },
+            n_m: { main: [[{ node: "n_c", type: "main", index: 0 }]] },
+          },
+        },
+        input: {},
+      });
+      assert.equal(sparsePorts.status, "completed");
+      assert.deepEqual(sparsePorts.finalOutput.n_c.items, [{ a: 1, c: 3 }]);
+
+      // Legitimate wired-but-skipped branch on port 1 still yields 0 paired items when includeUnpaired: false
+      const skippedBranch = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n0", type: "test.emit_list", typeVersion: 1, params: { items: [{ a: 1 }] } },
+            {
+              id: "n_if",
+              type: "core.if",
+              typeVersion: 1,
+              params: { conditions: [{ leftValue: false, operator: "equals", rightValue: true }] },
+            },
+            { id: "n_skipped", type: "core.text", typeVersion: 1, params: { text: "never" } },
+            {
+              id: "n_m",
+              type: "core.merge",
+              typeVersion: 1,
+              params: { mode: "combine", combineBy: "combineByPosition", options: { includeUnpaired: false } },
+            },
+            { id: "n_c", type: "test.collect_all", typeVersion: 1, params: {} },
+          ],
+          connections: {
+            n0: { main: [[{ node: "n_m", type: "main", index: 0 }]] },
+            n_if: { main: [[{ node: "n_skipped", type: "main", index: 0 }], []] },
+            n_skipped: { main: [[{ node: "n_m", type: "main", index: 1 }]] },
+            n_m: { main: [[{ node: "n_c", type: "main", index: 0 }]] },
+          },
+        },
+        input: {},
+      });
+      assert.equal(skippedBranch.status, "completed");
+      assert.equal(skippedBranch.nodeSummaries.n_c.status, "skipped");
+
+      // chooseBranch enforces MAX_MERGE_OUTPUT_ITEMS (1000)
+      const hugeItems = Array.from({ length: 1005 }, (_, i) => ({ idx: i }));
+      const chooseCap = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n0", type: "test.emit_list", typeVersion: 1, params: { items: hugeItems } },
+            { id: "n_m", type: "core.merge", typeVersion: 1, params: { mode: "chooseBranch", useDataOfInput: 0 } },
+          ],
+          connections: {
+            n0: { main: [[{ node: "n_m", type: "main", index: 0 }]] },
+          },
+        },
+        input: {},
+      });
+      assert.equal(chooseCap.status, "failed");
+      assert.equal(chooseCap.errorSummary.code, "FLOW_MERGE_LIMIT_EXCEEDED");
+
+      // combineAll enforces MAX_MERGE_OUTPUT_ITEMS (40 x 40 = 1600 > 1000)
+      const forty = Array.from({ length: 40 }, (_, i) => ({ i }));
+      const combineCap = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n0", type: "test.emit_list", typeVersion: 1, params: { items: forty } },
+            { id: "n1", type: "test.emit_list", typeVersion: 1, params: { items: forty } },
+            { id: "n_m", type: "core.merge", typeVersion: 1, params: { mode: "combine", combineBy: "combineAll" } },
+          ],
+          connections: {
+            n0: { main: [[{ node: "n_m", type: "main", index: 0 }]] },
+            n1: { main: [[{ node: "n_m", type: "main", index: 1 }]] },
+          },
+        },
+        input: {},
+      });
+      assert.equal(combineCap.status, "failed");
+      assert.equal(combineCap.errorSummary.code, "FLOW_MERGE_LIMIT_EXCEEDED");
+
+      // 3-input combineAll with [50, 50, 0] (port 2 skipped branch) has product 0 -> must NOT falsely throw FLOW_MERGE_LIMIT_EXCEEDED
+      const fifty = Array.from({ length: 50 }, (_, i) => ({ i }));
+      const zeroProductAll = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n0", type: "test.emit_list", typeVersion: 1, params: { items: fifty } },
+            { id: "n1", type: "test.emit_list", typeVersion: 1, params: { items: fifty } },
+            {
+              id: "n_if",
+              type: "core.if",
+              typeVersion: 1,
+              params: { conditions: [{ leftValue: false, operator: "equals", rightValue: true }] },
+            },
+            { id: "n_skipped", type: "core.text", typeVersion: 1, params: { text: "never" } },
+            {
+              id: "n_m",
+              type: "core.merge",
+              typeVersion: 1,
+              params: { mode: "combine", combineBy: "combineAll", numberInputs: 3 },
+            },
+            { id: "n_c", type: "test.collect_all", typeVersion: 1, params: {} },
+          ],
+          connections: {
+            n0: { main: [[{ node: "n_m", type: "main", index: 0 }]] },
+            n1: { main: [[{ node: "n_m", type: "main", index: 1 }]] },
+            n_if: { main: [[{ node: "n_skipped", type: "main", index: 0 }], []] },
+            n_skipped: { main: [[{ node: "n_m", type: "main", index: 2 }]] },
+            n_m: { main: [[{ node: "n_c", type: "main", index: 0 }]] },
+          },
+        },
+        input: {},
+      });
+      assert.equal(zeroProductAll.status, "completed");
+      assert.equal(zeroProductAll.nodeSummaries.n_c.status, "skipped");
+    });
+
+    it("rejects nested __proto__/constructor/prototype keys and excessive nesting depth (> 20) across merge modes", async () => {
+      const { engine } = createTestFlowEngine({ extraNodes: [emitListNode] });
+
+      const nestedProto = { nested: JSON.parse('{"__proto__":{"polluted":true}}') };
+      const nestedCtor = { arr: [{ constructor: { prototype: { polluted: true } } }] };
+
+      for (const mergeParams of [
+        { mode: "append" },
+        { mode: "chooseBranch", useDataOfInput: 0 },
+        { mode: "combine", combineBy: "combineByPosition" },
+        { mode: "combine", combineBy: "combineAll" },
+        {
+          mode: "combine",
+          combineBy: "combineByFields",
+          mergeByFields: [{ field1: "id", field2: "id" }],
+        },
+      ]) {
+        for (const payload of [nestedProto, nestedCtor]) {
+          const res = await engine.runFlow({
+            flow: {
+              schemaVersion: 1,
+              nodes: [
+                { id: "n0", type: "test.emit_list", typeVersion: 1, params: { items: [{ id: 1, ...payload }] } },
+                { id: "n1", type: "test.emit_list", typeVersion: 1, params: { items: [{ id: 1, ok: true }] } },
+                { id: "n_m", type: "core.merge", typeVersion: 1, params: mergeParams },
+              ],
+              connections: {
+                n0: { main: [[{ node: "n_m", type: "main", index: 0 }]] },
+                n1: { main: [[{ node: "n_m", type: "main", index: 1 }]] },
+              },
+            },
+            input: {},
+          });
+          assert.equal(res.status, "failed", `${mergeParams.mode}/${mergeParams.combineBy}: must reject nested proto`);
+          assert.equal(res.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+          assert.equal(({}).polluted, undefined);
+        }
+      }
+
+      // Deep nesting (> 20) rejected fail-closed
+      let deepObj = { leaf: "x" };
+      for (let i = 0; i < 21; i += 1) {
+        deepObj = { a: deepObj };
+      }
+      const deepRes = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n0", type: "test.emit_list", typeVersion: 1, params: { items: [deepObj] } },
+            { id: "n_m", type: "core.merge", typeVersion: 1, params: { mode: "append" } },
+          ],
+          connections: {
+            n0: { main: [[{ node: "n_m", type: "main", index: 0 }]] },
+          },
+        },
+        input: {},
+      });
+      assert.equal(deepRes.status, "failed");
+      assert.equal(deepRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
     });
   });
 });

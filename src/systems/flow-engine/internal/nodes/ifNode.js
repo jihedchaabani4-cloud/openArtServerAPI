@@ -22,6 +22,7 @@ export const DEFAULT_IF_TIMEOUT_MS = 5_000;
 export const ifNode = {
   defaultTimeoutMs: DEFAULT_IF_TIMEOUT_MS,
   allowMissingExpressionValues: true,
+  runPerItem: true,
 
   description: {
     name: "core.if",
@@ -80,10 +81,16 @@ export const ifNode = {
     .strict(),
 
   async execute(ctx) {
+    const incoming = ctx.getInputItems();
+    if (incoming.length === 0) {
+      return {
+        kind: "branch",
+        outputs: [[], []],
+      };
+    }
     const { conditions, combinator, options } = ctx.params;
     const matched = evaluateConditionGroup({ conditions, combinator, options });
-    const incoming = ctx.getInputItems();
-    const passItems = incoming.length > 0 ? [...incoming] : [{ json: {} }];
+    const passItems = [...incoming];
 
     return {
       kind: "branch",

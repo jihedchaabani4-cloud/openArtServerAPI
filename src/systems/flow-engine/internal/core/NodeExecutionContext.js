@@ -24,7 +24,7 @@ export function createNodeExecutionContext({
   const safeItems = Object.freeze(Array.isArray(inputItems) ? [...inputItems] : []);
   const safePorts = Object.freeze(
     Array.isArray(inputPorts)
-      ? inputPorts.map((p) => Object.freeze(Array.isArray(p) ? [...p] : []))
+      ? inputPorts.map((p) => (p === null ? null : Object.freeze(Array.isArray(p) ? [...p] : [])))
       : [safeItems]
   );
   const safeParams = Object.freeze({ ...(params && typeof params === "object" ? params : {}) });

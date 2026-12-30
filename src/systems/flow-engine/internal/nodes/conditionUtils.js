@@ -1,5 +1,5 @@
 /**
- * Pure, ReDoS-free condition evaluator shared by conditional branching nodes (`core.if@1`, future `core.switch@1`).
+ * Pure, ReDoS-free condition evaluator shared by conditional branching nodes (`core.if@1`, `core.switch@1`).
  *
  * Strictly pure under Rule R21 (imports ONLY `#shared`).
  * Mirrors n8n v2 If/Switch semantics (`leftValue`, `operator`, `rightValue`, `combinator`, `options.caseSensitive`,
@@ -44,11 +44,20 @@ export const ConditionOptionsSchema = z
   .strict()
   .default({ caseSensitive: true, typeValidation: "strict" });
 
+function isPlainObject(val) {
+  if (val === null || typeof val !== "object" || Array.isArray(val)) return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
 function isEmptyValue(val) {
   if (val === null || val === undefined) return true;
   if (typeof val === "string") return val.trim().length === 0;
   if (Array.isArray(val)) return val.length === 0;
-  if (typeof val === "object") return Object.keys(val).length === 0;
+  if (val instanceof Date) return Number.isNaN(val.getTime());
+  if (val instanceof Map || val instanceof Set) return val.size === 0;
+  if (val instanceof RegExp) return false;
+  if (isPlainObject(val)) return Object.keys(val).length === 0;
   return false;
 }
 
@@ -74,13 +83,20 @@ function toStringComparable(val, { caseSensitive, loose }) {
 }
 
 function valuesEqual(left, right, { caseSensitive, loose }) {
-  if (typeof left === "string" && typeof right === "string") {
-    return caseSensitive ? left === right : left.toLowerCase() === right.toLowerCase();
+  if (
+    (typeof left === "number" && !Number.isFinite(left)) ||
+    (typeof right === "number" && !Number.isFinite(right))
+  ) {
+    return loose ? false : left === right;
   }
-  if (left === right) return true;
+
   if (!loose) {
-    return false;
+    if (typeof left === "string" && typeof right === "string") {
+      return caseSensitive ? left === right : left.toLowerCase() === right.toLowerCase();
+    }
+    return left === right;
   }
+
   // Loose mode: safe scalar coercion without JavaScript's quirky `"" == 0` or `false == ""`
   if (left === null || left === undefined || right === null || right === undefined) {
     return (left === null || left === undefined) && (right === null || right === undefined);
@@ -90,8 +106,8 @@ function valuesEqual(left, right, { caseSensitive, loose }) {
       if (typeof v === "boolean") return v;
       if (typeof v === "string") {
         const lower = v.trim().toLowerCase();
-        if (lower === "true") return true;
-        if (lower === "false") return false;
+        if (lower === "true" || lower === "1") return true;
+        if (lower === "false" || lower === "0") return false;
       }
       if (v === 1) return true;
       if (v === 0) return false;
@@ -111,7 +127,7 @@ function valuesEqual(left, right, { caseSensitive, loose }) {
     const rs = String(right);
     return caseSensitive ? ls === rs : ls.toLowerCase() === rs.toLowerCase();
   }
-  return false;
+  return left === right;
 }
 
 export function evaluateCondition(rule, options = {}) {
@@ -141,6 +157,9 @@ export function evaluateCondition(rule, options = {}) {
       return ls !== null && rs !== null && ls.includes(rs);
     }
     case "notContains": {
+      if (leftValue === null || leftValue === undefined) {
+        return true;
+      }
       if (Array.isArray(leftValue)) {
         return !leftValue.some((item) => valuesEqual(item, rightValue, { caseSensitive, loose }));
       }

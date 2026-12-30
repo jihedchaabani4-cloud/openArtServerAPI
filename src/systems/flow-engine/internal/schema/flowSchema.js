@@ -26,16 +26,22 @@ export const FlowConnectionTargetSchema = z.object({
   index: z.number().int().min(0).max(MAX_NODE_INPUT_INDEX).default(0),
 });
 
-export const FlowNodeSchema = z.object({
-  id: z
-    .string()
-    .min(1)
-    .refine((v) => v.trim().length > 0, "Node id must not be blank")
-    .refine((v) => !FORBIDDEN_PROTOTYPE_KEYS.has(v), "Node id must not use a forbidden prototype key"),
-  type: z.string().min(1),
-  typeVersion: z.number().int().min(1),
-  params: z.record(z.string(), z.unknown()).default({}),
-});
+export const FlowNodeSchema = z
+  .object({
+    id: z
+      .string()
+      .min(1)
+      .refine((v) => v.trim().length > 0, "Node id must not be blank")
+      .refine((v) => !FORBIDDEN_PROTOTYPE_KEYS.has(v), "Node id must not use a forbidden prototype key"),
+    type: z.string().min(1),
+    typeVersion: z.number().int().min(1),
+    params: z.record(z.string(), z.unknown()).default({}),
+    disabled: z.boolean().optional(),
+    onError: z.enum(["stopWorkflow", "continueRegularOutput", "continueErrorOutput"]).optional(),
+    alwaysOutputData: z.boolean().optional(),
+    executeOnce: z.boolean().optional(),
+  })
+  .strict();
 
 export const FlowSettingsSchema = z
   .object({

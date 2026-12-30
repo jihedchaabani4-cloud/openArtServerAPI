@@ -55,6 +55,20 @@ const TRANSIENT_ERROR_CODES = new Set([
   "ABORT_ERR",
 ]);
 
+const UNRECOVERABLE_ON_ERROR_CODES = new Set([
+  "FLOW_FORBIDDEN_NODE",
+  "FLOW_STOP_REQUESTED",
+  "FLOW_RUN_TIMEOUT",
+  "FLOW_UNKNOWN_NODE_TYPE",
+]);
+
+function isRecoverableNodeError(classifiedErr, runSignalAborted) {
+  if (runSignalAborted) return false;
+  if (classifiedErr instanceof FlowForbiddenNodeError) return false;
+  if (UNRECOVERABLE_ON_ERROR_CODES.has(classifiedErr?.code)) return false;
+  return true;
+}
+
 function classifyNodeError(err, nodeId) {
   if (err instanceof FlowEngineError) {
     return err;
@@ -242,10 +256,14 @@ export class FlowExecutor {
           inputPorts = [inputItems];
         } else {
           let maxInputPort = 0;
+          const wiredInputPorts = new Set();
           for (const edge of edges) {
+            wiredInputPorts.add(edge.inputPort);
             if (edge.inputPort > maxInputPort) maxInputPort = edge.inputPort;
           }
-          const collectedPorts = Array.from({ length: maxInputPort + 1 }, () => []);
+          const collectedPorts = Array.from({ length: maxInputPort + 1 }, (_, idx) =>
+            wiredInputPorts.has(idx) ? [] : null
+          );
           let activeEdgeCount = 0;
 
           for (const edge of edges) {
@@ -282,7 +300,10 @@ export class FlowExecutor {
           }
 
           inputPorts = collectedPorts;
-          inputItems = collectedPorts.find((p) => p.length > 0) || collectedPorts[0] || [];
+          inputItems =
+            collectedPorts.find((p) => Array.isArray(p) && p.length > 0) ||
+            collectedPorts.find((p) => Array.isArray(p)) ||
+            [];
         }
 
         if (typeof this._onNodeStart === "function") {
@@ -307,22 +328,36 @@ export class FlowExecutor {
           );
         }
 
-        const resolvedRawParams = resolveNodeParams(node.params ?? {}, {
-          trigger: triggerPayload,
-          json: inputItems[0]?.json,
-          runData,
-          nodeId: node.id,
-          allowMissingValues: nodeDef.allowMissingExpressionValues === true,
-        });
-
-        const parsedParams = nodeDef.paramsSchema.safeParse(resolvedRawParams);
-        if (!parsedParams.success) {
-          const first = parsedParams.error?.issues?.[0];
-          throw new FlowValidationError(
-            `Invalid parameters for node "${node.id}": ${first?.message || "validation failed"}`,
-            { code: "FLOW_NODE_PARAMS_INVALID", nodeId: node.id }
-          );
+        if (node.disabled === true) {
+          const passThrough = inputItems.map((it) => ({
+            json: it?.json !== undefined ? structuredClone(it.json) : {},
+          }));
+          portOutputs.set(node.id, { isBranch: true, ports: [passThrough] });
+          runData.set(node.id, passThrough);
+          const disabledSummary = {
+            status: "skipped",
+            cost: 0,
+            error: null,
+            startedAt: null,
+            finishedAt: null,
+          };
+          setOwnProp(nodeSummaries, node.id, disabledSummary);
+          await this._history.finishNode({ runId, nodeId: node.id, ...disabledSummary });
+          currentNodeId = null;
+          currentNodeStartedAt = null;
+          continue;
         }
+
+        const onErrorMode = node.onError || "stopWorkflow";
+        const effectiveInputItems =
+          node.executeOnce === true && inputItems.length > 1 ? [inputItems[0]] : inputItems;
+        const effectiveInputPorts =
+          node.executeOnce === true && inputItems.length > 1 ? [effectiveInputItems] : inputPorts;
+        const isPerItemExecution =
+          node.executeOnce !== true && nodeDef.runPerItem === true && effectiveInputItems.length > 1;
+        const hasStaticOutputBounds =
+          nodeDef.description?.dynamicOutputs !== true && Array.isArray(nodeDef.description?.outputs);
+        const staticStandardPortCount = hasStaticOutputBounds ? nodeDef.description.outputs.length : null;
 
         const remainingMs = Math.max(1, deadlineMs - this._clock.now());
         const rawDefaultTimeout = nodeDef.defaultTimeoutMs ?? nodeDef.description?.defaultTimeoutMs;
@@ -330,7 +365,7 @@ export class FlowExecutor {
           typeof rawDefaultTimeout === "number" && Number.isFinite(rawDefaultTimeout) && rawDefaultTimeout > 0
             ? rawDefaultTimeout
             : null;
-        const rawParamTimeout = resolvedRawParams?.timeoutMs;
+        const rawParamTimeout = node.params?.timeoutMs;
         const paramTimeoutMs =
           typeof rawParamTimeout === "number" && Number.isFinite(rawParamTimeout) && rawParamTimeout > 0
             ? rawParamTimeout
@@ -393,34 +428,15 @@ export class FlowExecutor {
           nodeTimer.unref?.();
         }
 
-        const ctx = createNodeExecutionContext({
-          runId,
-          userId,
-          nodeId: node.id,
-          params: parsedParams.data,
-          inputItems,
-          inputPorts,
-          signal: nodeController.signal,
-          timeoutMs: nodeTimeoutMs,
-          models: this._models,
-          workspace: this._workspace,
-        });
-
-        const nodeStartPerf = performance.now();
-        let result;
-        try {
-          const execPromise = Promise.resolve().then(() => nodeDef.execute(ctx));
-          execPromise.catch(() => {});
-          result = await Promise.race([execPromise, abortPromise]);
-        } catch (nodeErr) {
+        const normalizeNodeCaughtError = (nodeErr) => {
           if (runController.signal.aborted && runController.signal.reason instanceof FlowEngineError) {
             const reason = runController.signal.reason;
-            throw reason.nodeId
+            return reason.nodeId
               ? reason
               : new FlowTimeoutError(reason.message, { code: reason.code, nodeId: node.id, cause: nodeErr });
           }
           if (nodeTimedOut) {
-            throw nodeController.signal.reason instanceof FlowTimeoutError
+            return nodeController.signal.reason instanceof FlowTimeoutError
               ? nodeController.signal.reason
               : new FlowTimeoutError(
                   clampedToRunBudget
@@ -433,31 +449,267 @@ export class FlowExecutor {
                   }
                 );
           }
-          throw nodeErr;
+          return nodeErr;
+        };
+
+        const nodeStartPerf = performance.now();
+        let rawPorts = [[]];
+        let isBranch = false;
+        let providerDurationMs = undefined;
+        let recoveredErrorSummary = null;
+        let routedToErrorPort = false;
+        let errorPortIndex = staticStandardPortCount;
+
+        try {
+          if (isPerItemExecution) {
+            const aggregatedPorts = [];
+            const errorItems = [];
+            let maxStandardPorts = 0;
+
+            for (let itemIndex = 0; itemIndex < effectiveInputItems.length; itemIndex += 1) {
+              if (this._isStopRequested()) {
+                throw new FlowExecutionError("Flow run stop requested", {
+                  code: "FLOW_STOP_REQUESTED",
+                  kind: "permanent",
+                  nodeId: node.id,
+                });
+              }
+
+              if (runController.signal.aborted || this._clock.now() >= deadlineMs) {
+                const reason = runController.signal.reason;
+                throw reason instanceof FlowEngineError
+                  ? reason.nodeId
+                    ? reason
+                    : new FlowTimeoutError(reason.message, {
+                        code: reason.code,
+                        nodeId: node.id,
+                        cause: reason,
+                      })
+                  : new FlowTimeoutError("Flow run aborted or timed out", {
+                      code: "FLOW_RUN_TIMEOUT",
+                      nodeId: node.id,
+                    });
+              }
+
+              const currentItem = effectiveInputItems[itemIndex];
+              try {
+                const itemResolvedRawParams = resolveNodeParams(node.params ?? {}, {
+                  trigger: triggerPayload,
+                  json: currentItem?.json,
+                  allInputItems: effectiveInputItems,
+                  itemIndex,
+                  nowMs: this._clock.now(),
+                  runData,
+                  nodeId: node.id,
+                  allowMissingValues: nodeDef.allowMissingExpressionValues === true,
+                });
+
+                const itemParsedParams = nodeDef.paramsSchema.safeParse(itemResolvedRawParams);
+                if (!itemParsedParams.success) {
+                  const first = itemParsedParams.error?.issues?.[0];
+                  throw new FlowValidationError(
+                    `Invalid parameters for node "${node.id}": ${first?.message || "validation failed"}`,
+                    { code: "FLOW_NODE_PARAMS_INVALID", nodeId: node.id }
+                  );
+                }
+
+                const itemCtx = createNodeExecutionContext({
+                  runId,
+                  userId,
+                  nodeId: node.id,
+                  params: itemParsedParams.data,
+                  inputItems: [currentItem],
+                  inputPorts: [[currentItem]],
+                  signal: nodeController.signal,
+                  timeoutMs: nodeTimeoutMs,
+                  models: this._models,
+                  workspace: this._workspace,
+                });
+
+                const execPromise = Promise.resolve().then(() => nodeDef.execute(itemCtx));
+                execPromise.catch(() => {});
+                const itemResult = await Promise.race([execPromise, abortPromise]);
+
+                if (
+                  typeof itemResult?.providerDurationMs === "number" &&
+                  Number.isFinite(itemResult.providerDurationMs)
+                ) {
+                  providerDurationMs = (providerDurationMs ?? 0) + itemResult.providerDurationMs;
+                }
+
+                const itemPorts = Array.isArray(itemResult?.outputs)
+                  ? itemResult.outputs.map((p) => (Array.isArray(p) ? p : []))
+                  : [[]];
+                if (itemPorts.length > maxStandardPorts) {
+                  maxStandardPorts = itemPorts.length;
+                }
+                while (aggregatedPorts.length < itemPorts.length) {
+                  aggregatedPorts.push([]);
+                }
+                for (let p = 0; p < itemPorts.length; p += 1) {
+                  aggregatedPorts[p].push(...itemPorts[p]);
+                }
+                if (itemResult?.kind === "branch" || aggregatedPorts.length > 1) {
+                  isBranch = true;
+                }
+              } catch (itemErr) {
+                const normalizedErr = normalizeNodeCaughtError(itemErr);
+                const classifiedErr = classifyNodeError(normalizedErr, node.id);
+                if (
+                  onErrorMode === "stopWorkflow" ||
+                  !isRecoverableNodeError(classifiedErr, runController.signal.aborted)
+                ) {
+                  throw normalizedErr;
+                }
+                const serializedErr = serializeFlowError(classifiedErr, node.id);
+                recoveredErrorSummary = serializedErr;
+                if (onErrorMode === "continueRegularOutput") {
+                  if (aggregatedPorts.length === 0) {
+                    aggregatedPorts.push([]);
+                  }
+                  aggregatedPorts[0].push({ json: { error: serializedErr } });
+                } else if (onErrorMode === "continueErrorOutput") {
+                  errorItems.push({ json: { error: serializedErr } });
+                  routedToErrorPort = true;
+                }
+                if (nodeTimedOut) {
+                  break;
+                }
+              }
+            }
+
+            if (onErrorMode === "continueErrorOutput") {
+              errorPortIndex =
+                staticStandardPortCount !== null ? staticStandardPortCount : Math.max(1, maxStandardPorts);
+              while (aggregatedPorts.length < errorPortIndex) {
+                aggregatedPorts.push([]);
+              }
+              aggregatedPorts[errorPortIndex] = errorItems;
+              isBranch = true;
+            }
+            rawPorts = aggregatedPorts.length > 0 ? aggregatedPorts : [[]];
+          } else {
+            try {
+              const resolvedRawParams = resolveNodeParams(node.params ?? {}, {
+                trigger: triggerPayload,
+                json: effectiveInputItems[0]?.json,
+                allInputItems: effectiveInputItems,
+                itemIndex: 0,
+                nowMs: this._clock.now(),
+                runData,
+                nodeId: node.id,
+                allowMissingValues: nodeDef.allowMissingExpressionValues === true,
+              });
+
+              const parsedParams = nodeDef.paramsSchema.safeParse(resolvedRawParams);
+              if (!parsedParams.success) {
+                const first = parsedParams.error?.issues?.[0];
+                throw new FlowValidationError(
+                  `Invalid parameters for node "${node.id}": ${first?.message || "validation failed"}`,
+                  { code: "FLOW_NODE_PARAMS_INVALID", nodeId: node.id }
+                );
+              }
+
+              const ctx = createNodeExecutionContext({
+                runId,
+                userId,
+                nodeId: node.id,
+                params: parsedParams.data,
+                inputItems: effectiveInputItems,
+                inputPorts: effectiveInputPorts,
+                signal: nodeController.signal,
+                timeoutMs: nodeTimeoutMs,
+                models: this._models,
+                workspace: this._workspace,
+              });
+
+              const execPromise = Promise.resolve().then(() => nodeDef.execute(ctx));
+              execPromise.catch(() => {});
+              const result = await Promise.race([execPromise, abortPromise]);
+
+              providerDurationMs =
+                typeof result?.providerDurationMs === "number" && Number.isFinite(result.providerDurationMs)
+                  ? result.providerDurationMs
+                  : undefined;
+
+              rawPorts = Array.isArray(result?.outputs)
+                ? result.outputs.map((p) => (Array.isArray(p) ? p : []))
+                : [[]];
+              isBranch = result?.kind === "branch" || rawPorts.length > 1;
+
+              if (onErrorMode === "continueErrorOutput") {
+                errorPortIndex =
+                  staticStandardPortCount !== null ? staticStandardPortCount : Math.max(1, rawPorts.length);
+                while (rawPorts.length < errorPortIndex) {
+                  rawPorts.push([]);
+                }
+                rawPorts[errorPortIndex] = [];
+                isBranch = true;
+              }
+            } catch (nodeErr) {
+              const normalizedErr = normalizeNodeCaughtError(nodeErr);
+              const classifiedErr = classifyNodeError(normalizedErr, node.id);
+              if (
+                onErrorMode === "stopWorkflow" ||
+                !isRecoverableNodeError(classifiedErr, runController.signal.aborted)
+              ) {
+                throw normalizedErr;
+              }
+              const serializedErr = serializeFlowError(classifiedErr, node.id);
+              recoveredErrorSummary = serializedErr;
+              if (onErrorMode === "continueRegularOutput") {
+                rawPorts = [[{ json: { error: serializedErr } }]];
+                isBranch = false;
+              } else if (onErrorMode === "continueErrorOutput") {
+                errorPortIndex = staticStandardPortCount !== null ? staticStandardPortCount : 1;
+                rawPorts = Array.from({ length: errorPortIndex }, () => []);
+                rawPorts[errorPortIndex] = [{ json: { error: serializedErr } }];
+                isBranch = true;
+                routedToErrorPort = true;
+              }
+            }
+          }
         } finally {
           if (nodeTimer) clearTimeout(nodeTimer);
           runController.signal.removeEventListener("abort", onRunAbort);
         }
 
-        const durationMs = Math.max(0, Math.round(performance.now() - nodeStartPerf));
-        const providerDurationMs =
-          typeof result?.providerDurationMs === "number" && Number.isFinite(result.providerDurationMs)
-            ? result.providerDurationMs
-            : undefined;
+        const standardPortEnd =
+          onErrorMode === "continueErrorOutput" && typeof errorPortIndex === "number"
+            ? Math.min(errorPortIndex, rawPorts.length)
+            : rawPorts.length;
 
-        const rawPorts = Array.isArray(result?.outputs)
-          ? result.outputs.map((p) => (Array.isArray(p) ? p : []))
-          : [[]];
-        const isBranch = result?.kind === "branch" || rawPorts.length > 1;
+        let hasAnyStandardOutput = false;
+        for (let p = 0; p < standardPortEnd; p += 1) {
+          if (Array.isArray(rawPorts[p]) && rawPorts[p].length > 0) {
+            hasAnyStandardOutput = true;
+            break;
+          }
+        }
+
+        if (node.alwaysOutputData === true && !routedToErrorPort && standardPortEnd > 0 && !hasAnyStandardOutput) {
+          rawPorts[0] = [{ json: {} }];
+        }
+
+        const durationMs = Math.max(0, Math.round(performance.now() - nodeStartPerf));
         portOutputs.set(node.id, { isBranch, ports: rawPorts });
-        const firstActivePort = rawPorts.find((p) => p.length > 0) || rawPorts[0] || [];
-        runData.set(node.id, firstActivePort);
+
+        const standardFlattened = [];
+        for (let p = 0; p < standardPortEnd; p += 1) {
+          if (Array.isArray(rawPorts[p]) && rawPorts[p].length > 0) {
+            standardFlattened.push(...rawPorts[p]);
+          }
+        }
+        runData.set(
+          node.id,
+          standardFlattened.length > 0 ? standardFlattened : standardPortEnd > 0 ? (rawPorts[0] || []) : []
+        );
 
         const nodeFinishedAt = new Date(this._clock.now()).toISOString();
         const summary = {
           status: "completed",
           cost: 0,
-          error: null,
+          error: recoveredErrorSummary,
           startedAt: currentNodeStartedAt,
           finishedAt: nodeFinishedAt,
         };
@@ -484,8 +736,14 @@ export class FlowExecutor {
       const finalOutput = {};
       for (const tid of terminalIds) {
         const items = runData.get(tid);
-        if (Array.isArray(items) && items.length > 0 && items[0]?.json !== undefined) {
+        if (Array.isArray(items) && items.length === 1 && items[0]?.json !== undefined) {
           setOwnProp(finalOutput, tid, structuredClone(items[0].json));
+        } else if (Array.isArray(items) && items.length > 1) {
+          setOwnProp(
+            finalOutput,
+            tid,
+            items.map((it) => (it?.json !== undefined ? structuredClone(it.json) : null))
+          );
         }
       }
 

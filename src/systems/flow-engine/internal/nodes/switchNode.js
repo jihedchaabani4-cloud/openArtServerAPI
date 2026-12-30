@@ -52,6 +52,7 @@ const SwitchOptionsSchema = z
 export const switchNode = {
   defaultTimeoutMs: DEFAULT_SWITCH_TIMEOUT_MS,
   allowMissingExpressionValues: true,
+  runPerItem: true,
 
   description: {
     name: "core.switch",
@@ -101,10 +102,18 @@ export const switchNode = {
   async execute(ctx) {
     const { rules, options } = ctx.params;
     const incoming = ctx.getInputItems();
-    const passItems = incoming.length > 0 ? [...incoming] : [{ json: {} }];
     const hasExtraFallback = options.fallbackOutput === "extra";
     const totalPorts = rules.length + (hasExtraFallback ? 1 : 0);
     const outputs = Array.from({ length: totalPorts }, () => []);
+
+    if (incoming.length === 0) {
+      return {
+        kind: "branch",
+        outputs,
+      };
+    }
+
+    const passItems = [...incoming];
 
     const conditionOptions = {
       caseSensitive: options.caseSensitive,
@@ -121,7 +130,7 @@ export const switchNode = {
       });
 
       if (matched) {
-        outputs[i] = [...passItems];
+        outputs[i] = options.allMatchingOutputs ? structuredClone(passItems) : [...passItems];
         anyMatched = true;
         if (!options.allMatchingOutputs) {
           break;

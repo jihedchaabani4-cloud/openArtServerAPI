@@ -421,6 +421,9 @@ function evaluateAst(ast, evalCtx) {
 
     const parent = evaluateAst(ast.object, evalCtx);
     if (parent === null || parent === undefined || typeof parent !== "object") {
+      if (evalCtx.allowMissingValues === true) {
+        return undefined;
+      }
       throw new FlowValidationError(
         `Unresolved expression ${evalCtx.rawToken}: missing value at "${ast.property}"`,
         {
@@ -432,6 +435,9 @@ function evaluateAst(ast, evalCtx) {
     }
 
     if (!HAS_OWN.call(parent, ast.property)) {
+      if (evalCtx.allowMissingValues === true) {
+        return undefined;
+      }
       throw new FlowValidationError(
         `Unresolved expression ${evalCtx.rawToken}: property "${ast.property}" does not exist`,
         {
@@ -444,6 +450,9 @@ function evaluateAst(ast, evalCtx) {
 
     const val = parent[ast.property];
     if (val === undefined) {
+      if (evalCtx.allowMissingValues === true) {
+        return undefined;
+      }
       throw new FlowValidationError(
         `Unresolved expression ${evalCtx.rawToken}: property "${ast.property}" is undefined`,
         {
@@ -460,13 +469,17 @@ function evaluateAst(ast, evalCtx) {
 }
 
 function interpolateValue(val) {
+  if (val === undefined) return "";
   if (typeof val === "string") return val;
   if (val === null) return "null";
   if (typeof val === "object") return JSON.stringify(val);
   return String(val);
 }
 
-export function resolveTemplateString(str, { trigger, json, runData, nodeId = null }) {
+export function resolveTemplateString(
+  str,
+  { trigger, json, runData, nodeId = null, allowMissingValues = false }
+) {
   if (!str.includes("{{") && !str.includes("}}")) {
     return str;
   }
@@ -475,7 +488,14 @@ export function resolveTemplateString(str, { trigger, json, runData, nodeId = nu
 
   if (isStandalone) {
     const seg = segments[0];
-    const resolved = evaluateAst(seg.ast, { trigger, json, runData, rawToken: seg.raw, nodeId });
+    const resolved = evaluateAst(seg.ast, {
+      trigger,
+      json,
+      runData,
+      rawToken: seg.raw,
+      nodeId,
+      allowMissingValues,
+    });
     return resolved !== null && typeof resolved === "object" ? structuredClone(resolved) : resolved;
   }
 
@@ -484,7 +504,14 @@ export function resolveTemplateString(str, { trigger, json, runData, nodeId = nu
     if (seg.kind === "literal") {
       output += seg.value;
     } else {
-      const val = evaluateAst(seg.ast, { trigger, json, runData, rawToken: seg.raw, nodeId });
+      const val = evaluateAst(seg.ast, {
+        trigger,
+        json,
+        runData,
+        rawToken: seg.raw,
+        nodeId,
+        allowMissingValues,
+      });
       output += interpolateValue(val);
     }
   }

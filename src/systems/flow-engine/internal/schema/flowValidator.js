@@ -20,6 +20,7 @@ export function computeTopologicalOrder(nodes, connections = {}) {
   const originalInDegree = new Map();
   const adjacency = new Map();
   const directUpstream = new Map();
+  const directUpstreamEdge = new Map();
 
   for (let i = 0; i < nodes.length; i += 1) {
     const node = nodes[i];
@@ -40,7 +41,8 @@ export function computeTopologicalOrder(nodes, connections = {}) {
     const mainPorts = channels?.main;
     if (!Array.isArray(mainPorts)) continue;
 
-    for (const portTargets of mainPorts) {
+    for (let portIndex = 0; portIndex < mainPorts.length; portIndex += 1) {
+      const portTargets = mainPorts[portIndex];
       if (!Array.isArray(portTargets)) continue;
       for (const target of portTargets) {
         const targetId = target?.node;
@@ -56,6 +58,7 @@ export function computeTopologicalOrder(nodes, connections = {}) {
         originalInDegree.set(targetId, originalInDegree.get(targetId) + 1);
         if (!directUpstream.has(targetId)) {
           directUpstream.set(targetId, sourceId);
+          directUpstreamEdge.set(targetId, { sourceId, outputPort: portIndex });
         }
       }
     }
@@ -119,7 +122,7 @@ export function computeTopologicalOrder(nodes, connections = {}) {
     }
   }
 
-  return { orderedIds, nodeById, directUpstream };
+  return { orderedIds, nodeById, directUpstream, directUpstreamEdge };
 }
 
 export function validateFlow(rawFlow, { registry, allowSystemNodes = false } = {}) {

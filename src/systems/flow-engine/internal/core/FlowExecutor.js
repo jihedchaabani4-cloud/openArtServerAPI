@@ -166,6 +166,8 @@ export class FlowExecutor {
     signal = null,
   }) {
     const runData = new Map();
+    const portOutputs = new Map();
+    const skippedNodes = new Set();
     const nodeSummaries = {};
     const startedMs = this._clock.now();
     const startedAt = new Date(startedMs).toISOString();
@@ -204,7 +206,7 @@ export class FlowExecutor {
 
       const nodes = snapshot.nodes || [];
       const connections = snapshot.connections || {};
-      const { orderedIds, nodeById, directUpstream } = computeTopologicalOrder(nodes, connections);
+      const { orderedIds, nodeById, directUpstreamEdge } = computeTopologicalOrder(nodes, connections);
       orderedNodes = orderedIds.map((id) => nodeById.get(id));
 
       for (const node of orderedNodes) {
@@ -226,6 +228,35 @@ export class FlowExecutor {
               ? reason
               : new FlowTimeoutError(reason.message, { code: reason.code, nodeId: node.id, cause: reason })
             : new FlowTimeoutError("Flow run aborted or timed out", { code: "FLOW_RUN_TIMEOUT", nodeId: node.id });
+        }
+
+        const upstreamEdge = directUpstreamEdge.get(node.id) ?? null;
+        if (upstreamEdge) {
+          const upstreamEntry = portOutputs.get(upstreamEdge.sourceId);
+          const incomingFromPort = Array.isArray(upstreamEntry?.ports?.[upstreamEdge.outputPort])
+            ? upstreamEntry.ports[upstreamEdge.outputPort]
+            : [];
+          const shouldSkipBranch =
+            skippedNodes.has(upstreamEdge.sourceId) ||
+            (upstreamEntry?.isBranch === true && incomingFromPort.length === 0);
+
+          if (shouldSkipBranch) {
+            skippedNodes.add(node.id);
+            portOutputs.set(node.id, { isBranch: true, ports: [] });
+            runData.set(node.id, []);
+            const skippedSummary = {
+              status: "skipped",
+              cost: 0,
+              error: null,
+              startedAt: null,
+              finishedAt: null,
+            };
+            setOwnProp(nodeSummaries, node.id, skippedSummary);
+            await this._history.finishNode({ runId, nodeId: node.id, ...skippedSummary });
+            currentNodeId = null;
+            currentNodeStartedAt = null;
+            continue;
+          }
         }
 
         if (typeof this._onNodeStart === "function") {
@@ -250,15 +281,17 @@ export class FlowExecutor {
           );
         }
 
-        const upstreamId = directUpstream.get(node.id) ?? null;
         const triggerPayload = input && typeof input === "object" ? input : {};
-        const inputItems = upstreamId ? runData.get(upstreamId) || [] : [{ json: triggerPayload }];
+        const inputItems = upstreamEdge
+          ? (portOutputs.get(upstreamEdge.sourceId)?.ports?.[upstreamEdge.outputPort] || [])
+          : [{ json: triggerPayload }];
 
         const resolvedRawParams = resolveNodeParams(node.params ?? {}, {
           trigger: triggerPayload,
           json: inputItems[0]?.json,
           runData,
           nodeId: node.id,
+          allowMissingValues: nodeDef.allowMissingExpressionValues === true,
         });
 
         const parsedParams = nodeDef.paramsSchema.safeParse(resolvedRawParams);
@@ -390,8 +423,13 @@ export class FlowExecutor {
             ? result.providerDurationMs
             : undefined;
 
-        const outputItems = Array.isArray(result?.outputs?.[0]) ? result.outputs[0] : [];
-        runData.set(node.id, outputItems);
+        const rawPorts = Array.isArray(result?.outputs)
+          ? result.outputs.map((p) => (Array.isArray(p) ? p : []))
+          : [[]];
+        const isBranch = result?.kind === "branch" || rawPorts.length > 1;
+        portOutputs.set(node.id, { isBranch, ports: rawPorts });
+        const firstActivePort = rawPorts.find((p) => p.length > 0) || rawPorts[0] || [];
+        runData.set(node.id, firstActivePort);
 
         const nodeFinishedAt = new Date(this._clock.now()).toISOString();
         const summary = {
@@ -512,6 +550,16 @@ export class FlowExecutor {
         if (Array.isArray(items)) items.length = 0;
       }
       runData.clear();
+      for (const entry of portOutputs.values()) {
+        if (Array.isArray(entry?.ports)) {
+          for (const port of entry.ports) {
+            if (Array.isArray(port)) port.length = 0;
+          }
+          entry.ports.length = 0;
+        }
+      }
+      portOutputs.clear();
+      skippedNodes.clear();
 
       if (timeoutTimer) clearTimeout(timeoutTimer);
       if (signal) signal.removeEventListener("abort", onExternalAbort);

@@ -604,6 +604,29 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       ["prompt", "characters", "elements", "media", "maxMedia"]
     );
 
+    const ifNode = nodeTypes.find((n) => n.name === "core.if");
+    assert.ok(ifNode, "container.flowEngine must expose core.if via listNodeTypes()");
+    assert.equal(ifNode.visibility, "public");
+    assert.equal(ifNode.layer, "base");
+    assert.deepEqual(
+      ifNode.outputs.map((o) => o.key),
+      ["true", "false"]
+    );
+    assert.deepEqual(
+      ifNode.properties.map((p) => p.key),
+      ["conditions", "combinator", "options"]
+    );
+
+    const switchNode = nodeTypes.find((n) => n.name === "core.switch");
+    assert.ok(switchNode, "container.flowEngine must expose core.switch via listNodeTypes()");
+    assert.equal(switchNode.visibility, "public");
+    assert.equal(switchNode.layer, "base");
+    assert.equal(switchNode.dynamicOutputs, true);
+    assert.deepEqual(
+      switchNode.properties.map((p) => p.key),
+      ["rules", "options"]
+    );
+
     assert.equal(
       nodeTypes.some((n) => n.name === "workspace.save_media"),
       false,

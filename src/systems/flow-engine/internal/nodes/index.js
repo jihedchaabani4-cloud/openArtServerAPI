@@ -1,4 +1,6 @@
 import { textNode } from "./textNode.js";
+import { ifNode } from "./ifNode.js";
+import { switchNode } from "./switchNode.js";
 import { llmNode } from "./llmNode.js";
 import { imageNode } from "./imageNode.js";
 import { upscaleNode } from "./upscaleNode.js";
@@ -8,6 +10,8 @@ import { saveMediaNode } from "./saveMediaNode.js";
 
 export const BUILTIN_NODES = Object.freeze([
   textNode,
+  ifNode,
+  switchNode,
   llmNode,
   imageNode,
   upscaleNode,

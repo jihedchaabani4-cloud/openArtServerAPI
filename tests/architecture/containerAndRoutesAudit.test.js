@@ -655,6 +655,63 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       ["mode", "combineBy", "mergeByFields", "joinMode", "useDataOfInput", "numberInputs", "options"]
     );
 
+    const stopAndErrorNode = nodeTypes.find((n) => n.name === "core.stop_and_error");
+    assert.ok(stopAndErrorNode, "container.flowEngine must expose core.stop_and_error via listNodeTypes()");
+    assert.equal(stopAndErrorNode.visibility, "public");
+    assert.equal(stopAndErrorNode.layer, "base");
+    assert.deepEqual(stopAndErrorNode.outputs, []);
+    assert.deepEqual(
+      stopAndErrorNode.properties.map((p) => p.key),
+      ["errorType", "errorMessage", "errorObject"]
+    );
+
+    const filterNode = nodeTypes.find((n) => n.name === "core.filter");
+    assert.ok(filterNode, "container.flowEngine must expose core.filter via listNodeTypes()");
+    assert.equal(filterNode.visibility, "public");
+    assert.equal(filterNode.layer, "base");
+    assert.deepEqual(
+      filterNode.outputs.map((o) => o.key),
+      ["main"]
+    );
+    assert.deepEqual(
+      filterNode.properties.map((p) => p.key),
+      ["conditions", "combinator", "options"]
+    );
+
+    const splitOutNode = nodeTypes.find((n) => n.name === "core.split_out");
+    assert.ok(splitOutNode, "container.flowEngine must expose core.split_out via listNodeTypes()");
+    assert.equal(splitOutNode.visibility, "public");
+    assert.equal(splitOutNode.layer, "base");
+    assert.deepEqual(
+      splitOutNode.outputs.map((o) => o.key),
+      ["main"]
+    );
+    assert.deepEqual(
+      splitOutNode.properties.map((p) => p.key),
+      ["fieldToSplitOut", "include", "fieldsToInclude", "options"]
+    );
+
+    const aggregateNode = nodeTypes.find((n) => n.name === "core.aggregate");
+    assert.ok(aggregateNode, "container.flowEngine must expose core.aggregate via listNodeTypes()");
+    assert.equal(aggregateNode.visibility, "public");
+    assert.equal(aggregateNode.layer, "base");
+    assert.deepEqual(
+      aggregateNode.outputs.map((o) => o.key),
+      ["main"]
+    );
+    assert.deepEqual(
+      aggregateNode.properties.map((p) => p.key),
+      [
+        "aggregate",
+        "fieldsToAggregate",
+        "destinationFieldName",
+        "include",
+        "fieldsToInclude",
+        "fieldsToExclude",
+        "options",
+      ]
+    );
+
     assert.equal(
       nodeTypes.some((n) => n.name === "workspace.save_media"),
       false,

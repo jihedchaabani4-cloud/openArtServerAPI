@@ -114,6 +114,10 @@ _Avoid_: Hidden UI node, private node
 A node permitted inside user-authored `Flow` graphs and exposed in the public node catalog.
 _Avoid_: Custom node, user script
 
+**Base Node**:
+An atomic, general-purpose built-in `Flow Engine` node (`layer: "base"`) designed as a reusable building block for composing any feature or workflow, rather than encoding a single feature-specific pipeline.
+_Avoid_: Feature node, monolithic workflow node
+
 **Save Node**:
 A dedicated destination node that persists an external or generated output into a chosen storage target and returns a permanent reference, keeping the `Flow Engine` itself agnostic to where outputs are saved.
 _Avoid_: Auto-save, generation node

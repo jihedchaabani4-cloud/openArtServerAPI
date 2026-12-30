@@ -3,6 +3,10 @@ import { ifNode } from "./ifNode.js";
 import { switchNode } from "./switchNode.js";
 import { setNode } from "./setNode.js";
 import { mergeNode } from "./mergeNode.js";
+import { stopAndErrorNode } from "./stopAndErrorNode.js";
+import { filterNode } from "./filterNode.js";
+import { splitOutNode } from "./splitOutNode.js";
+import { aggregateNode } from "./aggregateNode.js";
 import { llmNode } from "./llmNode.js";
 import { imageNode } from "./imageNode.js";
 import { upscaleNode } from "./upscaleNode.js";
@@ -16,6 +20,10 @@ export const BUILTIN_NODES = Object.freeze([
   switchNode,
   setNode,
   mergeNode,
+  stopAndErrorNode,
+  filterNode,
+  splitOutNode,
+  aggregateNode,
   llmNode,
   imageNode,
   upscaleNode,

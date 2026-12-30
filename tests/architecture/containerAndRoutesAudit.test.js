@@ -627,6 +627,24 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       ["rules", "options"]
     );
 
+    const setNode = nodeTypes.find((n) => n.name === "core.set");
+    assert.ok(setNode, "container.flowEngine must expose core.set via listNodeTypes()");
+    assert.equal(setNode.visibility, "public");
+    assert.equal(setNode.layer, "base");
+    assert.deepEqual(
+      setNode.properties.map((p) => p.key),
+      [
+        "mode",
+        "assignments",
+        "jsonOutput",
+        "includeOtherFields",
+        "include",
+        "includeFields",
+        "excludeFields",
+        "options",
+      ]
+    );
+
     assert.equal(
       nodeTypes.some((n) => n.name === "workspace.save_media"),
       false,

@@ -566,13 +566,24 @@ export function createFakeModelsPort(handler = null) {
 
 export function createFakeWorkspacePort(handler = null) {
   const calls = [];
+  const getterCalls = {
+    assertWorkspaceOwns: [],
+    getCharacterPromptContext: [],
+    getElementPromptContext: [],
+    getMediaById: [],
+    getAssetPrimaryMedia: [],
+  };
   let seq = 0;
+  const saveHandler = typeof handler === "function" ? handler : handler?.saveMedia;
+  const overrides = typeof handler === "object" && handler ? handler : {};
+
   return {
     calls,
+    getterCalls,
     async saveMedia(params) {
       calls.push(clone(params));
-      if (typeof handler === "function") {
-        return handler(params);
+      if (typeof saveHandler === "function") {
+        return saveHandler(params);
       }
       seq += 1;
       const isUpdate = Boolean(params?.mediaId);
@@ -583,6 +594,69 @@ export function createFakeWorkspacePort(handler = null) {
         assetId,
         url: `https://storage.test/object/public/generated_images/${params.userId}/uploads/${mediaId}.png`,
         status: "completed",
+      };
+    },
+    async assertWorkspaceOwns(type, id, userId) {
+      getterCalls.assertWorkspaceOwns.push({ type, id, userId });
+      if (typeof overrides.assertWorkspaceOwns === "function") {
+        return overrides.assertWorkspaceOwns(type, id, userId);
+      }
+      return { id, user_id: userId };
+    },
+    async getCharacterPromptContext(params) {
+      getterCalls.getCharacterPromptContext.push(clone(params));
+      if (typeof overrides.getCharacterPromptContext === "function") {
+        return overrides.getCharacterPromptContext(params);
+      }
+      const id = params?.characterId;
+      return {
+        id,
+        name: `Char ${id}`,
+        description: "",
+        traits: [],
+        referenceMediaUrls: [`https://storage.test/object/public/generated_images/chars/${id}.png`],
+      };
+    },
+    async getElementPromptContext(params) {
+      getterCalls.getElementPromptContext.push(clone(params));
+      if (typeof overrides.getElementPromptContext === "function") {
+        return overrides.getElementPromptContext(params);
+      }
+      const ids = params?.elementIds || [];
+      return {
+        elements: ids.map((id) => ({
+          id,
+          name: `Elem ${id}`,
+          description: "",
+          guidelines: "",
+          referenceMediaUrls: [`https://storage.test/object/public/generated_images/elems/${id}.png`],
+        })),
+        referenceMediaUrls: ids.map((id) => `https://storage.test/object/public/generated_images/elems/${id}.png`),
+      };
+    },
+    async getMediaById(id) {
+      getterCalls.getMediaById.push(id);
+      if (typeof overrides.getMediaById === "function") {
+        return overrides.getMediaById(id);
+      }
+      return {
+        id,
+        url: `https://storage.test/object/public/generated_images/media/${id}.png`,
+        status: "success",
+        mediaType: "image",
+      };
+    },
+    async getAssetPrimaryMedia(id) {
+      getterCalls.getAssetPrimaryMedia.push(id);
+      if (typeof overrides.getAssetPrimaryMedia === "function") {
+        return overrides.getAssetPrimaryMedia(id);
+      }
+      return {
+        id: `primary-${id}`,
+        mediaId: `primary-${id}`,
+        url: `https://storage.test/object/public/generated_images/assets/${id}.png`,
+        status: "success",
+        mediaType: "image",
       };
     },
   };

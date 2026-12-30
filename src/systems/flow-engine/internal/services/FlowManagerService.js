@@ -101,8 +101,9 @@ export class FlowManagerService {
     const catalogCache = new Map();
 
     const getModelOptionsForDomain = (domain) => {
-      if (catalogCache.has(domain)) {
-        return catalogCache.get(domain);
+      const cacheKey = `domain:${domain}`;
+      if (catalogCache.has(cacheKey)) {
+        return catalogCache.get(cacheKey);
       }
       let options = [];
       if (typeof this._models?.getCatalog === "function") {
@@ -115,7 +116,34 @@ export class FlowManagerService {
             ...(m.description ? { description: m.description } : {}),
           }));
       }
-      catalogCache.set(domain, options);
+      catalogCache.set(cacheKey, options);
+      return options;
+    };
+
+    const getModelOptionsForTasks = (tasks) => {
+      const normalizedTasks = tasks.filter((t) => typeof t === "string" && t.length > 0);
+      const cacheKey = `tasks:${[...normalizedTasks].sort().join(",")}`;
+      if (catalogCache.has(cacheKey)) {
+        return catalogCache.get(cacheKey);
+      }
+      let options = [];
+      if (typeof this._models?.getCatalog === "function") {
+        const taskSet = new Set(normalizedTasks);
+        const entries = this._models.getCatalog({ includeSystem: true }) || [];
+        options = entries
+          .filter(
+            (m) =>
+              (m.status || "active") === "active" &&
+              Array.isArray(m.tasks) &&
+              m.tasks.some((t) => taskSet.has(t))
+          )
+          .map((m) => ({
+            value: m.id,
+            label: m.displayName || m.id,
+            ...(m.description ? { description: m.description } : {}),
+          }));
+      }
+      catalogCache.set(cacheKey, options);
       return options;
     };
 
@@ -123,11 +151,19 @@ export class FlowManagerService {
       const desc = structuredClone(def.description);
       if (Array.isArray(desc.properties)) {
         desc.properties = desc.properties.map((prop) => {
-          if (prop?.type === "model_select" && typeof prop.modelDomain === "string" && prop.modelDomain) {
-            return {
-              ...prop,
-              options: getModelOptionsForDomain(prop.modelDomain),
-            };
+          if (prop?.type === "model_select") {
+            if (Array.isArray(prop.modelTasks) && prop.modelTasks.length > 0) {
+              return {
+                ...prop,
+                options: getModelOptionsForTasks(prop.modelTasks),
+              };
+            }
+            if (typeof prop.modelDomain === "string" && prop.modelDomain) {
+              return {
+                ...prop,
+                options: getModelOptionsForDomain(prop.modelDomain),
+              };
+            }
           }
           return prop;
         });

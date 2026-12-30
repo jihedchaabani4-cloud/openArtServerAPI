@@ -582,10 +582,37 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       "media.image model property must dynamically hydrate image model options from #models/tools"
     );
 
+    const upscaleNode = nodeTypes.find((n) => n.name === "media.upscale");
+    assert.ok(upscaleNode, "container.flowEngine must expose media.upscale via listNodeTypes()");
+    assert.equal(upscaleNode.visibility, "public");
+    assert.equal(upscaleNode.layer, "base");
+    assert.deepEqual(
+      upscaleNode.properties.map((p) => p.key),
+      ["model", "media", "config"]
+    );
+    assert.ok(
+      Array.isArray(upscaleNode.properties[0].options) && upscaleNode.properties[0].options.length >= 9,
+      "media.upscale model property must dynamically hydrate active image & video upscale options from #models/tools"
+    );
+
+    const preparePromptNode = nodeTypes.find((n) => n.name === "core.prepare_prompt");
+    assert.ok(preparePromptNode, "container.flowEngine must expose core.prepare_prompt via listNodeTypes()");
+    assert.equal(preparePromptNode.visibility, "public");
+    assert.equal(preparePromptNode.layer, "base");
+    assert.deepEqual(
+      preparePromptNode.properties.map((p) => p.key),
+      ["prompt", "characters", "elements", "media", "maxMedia"]
+    );
+
     assert.equal(
       nodeTypes.some((n) => n.name === "workspace.save_media"),
       false,
       "workspace.save_media is a system node and must stay hidden from default public listNodeTypes()"
+    );
+    assert.equal(
+      nodeTypes.some((n) => n.name === "workspace.resolve_media"),
+      false,
+      "workspace.resolve_media is a system node and must stay hidden from default public listNodeTypes()"
     );
     const allNodeTypes = await container.flowEngine.listNodeTypes({ includeSystem: true });
     const saveMediaNode = allNodeTypes.find((n) => n.name === "workspace.save_media");
@@ -594,6 +621,14 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     assert.deepEqual(
       saveMediaNode.properties.map((p) => p.key),
       ["url", "projectId", "folderId", "mediaId", "displayName"]
+    );
+
+    const resolveMediaNode = allNodeTypes.find((n) => n.name === "workspace.resolve_media");
+    assert.ok(resolveMediaNode, "container.flowEngine must expose workspace.resolve_media when includeSystem is true");
+    assert.equal(resolveMediaNode.visibility, "system");
+    assert.deepEqual(
+      resolveMediaNode.properties.map((p) => p.key),
+      ["references", "slots"]
     );
 
     await assert.rejects(

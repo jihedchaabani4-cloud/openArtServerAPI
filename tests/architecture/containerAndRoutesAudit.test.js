@@ -645,6 +645,16 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       ]
     );
 
+    const mergeNode = nodeTypes.find((n) => n.name === "core.merge");
+    assert.ok(mergeNode, "container.flowEngine must expose core.merge via listNodeTypes()");
+    assert.equal(mergeNode.visibility, "public");
+    assert.equal(mergeNode.layer, "base");
+    assert.equal(mergeNode.dynamicInputs, true);
+    assert.deepEqual(
+      mergeNode.properties.map((p) => p.key),
+      ["mode", "combineBy", "mergeByFields", "joinMode", "useDataOfInput", "numberInputs", "options"]
+    );
+
     assert.equal(
       nodeTypes.some((n) => n.name === "workspace.save_media"),
       false,

@@ -2,6 +2,7 @@ import { textNode } from "./textNode.js";
 import { ifNode } from "./ifNode.js";
 import { switchNode } from "./switchNode.js";
 import { setNode } from "./setNode.js";
+import { mergeNode } from "./mergeNode.js";
 import { llmNode } from "./llmNode.js";
 import { imageNode } from "./imageNode.js";
 import { upscaleNode } from "./upscaleNode.js";
@@ -14,6 +15,7 @@ export const BUILTIN_NODES = Object.freeze([
   ifNode,
   switchNode,
   setNode,
+  mergeNode,
   llmNode,
   imageNode,
   upscaleNode,

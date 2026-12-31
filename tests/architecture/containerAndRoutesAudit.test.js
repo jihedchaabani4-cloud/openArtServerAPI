@@ -758,6 +758,35 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       ]
     );
 
+    const sortNode = nodeTypes.find((n) => n.name === "core.sort");
+    assert.ok(sortNode, "container.flowEngine must expose core.sort via listNodeTypes()");
+    assert.equal(sortNode.version, 1);
+    assert.equal(sortNode.visibility, "public");
+    assert.equal(sortNode.layer, "base");
+    assert.deepEqual(sortNode.properties.map((p) => p.key), ["type", "sortFields", "options"]);
+
+    const limitNode = nodeTypes.find((n) => n.name === "core.limit");
+    assert.ok(limitNode, "container.flowEngine must expose core.limit via listNodeTypes()");
+    assert.equal(limitNode.version, 1);
+    assert.equal(limitNode.visibility, "public");
+    assert.equal(limitNode.layer, "base");
+    assert.deepEqual(limitNode.properties.map((p) => p.key), ["maxItems", "keep"]);
+
+    const removeDuplicatesNode = nodeTypes.find((n) => n.name === "core.remove_duplicates");
+    assert.ok(
+      removeDuplicatesNode,
+      "container.flowEngine must expose core.remove_duplicates via listNodeTypes()"
+    );
+    assert.equal(removeDuplicatesNode.version, 1);
+    assert.equal(removeDuplicatesNode.visibility, "public");
+    assert.equal(removeDuplicatesNode.layer, "base");
+    assert.deepEqual(removeDuplicatesNode.properties.map((p) => p.key), [
+      "compare",
+      "fieldsToExclude",
+      "fieldsToCompare",
+      "options",
+    ]);
+
     assert.equal(
       nodeTypes.some((n) => n.name === "workspace.save_media"),
       false,

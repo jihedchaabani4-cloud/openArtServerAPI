@@ -25,6 +25,11 @@ export const FORBIDDEN_PROTOTYPE_KEYS = Object.freeze(
 );
 
 export const MAX_NODE_INPUT_INDEX = 31;
+export const DEFAULT_RETRY_MAX_TRIES = 3;
+export const MIN_RETRY_MAX_TRIES = 2;
+export const MAX_RETRY_MAX_TRIES = 5;
+export const DEFAULT_RETRY_WAIT_MS = 1000;
+export const MAX_RETRY_WAIT_MS = 5000;
 
 export const FlowConnectionTargetSchema = z.object({
   node: z.string().min(1),
@@ -46,6 +51,9 @@ export const FlowNodeSchema = z
     onError: z.enum(["stopWorkflow", "continueRegularOutput", "continueErrorOutput"]).optional(),
     alwaysOutputData: z.boolean().optional(),
     executeOnce: z.boolean().optional(),
+    retryOnFail: z.boolean().optional(),
+    maxTries: z.number().int().min(MIN_RETRY_MAX_TRIES).max(MAX_RETRY_MAX_TRIES).optional(),
+    waitBetweenTries: z.number().int().min(0).max(MAX_RETRY_WAIT_MS).optional(),
   })
   .strict();
 

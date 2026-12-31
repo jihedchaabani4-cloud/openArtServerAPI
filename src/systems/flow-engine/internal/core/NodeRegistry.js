@@ -3,7 +3,12 @@
  */
 import { z } from "#shared";
 import { FlowInfrastructureError } from "../errors.js";
-import { FORBIDDEN_PROTOTYPE_KEYS } from "../schema/flowSchema.js";
+import {
+  FORBIDDEN_PROTOTYPE_KEYS,
+  MAX_RETRY_MAX_TRIES,
+  MAX_RETRY_WAIT_MS,
+  MIN_RETRY_MAX_TRIES,
+} from "../schema/flowSchema.js";
 
 const CANONICAL_NODE_NAME_RE = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/;
 
@@ -15,11 +20,20 @@ function isPlainObject(value) {
   return proto === Object.prototype || proto === null;
 }
 
+const NodeRetryPolicySchema = z
+  .object({
+    retryOnFail: z.boolean().default(false),
+    maxTries: z.number().int().min(MIN_RETRY_MAX_TRIES).max(MAX_RETRY_MAX_TRIES).optional(),
+    waitBetweenTries: z.number().int().min(0).max(MAX_RETRY_WAIT_MS).optional(),
+  })
+  .strict();
+
 const NodeDescriptionMetaSchema = z.object({
   name: z.string().regex(CANONICAL_NODE_NAME_RE, "Node name must match <namespace>.<action>"),
   version: z.number().int().min(1),
   visibility: z.enum(["public", "system"]),
   displayName: z.string().min(1),
+  retry: NodeRetryPolicySchema.optional(),
 });
 
 function hasFunctionValues(value) {

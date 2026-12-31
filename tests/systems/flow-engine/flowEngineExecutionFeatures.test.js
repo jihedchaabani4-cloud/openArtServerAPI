@@ -1169,4 +1169,289 @@ describe("System 7: Flow Engine — P0 n8n-Aligned Execution & Expression Upgrad
       assert.equal(distinctPorts.valid, true);
     });
   });
+
+  describe("5. n8n Node-Level retryOnFail & Node Description Settings Metadata", () => {
+    it("defaults to zero retries unless retryOnFail is enabled, exposes settings metadata in listNodeTypes(), and honors description.retry defaults with instance overrides", async () => {
+      let flakyCalls = 0;
+      const flakyNode = {
+        description: {
+          name: "test.flaky_transient",
+          version: 1,
+          visibility: "public",
+          displayName: "Flaky Transient Node",
+        },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute(ctx) {
+          flakyCalls += 1;
+          const failCount = ctx.params.failCount ?? 2;
+          if (flakyCalls <= failCount) {
+            const err = new Error("Upstream 503 unavailable");
+            err.code = "PROVIDER_UNAVAILABLE";
+            throw err;
+          }
+          return { kind: "output", outputs: [[{ json: { attempts: flakyCalls } }]] };
+        },
+      };
+
+      let autoRetryCalls = 0;
+      const defaultRetryNode = {
+        description: {
+          name: "test.desc_retry",
+          version: 1,
+          visibility: "public",
+          displayName: "Node With Description Retry",
+          retry: { retryOnFail: true, maxTries: 3, waitBetweenTries: 5 },
+        },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute() {
+          autoRetryCalls += 1;
+          if (autoRetryCalls < 3) {
+            const err = new Error("Rate limited");
+            err.code = "RATE_LIMITED";
+            throw err;
+          }
+          return { kind: "output", outputs: [[{ json: { ok: true, attempts: autoRetryCalls } }]] };
+        },
+      };
+
+      const { engine } = createTestFlowEngine({
+        extraNodes: [flakyNode, defaultRetryNode],
+      });
+
+      // 1. listNodeTypes() exposes standard n8n settings metadata with accurate per-node retry defaults
+      const catalog = await engine.listNodeTypes();
+      const textMeta = catalog.find((n) => n.name === "core.text");
+      const textRetrySetting = textMeta.settings.find((s) => s.key === "retryOnFail");
+      assert.equal(textRetrySetting.default, false, "Built-in nodes default to retryOnFail: false");
+      assert.equal(textMeta.settings.find((s) => s.key === "maxTries").default, 3);
+      assert.equal(textMeta.settings.find((s) => s.key === "waitBetweenTries").default, 1000);
+
+      const descRetryMeta = catalog.find((n) => n.name === "test.desc_retry");
+      assert.equal(descRetryMeta.settings.find((s) => s.key === "retryOnFail").default, true);
+      assert.equal(descRetryMeta.settings.find((s) => s.key === "maxTries").default, 3);
+      assert.equal(descRetryMeta.settings.find((s) => s.key === "waitBetweenTries").default, 5);
+
+      // 2. Default behavior: NO retry -> fails immediately on attempt 1
+      flakyCalls = 0;
+      const noRetryRun = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [{ id: "f1", type: "test.flaky_transient", typeVersion: 1, params: { failCount: 2 } }],
+          connections: {},
+        },
+      });
+      assert.equal(noRetryRun.status, "failed");
+      assert.equal(flakyCalls, 1, "Must not retry when retryOnFail is omitted");
+
+      // 3. Explicit retryOnFail: true on Flow JSON node -> recovers on attempt 3
+      flakyCalls = 0;
+      const retriedRun = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "f1",
+              type: "test.flaky_transient",
+              typeVersion: 1,
+              retryOnFail: true,
+              maxTries: 3,
+              waitBetweenTries: 5,
+              params: { failCount: 2 },
+            },
+          ],
+          connections: {},
+        },
+      });
+      assert.equal(retriedRun.status, "completed");
+      assert.equal(flakyCalls, 3);
+      assert.deepEqual(retriedRun.finalOutput.f1, { attempts: 3 });
+
+      // 4. Exhausted retries fall through cleanly into onError: continueErrorOutput
+      flakyCalls = 0;
+      const fallthroughRun = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "f1",
+              type: "test.flaky_transient",
+              typeVersion: 1,
+              retryOnFail: true,
+              maxTries: 2,
+              waitBetweenTries: 5,
+              onError: "continueErrorOutput",
+              params: { failCount: 5 },
+            },
+            { id: "ok_branch", type: "core.text", typeVersion: 1, params: { text: "ok" } },
+            {
+              id: "err_branch",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                assignments: [
+                  { name: "caught", value: "{{ $json.error.code }}" },
+                  { name: "kind", value: "{{ $json.error.kind }}" },
+                ],
+              },
+            },
+          ],
+          connections: {
+            f1: {
+              main: [
+                [{ node: "ok_branch", type: "main", index: 0 }],
+                [{ node: "err_branch", type: "main", index: 0 }],
+              ],
+            },
+          },
+        },
+      });
+      assert.equal(fallthroughRun.status, "completed");
+      assert.equal(flakyCalls, 2);
+      assert.deepEqual(fallthroughRun.finalOutput, {
+        err_branch: { caught: "FLOW_EXECUTION_ERROR", kind: "transient" },
+      });
+
+      // 5. Node description.retry enables retry by default, and node.retryOnFail: false overrides it off
+      autoRetryCalls = 0;
+      const descDefaultRun = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [{ id: "d1", type: "test.desc_retry", typeVersion: 1, params: {} }],
+          connections: {},
+        },
+      });
+      assert.equal(descDefaultRun.status, "completed");
+      assert.equal(autoRetryCalls, 3);
+
+      autoRetryCalls = 0;
+      const overrideOffRun = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [{ id: "d1", type: "test.desc_retry", typeVersion: 1, retryOnFail: false, params: {} }],
+          connections: {},
+        },
+      });
+      assert.equal(overrideOffRun.status, "failed");
+      assert.equal(autoRetryCalls, 1, "Explicit retryOnFail: false must override description.retry");
+    });
+
+    it("never retries permanent/validation/stop_and_error failures, validates schema bounds, and supports per-item retry", async () => {
+      let permCalls = 0;
+      const permanentFailNode = {
+        description: {
+          name: "test.perm_fail",
+          version: 1,
+          visibility: "public",
+          displayName: "Permanent Fail",
+        },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute() {
+          permCalls += 1;
+          throw new FlowValidationError("Bad business payload", { code: "FLOW_NODE_PARAMS_INVALID" });
+        },
+      };
+
+      const itemAttempts = new Map();
+      const flakyPerItemNode = {
+        runPerItem: true,
+        description: {
+          name: "test.flaky_item",
+          version: 1,
+          visibility: "public",
+          displayName: "Flaky Per Item",
+        },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute(ctx) {
+          const key = ctx.getInputItems()[0]?.json?.id;
+          const count = (itemAttempts.get(key) || 0) + 1;
+          itemAttempts.set(key, count);
+          if (key === "b" && count === 1) {
+            const err = new Error("Transient hiccup on b");
+            err.code = "ETIMEDOUT";
+            throw err;
+          }
+          return { kind: "output", outputs: [[{ json: { id: key, tries: count } }]] };
+        },
+      };
+
+      const { engine } = createTestFlowEngine({
+        extraNodes: [emitListNode, permanentFailNode, flakyPerItemNode],
+      });
+
+      // Permanent error is NEVER retried even with retryOnFail: true
+      const permRun = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "p1",
+              type: "test.perm_fail",
+              typeVersion: 1,
+              retryOnFail: true,
+              maxTries: 5,
+              waitBetweenTries: 5,
+              params: {},
+            },
+          ],
+          connections: {},
+        },
+      });
+      assert.equal(permRun.status, "failed");
+      assert.equal(permCalls, 1, "Permanent validation errors must never be retried");
+
+      // Invalid maxTries / waitBetweenTries bounds rejected statically at validateFlow()
+      for (const badNodeProps of [
+        { retryOnFail: true, maxTries: 1 },
+        { retryOnFail: true, maxTries: 6 },
+        { retryOnFail: true, waitBetweenTries: -1 },
+        { retryOnFail: true, waitBetweenTries: 5001 },
+      ]) {
+        await assert.rejects(
+          () =>
+            engine.validateFlow({
+              flow: {
+                schemaVersion: 1,
+                nodes: [{ id: "n1", type: "core.text", typeVersion: 1, ...badNodeProps, params: { text: "x" } }],
+                connections: {},
+              },
+            }),
+          (err) => err instanceof FlowValidationError && err.code === "FLOW_SCHEMA_INVALID"
+        );
+      }
+
+      // Per-item execution retries ONLY the failing item
+      const perItemRun = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "emit",
+              type: "test.emit_list",
+              typeVersion: 1,
+              params: { items: [{ id: "a" }, { id: "b" }, { id: "c" }] },
+            },
+            {
+              id: "proc",
+              type: "test.flaky_item",
+              typeVersion: 1,
+              retryOnFail: true,
+              maxTries: 3,
+              waitBetweenTries: 5,
+              params: {},
+            },
+          ],
+          connections: {
+            emit: { main: [[{ node: "proc", type: "main", index: 0 }]] },
+          },
+        },
+      });
+      assert.equal(perItemRun.status, "completed");
+      assert.deepEqual(perItemRun.finalOutput.proc, [
+        { id: "a", tries: 1 },
+        { id: "b", tries: 2 },
+        { id: "c", tries: 1 },
+      ]);
+    });
+  });
 });

@@ -4,6 +4,13 @@
 import { randomUUID } from "node:crypto";
 import { createLogger, getCleanContext } from "#shared";
 import { preloadSubflows, validatePreloadedSubflows } from "../schema/flowSubflowPreloader.js";
+import {
+  DEFAULT_RETRY_MAX_TRIES,
+  DEFAULT_RETRY_WAIT_MS,
+  MAX_RETRY_MAX_TRIES,
+  MAX_RETRY_WAIT_MS,
+  MIN_RETRY_MAX_TRIES,
+} from "../schema/flowSchema.js";
 import { FlowExecutor } from "../core/FlowExecutor.js";
 import {
   FlowEngineError,
@@ -187,6 +194,45 @@ export class FlowManagerService {
           return prop;
         });
       }
+      const retryDefaults = desc.retry && typeof desc.retry === "object" ? desc.retry : {};
+      desc.settings = [
+        {
+          key: "retryOnFail",
+          type: "boolean",
+          displayName: "Retry On Fail",
+          default: retryDefaults.retryOnFail === true,
+        },
+        {
+          key: "maxTries",
+          type: "number",
+          displayName: "Max. Tries",
+          default: retryDefaults.maxTries ?? DEFAULT_RETRY_MAX_TRIES,
+          min: MIN_RETRY_MAX_TRIES,
+          max: MAX_RETRY_MAX_TRIES,
+        },
+        {
+          key: "waitBetweenTries",
+          type: "number",
+          displayName: "Wait Between Tries (ms)",
+          default: retryDefaults.waitBetweenTries ?? DEFAULT_RETRY_WAIT_MS,
+          min: 0,
+          max: MAX_RETRY_WAIT_MS,
+        },
+        {
+          key: "onError",
+          type: "options",
+          displayName: "On Error",
+          default: "stopWorkflow",
+          options: [
+            { value: "stopWorkflow", label: "Stop Workflow" },
+            { value: "continueRegularOutput", label: "Continue (using regular output)" },
+            { value: "continueErrorOutput", label: "Continue (using error output)" },
+          ],
+        },
+        { key: "alwaysOutputData", type: "boolean", displayName: "Always Output Data", default: false },
+        { key: "executeOnce", type: "boolean", displayName: "Execute Once", default: false },
+        { key: "disabled", type: "boolean", displayName: "Disabled", default: false },
+      ];
       return desc;
     });
   }

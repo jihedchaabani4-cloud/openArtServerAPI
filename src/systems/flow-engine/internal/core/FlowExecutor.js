@@ -9,6 +9,8 @@ import { randomUUID } from "node:crypto";
 import { createLogger } from "#shared";
 import { createNodeExecutionContext } from "./NodeExecutionContext.js";
 import {
+  DEFAULT_RETRY_MAX_TRIES,
+  DEFAULT_RETRY_WAIT_MS,
   FORBIDDEN_PROTOTYPE_KEYS,
   MAX_RUN_NODE_EXECUTIONS,
   MAX_SUBFLOW_DEPTH,
@@ -175,6 +177,35 @@ function isRecoverableNodeError(classifiedErr, runSignalAborted) {
   if (classifiedErr instanceof FlowForbiddenNodeError) return false;
   if (UNRECOVERABLE_ON_ERROR_CODES.has(classifiedErr?.code)) return false;
   return true;
+}
+
+function isRetryableNodeError(classifiedErr, runSignalAborted) {
+  if (!isRecoverableNodeError(classifiedErr, runSignalAborted)) return false;
+  if (classifiedErr?.code === "FLOW_STOPPED_WITH_ERROR" || classifiedErr?.code === "FLOW_SUBFLOW_INPUT_INVALID") {
+    return false;
+  }
+  return classifiedErr?.kind === "transient";
+}
+
+function sleepWithAbort(ms, signal) {
+  if (!Number.isFinite(ms) || ms <= 0) {
+    return Promise.resolve();
+  }
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason || new Error("Aborted"));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason || new Error("Aborted"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function classifyNodeError(err, nodeId) {
@@ -890,6 +921,54 @@ export class FlowExecutor {
           return nodeErr;
         };
 
+        const nodeRetryMeta = nodeDef.description?.retry;
+        const retryEnabled =
+          node.retryOnFail !== undefined
+            ? node.retryOnFail === true
+            : nodeRetryMeta?.retryOnFail === true;
+        const maxTries = retryEnabled
+          ? (node.maxTries ?? nodeRetryMeta?.maxTries ?? DEFAULT_RETRY_MAX_TRIES)
+          : 1;
+        const waitBetweenTries = retryEnabled
+          ? (node.waitBetweenTries ?? nodeRetryMeta?.waitBetweenTries ?? DEFAULT_RETRY_WAIT_MS)
+          : 0;
+
+        const runWithNodeRetry = async (attemptFn) => {
+          let attempt = 0;
+          while (true) {
+            attempt += 1;
+            try {
+              return await attemptFn(attempt);
+            } catch (attemptErr) {
+              const normalized = normalizeNodeCaughtError(attemptErr);
+              const classified = classifyNodeError(normalized, node.id);
+              const canRetry =
+                attempt < maxTries &&
+                !nodeTimedOut &&
+                !this._isStopRequested() &&
+                isRetryableNodeError(classified, runController.signal.aborted) &&
+                this._clock.now() + waitBetweenTries < nodeDeadlineMs;
+              if (!canRetry) {
+                throw attemptErr;
+              }
+              logger.warn(
+                {
+                  runId,
+                  userId,
+                  nodeId: node.id,
+                  nodeType: node.type,
+                  attempt,
+                  maxTries,
+                  waitBetweenTries,
+                  errorCode: classified.code,
+                },
+                "FLOW_NODE_RETRY"
+              );
+              await sleepWithAbort(waitBetweenTries, nodeController.signal);
+            }
+          }
+        };
+
         const nodeStartPerf = performance.now();
         let rawPorts = [[]];
         let isBranch = false;
@@ -976,39 +1055,41 @@ export class FlowExecutor {
                   );
                 }
 
-                const liveRemainingMs = Math.max(1, nodeDeadlineMs - this._clock.now());
-                const itemSubflow =
-                  nodeDef.usesSubflow === true
-                    ? this._createSubflowPort({
-                        runId,
-                        userId,
-                        callerNodeId: node.id,
-                        signal: nodeController.signal,
-                        nodeDeadlineMs,
-                        nodeDeadlineIsRunBudget,
-                        depth,
-                        stepBudget,
-                        preloadedSubflows,
-                      })
-                    : null;
+                const itemResult = await runWithNodeRetry(() => {
+                  const attemptRemainingMs = Math.max(1, nodeDeadlineMs - this._clock.now());
+                  const itemSubflow =
+                    nodeDef.usesSubflow === true
+                      ? this._createSubflowPort({
+                          runId,
+                          userId,
+                          callerNodeId: node.id,
+                          signal: nodeController.signal,
+                          nodeDeadlineMs,
+                          nodeDeadlineIsRunBudget,
+                          depth,
+                          stepBudget,
+                          preloadedSubflows,
+                        })
+                      : null;
 
-                const itemCtx = createNodeExecutionContext({
-                  runId,
-                  userId,
-                  nodeId: node.id,
-                  params: itemParsedParams.data,
-                  inputItems: [currentItem],
-                  inputPorts: [[currentItem]],
-                  signal: nodeController.signal,
-                  timeoutMs: liveRemainingMs,
-                  models: this._models,
-                  workspace: this._workspace,
-                  subflow: itemSubflow,
+                  const itemCtx = createNodeExecutionContext({
+                    runId,
+                    userId,
+                    nodeId: node.id,
+                    params: itemParsedParams.data,
+                    inputItems: [currentItem],
+                    inputPorts: [[currentItem]],
+                    signal: nodeController.signal,
+                    timeoutMs: attemptRemainingMs,
+                    models: this._models,
+                    workspace: this._workspace,
+                    subflow: itemSubflow,
+                  });
+
+                  const execPromise = Promise.resolve().then(() => nodeDef.execute(itemCtx));
+                  execPromise.catch(() => {});
+                  return Promise.race([execPromise, abortPromise]);
                 });
-
-                const execPromise = Promise.resolve().then(() => nodeDef.execute(itemCtx));
-                execPromise.catch(() => {});
-                const itemResult = await Promise.race([execPromise, abortPromise]);
 
                 if (
                   typeof itemResult?.providerDurationMs === "number" &&
@@ -1192,39 +1273,41 @@ export class FlowExecutor {
                 );
               }
 
-              const liveRemainingMs = Math.max(1, nodeDeadlineMs - this._clock.now());
-              const nodeSubflow =
-                nodeDef.usesSubflow === true
-                  ? this._createSubflowPort({
-                      runId,
-                      userId,
-                      callerNodeId: node.id,
-                      signal: nodeController.signal,
-                      nodeDeadlineMs,
-                      nodeDeadlineIsRunBudget,
-                      depth,
-                      stepBudget,
-                      preloadedSubflows,
-                    })
-                  : null;
+              const result = await runWithNodeRetry(() => {
+                const attemptRemainingMs = Math.max(1, nodeDeadlineMs - this._clock.now());
+                const nodeSubflow =
+                  nodeDef.usesSubflow === true
+                    ? this._createSubflowPort({
+                        runId,
+                        userId,
+                        callerNodeId: node.id,
+                        signal: nodeController.signal,
+                        nodeDeadlineMs,
+                        nodeDeadlineIsRunBudget,
+                        depth,
+                        stepBudget,
+                        preloadedSubflows,
+                      })
+                    : null;
 
-              const ctx = createNodeExecutionContext({
-                runId,
-                userId,
-                nodeId: node.id,
-                params: parsedParams.data,
-                inputItems: batchInputItems,
-                inputPorts: batchInputPorts,
-                signal: nodeController.signal,
-                timeoutMs: liveRemainingMs,
-                models: this._models,
-                workspace: this._workspace,
-                subflow: nodeSubflow,
+                const ctx = createNodeExecutionContext({
+                  runId,
+                  userId,
+                  nodeId: node.id,
+                  params: parsedParams.data,
+                  inputItems: batchInputItems,
+                  inputPorts: batchInputPorts,
+                  signal: nodeController.signal,
+                  timeoutMs: attemptRemainingMs,
+                  models: this._models,
+                  workspace: this._workspace,
+                  subflow: nodeSubflow,
+                });
+
+                const execPromise = Promise.resolve().then(() => nodeDef.execute(ctx));
+                execPromise.catch(() => {});
+                return Promise.race([execPromise, abortPromise]);
               });
-
-              const execPromise = Promise.resolve().then(() => nodeDef.execute(ctx));
-              execPromise.catch(() => {});
-              const result = await Promise.race([execPromise, abortPromise]);
 
               providerDurationMs =
                 typeof result?.providerDurationMs === "number" && Number.isFinite(result.providerDurationMs)

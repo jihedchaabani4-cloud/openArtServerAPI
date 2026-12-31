@@ -576,7 +576,7 @@ function checkRuleR21(f) {
   //   zero express/multer/cookie-parser, zero static/dynamic peer-system imports
   //   (#identity/*, #models/*, #workspace/*, #generation/*, #billing/*, #workflow-engine/*).
   // - Closed purity allowlists on internal/schema/**, internal/core/**, internal/nodes/** (zero Supabase/Redis/BullMQ/services/workers/DB).
-  // - Closed DB allowlist: internal/db/** may ONLY be imported by internal/db/**, public/tools.js, and internal/services/RunHistoryService.js.
+  // - Closed DB allowlist: internal/db/** may ONLY be imported by internal/db/**, public/tools.js, RunHistoryService.js, and FlowStoreService.js.
   if (!f.rel.startsWith('src/systems/flow-engine/')) return [];
 
   if (
@@ -598,7 +598,8 @@ function checkRuleR21(f) {
   const isDbAllowedImporter =
     isDb ||
     isPublicTools ||
-    f.rel === 'src/systems/flow-engine/internal/services/RunHistoryService.js';
+    f.rel === 'src/systems/flow-engine/internal/services/RunHistoryService.js' ||
+    f.rel === 'src/systems/flow-engine/internal/services/FlowStoreService.js';
 
   const hits = [];
   for (const s of specifiersWithMultiline(f)) {

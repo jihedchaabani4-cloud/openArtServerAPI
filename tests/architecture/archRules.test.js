@@ -469,6 +469,12 @@ describe("Architecture Rules R10-R21 and Cycle Detector", () => {
       );
       assert.equal(checkRuleR21(okHistoryService).length, 0);
 
+      const okFlowStoreService = makeFile(
+        "src/systems/flow-engine/internal/services/FlowStoreService.js",
+        `import { parsePaginationParams } from "#shared";\nimport { SupabaseFlowStoreRepository } from "../db/flowStoreRepository.js";\n`
+      );
+      assert.equal(checkRuleR21(okFlowStoreService).length, 0);
+
       const okDb = makeFile(
         "src/systems/flow-engine/internal/db/flowRunClient.js",
         `import { supabase, supabaseAdmin } from "#shared/db/supabase.js";\n`

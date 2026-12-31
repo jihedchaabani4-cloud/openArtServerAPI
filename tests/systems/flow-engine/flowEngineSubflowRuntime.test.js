@@ -229,8 +229,8 @@ function makeCallerFlow(workflowId, { nodeId = "call_sub", mode = "once", extraP
 }
 
 describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023)", () => {
-  it("preserves exact sealed 19 exports, 9 handle keys, 12/13 ctx keys, 4-key validateFlow, and boot-validates nodeDef hooks", async () => {
-    assert.equal(Object.keys(flowEngineTools).length, 19);
+  it("preserves exact sealed 24 exports, 14 handle keys, 12/13 ctx keys, 4-key validateFlow, and boot-validates nodeDef hooks", async () => {
+    assert.equal(Object.keys(flowEngineTools).length, 24);
 
     let regularCtxKeys = null;
     let regularHasSubflow = null;
@@ -274,7 +274,7 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
       ],
     });
 
-    assert.equal(Object.keys(engine).length, 9);
+    assert.equal(Object.keys(engine).length, 14);
     assert.equal(Object.isFrozen(engine), true);
 
     const flow = {

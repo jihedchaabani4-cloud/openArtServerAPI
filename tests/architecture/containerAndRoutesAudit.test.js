@@ -550,12 +550,17 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     assert.deepEqual(Object.keys(container.flowEngine).sort(), [
       "addJob",
       "consumeJobs",
+      "deleteFlow",
       "deleteOldRuns",
+      "getFlow",
       "getRun",
       "getStatus",
+      "listFlows",
       "listNodeTypes",
       "listRuns",
       "runFlow",
+      "saveFlow",
+      "updateFlow",
       "validateFlow",
     ]);
 

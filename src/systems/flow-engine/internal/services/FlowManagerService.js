@@ -6,6 +6,7 @@ import { createLogger, getCleanContext } from "#shared";
 import { preloadSubflows, validatePreloadedSubflows } from "../schema/flowSubflowPreloader.js";
 import { FlowExecutor } from "../core/FlowExecutor.js";
 import {
+  FlowEngineError,
   FlowInfrastructureError,
   FlowNotFoundError,
   FlowValidationError,
@@ -190,15 +191,96 @@ export class FlowManagerService {
     });
   }
 
+  async _resolveRootFlow({ flow, flowId, userId, allowSystemNodes }) {
+    if (flow !== undefined && flow !== null) {
+      return {
+        resolvedFlow: flow,
+        effectiveAllowSystemNodes: allowSystemNodes === true,
+      };
+    }
+
+    if (!flowId) {
+      return {
+        resolvedFlow: flow,
+        effectiveAllowSystemNodes: allowSystemNodes === true,
+      };
+    }
+
+    if (typeof this._flowLoader !== "function") {
+      throw new FlowInfrastructureError(
+        `Cannot load saved flow "${flowId}": flowLoader is not configured`,
+        {
+          code: "FLOW_LOADER_UNAVAILABLE",
+          kind: "permanent",
+          statusCode: 500,
+          context: { flowId },
+        }
+      );
+    }
+
+    let loaded;
+    try {
+      loaded = await this._flowLoader({ flowId, userId: userId ?? null });
+    } catch (err) {
+      if (err instanceof FlowEngineError) {
+        throw err;
+      }
+      throw new FlowInfrastructureError(`Failed to load saved flow "${flowId}"`, {
+        code: "FLOW_LOADER_FAILED",
+        kind: "transient",
+        statusCode: 503,
+        context: { flowId },
+        cause: err,
+      });
+    }
+
+    if (loaded === null || loaded === undefined) {
+      throw new FlowNotFoundError(`Flow "${flowId}" was not found`, {
+        code: "FLOW_NOT_FOUND",
+        context: { flowId },
+      });
+    }
+
+    if (
+      typeof loaded !== "object" ||
+      Array.isArray(loaded) ||
+      !loaded.flow ||
+      typeof loaded.flow !== "object" ||
+      Array.isArray(loaded.flow) ||
+      (loaded.trust !== "user" && loaded.trust !== "platform")
+    ) {
+      throw new FlowInfrastructureError(
+        `flowLoader returned an invalid result for flow "${flowId}"`,
+        {
+          code: "FLOW_LOADER_INVALID_RESULT",
+          kind: "permanent",
+          statusCode: 500,
+          context: { flowId },
+        }
+      );
+    }
+
+    return {
+      resolvedFlow: loaded.flow,
+      effectiveAllowSystemNodes: allowSystemNodes === true || loaded.trust === "platform",
+    };
+  }
+
   async validateFlow({ flow, userId = null, flowId = null, allowSystemNodes = false } = {}) {
     const resolvedUserId = typeof userId === "string" && userId.trim() ? userId.trim() : null;
     const normalizedFlowId = typeof flowId === "string" && flowId.trim() ? flowId.trim() : null;
-    const bundle = await preloadSubflows(flow, {
+    const { resolvedFlow, effectiveAllowSystemNodes } = await this._resolveRootFlow({
+      flow,
+      flowId: normalizedFlowId,
+      userId: resolvedUserId,
+      allowSystemNodes,
+    });
+    const bundle = await preloadSubflows(resolvedFlow, {
       registry: this._registry,
       flowLoader: this._flowLoader,
       userId: resolvedUserId,
       rootFlowId: normalizedFlowId,
-      allowSystemNodes: allowSystemNodes === true,
+      allowSystemNodes: effectiveAllowSystemNodes,
     });
     return {
       valid: true,
@@ -245,19 +327,29 @@ export class FlowManagerService {
     const normalizedIdempotencyKey = normalizeIdempotencyKey(idempotencyKey);
     const normalizedFlowId = typeof flowId === "string" && flowId.trim() ? flowId.trim() : null;
 
+    const { resolvedFlow, effectiveAllowSystemNodes } =
+      preloadedSubflows !== null && preloadedSubflows !== undefined
+        ? { resolvedFlow: flow, effectiveAllowSystemNodes: allowSystemNodes === true }
+        : await this._resolveRootFlow({
+            flow,
+            flowId: normalizedFlowId,
+            userId: resolvedUserId,
+            allowSystemNodes,
+          });
+
     const bundle =
       preloadedSubflows !== null && preloadedSubflows !== undefined
-        ? validatePreloadedSubflows(flow, preloadedSubflows, {
+        ? validatePreloadedSubflows(resolvedFlow, preloadedSubflows, {
             registry: this._registry,
             rootFlowId: normalizedFlowId,
-            allowSystemNodes: allowSystemNodes === true,
+            allowSystemNodes: effectiveAllowSystemNodes,
           })
-        : await preloadSubflows(flow, {
+        : await preloadSubflows(resolvedFlow, {
             registry: this._registry,
             flowLoader: this._flowLoader,
             userId: resolvedUserId,
             rootFlowId: normalizedFlowId,
-            allowSystemNodes: allowSystemNodes === true,
+            allowSystemNodes: effectiveAllowSystemNodes,
           });
 
     if (recordHistory === true) {
@@ -290,7 +382,7 @@ export class FlowManagerService {
       snapshot: frozenSnapshot,
       preloadedSubflows: frozenPreloadedSubflows,
       input: frozenInput,
-      allowSystemNodes: allowSystemNodes === true,
+      allowSystemNodes: effectiveAllowSystemNodes,
       idempotencyKey: normalizedIdempotencyKey,
       signal,
     });
@@ -405,12 +497,19 @@ export class FlowManagerService {
 
     this._requirePortsForStart();
 
-    const bundle = await preloadSubflows(flow, {
+    const { resolvedFlow, effectiveAllowSystemNodes } = await this._resolveRootFlow({
+      flow,
+      flowId: normalizedFlowId,
+      userId: userId.trim(),
+      allowSystemNodes,
+    });
+
+    const bundle = await preloadSubflows(resolvedFlow, {
       registry: this._registry,
       flowLoader: this._flowLoader,
       userId: userId.trim(),
       rootFlowId: normalizedFlowId,
-      allowSystemNodes: allowSystemNodes === true,
+      allowSystemNodes: effectiveAllowSystemNodes,
     });
 
     const runId = randomUUID();
@@ -587,7 +686,7 @@ export class FlowManagerService {
         snapshot: frozenSnapshot,
         ...(frozenPreloadedSubflows ? { preloadedSubflows: frozenPreloadedSubflows } : {}),
         input: frozenInput,
-        allowSystemNodes: allowSystemNodes === true,
+        allowSystemNodes: effectiveAllowSystemNodes,
         idempotencyKey: normalizedIdempotencyKey,
         enqueuedAt: nowIso,
         traceContext: getCleanContext(),

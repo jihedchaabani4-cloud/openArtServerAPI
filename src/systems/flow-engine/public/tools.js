@@ -21,8 +21,10 @@ import {
 import { NodeRegistry } from "../internal/core/NodeRegistry.js";
 import { BUILTIN_NODES } from "../internal/nodes/index.js";
 import { SupabaseFlowRunRepository } from "../internal/db/flowRunRepository.js";
+import { SupabaseFlowStoreRepository } from "../internal/db/flowStoreRepository.js";
 import { RedisActiveRunsAdapter } from "../internal/services/ActiveRunsStore.js";
 import { RunHistoryService } from "../internal/services/RunHistoryService.js";
+import { FlowStoreService } from "../internal/services/FlowStoreService.js";
 import { FlowManagerService } from "../internal/services/FlowManagerService.js";
 import { StuckRunSweeperService } from "../internal/services/StuckRunSweeperService.js";
 import { BullMQFlowQueueAdapter, createFlowWorkerController } from "../internal/workers/flowWorker.js";
@@ -48,7 +50,8 @@ export function createFlowEngineSystem(config = {}) {
     queue = undefined,
     activeRuns = undefined,
     history = undefined,
-    flowLoader = null,
+    flowStore = undefined,
+    flowLoader = undefined,
     clock = SYSTEM_CLOCK,
     extraNodes = [],
     bindDefault = false,
@@ -75,7 +78,19 @@ export function createFlowEngineSystem(config = {}) {
   const resolvedQueue = queue === undefined ? new BullMQFlowQueueAdapter() : queue;
   const resolvedActiveRuns = activeRuns === undefined ? new RedisActiveRunsAdapter() : activeRuns;
   const resolvedHistory = history === undefined ? new SupabaseFlowRunRepository() : history;
+  const resolvedFlowStore = flowStore === undefined ? new SupabaseFlowStoreRepository() : flowStore;
   const runHistoryService = new RunHistoryService({ repository: resolvedHistory });
+  const flowStoreService = new FlowStoreService({
+    repository: resolvedFlowStore,
+    registry,
+    clock,
+  });
+  const resolvedFlowLoader =
+    flowLoader !== undefined
+      ? flowLoader
+      : resolvedFlowStore
+        ? (args) => flowStoreService.loadFlowForExecution(args)
+        : null;
   const manager = new FlowManagerService({
     registry,
     queue: resolvedQueue,
@@ -83,7 +98,7 @@ export function createFlowEngineSystem(config = {}) {
     runHistoryService,
     models,
     workspace,
-    flowLoader: flowLoader ?? null,
+    flowLoader: resolvedFlowLoader,
     clock,
   });
   const sweeper = new StuckRunSweeperService({
@@ -110,6 +125,11 @@ export function createFlowEngineSystem(config = {}) {
     getRun: (args) => manager.getRun(args),
     listRuns: (args) => manager.listRuns(args),
     deleteOldRuns: (args) => manager.deleteOldRuns(args),
+    saveFlow: (args) => flowStoreService.saveFlow(args),
+    updateFlow: (args) => flowStoreService.updateFlow(args),
+    getFlow: (args) => flowStoreService.getFlow(args),
+    listFlows: (args) => flowStoreService.listFlows(args),
+    deleteFlow: (args) => flowStoreService.deleteFlow(args),
   });
 
   if (bindDefault === true) {
@@ -153,6 +173,26 @@ export async function listRuns(args) {
 
 export async function deleteOldRuns(args) {
   return requireDefaultSystem().deleteOldRuns(args);
+}
+
+export async function saveFlow(args) {
+  return requireDefaultSystem().saveFlow(args);
+}
+
+export async function updateFlow(args) {
+  return requireDefaultSystem().updateFlow(args);
+}
+
+export async function getFlow(args) {
+  return requireDefaultSystem().getFlow(args);
+}
+
+export async function listFlows(args) {
+  return requireDefaultSystem().listFlows(args);
+}
+
+export async function deleteFlow(args) {
+  return requireDefaultSystem().deleteFlow(args);
 }
 
 export {

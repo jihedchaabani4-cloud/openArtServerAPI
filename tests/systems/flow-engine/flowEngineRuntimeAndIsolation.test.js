@@ -45,14 +45,19 @@ const EXPECTED_ADR_0021_EXPORTS = [
   "addJob",
   "consumeJobs",
   "createFlowEngineSystem",
+  "deleteFlow",
   "deleteOldRuns",
+  "getFlow",
   "getRun",
   "getStatus",
   "isFlowEngineError",
   "isTransientFlowError",
+  "listFlows",
   "listNodeTypes",
   "listRuns",
   "runFlow",
+  "saveFlow",
+  "updateFlow",
   "validateFlow",
 ].sort();
 
@@ -738,12 +743,17 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       assert.deepEqual(Object.keys(prodDefaults).sort(), [
         "addJob",
         "consumeJobs",
+        "deleteFlow",
         "deleteOldRuns",
+        "getFlow",
         "getRun",
         "getStatus",
+        "listFlows",
         "listNodeTypes",
         "listRuns",
         "runFlow",
+        "saveFlow",
+        "updateFlow",
         "validateFlow",
       ]);
 
@@ -787,9 +797,9 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       );
     });
 
-    it("seals exact 19 ADR-0021 exports, fails closed on unbound default delegators, and cold-boots cleanly in NODE_ENV=production with empty REDIS_URL", async () => {
+    it("seals exact 24 ADR-0021 exports, fails closed on unbound default delegators, and cold-boots cleanly in NODE_ENV=production with empty REDIS_URL", async () => {
       assert.deepEqual(Object.keys(flowEngineTools).sort(), EXPECTED_ADR_0021_EXPORTS);
-      assert.equal(Object.keys(flowEngineTools).length, 19);
+      assert.equal(Object.keys(flowEngineTools).length, 24);
 
       for (const ErrorCtor of [
         FlowValidationError,
@@ -808,10 +818,12 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         "BullMQFlowQueueAdapter",
         "StuckRunSweeperService",
         "SupabaseFlowRunRepository",
+        "SupabaseFlowStoreRepository",
         "FlowExecutor",
         "NodeRegistry",
         "FlowManagerService",
         "RunHistoryService",
+        "FlowStoreService",
         "flowWorker",
         "backendTools",
         "workerTools",
@@ -893,7 +905,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       const line = res.stdout.split(/\r?\n/).find((l) => l.startsWith("RESULT:"));
       assert.ok(line, `Missing RESULT line in stdout: ${res.stdout}`);
       assert.deepEqual(JSON.parse(line.slice("RESULT:".length)), {
-        exportCount: 19,
+        exportCount: 24,
         frozen: true,
         schemaCode: "FLOW_SCHEMA_INVALID",
         concurrencyCode: "FLOW_INVALID_CONCURRENCY",

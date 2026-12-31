@@ -712,11 +712,128 @@ export function createInMemoryFlowLoader(initialEntries = {}) {
   return flowLoader;
 }
 
+export function createInMemoryFlowStoreRepository({ clock = createFakeClock() } = {}) {
+  const rows = new Map();
+  let getCalls = 0;
+
+  return {
+    rows,
+    getReadCount() {
+      return getCalls;
+    },
+    resetReadCount() {
+      getCalls = 0;
+    },
+    async insertFlow({
+      id,
+      userId = null,
+      trust = "user",
+      name,
+      description = null,
+      definition,
+      createdAt = null,
+      updatedAt = null,
+    }) {
+      const nowIso = new Date(clock.now()).toISOString();
+      const row = {
+        id,
+        user_id: trust === "platform" ? null : userId,
+        trust,
+        name,
+        description,
+        definition: clone(definition),
+        created_at: createdAt ?? nowIso,
+        updated_at: updatedAt ?? nowIso,
+      };
+      rows.set(id, row);
+      return clone(row);
+    },
+    async getFlowById(flowId) {
+      getCalls += 1;
+      const row = rows.get(flowId);
+      return row ? clone(row) : null;
+    },
+    async updateFlow({ flowId, userId = null, trust = "user", patch }) {
+      const existing = rows.get(flowId);
+      if (!existing) return null;
+      if (existing.trust !== trust) return null;
+      if (trust === "platform") {
+        if (existing.user_id !== null) return null;
+      } else if (existing.user_id !== userId) {
+        return null;
+      }
+      const next = {
+        ...existing,
+        ...clone(patch),
+      };
+      rows.set(flowId, next);
+      return clone(next);
+    },
+    async listFlows({ userId = null, trust = "user", limit = 20, cursor = null }) {
+      const matched = [];
+      for (const row of rows.values()) {
+        if (row.trust !== trust) continue;
+        if (trust === "platform") {
+          if (row.user_id !== null) continue;
+        } else if (row.user_id !== userId) {
+          continue;
+        }
+        matched.push(row);
+      }
+      matched.sort((a, b) => {
+        if (a.updated_at !== b.updated_at) {
+          return a.updated_at < b.updated_at ? 1 : -1;
+        }
+        return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+      });
+      const filtered = cursor
+        ? matched.filter(
+            (r) =>
+              r.updated_at < cursor.t || (r.updated_at === cursor.t && r.id < cursor.id)
+          )
+        : matched;
+      const hasMore = filtered.length > limit;
+      const page = hasMore ? filtered.slice(0, limit) : filtered;
+      const last = page.length > 0 ? page[page.length - 1] : null;
+      const nextCursor =
+        hasMore && last
+          ? encodeCursor({ v: 1, t: last.updated_at, id: last.id })
+          : null;
+      return {
+        items: page.map((r) => ({
+          id: r.id,
+          user_id: r.user_id,
+          trust: r.trust,
+          name: r.name,
+          description: r.description,
+          created_at: r.created_at,
+          updated_at: r.updated_at,
+        })),
+        nextCursor,
+      };
+    },
+    async deleteFlow({ flowId, userId = null, trust = "user" }) {
+      const existing = rows.get(flowId);
+      if (!existing) return false;
+      if (existing.trust !== trust) return false;
+      if (trust === "platform") {
+        if (existing.user_id !== null) return false;
+      } else if (existing.user_id !== userId) {
+        return false;
+      }
+      rows.delete(flowId);
+      return true;
+    },
+  };
+}
+
 export function createTestFlowEngine(overrides = {}) {
   const clock = overrides.clock ?? createFakeClock();
   const queue = overrides.queue ?? createInMemoryFlowQueue();
   const activeRuns = overrides.activeRuns ?? createInMemoryActiveRunsStore({ clock });
   const history = overrides.history ?? createInMemoryFlowRunRepository({ clock });
+  const flowStore =
+    "flowStore" in overrides ? overrides.flowStore : createInMemoryFlowStoreRepository({ clock });
   const models = overrides.models ?? createFakeModelsPort();
   const workspace = "workspace" in overrides ? overrides.workspace : createFakeWorkspacePort();
 
@@ -725,10 +842,11 @@ export function createTestFlowEngine(overrides = {}) {
     queue,
     activeRuns,
     history,
+    flowStore,
     models,
     workspace,
     ...overrides,
   });
 
-  return { engine, clock, queue, activeRuns, history, models, workspace };
+  return { engine, clock, queue, activeRuns, history, flowStore, models, workspace };
 }

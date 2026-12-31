@@ -735,6 +735,29 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       ["source", "workflowId", "workflowJson", "mode", "workflowInputs"]
     );
 
+    const loopNode = nodeTypes.find((n) => n.name === "core.loop");
+    assert.ok(loopNode, "container.flowEngine must expose core.loop via listNodeTypes()");
+    assert.equal(loopNode.version, 1);
+    assert.equal(loopNode.visibility, "public");
+    assert.equal(loopNode.layer, "base");
+    assert.deepEqual(
+      loopNode.properties.map((p) => p.key),
+      [
+        "source",
+        "workflowId",
+        "workflowJson",
+        "mode",
+        "count",
+        "conditions",
+        "combinator",
+        "options",
+        "maxIterations",
+        "outputMode",
+        "onMaxIterations",
+        "workflowInputs",
+      ]
+    );
+
     assert.equal(
       nodeTypes.some((n) => n.name === "workspace.save_media"),
       false,

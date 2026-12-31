@@ -8,6 +8,7 @@ import { filterNode } from "./filterNode.js";
 import { splitOutNode } from "./splitOutNode.js";
 import { aggregateNode } from "./aggregateNode.js";
 import { executeFlowNode } from "./executeFlowNode.js";
+import { loopNode } from "./loopNode.js";
 import { runModelNode } from "./runModelNode.js";
 import { llmNode } from "./llmNode.js";
 import { imageNode } from "./imageNode.js";
@@ -27,6 +28,7 @@ export const BUILTIN_NODES = Object.freeze([
   splitOutNode,
   aggregateNode,
   executeFlowNode,
+  loopNode,
   runModelNode,
   llmNode,
   imageNode,

@@ -20,6 +20,7 @@ export function createNodeExecutionContext({
   timeoutMs,
   models = null,
   workspace = null,
+  subflow = null,
 }) {
   const safeItems = Object.freeze(Array.isArray(inputItems) ? [...inputItems] : []);
   const safePorts = Object.freeze(
@@ -40,6 +41,7 @@ export function createNodeExecutionContext({
     logger: nodeLogger,
     models: models ?? null,
     workspace: workspace ?? null,
+    ...(subflow ? { subflow } : {}),
     getInputItems(inputIndex) {
       if (inputIndex === undefined) {
         return safeItems;

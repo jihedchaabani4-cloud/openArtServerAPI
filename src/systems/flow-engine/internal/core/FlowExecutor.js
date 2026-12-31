@@ -8,12 +8,18 @@
 import { randomUUID } from "node:crypto";
 import { createLogger } from "#shared";
 import { createNodeExecutionContext } from "./NodeExecutionContext.js";
-import { computeTopologicalOrder } from "../schema/flowValidator.js";
+import {
+  FORBIDDEN_PROTOTYPE_KEYS,
+  MAX_RUN_NODE_EXECUTIONS,
+  MAX_SUBFLOW_DEPTH,
+} from "../schema/flowSchema.js";
+import { computeTopologicalOrder, validateFlow as validateChildFlow } from "../schema/flowValidator.js";
 import { resolveNodeParams } from "../schema/expressionResolver.js";
 import {
   FlowEngineError,
   FlowExecutionError,
   FlowForbiddenNodeError,
+  FlowNotFoundError,
   FlowTimeoutError,
   FlowValidationError,
   serializeFlowError,
@@ -60,7 +66,109 @@ const UNRECOVERABLE_ON_ERROR_CODES = new Set([
   "FLOW_STOP_REQUESTED",
   "FLOW_RUN_TIMEOUT",
   "FLOW_UNKNOWN_NODE_TYPE",
+  "FLOW_EXECUTION_BUDGET_EXCEEDED",
+  "FLOW_SUBFLOW_OUTPUT_LIMIT_EXCEEDED",
 ]);
+
+const MAX_SUBFLOW_ERROR_MESSAGE_LENGTH = 512;
+const MAX_WORKFLOW_JSON_BYTES = 256 * 1024;
+
+function isPlainObject(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function assertNoForbiddenPrototypeKeys(value, callerNodeId, visited = new Set()) {
+  if (value === null || typeof value !== "object") return;
+  if (visited.has(value)) return;
+  visited.add(value);
+  for (const ownKey of Object.getOwnPropertyNames(value)) {
+    if (FORBIDDEN_PROTOTYPE_KEYS.has(ownKey)) {
+      throw new FlowValidationError(
+        `workflowJson contains forbidden prototype key "${ownKey}"`,
+        {
+          code: "FLOW_SUBFLOW_INVALID_TARGET",
+          nodeId: callerNodeId,
+          context: { key: ownKey },
+        }
+      );
+    }
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      assertNoForbiddenPrototypeKeys(item, callerNodeId, visited);
+    }
+  } else if (isPlainObject(value)) {
+    for (const child of Object.values(value)) {
+      assertNoForbiddenPrototypeKeys(child, callerNodeId, visited);
+    }
+  }
+}
+
+function deepFreeze(value) {
+  if (!value || typeof value !== "object") return value;
+  Object.freeze(value);
+  for (const child of Object.values(value)) {
+    deepFreeze(child);
+  }
+  return value;
+}
+
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function scrubChildNodeId(rawMessage, childNodeId) {
+  let msg =
+    typeof rawMessage === "string" && rawMessage.trim().length > 0
+      ? rawMessage.trim()
+      : "Subflow execution failed";
+  if (typeof childNodeId === "string" && childNodeId.length > 0) {
+    const escaped = escapeRegExp(childNodeId);
+    msg = msg
+      .replace(new RegExp(`Node\\s+["']${escaped}["']`, "g"), "Subflow step")
+      .replace(new RegExp(`["']${escaped}["']`, "g"), "<subflow-node>")
+      .replace(new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`, "g"), "<subflow-node>");
+  }
+  return msg;
+}
+
+function capMessage(msg, maxLen = MAX_SUBFLOW_ERROR_MESSAGE_LENGTH) {
+  if (msg.length <= maxLen) return msg;
+  return `${msg.slice(0, maxLen - 3)}...`;
+}
+
+function resolveParamsForNode(rawParams, nodeDef, evalCtx) {
+  const safeParams = rawParams && typeof rawParams === "object" ? rawParams : {};
+  const rawKeys =
+    Array.isArray(nodeDef?.rawParamKeys) && nodeDef.rawParamKeys.length > 0
+      ? new Set(nodeDef.rawParamKeys)
+      : null;
+  if (!rawKeys) {
+    return resolveNodeParams(safeParams, evalCtx);
+  }
+  const toResolve = {};
+  for (const [k, v] of Object.entries(safeParams)) {
+    if (!rawKeys.has(k)) {
+      setOwnProp(toResolve, k, v);
+    }
+  }
+  const resolved = resolveNodeParams(toResolve, evalCtx);
+  for (const k of rawKeys) {
+    if (Object.prototype.hasOwnProperty.call(safeParams, k)) {
+      const rawVal = safeParams[k];
+      setOwnProp(
+        resolved,
+        k,
+        rawVal !== null && typeof rawVal === "object" ? structuredClone(rawVal) : rawVal
+      );
+    }
+  }
+  return resolved;
+}
 
 function isRecoverableNodeError(classifiedErr, runSignalAborted) {
   if (runSignalAborted) return false;
@@ -169,15 +277,282 @@ export class FlowExecutor {
     return this._stopRequested || (typeof this._shouldStop === "function" && this._shouldStop() === true);
   }
 
+  _createSubflowPort({
+    runId,
+    userId,
+    callerNodeId,
+    signal,
+    nodeDeadlineMs,
+    nodeDeadlineIsRunBudget,
+    depth,
+    stepBudget,
+    preloadedSubflows,
+  }) {
+    const self = this;
+
+    return Object.freeze({
+      async run({ workflowId, workflowJson, input, items } = {}) {
+        const hasWorkflowId = workflowId !== undefined && workflowId !== null;
+        const hasWorkflowJson = workflowJson !== undefined && workflowJson !== null;
+
+        if (hasWorkflowId === hasWorkflowJson) {
+          throw new FlowValidationError(
+            "Subflow execution requires exactly one of workflowId or workflowJson",
+            {
+              code: "FLOW_SUBFLOW_INVALID_TARGET",
+              nodeId: callerNodeId,
+            }
+          );
+        }
+
+        const childDepth = depth + 1;
+        if (childDepth > MAX_SUBFLOW_DEPTH) {
+          throw new FlowValidationError(
+            `Subflow nesting depth exceeds maximum allowed depth of ${MAX_SUBFLOW_DEPTH}`,
+            {
+              code: "FLOW_SUBFLOW_DEPTH_EXCEEDED",
+              nodeId: callerNodeId,
+              context: { maxDepth: MAX_SUBFLOW_DEPTH, depth: childDepth },
+            }
+          );
+        }
+
+        let childFlow;
+        let childTrust;
+        let childAllowSystemNodes;
+        let subflowTarget;
+
+        if (hasWorkflowId) {
+          if (typeof workflowId !== "string" || workflowId.trim().length === 0) {
+            throw new FlowValidationError("Subflow workflowId must be a non-empty string", {
+              code: "FLOW_SUBFLOW_INVALID_TARGET",
+              nodeId: callerNodeId,
+            });
+          }
+          const normalizedId = workflowId.trim();
+          const byId = preloadedSubflows?.byId;
+          if (!byId || !Object.prototype.hasOwnProperty.call(byId, normalizedId)) {
+            throw new FlowNotFoundError(`Preloaded subflow "${normalizedId}" not found`, {
+              code: "FLOW_SUBFLOW_NOT_FOUND",
+              nodeId: callerNodeId,
+              context: { workflowId: normalizedId },
+            });
+          }
+          const entry = byId[normalizedId];
+          childFlow = entry.flow;
+          childTrust = entry.trust === "platform" ? "platform" : "user";
+          childAllowSystemNodes = childTrust === "platform";
+          subflowTarget = normalizedId;
+        } else {
+          let candidateFlow = workflowJson;
+          if (typeof workflowJson === "string") {
+            const byteLen = Buffer.byteLength(workflowJson, "utf8");
+            if (byteLen > MAX_WORKFLOW_JSON_BYTES) {
+              throw new FlowValidationError(
+                `workflowJson exceeds maximum allowed size of ${MAX_WORKFLOW_JSON_BYTES} UTF-8 bytes`,
+                {
+                  code: "FLOW_SUBFLOW_INVALID_TARGET",
+                  nodeId: callerNodeId,
+                  context: { maxBytes: MAX_WORKFLOW_JSON_BYTES, actualBytes: byteLen },
+                }
+              );
+            }
+            try {
+              candidateFlow = JSON.parse(workflowJson);
+            } catch (parseErr) {
+              throw new FlowValidationError("Invalid workflowJson string: failed to parse JSON", {
+                code: "FLOW_SUBFLOW_INVALID_TARGET",
+                nodeId: callerNodeId,
+                cause: parseErr,
+              });
+            }
+          }
+          if (!isPlainObject(candidateFlow)) {
+            throw new FlowValidationError(
+              "workflowJson must be a plain FlowDocument object or JSON string",
+              {
+                code: "FLOW_SUBFLOW_INVALID_TARGET",
+                nodeId: callerNodeId,
+              }
+            );
+          }
+          // Prototype-key scan runs OUTSIDE JSON.parse's try/catch so security errors are never masked.
+          assertNoForbiddenPrototypeKeys(candidateFlow, callerNodeId);
+          let validatedChild;
+          try {
+            validatedChild = validateChildFlow(candidateFlow, {
+              registry: self._registry,
+              allowSystemNodes: false,
+            });
+          } catch (childValErr) {
+            if (childValErr instanceof FlowForbiddenNodeError) {
+              throw new FlowForbiddenNodeError("Subflow attempted to execute a forbidden system node", {
+                code: "FLOW_FORBIDDEN_NODE",
+                nodeId: callerNodeId,
+              });
+            }
+            if (childValErr instanceof FlowEngineError) {
+              throw new FlowValidationError(
+                `Invalid inline subflow: ${scrubChildNodeId(childValErr.message, childValErr.nodeId)}`,
+                {
+                  code: childValErr.code,
+                  nodeId: callerNodeId,
+                }
+              );
+            }
+            throw childValErr;
+          }
+          childFlow = validatedChild.flow;
+          childTrust = "user";
+          childAllowSystemNodes = false;
+          subflowTarget = "inline";
+        }
+
+        let childTriggerInput;
+        let childInitialItems;
+        if (items !== undefined && items !== null) {
+          if (!Array.isArray(items)) {
+            throw new FlowValidationError("Subflow items must be an array", {
+              code: "FLOW_INVALID_INPUT",
+              nodeId: callerNodeId,
+            });
+          }
+          childInitialItems = items.map((it) => ({
+            json: it?.json !== undefined ? structuredClone(it.json) : {},
+          }));
+          childTriggerInput = isPlainObject(childInitialItems[0]?.json)
+            ? structuredClone(childInitialItems[0].json)
+            : {};
+        } else {
+          const rawInput = input === undefined ? {} : input;
+          if (!isPlainObject(rawInput)) {
+            throw new FlowValidationError("Subflow input must be a plain JSON object", {
+              code: "FLOW_INVALID_INPUT",
+              nodeId: callerNodeId,
+            });
+          }
+          childTriggerInput = structuredClone(rawInput);
+          childInitialItems = [{ json: structuredClone(rawInput) }];
+        }
+
+        const childExecutor = new FlowExecutor({
+          registry: self._registry,
+          models: self._models,
+          workspace: self._workspace,
+          clock: self._clock,
+          history: NOOP_WRITE_ONLY_HISTORY,
+          onNodeStart: null,
+          shouldStop: () => self._isStopRequested(),
+        });
+
+        const childResult = await childExecutor.execute({
+          runId,
+          userId,
+          flowId: null,
+          snapshot: childFlow,
+          preloadedSubflows,
+          input: deepFreeze(childTriggerInput),
+          initialItems: deepFreeze(childInitialItems),
+          allowSystemNodes: childAllowSystemNodes,
+          signal,
+          depth: childDepth,
+          stepBudget,
+          deadlineMs: nodeDeadlineMs,
+          deadlineIsRunBudget: nodeDeadlineIsRunBudget,
+          isSubflow: true,
+        });
+
+        if (childResult.status === "failed") {
+          const childErr = childResult.errorSummary || {
+            code: "FLOW_EXECUTION_ERROR",
+            kind: "permanent",
+            message: "Subflow execution failed",
+            nodeId: null,
+          };
+
+          logger.warn(
+            {
+              runId,
+              userId,
+              parentNodeId: callerNodeId,
+              subflowTarget,
+              subflowDepth: childDepth,
+              childNodeId: childErr.nodeId ?? null,
+              childErrorCode: childErr.code ?? "FLOW_EXECUTION_ERROR",
+              childErrorKind: childErr.kind ?? "permanent",
+              childErrorMessage: childErr.message ?? "Subflow execution failed",
+            },
+            "FLOW_SUBFLOW_EXECUTION_FAILED"
+          );
+
+          if (childErr.code === "FLOW_RUN_TIMEOUT") {
+            throw new FlowTimeoutError("Flow run exceeded maximum timeout", {
+              code: "FLOW_RUN_TIMEOUT",
+              nodeId: callerNodeId,
+            });
+          }
+          if (childErr.code === "FLOW_STOP_REQUESTED") {
+            throw new FlowExecutionError("Flow run stop requested", {
+              code: "FLOW_STOP_REQUESTED",
+              kind: "permanent",
+              nodeId: callerNodeId,
+            });
+          }
+          if (childErr.code === "FLOW_FORBIDDEN_NODE") {
+            throw new FlowForbiddenNodeError("Subflow attempted to execute a forbidden system node", {
+              code: "FLOW_FORBIDDEN_NODE",
+              nodeId: callerNodeId,
+            });
+          }
+          if (childErr.code === "FLOW_EXECUTION_BUDGET_EXCEEDED") {
+            throw new FlowExecutionError(
+              `Flow run exceeded maximum execution budget of ${stepBudget.max} node steps`,
+              {
+                code: "FLOW_EXECUTION_BUDGET_EXCEEDED",
+                kind: "permanent",
+                statusCode: 422,
+                nodeId: callerNodeId,
+              }
+            );
+          }
+
+          const kind = childErr.kind === "transient" ? "transient" : "permanent";
+          const statusCode = kind === "transient" ? 502 : 422;
+          const scrubbed = scrubChildNodeId(childErr.message, childErr.nodeId);
+          const message =
+            childTrust === "platform" && childErr.code !== "FLOW_STOPPED_WITH_ERROR"
+              ? capMessage(`Subflow "${subflowTarget}" failed (${childErr.code || "FLOW_EXECUTION_ERROR"})`)
+              : capMessage(`Subflow "${subflowTarget}" failed: ${scrubbed}`);
+
+          throw new FlowExecutionError(message, {
+            code: "FLOW_SUBFLOW_FAILED",
+            kind,
+            statusCode,
+            nodeId: callerNodeId,
+          });
+        }
+
+        return Array.isArray(childResult.outputItems) ? childResult.outputItems : [];
+      },
+    });
+  }
+
   async execute({
     runId = randomUUID(),
     userId = null,
     flowId = null,
     snapshot,
+    preloadedSubflows = null,
     input = {},
+    initialItems = null,
     allowSystemNodes = false,
     idempotencyKey = null,
     signal = null,
+    depth = 0,
+    stepBudget = { count: 0, max: MAX_RUN_NODE_EXECUTIONS },
+    deadlineMs = null,
+    deadlineIsRunBudget = true,
+    isSubflow = false,
   }) {
     const runData = new Map();
     const portOutputs = new Map();
@@ -190,8 +565,25 @@ export class FlowExecutor {
       typeof rawTimeoutSeconds === "number" && Number.isFinite(rawTimeoutSeconds) && rawTimeoutSeconds > 0
         ? Math.min(rawTimeoutSeconds, MAX_RUN_TIMEOUT_SECONDS)
         : MAX_RUN_TIMEOUT_SECONDS;
-    const timeoutMs = boundedTimeoutSeconds * 1000 || DEFAULT_RUN_TIMEOUT_MS;
-    const deadlineMs = startedMs + timeoutMs;
+    const ownTimeoutMs = boundedTimeoutSeconds * 1000 || DEFAULT_RUN_TIMEOUT_MS;
+    const ownDeadlineMs = startedMs + ownTimeoutMs;
+    const clampedToParentBudget = deadlineMs != null && deadlineMs <= ownDeadlineMs;
+    const effectiveDeadlineMs = deadlineMs != null ? Math.min(ownDeadlineMs, deadlineMs) : ownDeadlineMs;
+    const effectiveTimeoutMs = Math.max(1, effectiveDeadlineMs - startedMs);
+    const currentRunDeadlineIsRunBudget = isSubflow
+      ? clampedToParentBudget && deadlineIsRunBudget === true
+      : true;
+
+    const createRunTimeoutError = (nodeId = null) =>
+      isSubflow && !currentRunDeadlineIsRunBudget
+        ? new FlowTimeoutError("Subflow exceeded its configured timeout", {
+            code: "FLOW_NODE_TIMEOUT",
+            nodeId,
+          })
+        : new FlowTimeoutError("Flow run exceeded maximum timeout", {
+            code: "FLOW_RUN_TIMEOUT",
+            nodeId,
+          });
 
     const runController = new AbortController();
     let timeoutTimer = null;
@@ -205,10 +597,16 @@ export class FlowExecutor {
       }
     }
 
-    timeoutTimer = setTimeout(() => {
-      runController.abort(new FlowTimeoutError("Flow run exceeded maximum timeout", { code: "FLOW_RUN_TIMEOUT" }));
-    }, timeoutMs);
-    timeoutTimer.unref?.();
+    if (effectiveDeadlineMs <= startedMs) {
+      if (!runController.signal.aborted) {
+        runController.abort(createRunTimeoutError());
+      }
+    } else {
+      timeoutTimer = setTimeout(() => {
+        runController.abort(createRunTimeoutError());
+      }, effectiveTimeoutMs);
+      timeoutTimer.unref?.();
+    }
 
     let orderedNodes = [];
     let currentNodeId = null;
@@ -216,10 +614,17 @@ export class FlowExecutor {
 
     try {
       await this._history.startRun({ runId, userId, flowId, status: "running", startedAt, idempotencyKey });
-      logger.info({ runId, userId }, "FLOW_RUN_STARTED");
+      logger.info(
+        { runId, userId, ...(isSubflow ? { isSubflow: true, subflowDepth: depth } : {}) },
+        "FLOW_RUN_STARTED"
+      );
 
       const nodes = snapshot.nodes || [];
       const connections = snapshot.connections || {};
+      const terminalIds = computeTerminalNodeIds(nodes, connections);
+      const terminalSet = new Set(terminalIds);
+      let lastActiveTerminalNodeId = null;
+
       const { orderedIds, nodeById, incomingEdges } = computeTopologicalOrder(nodes, connections, {
         registry: this._registry,
       });
@@ -237,13 +642,14 @@ export class FlowExecutor {
           });
         }
 
-        if (runController.signal.aborted || this._clock.now() >= deadlineMs) {
+        if (runController.signal.aborted || this._clock.now() >= effectiveDeadlineMs) {
           const reason = runController.signal.reason;
-          throw reason instanceof FlowEngineError
-            ? reason.nodeId
+          if (reason instanceof FlowEngineError) {
+            throw reason.nodeId
               ? reason
-              : new FlowTimeoutError(reason.message, { code: reason.code, nodeId: node.id, cause: reason })
-            : new FlowTimeoutError("Flow run aborted or timed out", { code: "FLOW_RUN_TIMEOUT", nodeId: node.id });
+              : new FlowTimeoutError(reason.message, { code: reason.code, nodeId: node.id, cause: reason });
+          }
+          throw createRunTimeoutError(node.id);
         }
 
         const edges = incomingEdges.get(node.id) || [];
@@ -252,7 +658,13 @@ export class FlowExecutor {
         const triggerPayload = input && typeof input === "object" ? input : {};
 
         if (edges.length === 0) {
-          inputItems = [{ json: triggerPayload }];
+          if (Array.isArray(initialItems)) {
+            inputItems = initialItems.map((it) => ({
+              json: it?.json !== undefined ? structuredClone(it.json) : {},
+            }));
+          } else {
+            inputItems = [{ json: triggerPayload }];
+          }
           inputPorts = [inputItems];
         } else {
           let maxInputPort = 0;
@@ -334,6 +746,9 @@ export class FlowExecutor {
           }));
           portOutputs.set(node.id, { isBranch: true, ports: [passThrough] });
           runData.set(node.id, passThrough);
+          if (terminalSet.has(node.id) && passThrough.length > 0) {
+            lastActiveTerminalNodeId = node.id;
+          }
           const disabledSummary = {
             status: "skipped",
             cost: 0,
@@ -348,18 +763,37 @@ export class FlowExecutor {
           continue;
         }
 
+        stepBudget.count += 1;
+        if (stepBudget.count > stepBudget.max) {
+          throw new FlowExecutionError(
+            `Flow run exceeded maximum execution budget of ${stepBudget.max} node steps`,
+            {
+              code: "FLOW_EXECUTION_BUDGET_EXCEEDED",
+              kind: "permanent",
+              statusCode: 422,
+              nodeId: node.id,
+              context: { maxSteps: stepBudget.max, executedSteps: stepBudget.count },
+            }
+          );
+        }
+
         const onErrorMode = node.onError || "stopWorkflow";
         const effectiveInputItems =
           node.executeOnce === true && inputItems.length > 1 ? [inputItems[0]] : inputItems;
         const effectiveInputPorts =
           node.executeOnce === true && inputItems.length > 1 ? [effectiveInputItems] : inputPorts;
+        const wantsPerItem =
+          typeof nodeDef.isPerItem === "function"
+            ? nodeDef.isPerItem(node) === true
+            : nodeDef.runPerItem === true;
         const isPerItemExecution =
-          node.executeOnce !== true && nodeDef.runPerItem === true && effectiveInputItems.length > 1;
+          node.executeOnce !== true && wantsPerItem && effectiveInputItems.length > 1;
         const hasStaticOutputBounds =
           nodeDef.description?.dynamicOutputs !== true && Array.isArray(nodeDef.description?.outputs);
         const staticStandardPortCount = hasStaticOutputBounds ? nodeDef.description.outputs.length : null;
 
-        const remainingMs = Math.max(1, deadlineMs - this._clock.now());
+        const nodeStartClockMs = this._clock.now();
+        const remainingMs = Math.max(1, effectiveDeadlineMs - nodeStartClockMs);
         const rawDefaultTimeout = nodeDef.defaultTimeoutMs ?? nodeDef.description?.defaultTimeoutMs;
         const nodeDefaultTimeoutMs =
           typeof rawDefaultTimeout === "number" && Number.isFinite(rawDefaultTimeout) && rawDefaultTimeout > 0
@@ -378,6 +812,9 @@ export class FlowExecutor {
         const clampedToRunBudget = perNodeLimitMs !== null && remainingMs <= perNodeLimitMs;
         const nodeTimeoutMs = perNodeLimitMs !== null ? Math.min(remainingMs, perNodeLimitMs) : remainingMs;
         const hasPerNodeTimer = perNodeLimitMs !== null;
+        const nodeDeadlineMs = Math.min(effectiveDeadlineMs, nodeStartClockMs + nodeTimeoutMs);
+        const nodeDeadlineIsRunBudget =
+          (!hasPerNodeTimer || clampedToRunBudget) && currentRunDeadlineIsRunBudget;
 
         const nodeController = new AbortController();
         let nodeTimer = null;
@@ -395,11 +832,7 @@ export class FlowExecutor {
               ? reason.nodeId
                 ? reason
                 : new FlowTimeoutError(reason.message, { code: reason.code, nodeId: node.id, cause: reason })
-              : new FlowTimeoutError("Flow run aborted or timed out", {
-                  code: "FLOW_RUN_TIMEOUT",
-                  nodeId: node.id,
-                  cause: reason,
-                });
+              : createRunTimeoutError(node.id);
           nodeController.abort(abortErr);
           rejectOnAbort(abortErr);
         };
@@ -413,15 +846,16 @@ export class FlowExecutor {
         if (hasPerNodeTimer) {
           nodeTimer = setTimeout(() => {
             nodeTimedOut = true;
-            const timeoutErr = clampedToRunBudget
-              ? new FlowTimeoutError("Flow run exceeded maximum timeout", {
-                  code: "FLOW_RUN_TIMEOUT",
-                  nodeId: node.id,
-                })
-              : new FlowTimeoutError(`Node "${node.id}" timed out after ${nodeTimeoutMs}ms`, {
-                  code: "FLOW_NODE_TIMEOUT",
-                  nodeId: node.id,
-                });
+            const timeoutErr =
+              clampedToRunBudget && currentRunDeadlineIsRunBudget
+                ? new FlowTimeoutError("Flow run exceeded maximum timeout", {
+                    code: "FLOW_RUN_TIMEOUT",
+                    nodeId: node.id,
+                  })
+                : new FlowTimeoutError(`Node "${node.id}" timed out after ${nodeTimeoutMs}ms`, {
+                    code: "FLOW_NODE_TIMEOUT",
+                    nodeId: node.id,
+                  });
             nodeController.abort(timeoutErr);
             rejectOnAbort(timeoutErr);
           }, nodeTimeoutMs);
@@ -439,11 +873,11 @@ export class FlowExecutor {
             return nodeController.signal.reason instanceof FlowTimeoutError
               ? nodeController.signal.reason
               : new FlowTimeoutError(
-                  clampedToRunBudget
+                  clampedToRunBudget && currentRunDeadlineIsRunBudget
                     ? "Flow run exceeded maximum timeout"
                     : `Node "${node.id}" timed out after ${nodeTimeoutMs}ms`,
                   {
-                    code: clampedToRunBudget ? "FLOW_RUN_TIMEOUT" : "FLOW_NODE_TIMEOUT",
+                    code: clampedToRunBudget && currentRunDeadlineIsRunBudget ? "FLOW_RUN_TIMEOUT" : "FLOW_NODE_TIMEOUT",
                     nodeId: node.id,
                     cause: nodeErr,
                   }
@@ -459,9 +893,18 @@ export class FlowExecutor {
         let recoveredErrorSummary = null;
         let routedToErrorPort = false;
         let errorPortIndex = staticStandardPortCount;
+        const skippedDueToEmptyItems =
+          nodeDef.skipOnEmptyItems === true && effectiveInputItems.length === 0;
 
         try {
-          if (isPerItemExecution) {
+          if (skippedDueToEmptyItems) {
+            rawPorts = [[]];
+            isBranch = true;
+            if (onErrorMode === "continueErrorOutput") {
+              errorPortIndex = staticStandardPortCount !== null ? staticStandardPortCount : 1;
+              rawPorts = Array.from({ length: errorPortIndex + 1 }, () => []);
+            }
+          } else if (isPerItemExecution) {
             const aggregatedPorts = [];
             const errorItems = [];
             let maxStandardPorts = 0;
@@ -475,30 +918,46 @@ export class FlowExecutor {
                 });
               }
 
-              if (runController.signal.aborted || this._clock.now() >= deadlineMs) {
+              if (runController.signal.aborted || this._clock.now() >= effectiveDeadlineMs) {
                 const reason = runController.signal.reason;
-                throw reason instanceof FlowEngineError
-                  ? reason.nodeId
+                if (reason instanceof FlowEngineError) {
+                  throw reason.nodeId
                     ? reason
                     : new FlowTimeoutError(reason.message, {
                         code: reason.code,
                         nodeId: node.id,
                         cause: reason,
-                      })
-                  : new FlowTimeoutError("Flow run aborted or timed out", {
-                      code: "FLOW_RUN_TIMEOUT",
-                      nodeId: node.id,
-                    });
+                      });
+                }
+                throw createRunTimeoutError(node.id);
               }
 
               const currentItem = effectiveInputItems[itemIndex];
+              let pendingItemPorts = null;
               try {
-                const itemResolvedRawParams = resolveNodeParams(node.params ?? {}, {
+                const nowBeforeItem = this._clock.now();
+                if (nodeTimedOut || nowBeforeItem >= nodeDeadlineMs) {
+                  nodeTimedOut = true;
+                  throw new FlowTimeoutError(
+                    clampedToRunBudget && currentRunDeadlineIsRunBudget
+                      ? "Flow run exceeded maximum timeout"
+                      : `Node "${node.id}" timed out after ${nodeTimeoutMs}ms`,
+                    {
+                      code:
+                        clampedToRunBudget && currentRunDeadlineIsRunBudget
+                          ? "FLOW_RUN_TIMEOUT"
+                          : "FLOW_NODE_TIMEOUT",
+                      nodeId: node.id,
+                    }
+                  );
+                }
+
+                const itemResolvedRawParams = resolveParamsForNode(node.params ?? {}, nodeDef, {
                   trigger: triggerPayload,
                   json: currentItem?.json,
                   allInputItems: effectiveInputItems,
                   itemIndex,
-                  nowMs: this._clock.now(),
+                  nowMs: nowBeforeItem,
                   runData,
                   nodeId: node.id,
                   allowMissingValues: nodeDef.allowMissingExpressionValues === true,
@@ -513,6 +972,22 @@ export class FlowExecutor {
                   );
                 }
 
+                const liveRemainingMs = Math.max(1, nodeDeadlineMs - this._clock.now());
+                const itemSubflow =
+                  nodeDef.usesSubflow === true
+                    ? this._createSubflowPort({
+                        runId,
+                        userId,
+                        callerNodeId: node.id,
+                        signal: nodeController.signal,
+                        nodeDeadlineMs,
+                        nodeDeadlineIsRunBudget,
+                        depth,
+                        stepBudget,
+                        preloadedSubflows,
+                      })
+                    : null;
+
                 const itemCtx = createNodeExecutionContext({
                   runId,
                   userId,
@@ -521,9 +996,10 @@ export class FlowExecutor {
                   inputItems: [currentItem],
                   inputPorts: [[currentItem]],
                   signal: nodeController.signal,
-                  timeoutMs: nodeTimeoutMs,
+                  timeoutMs: liveRemainingMs,
                   models: this._models,
                   workspace: this._workspace,
+                  subflow: itemSubflow,
                 });
 
                 const execPromise = Promise.resolve().then(() => nodeDef.execute(itemCtx));
@@ -537,19 +1013,10 @@ export class FlowExecutor {
                   providerDurationMs = (providerDurationMs ?? 0) + itemResult.providerDurationMs;
                 }
 
-                const itemPorts = Array.isArray(itemResult?.outputs)
+                pendingItemPorts = Array.isArray(itemResult?.outputs)
                   ? itemResult.outputs.map((p) => (Array.isArray(p) ? p : []))
                   : [[]];
-                if (itemPorts.length > maxStandardPorts) {
-                  maxStandardPorts = itemPorts.length;
-                }
-                while (aggregatedPorts.length < itemPorts.length) {
-                  aggregatedPorts.push([]);
-                }
-                for (let p = 0; p < itemPorts.length; p += 1) {
-                  aggregatedPorts[p].push(...itemPorts[p]);
-                }
-                if (itemResult?.kind === "branch" || aggregatedPorts.length > 1) {
+                if (itemResult?.kind === "branch" || pendingItemPorts.length > 1) {
                   isBranch = true;
                 }
               } catch (itemErr) {
@@ -567,13 +1034,77 @@ export class FlowExecutor {
                   if (aggregatedPorts.length === 0) {
                     aggregatedPorts.push([]);
                   }
+                  if (
+                    Number.isInteger(nodeDef.maxOutputItems) &&
+                    aggregatedPorts[0].length + 1 > nodeDef.maxOutputItems
+                  ) {
+                    throw new FlowValidationError(
+                      `Node "${node.id}" exceeded maximum output items limit of ${nodeDef.maxOutputItems}`,
+                      {
+                        code: "FLOW_SUBFLOW_OUTPUT_LIMIT_EXCEEDED",
+                        nodeId: node.id,
+                        context: {
+                          maxOutputItems: nodeDef.maxOutputItems,
+                          actualCount: aggregatedPorts[0].length + 1,
+                        },
+                      }
+                    );
+                  }
                   aggregatedPorts[0].push({ json: { error: serializedErr } });
                 } else if (onErrorMode === "continueErrorOutput") {
+                  if (
+                    Number.isInteger(nodeDef.maxOutputItems) &&
+                    errorItems.length + 1 > nodeDef.maxOutputItems
+                  ) {
+                    throw new FlowValidationError(
+                      `Node "${node.id}" exceeded maximum output items limit of ${nodeDef.maxOutputItems}`,
+                      {
+                        code: "FLOW_SUBFLOW_OUTPUT_LIMIT_EXCEEDED",
+                        nodeId: node.id,
+                        context: {
+                          maxOutputItems: nodeDef.maxOutputItems,
+                          actualCount: errorItems.length + 1,
+                        },
+                      }
+                    );
+                  }
                   errorItems.push({ json: { error: serializedErr } });
                   routedToErrorPort = true;
                 }
                 if (nodeTimedOut) {
                   break;
+                }
+              }
+
+              // Enforce maxOutputItems outside per-item catch so cardinality caps always abort cleanly.
+              if (pendingItemPorts !== null) {
+                if (pendingItemPorts.length > maxStandardPorts) {
+                  maxStandardPorts = pendingItemPorts.length;
+                }
+                while (aggregatedPorts.length < pendingItemPorts.length) {
+                  aggregatedPorts.push([]);
+                }
+                for (let p = 0; p < pendingItemPorts.length; p += 1) {
+                  if (
+                    Number.isInteger(nodeDef.maxOutputItems) &&
+                    aggregatedPorts[p].length + pendingItemPorts[p].length > nodeDef.maxOutputItems
+                  ) {
+                    throw new FlowValidationError(
+                      `Node "${node.id}" exceeded maximum output items limit of ${nodeDef.maxOutputItems}`,
+                      {
+                        code: "FLOW_SUBFLOW_OUTPUT_LIMIT_EXCEEDED",
+                        nodeId: node.id,
+                        context: {
+                          maxOutputItems: nodeDef.maxOutputItems,
+                          actualCount: aggregatedPorts[p].length + pendingItemPorts[p].length,
+                        },
+                      }
+                    );
+                  }
+                  aggregatedPorts[p].push(...pendingItemPorts[p]);
+                }
+                if (aggregatedPorts.length > 1) {
+                  isBranch = true;
                 }
               }
             }
@@ -590,7 +1121,7 @@ export class FlowExecutor {
             rawPorts = aggregatedPorts.length > 0 ? aggregatedPorts : [[]];
           } else {
             try {
-              const resolvedRawParams = resolveNodeParams(node.params ?? {}, {
+              const resolvedRawParams = resolveParamsForNode(node.params ?? {}, nodeDef, {
                 trigger: triggerPayload,
                 json: effectiveInputItems[0]?.json,
                 allInputItems: effectiveInputItems,
@@ -610,6 +1141,22 @@ export class FlowExecutor {
                 );
               }
 
+              const liveRemainingMs = Math.max(1, nodeDeadlineMs - this._clock.now());
+              const nodeSubflow =
+                nodeDef.usesSubflow === true
+                  ? this._createSubflowPort({
+                      runId,
+                      userId,
+                      callerNodeId: node.id,
+                      signal: nodeController.signal,
+                      nodeDeadlineMs,
+                      nodeDeadlineIsRunBudget,
+                      depth,
+                      stepBudget,
+                      preloadedSubflows,
+                    })
+                  : null;
+
               const ctx = createNodeExecutionContext({
                 runId,
                 userId,
@@ -618,9 +1165,10 @@ export class FlowExecutor {
                 inputItems: effectiveInputItems,
                 inputPorts: effectiveInputPorts,
                 signal: nodeController.signal,
-                timeoutMs: nodeTimeoutMs,
+                timeoutMs: liveRemainingMs,
                 models: this._models,
                 workspace: this._workspace,
+                subflow: nodeSubflow,
               });
 
               const execPromise = Promise.resolve().then(() => nodeDef.execute(ctx));
@@ -635,6 +1183,23 @@ export class FlowExecutor {
               rawPorts = Array.isArray(result?.outputs)
                 ? result.outputs.map((p) => (Array.isArray(p) ? p : []))
                 : [[]];
+              if (Number.isInteger(nodeDef.maxOutputItems)) {
+                for (let p = 0; p < rawPorts.length; p += 1) {
+                  if (rawPorts[p].length > nodeDef.maxOutputItems) {
+                    throw new FlowValidationError(
+                      `Node "${node.id}" exceeded maximum output items limit of ${nodeDef.maxOutputItems}`,
+                      {
+                        code: "FLOW_SUBFLOW_OUTPUT_LIMIT_EXCEEDED",
+                        nodeId: node.id,
+                        context: {
+                          maxOutputItems: nodeDef.maxOutputItems,
+                          actualCount: rawPorts[p].length,
+                        },
+                      }
+                    );
+                  }
+                }
+              }
               isBranch = result?.kind === "branch" || rawPorts.length > 1;
 
               if (onErrorMode === "continueErrorOutput") {
@@ -705,6 +1270,13 @@ export class FlowExecutor {
           standardFlattened.length > 0 ? standardFlattened : standardPortEnd > 0 ? (rawPorts[0] || []) : []
         );
 
+        if (
+          terminalSet.has(node.id) &&
+          (!skippedDueToEmptyItems || hasAnyStandardOutput || node.alwaysOutputData === true)
+        ) {
+          lastActiveTerminalNodeId = node.id;
+        }
+
         const nodeFinishedAt = new Date(this._clock.now()).toISOString();
         const summary = {
           status: "completed",
@@ -723,6 +1295,7 @@ export class FlowExecutor {
             nodeType: node.type,
             durationMs,
             ...(providerDurationMs !== undefined ? { providerDurationMs } : {}),
+            ...(isSubflow ? { isSubflow: true, subflowDepth: depth } : {}),
           },
           "FLOW_NODE_COMPLETED"
         );
@@ -732,7 +1305,25 @@ export class FlowExecutor {
         currentNodeStartedAt = null;
       }
 
-      const terminalIds = computeTerminalNodeIds(nodes, connections);
+      if (isSubflow) {
+        const subflowOutputItems = lastActiveTerminalNodeId
+          ? structuredClone(runData.get(lastActiveTerminalNodeId) || [])
+          : [];
+        const finishedAt = new Date(this._clock.now()).toISOString();
+        logger.info(
+          { runId, userId, status: "completed", isSubflow: true, subflowDepth: depth },
+          "FLOW_RUN_COMPLETED"
+        );
+        return {
+          runId,
+          status: "completed",
+          outputItems: subflowOutputItems,
+          errorSummary: null,
+          startedAt,
+          finishedAt,
+        };
+      }
+
       const finalOutput = {};
       for (const tid of terminalIds) {
         const items = runData.get(tid);
@@ -810,7 +1401,14 @@ export class FlowExecutor {
       });
 
       logger.warn(
-        { runId, userId, nodeId: currentNodeId, errorCode: errorSummary.code, errorKind: errorSummary.kind },
+        {
+          runId,
+          userId,
+          nodeId: currentNodeId,
+          errorCode: errorSummary.code,
+          errorKind: errorSummary.kind,
+          ...(isSubflow ? { isSubflow: true, subflowDepth: depth } : {}),
+        },
         "FLOW_RUN_FAILED"
       );
       return {

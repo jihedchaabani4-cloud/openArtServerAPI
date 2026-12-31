@@ -193,6 +193,34 @@ export function computeTopologicalOrder(nodes, connections = {}, { registry = nu
   return { orderedIds, nodeById, directUpstream, directUpstreamEdge, incomingEdges };
 }
 
+function hasOutgoingEdges(connections, nodeId) {
+  if (!connections || !Object.prototype.hasOwnProperty.call(connections, nodeId)) {
+    return false;
+  }
+  const mainPorts = connections[nodeId]?.main;
+  if (!Array.isArray(mainPorts)) return false;
+  return mainPorts.some((targets) => Array.isArray(targets) && targets.length > 0);
+}
+
+function filterRawParamKeys(params, rawParamKeys) {
+  if (!Array.isArray(rawParamKeys) || rawParamKeys.length === 0 || !params || typeof params !== "object") {
+    return params;
+  }
+  const skipSet = new Set(rawParamKeys);
+  const filtered = {};
+  for (const [k, v] of Object.entries(params)) {
+    if (!skipSet.has(k)) {
+      Object.defineProperty(filtered, k, {
+        value: v,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+  return filtered;
+}
+
 export function validateFlow(rawFlow, { registry, allowSystemNodes = false } = {}) {
   const flow = parseFlowDocument(rawFlow);
 
@@ -210,6 +238,29 @@ export function validateFlow(rawFlow, { registry, allowSystemNodes = false } = {
         { nodeId: node.id }
       );
     }
+    if (def.literalEnumParams && typeof def.literalEnumParams === "object") {
+      const nodeParams = node.params && typeof node.params === "object" ? node.params : {};
+      for (const [paramKey, allowedValues] of Object.entries(def.literalEnumParams)) {
+        if (!Object.prototype.hasOwnProperty.call(nodeParams, paramKey)) continue;
+        const rawVal = nodeParams[paramKey];
+        if (rawVal === undefined) continue;
+        if (
+          typeof rawVal !== "string" ||
+          rawVal.includes("{{") ||
+          rawVal.includes("}}") ||
+          !allowedValues.includes(rawVal)
+        ) {
+          throw new FlowValidationError(
+            `Node "${node.id}" parameter "${paramKey}" must be a static literal in [${allowedValues.join(", ")}]`,
+            {
+              code: "FLOW_NODE_PARAMS_INVALID",
+              nodeId: node.id,
+              context: { param: paramKey, allowedValues },
+            }
+          );
+        }
+      }
+    }
   }
 
   const { orderedIds, nodeById, directUpstream } = computeTopologicalOrder(flow.nodes, flow.connections, {
@@ -223,8 +274,10 @@ export function validateFlow(rawFlow, { registry, allowSystemNodes = false } = {
 
   for (const nodeId of orderedIds) {
     const node = nodeById.get(nodeId);
+    const def = registry.get(node.type, node.typeVersion);
     const currentIndex = topoIndex.get(nodeId);
-    const expressions = collectParamExpressions(node.params, { nodeId });
+    const paramsForScan = filterRawParamKeys(node.params, def?.rawParamKeys);
+    const expressions = collectParamExpressions(paramsForScan, { nodeId });
 
     for (const expr of expressions) {
       if (expr.referencedNodeId === null) continue;
@@ -252,5 +305,7 @@ export function validateFlow(rawFlow, { registry, allowSystemNodes = false } = {
     }
   }
 
-  return { flow, executionOrder: orderedIds, nodeById, directUpstream };
+  const terminalNodeIds = orderedIds.filter((id) => !hasOutgoingEdges(flow.connections, id));
+
+  return { flow, executionOrder: orderedIds, nodeById, directUpstream, terminalNodeIds };
 }

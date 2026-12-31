@@ -662,6 +662,56 @@ export function createFakeWorkspacePort(handler = null) {
   };
 }
 
+export function createInMemoryFlowLoader(initialEntries = {}) {
+  const store = new Map();
+  for (const [flowId, entry] of Object.entries(initialEntries || {})) {
+    store.set(flowId, clone(entry));
+  }
+
+  const calls = [];
+  const counts = new Map();
+  let fault = null;
+
+  async function flowLoader({ flowId, userId = null } = {}) {
+    calls.push({ flowId, userId });
+    counts.set(flowId, (counts.get(flowId) || 0) + 1);
+
+    if (typeof fault === "function") {
+      const maybeErr = await fault({ flowId, userId });
+      if (maybeErr) throw maybeErr;
+    } else if (fault) {
+      throw fault;
+    }
+
+    if (!store.has(flowId)) {
+      return null;
+    }
+    return clone(store.get(flowId));
+  }
+
+  flowLoader.calls = calls;
+  flowLoader.set = (flowId, entry) => {
+    store.set(flowId, clone(entry));
+  };
+  flowLoader.delete = (flowId) => {
+    store.delete(flowId);
+  };
+  flowLoader.clear = () => {
+    store.clear();
+  };
+  flowLoader.setFailure = (errOrFn) => {
+    fault = errOrFn ?? null;
+  };
+  flowLoader.getCallCount = (flowId) => counts.get(flowId) || 0;
+  flowLoader.getTotalCalls = () => calls.length;
+  flowLoader.resetCalls = () => {
+    calls.length = 0;
+    counts.clear();
+  };
+
+  return flowLoader;
+}
+
 export function createTestFlowEngine(overrides = {}) {
   const clock = overrides.clock ?? createFakeClock();
   const queue = overrides.queue ?? createInMemoryFlowQueue();

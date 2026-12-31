@@ -3,8 +3,17 @@
  */
 import { z } from "#shared";
 import { FlowInfrastructureError } from "../errors.js";
+import { FORBIDDEN_PROTOTYPE_KEYS } from "../schema/flowSchema.js";
 
 const CANONICAL_NODE_NAME_RE = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/;
+
+function isPlainObject(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
 
 const NodeDescriptionMetaSchema = z.object({
   name: z.string().regex(CANONICAL_NODE_NAME_RE, "Node name must match <namespace>.<action>"),
@@ -40,28 +49,108 @@ function validateNodeDefinition(def) {
     );
   }
 
+  const nodeKey = `${parsed.data.name}@${parsed.data.version}`;
+
   if (hasFunctionValues(def.description)) {
     throw new FlowInfrastructureError(
-      `Node description for "${parsed.data.name}@${parsed.data.version}" must be pure JSON without functions`,
+      `Node description for "${nodeKey}" must be pure JSON without functions`,
       { code: "FLOW_INVALID_NODE_DEFINITION", kind: "permanent", statusCode: 500 }
     );
   }
 
   if (!def.paramsSchema || typeof def.paramsSchema.safeParse !== "function") {
     throw new FlowInfrastructureError(
-      `Node "${parsed.data.name}@${parsed.data.version}" must define a paramsSchema with safeParse()`,
+      `Node "${nodeKey}" must define a paramsSchema with safeParse()`,
       { code: "FLOW_INVALID_NODE_DEFINITION", kind: "permanent", statusCode: 500 }
     );
   }
 
   if (typeof def.execute !== "function") {
     throw new FlowInfrastructureError(
-      `Node "${parsed.data.name}@${parsed.data.version}" must define an execute(ctx) function`,
+      `Node "${nodeKey}" must define an execute(ctx) function`,
       { code: "FLOW_INVALID_NODE_DEFINITION", kind: "permanent", statusCode: 500 }
     );
   }
 
-  return `${parsed.data.name}@${parsed.data.version}`;
+  if (def.usesSubflow !== undefined && typeof def.usesSubflow !== "boolean") {
+    throw new FlowInfrastructureError(
+      `Node "${nodeKey}" usesSubflow must be a boolean`,
+      { code: "FLOW_INVALID_NODE_DEFINITION", kind: "permanent", statusCode: 500 }
+    );
+  }
+
+  if (def.subflowRefExtractor !== undefined && typeof def.subflowRefExtractor !== "function") {
+    throw new FlowInfrastructureError(
+      `Node "${nodeKey}" subflowRefExtractor must be a function`,
+      { code: "FLOW_INVALID_NODE_DEFINITION", kind: "permanent", statusCode: 500 }
+    );
+  }
+
+  if (def.rawParamKeys !== undefined) {
+    if (
+      !Array.isArray(def.rawParamKeys) ||
+      def.rawParamKeys.some((k) => typeof k !== "string" || k.trim().length === 0)
+    ) {
+      throw new FlowInfrastructureError(
+        `Node "${nodeKey}" rawParamKeys must be an array of non-empty strings`,
+        { code: "FLOW_INVALID_NODE_DEFINITION", kind: "permanent", statusCode: 500 }
+      );
+    }
+  }
+
+  if (def.literalEnumParams !== undefined) {
+    if (!isPlainObject(def.literalEnumParams)) {
+      throw new FlowInfrastructureError(
+        `Node "${nodeKey}" literalEnumParams must be a plain object mapping param names to non-empty string arrays`,
+        { code: "FLOW_INVALID_NODE_DEFINITION", kind: "permanent", statusCode: 500 }
+      );
+    }
+    for (const key of Object.getOwnPropertyNames(def.literalEnumParams)) {
+      if (key.trim().length === 0 || FORBIDDEN_PROTOTYPE_KEYS.has(key)) {
+        throw new FlowInfrastructureError(
+          `Node "${nodeKey}" literalEnumParams contains invalid param key "${key}"`,
+          { code: "FLOW_INVALID_NODE_DEFINITION", kind: "permanent", statusCode: 500 }
+        );
+      }
+      const allowed = def.literalEnumParams[key];
+      if (
+        !Array.isArray(allowed) ||
+        allowed.length === 0 ||
+        allowed.some((v) => typeof v !== "string" || v.length === 0)
+      ) {
+        throw new FlowInfrastructureError(
+          `Node "${nodeKey}" literalEnumParams["${key}"] must be a non-empty array of non-empty strings`,
+          { code: "FLOW_INVALID_NODE_DEFINITION", kind: "permanent", statusCode: 500 }
+        );
+      }
+    }
+  }
+
+  if (def.isPerItem !== undefined && typeof def.isPerItem !== "function") {
+    throw new FlowInfrastructureError(
+      `Node "${nodeKey}" isPerItem must be a function`,
+      { code: "FLOW_INVALID_NODE_DEFINITION", kind: "permanent", statusCode: 500 }
+    );
+  }
+
+  if (def.skipOnEmptyItems !== undefined && typeof def.skipOnEmptyItems !== "boolean") {
+    throw new FlowInfrastructureError(
+      `Node "${nodeKey}" skipOnEmptyItems must be a boolean`,
+      { code: "FLOW_INVALID_NODE_DEFINITION", kind: "permanent", statusCode: 500 }
+    );
+  }
+
+  if (
+    def.maxOutputItems !== undefined &&
+    (!Number.isInteger(def.maxOutputItems) || def.maxOutputItems <= 0)
+  ) {
+    throw new FlowInfrastructureError(
+      `Node "${nodeKey}" maxOutputItems must be a positive integer`,
+      { code: "FLOW_INVALID_NODE_DEFINITION", kind: "permanent", statusCode: 500 }
+    );
+  }
+
+  return nodeKey;
 }
 
 export class NodeRegistry {
@@ -76,7 +165,21 @@ export class NodeRegistry {
           statusCode: 500,
         });
       }
-      map.set(key, Object.freeze({ ...def, description: Object.freeze(structuredClone(def.description)) }));
+      const normalizedDef = {
+        ...def,
+        description: Object.freeze(structuredClone(def.description)),
+      };
+      if (def.rawParamKeys !== undefined) {
+        normalizedDef.rawParamKeys = Object.freeze([...def.rawParamKeys]);
+      }
+      if (def.literalEnumParams !== undefined) {
+        const clonedEnums = Object.create(null);
+        for (const [paramKey, allowed] of Object.entries(def.literalEnumParams)) {
+          clonedEnums[paramKey] = Object.freeze([...allowed]);
+        }
+        normalizedDef.literalEnumParams = Object.freeze(clonedEnums);
+      }
+      map.set(key, Object.freeze(normalizedDef));
     }
     this._map = map;
     Object.freeze(this);

@@ -3,7 +3,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { createLogger, getCleanContext } from "#shared";
-import { validateFlow as compileAndValidateFlow } from "../schema/flowValidator.js";
+import { preloadSubflows, validatePreloadedSubflows } from "../schema/flowSubflowPreloader.js";
 import { FlowExecutor } from "../core/FlowExecutor.js";
 import {
   FlowInfrastructureError,
@@ -62,15 +62,6 @@ const NOOP_WRITE_ONLY_HISTORY = Object.freeze({
   finishRun: async () => ({ persisted: false }),
 });
 
-function hasOutgoingEdges(connections, nodeId) {
-  if (!connections || !Object.prototype.hasOwnProperty.call(connections, nodeId)) {
-    return false;
-  }
-  const mainPorts = connections[nodeId]?.main;
-  if (!Array.isArray(mainPorts)) return false;
-  return mainPorts.some((targets) => Array.isArray(targets) && targets.length > 0);
-}
-
 export class FlowManagerService {
   constructor({
     registry,
@@ -79,6 +70,7 @@ export class FlowManagerService {
     runHistoryService,
     models = null,
     workspace = null,
+    flowLoader = null,
     clock = { now: () => Date.now() },
   }) {
     this._registry = registry;
@@ -87,6 +79,7 @@ export class FlowManagerService {
     this._history = runHistoryService;
     this._models = models;
     this._workspace = workspace;
+    this._flowLoader = flowLoader ?? null;
     this._clock = clock;
   }
 
@@ -197,19 +190,21 @@ export class FlowManagerService {
     });
   }
 
-  async validateFlow({ flow, allowSystemNodes = false } = {}) {
-    const validated = compileAndValidateFlow(flow, {
+  async validateFlow({ flow, userId = null, flowId = null, allowSystemNodes = false } = {}) {
+    const resolvedUserId = typeof userId === "string" && userId.trim() ? userId.trim() : null;
+    const normalizedFlowId = typeof flowId === "string" && flowId.trim() ? flowId.trim() : null;
+    const bundle = await preloadSubflows(flow, {
       registry: this._registry,
+      flowLoader: this._flowLoader,
+      userId: resolvedUserId,
+      rootFlowId: normalizedFlowId,
       allowSystemNodes: allowSystemNodes === true,
     });
-    const terminalNodeIds = validated.executionOrder.filter(
-      (id) => !hasOutgoingEdges(validated.flow.connections, id)
-    );
     return {
       valid: true,
-      nodeOrder: validated.executionOrder,
-      nodeCount: validated.executionOrder.length,
-      terminalNodeIds,
+      nodeOrder: bundle.executionOrder,
+      nodeCount: bundle.executionOrder.length,
+      terminalNodeIds: bundle.terminalNodeIds,
     };
   }
 
@@ -224,6 +219,7 @@ export class FlowManagerService {
     recordHistory = false,
     onNodeStart = null,
     signal = null,
+    preloadedSubflows = null,
   } = {}) {
     if (userId !== null && userId !== undefined && (typeof userId !== "string" || !userId.trim())) {
       throw new FlowValidationError("userId must be a non-empty string", { code: "FLOW_INVALID_USER_ID" });
@@ -247,11 +243,22 @@ export class FlowManagerService {
       });
     }
     const normalizedIdempotencyKey = normalizeIdempotencyKey(idempotencyKey);
+    const normalizedFlowId = typeof flowId === "string" && flowId.trim() ? flowId.trim() : null;
 
-    const validated = compileAndValidateFlow(flow, {
-      registry: this._registry,
-      allowSystemNodes: allowSystemNodes === true,
-    });
+    const bundle =
+      preloadedSubflows !== null && preloadedSubflows !== undefined
+        ? validatePreloadedSubflows(flow, preloadedSubflows, {
+            registry: this._registry,
+            rootFlowId: normalizedFlowId,
+            allowSystemNodes: allowSystemNodes === true,
+          })
+        : await preloadSubflows(flow, {
+            registry: this._registry,
+            flowLoader: this._flowLoader,
+            userId: resolvedUserId,
+            rootFlowId: normalizedFlowId,
+            allowSystemNodes: allowSystemNodes === true,
+          });
 
     if (recordHistory === true) {
       this._history.assertConfigured();
@@ -259,7 +266,10 @@ export class FlowManagerService {
 
     const resolvedRunId = typeof runId === "string" ? runId.trim() : randomUUID();
     const createdAt = new Date(this._clock.now()).toISOString();
-    const frozenSnapshot = deepFreeze(structuredClone(validated.flow));
+    const frozenSnapshot = deepFreeze(structuredClone(bundle.rootFlow));
+    const frozenPreloadedSubflows = bundle.preloadedSubflows
+      ? deepFreeze(structuredClone(bundle.preloadedSubflows))
+      : null;
     const frozenInput = deepFreeze(structuredClone(input ?? {}));
 
     const historyPort = recordHistory === true ? this._history.asWriteOnlyPort() : NOOP_WRITE_ONLY_HISTORY;
@@ -278,6 +288,7 @@ export class FlowManagerService {
       userId: resolvedUserId,
       flowId: flowId ?? null,
       snapshot: frozenSnapshot,
+      preloadedSubflows: frozenPreloadedSubflows,
       input: frozenInput,
       allowSystemNodes: allowSystemNodes === true,
       idempotencyKey: normalizedIdempotencyKey,
@@ -382,7 +393,7 @@ export class FlowManagerService {
     }
   }
 
-  async addJob({ userId, flow, input = {}, idempotencyKey = null, allowSystemNodes = false } = {}) {
+  async addJob({ userId, flow, flowId = null, input = {}, idempotencyKey = null, allowSystemNodes = false } = {}) {
     if (typeof userId !== "string" || !userId.trim()) {
       throw new FlowValidationError("userId must be a non-empty string", { code: "FLOW_INVALID_USER_ID" });
     }
@@ -390,17 +401,24 @@ export class FlowManagerService {
       throw new FlowValidationError("input must be a plain JSON object", { code: "FLOW_INVALID_INPUT" });
     }
     const normalizedIdempotencyKey = normalizeIdempotencyKey(idempotencyKey);
+    const normalizedFlowId = typeof flowId === "string" && flowId.trim() ? flowId.trim() : null;
 
     this._requirePortsForStart();
 
-    const { flow: parsedFlow } = compileAndValidateFlow(flow, {
+    const bundle = await preloadSubflows(flow, {
       registry: this._registry,
+      flowLoader: this._flowLoader,
+      userId: userId.trim(),
+      rootFlowId: normalizedFlowId,
       allowSystemNodes: allowSystemNodes === true,
     });
 
     const runId = randomUUID();
     const nowIso = new Date(this._clock.now()).toISOString();
-    const frozenSnapshot = deepFreeze(structuredClone(parsedFlow));
+    const frozenSnapshot = deepFreeze(structuredClone(bundle.rootFlow));
+    const frozenPreloadedSubflows = bundle.preloadedSubflows
+      ? deepFreeze(structuredClone(bundle.preloadedSubflows))
+      : null;
     const frozenInput = deepFreeze(structuredClone(input ?? {}));
 
     let claimedIdempotency = false;
@@ -501,7 +519,7 @@ export class FlowManagerService {
         {
           runId,
           userId,
-          flowId: null,
+          flowId: normalizedFlowId,
           status: "pending",
           currentNode: null,
           startedAt: null,
@@ -527,7 +545,7 @@ export class FlowManagerService {
     const createRes = await this._history.startRun({
       runId,
       userId,
-      flowId: null,
+      flowId: normalizedFlowId,
       idempotencyKey: normalizedIdempotencyKey,
       status: "pending",
       createdAt: nowIso,
@@ -565,8 +583,9 @@ export class FlowManagerService {
       await this._queue.enqueue({
         runId,
         userId,
-        flowId: null,
+        flowId: normalizedFlowId,
         snapshot: frozenSnapshot,
+        ...(frozenPreloadedSubflows ? { preloadedSubflows: frozenPreloadedSubflows } : {}),
         input: frozenInput,
         allowSystemNodes: allowSystemNodes === true,
         idempotencyKey: normalizedIdempotencyKey,

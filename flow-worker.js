@@ -9,6 +9,7 @@ const worker = await consumeJobs(async (job, live) => {
     userId: job.userId,
     flowId: job.flowId,
     flow: job.snapshot ?? job.flow,
+    preloadedSubflows: job.preloadedSubflows ?? null,
     input: job.input,
     allowSystemNodes: job.allowSystemNodes,
     idempotencyKey: job.idempotencyKey,

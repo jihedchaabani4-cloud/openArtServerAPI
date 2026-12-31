@@ -48,6 +48,7 @@ export function createFlowEngineSystem(config = {}) {
     queue = undefined,
     activeRuns = undefined,
     history = undefined,
+    flowLoader = null,
     clock = SYSTEM_CLOCK,
     extraNodes = [],
     bindDefault = false,
@@ -56,6 +57,14 @@ export function createFlowEngineSystem(config = {}) {
   if (!Array.isArray(extraNodes)) {
     throw new FlowInfrastructureError("extraNodes must be an array of node definitions", {
       code: "FLOW_INVALID_NODE_DEFINITION",
+      kind: "permanent",
+      statusCode: 500,
+    });
+  }
+
+  if (flowLoader !== null && flowLoader !== undefined && typeof flowLoader !== "function") {
+    throw new FlowInfrastructureError("flowLoader must be a function or null", {
+      code: "FLOW_INVALID_FLOW_LOADER",
       kind: "permanent",
       statusCode: 500,
     });
@@ -74,6 +83,7 @@ export function createFlowEngineSystem(config = {}) {
     runHistoryService,
     models,
     workspace,
+    flowLoader: flowLoader ?? null,
     clock,
   });
   const sweeper = new StuckRunSweeperService({

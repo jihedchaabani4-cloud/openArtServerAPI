@@ -295,6 +295,7 @@ export function createFlowWorkerController({
       userId: job.userId,
       flowId: job.flowId ?? null,
       flow: job.snapshot ?? job.flow,
+      preloadedSubflows: job.preloadedSubflows ?? null,
       input: job.input ?? {},
       allowSystemNodes: job.allowSystemNodes === true,
       idempotencyKey: job.idempotencyKey ?? null,

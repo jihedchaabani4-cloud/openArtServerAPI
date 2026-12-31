@@ -725,6 +725,16 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       "models.run model property must dynamically hydrate >= 100 active models from #models/tools"
     );
 
+    const executeFlowNode = nodeTypes.find((n) => n.name === "core.execute_flow");
+    assert.ok(executeFlowNode, "container.flowEngine must expose core.execute_flow via listNodeTypes()");
+    assert.equal(executeFlowNode.version, 1);
+    assert.equal(executeFlowNode.visibility, "public");
+    assert.equal(executeFlowNode.layer, "base");
+    assert.deepEqual(
+      executeFlowNode.properties.map((p) => p.key),
+      ["source", "workflowId", "workflowJson", "mode", "workflowInputs"]
+    );
+
     assert.equal(
       nodeTypes.some((n) => n.name === "workspace.save_media"),
       false,

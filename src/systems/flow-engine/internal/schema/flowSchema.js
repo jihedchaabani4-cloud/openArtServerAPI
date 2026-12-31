@@ -6,6 +6,12 @@ import { FlowValidationError } from "../errors.js";
 
 export const MAX_FLOW_NODES = 50;
 export const MAX_TIMEOUT_SECONDS = 1800;
+export const MAX_PRELOADED_SUBFLOWS = 20;
+export const MAX_SUBFLOW_DEPTH = 3;
+export const MAX_BUNDLE_NODES = 200;
+export const MAX_RUN_NODE_EXECUTIONS = 200;
+export const MAX_FLOW_ID_LENGTH = 128;
+export const MAX_SUBFLOW_OUTPUT_ITEMS = 1_000;
 export const FORBIDDEN_PROTOTYPE_KEYS = Object.freeze(
   new Set([
     "__proto__",

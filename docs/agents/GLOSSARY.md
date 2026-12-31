@@ -121,3 +121,7 @@ _Avoid_: Feature node, monolithic workflow node
 **Save Node**:
 A dedicated destination node that persists an external or generated output into a chosen storage target and returns a permanent reference, keeping the `Flow Engine` itself agnostic to where outputs are saved.
 _Avoid_: Auto-save, generation node
+
+**Sub-Flow**:
+A saved (`workflowId`) or inline (`workflowJson`) `Flow` invoked from a parent `Flow` via `core.execute_flow@1` (n8n `Execute Sub-workflow` parity), preloaded and frozen into RAM at start time by `FlowManagerService` (zero Worker DB I/O) and executed inside an isolated child `FlowExecutor` with per-scope trust boundaries, shared step/deadline budgets, automatic last-executed-terminal-node return, and unconditional Worker RAM cleanup.
+_Avoid_: Flattened macro, bundled graph, lazy DB sub-workflow

@@ -85,6 +85,16 @@ export function computeTopologicalOrder(nodes, connections = {}, { registry = nu
         if (registry) {
           const targetNode = nodeById.get(targetId);
           const targetDef = registry.get(targetNode.type, targetNode.typeVersion);
+          if (targetDef && targetDef.allowIncomingConnections === false) {
+            throw new FlowValidationError(
+              `Trigger node "${targetId}" does not accept incoming connections`,
+              {
+                code: "FLOW_INVALID_INPUT_PORT",
+                nodeId: targetId,
+                context: { sourceId, targetId, inputPort },
+              }
+            );
+          }
           if (targetDef && targetDef.allowMultipleInputs !== true && inputPort > 0) {
             throw new FlowValidationError(
               `Connection to "${targetId}" uses invalid input port index ${inputPort} (single-input node only accepts input port 0)`,
@@ -126,13 +136,24 @@ export function computeTopologicalOrder(nodes, connections = {}, { registry = nu
     }
   }
 
+  const isPriorityTrigger = (id) => {
+    if (!registry) return false;
+    const node = nodeById.get(id);
+    if (!node) return false;
+    const def = registry.get(node.type, node.typeVersion);
+    return def?.updatesTriggerPayload === true;
+  };
+
   const orderedIds = [];
   while (ready.length > 0) {
     let bestPos = 0;
+    let bestPriority = isPriorityTrigger(ready[0]) ? 0 : 1;
     let bestDecl = declarationIndex.get(ready[0]);
     for (let i = 1; i < ready.length; i += 1) {
+      const priority = isPriorityTrigger(ready[i]) ? 0 : 1;
       const decl = declarationIndex.get(ready[i]);
-      if (decl < bestDecl) {
+      if (priority < bestPriority || (priority === bestPriority && decl < bestDecl)) {
+        bestPriority = priority;
         bestDecl = decl;
         bestPos = i;
       }
@@ -224,6 +245,8 @@ function filterRawParamKeys(params, rawParamKeys) {
 export function validateFlow(rawFlow, { registry, allowSystemNodes = false } = {}) {
   const flow = parseFlowDocument(rawFlow);
 
+  const seenSingletonTypes = new Set();
+
   for (const node of flow.nodes) {
     const def = registry.get(node.type, node.typeVersion);
     if (!def) {
@@ -237,6 +260,20 @@ export function validateFlow(rawFlow, { registry, allowSystemNodes = false } = {
         `Node "${node.id}" uses system node "${node.type}@${node.typeVersion}" which requires allowSystemNodes: true`,
         { nodeId: node.id }
       );
+    }
+    if (def.singletonPerFlow === true) {
+      const singletonKey = `${node.type}@${node.typeVersion}`;
+      if (seenSingletonTypes.has(singletonKey)) {
+        throw new FlowValidationError(
+          `Flow may contain at most one "${singletonKey}" node`,
+          {
+            code: "FLOW_DUPLICATE_TRIGGER",
+            nodeId: node.id,
+            context: { nodeType: singletonKey },
+          }
+        );
+      }
+      seenSingletonTypes.add(singletonKey);
     }
     if (def.literalEnumParams && typeof def.literalEnumParams === "object") {
       const nodeParams = node.params && typeof node.params === "object" ? node.params : {};
@@ -259,6 +296,20 @@ export function validateFlow(rawFlow, { registry, allowSystemNodes = false } = {
             }
           );
         }
+      }
+    }
+    if (def.staticParamsValidation === true && def.paramsSchema) {
+      const parsed = def.paramsSchema.safeParse(node.params ?? {});
+      if (!parsed.success) {
+        const first = parsed.error?.issues?.[0];
+        throw new FlowValidationError(
+          `Invalid parameters for node "${node.id}": ${first?.message || "validation failed"}`,
+          {
+            code: "FLOW_NODE_PARAMS_INVALID",
+            nodeId: node.id,
+            context: { issues: parsed.error?.issues || [] },
+          }
+        );
       }
     }
   }

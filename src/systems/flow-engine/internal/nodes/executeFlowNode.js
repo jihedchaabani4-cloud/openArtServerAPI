@@ -132,6 +132,10 @@ export const executeFlowNode = Object.freeze({
   skipOnEmptyItems: true,
   maxOutputItems: MAX_SUBFLOW_OUTPUT_ITEMS,
   isPerItem: (node) => node?.params?.mode === "each",
+  mapBatchInputsParam: "workflowInputs",
+  validateMappedBatchInput(value, nodeId) {
+    return sanitizeWorkflowInputs(value, nodeId);
+  },
 
   subflowRefExtractor(node) {
     const nodeId = node?.id ?? null;

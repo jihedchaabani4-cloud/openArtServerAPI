@@ -10,6 +10,7 @@ import { aggregateNode } from "./aggregateNode.js";
 import { sortNode } from "./sortNode.js";
 import { limitNode } from "./limitNode.js";
 import { removeDuplicatesNode } from "./removeDuplicatesNode.js";
+import { subflowTriggerNode } from "./subflowTriggerNode.js";
 import { executeFlowNode } from "./executeFlowNode.js";
 import { loopNode } from "./loopNode.js";
 import { runModelNode } from "./runModelNode.js";
@@ -33,6 +34,7 @@ export const BUILTIN_NODES = Object.freeze([
   sortNode,
   limitNode,
   removeDuplicatesNode,
+  subflowTriggerNode,
   executeFlowNode,
   loopNode,
   runModelNode,

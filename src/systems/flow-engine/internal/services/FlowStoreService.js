@@ -10,6 +10,7 @@ import {
   FlowValidationError,
 } from "../errors.js";
 import { preloadSubflows } from "../schema/flowSubflowPreloader.js";
+import { extractSubflowInputContract } from "../schema/subflowContract.js";
 
 export const MAX_FLOW_NAME_LENGTH = 120;
 export const MAX_FLOW_DESCRIPTION_LENGTH = 1000;
@@ -118,9 +119,11 @@ function formatFlowRow(row, { includeDefinition = true } = {}) {
     updatedAt: row.updated_at ?? null,
   };
   if (includeDefinition) {
+    const flowDef = row.definition ? structuredClone(row.definition) : null;
     return {
       ...base,
-      flow: row.definition ? structuredClone(row.definition) : null,
+      flow: flowDef,
+      inputContract: extractSubflowInputContract(flowDef),
     };
   }
   return base;

@@ -519,8 +519,11 @@ export class FlowExecutor {
           const kind = childErr.kind === "transient" ? "transient" : "permanent";
           const statusCode = kind === "transient" ? 502 : 422;
           const scrubbed = scrubChildNodeId(childErr.message, childErr.nodeId);
+          const isCallerFacingChildError =
+            childErr.code === "FLOW_STOPPED_WITH_ERROR" ||
+            childErr.code === "FLOW_SUBFLOW_INPUT_INVALID";
           const message =
-            childTrust === "platform" && childErr.code !== "FLOW_STOPPED_WITH_ERROR"
+            childTrust === "platform" && !isCallerFacingChildError
               ? capMessage(`Subflow "${subflowTarget}" failed (${childErr.code || "FLOW_EXECUTION_ERROR"})`)
               : capMessage(`Subflow "${subflowTarget}" failed: ${scrubbed}`);
 
@@ -629,6 +632,8 @@ export class FlowExecutor {
         registry: this._registry,
       });
       orderedNodes = orderedIds.map((id) => nodeById.get(id));
+      let activeTriggerPayload = input && typeof input === "object" ? input : {};
+      let activeInitialItems = Array.isArray(initialItems) ? initialItems : null;
 
       for (const node of orderedNodes) {
         currentNodeId = node.id;
@@ -655,15 +660,14 @@ export class FlowExecutor {
         const edges = incomingEdges.get(node.id) || [];
         let inputPorts = null;
         let inputItems = [];
-        const triggerPayload = input && typeof input === "object" ? input : {};
 
         if (edges.length === 0) {
-          if (Array.isArray(initialItems)) {
-            inputItems = initialItems.map((it) => ({
+          if (Array.isArray(activeInitialItems)) {
+            inputItems = activeInitialItems.map((it) => ({
               json: it?.json !== undefined ? structuredClone(it.json) : {},
             }));
           } else {
-            inputItems = [{ json: triggerPayload }];
+            inputItems = [{ json: activeTriggerPayload }];
           }
           inputPorts = [inputItems];
         } else {
@@ -953,7 +957,7 @@ export class FlowExecutor {
                 }
 
                 const itemResolvedRawParams = resolveParamsForNode(node.params ?? {}, nodeDef, {
-                  trigger: triggerPayload,
+                  trigger: activeTriggerPayload,
                   json: currentItem?.json,
                   allInputItems: effectiveInputItems,
                   itemIndex,
@@ -1121,10 +1125,57 @@ export class FlowExecutor {
             rawPorts = aggregatedPorts.length > 0 ? aggregatedPorts : [[]];
           } else {
             try {
-              const resolvedRawParams = resolveParamsForNode(node.params ?? {}, nodeDef, {
-                trigger: triggerPayload,
-                json: effectiveInputItems[0]?.json,
-                allInputItems: effectiveInputItems,
+              const batchParamKey =
+                typeof nodeDef.mapBatchInputsParam === "string" &&
+                effectiveInputItems.length > 1 &&
+                node.params &&
+                Object.prototype.hasOwnProperty.call(node.params, nodeDef.mapBatchInputsParam) &&
+                node.params[nodeDef.mapBatchInputsParam] !== undefined
+                  ? nodeDef.mapBatchInputsParam
+                  : null;
+
+              let batchInputItems = effectiveInputItems;
+              let batchInputPorts = effectiveInputPorts;
+              let paramsToResolve = node.params ?? {};
+
+              if (batchParamKey) {
+                const rawBatchParam = node.params[batchParamKey];
+                const mappedItems = [];
+                for (let bi = 0; bi < effectiveInputItems.length; bi += 1) {
+                  const resolvedSlice = resolveNodeParams(
+                    { [batchParamKey]: rawBatchParam },
+                    {
+                      trigger: activeTriggerPayload,
+                      json: effectiveInputItems[bi]?.json,
+                      allInputItems: effectiveInputItems,
+                      itemIndex: bi,
+                      nowMs: this._clock.now(),
+                      runData,
+                      nodeId: node.id,
+                      allowMissingValues: nodeDef.allowMissingExpressionValues === true,
+                    }
+                  );
+                  const mappedVal = resolvedSlice[batchParamKey];
+                  const validatedVal =
+                    typeof nodeDef.validateMappedBatchInput === "function"
+                      ? nodeDef.validateMappedBatchInput(mappedVal, node.id)
+                      : mappedVal;
+                  mappedItems.push({ json: validatedVal });
+                }
+                batchInputItems = mappedItems;
+                batchInputPorts = [mappedItems];
+                paramsToResolve = {};
+                for (const [k, v] of Object.entries(node.params)) {
+                  if (k !== batchParamKey) {
+                    setOwnProp(paramsToResolve, k, v);
+                  }
+                }
+              }
+
+              const resolvedRawParams = resolveParamsForNode(paramsToResolve, nodeDef, {
+                trigger: activeTriggerPayload,
+                json: batchInputItems[0]?.json,
+                allInputItems: batchInputItems,
                 itemIndex: 0,
                 nowMs: this._clock.now(),
                 runData,
@@ -1162,8 +1213,8 @@ export class FlowExecutor {
                 userId,
                 nodeId: node.id,
                 params: parsedParams.data,
-                inputItems: effectiveInputItems,
-                inputPorts: effectiveInputPorts,
+                inputItems: batchInputItems,
+                inputPorts: batchInputPorts,
                 signal: nodeController.signal,
                 timeoutMs: liveRemainingMs,
                 models: this._models,
@@ -1269,6 +1320,22 @@ export class FlowExecutor {
           node.id,
           standardFlattened.length > 0 ? standardFlattened : standardPortEnd > 0 ? (rawPorts[0] || []) : []
         );
+
+        if (
+          nodeDef.updatesTriggerPayload === true &&
+          !routedToErrorPort &&
+          !skippedDueToEmptyItems &&
+          Array.isArray(rawPorts[0]) &&
+          rawPorts[0].length > 0 &&
+          isPlainObject(rawPorts[0][0]?.json)
+        ) {
+          activeTriggerPayload = deepFreeze(structuredClone(rawPorts[0][0].json));
+          if (Array.isArray(activeInitialItems)) {
+            activeInitialItems = rawPorts[0].map((it) => ({
+              json: it?.json !== undefined ? structuredClone(it.json) : {},
+            }));
+          }
+        }
 
         if (
           terminalSet.has(node.id) &&

@@ -6,7 +6,6 @@
 import {
   FlowEngineError,
   FlowExecutionError,
-  FlowForbiddenNodeError,
   FlowTimeoutError,
   FlowValidationError,
 } from "../errors.js";
@@ -39,7 +38,6 @@ const TRANSIENT_ERROR_CODES = new Set([
 ]);
 
 const UNRECOVERABLE_ON_ERROR_CODES = new Set([
-  "FLOW_FORBIDDEN_NODE",
   "FLOW_STOP_REQUESTED",
   "FLOW_RUN_TIMEOUT",
   "FLOW_UNKNOWN_NODE_TYPE",
@@ -75,7 +73,6 @@ export function capMessage(msg, maxLen = MAX_SUBFLOW_ERROR_MESSAGE_LENGTH) {
 
 export function isRecoverableNodeError(classifiedErr, runSignalAborted) {
   if (runSignalAborted) return false;
-  if (classifiedErr instanceof FlowForbiddenNodeError) return false;
   if (UNRECOVERABLE_ON_ERROR_CODES.has(classifiedErr?.code)) return false;
   return true;
 }
@@ -117,9 +114,6 @@ export function attachNodeIdToError(err, nodeId) {
   if (err.nodeId || !nodeId) return err;
   if (err instanceof FlowTimeoutError) {
     return new FlowTimeoutError(err.message, { code: err.code, nodeId, cause: err });
-  }
-  if (err instanceof FlowForbiddenNodeError) {
-    return new FlowForbiddenNodeError(err.message, { code: err.code, nodeId, cause: err });
   }
   if (err instanceof FlowValidationError) {
     return new FlowValidationError(err.message, { code: err.code, nodeId, cause: err });

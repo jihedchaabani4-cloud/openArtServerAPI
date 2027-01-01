@@ -106,7 +106,6 @@ export const sortNode = Object.freeze({
   description: {
     name: "core.sort",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "Sort",
     category: "core",

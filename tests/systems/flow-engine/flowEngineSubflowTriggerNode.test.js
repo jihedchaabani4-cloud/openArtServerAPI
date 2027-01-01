@@ -29,7 +29,6 @@ describe("System 7: Flow Engine — core.subflow_trigger@1 (n8n Execute Sub-work
 
     assert.ok(trigger, "core.subflow_trigger must be exposed in public listNodeTypes()");
     assert.equal(trigger.version, 1);
-    assert.equal(trigger.visibility, "public");
     assert.equal(trigger.layer, "base");
     assert.equal(trigger.displayName, "When Executed by Another Workflow");
     assert.deepEqual(trigger.inputs, []);

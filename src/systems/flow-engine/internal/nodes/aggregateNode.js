@@ -67,7 +67,6 @@ export const aggregateNode = {
   description: {
     name: "core.aggregate",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "Aggregate",
     category: "core",

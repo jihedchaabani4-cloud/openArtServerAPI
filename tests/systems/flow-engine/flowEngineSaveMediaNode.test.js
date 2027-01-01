@@ -9,7 +9,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { FlowForbiddenNodeError } from "#flow-engine/tools";
 import { createWorkspaceSystem, saveMedia } from "#workspace/tools";
 import { getCatalog, getModelSchema, validateModelInputs } from "#models/tools";
 import { createTestFlowEngine, createFakeWorkspacePort } from "../../helpers/flowEngineFakes.js";
@@ -30,19 +29,16 @@ function makeSaveFlow(params, nodeId = "n_save") {
   };
 }
 
-describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", () => {
-  describe("1. Node catalog & system visibility gate", () => {
-    it("hides workspace.save_media from default listNodeTypes() and exposes it with includeSystem: true", async () => {
+describe("System 7: Flow Engine — workspace.save_media@1 Base Node", () => {
+  describe("1. Node catalog & direct open access", () => {
+    it("exposes workspace.save_media directly in listNodeTypes() without any gating flag", async () => {
       const { engine } = createTestFlowEngine();
 
-      const publicNodes = await engine.listNodeTypes();
-      assert.equal(publicNodes.some((n) => n.name === "workspace.save_media"), false);
-
-      const allNodes = await engine.listNodeTypes({ includeSystem: true });
+      const allNodes = await engine.listNodeTypes();
       const saveNode = allNodes.find((n) => n.name === "workspace.save_media");
-      assert.ok(saveNode, "workspace.save_media must be registered when includeSystem is true");
+      assert.ok(saveNode, "workspace.save_media must be registered directly in listNodeTypes()");
       assert.equal(saveNode.version, 1);
-      assert.equal(saveNode.visibility, "system");
+      assert.equal(saveNode.visibility, undefined);
       assert.equal(saveNode.layer, "base");
       assert.equal(saveNode.category, "workspace");
       assert.deepEqual(
@@ -55,25 +51,20 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
       assert.equal(saveNode.properties[3].required, false);
     });
 
-    it("rejects workspace.save_media unless allowSystemNodes is true", async () => {
-      const { engine } = createTestFlowEngine();
+    it("validates and executes workspace.save_media directly without allowSystemNodes", async () => {
+      const workspace = createFakeWorkspacePort();
+      const { engine } = createTestFlowEngine({ workspace });
       const flow = makeSaveFlow({
         url: "https://provider.cdn/img.png",
         projectId: "proj-1",
       });
 
-      await assert.rejects(
-        () => engine.validateFlow({ flow }),
-        (err) => err instanceof FlowForbiddenNodeError && err.statusCode === 403
-      );
-
-      await assert.rejects(
-        () => engine.runFlow({ userId: "u-1", flow }),
-        (err) => err instanceof FlowForbiddenNodeError && err.statusCode === 403
-      );
-
-      const validated = await engine.validateFlow({ flow, allowSystemNodes: true });
+      const validated = await engine.validateFlow({ flow });
       assert.equal(validated.valid, true);
+
+      const res = await engine.runFlow({ userId: "u-1", flow });
+      assert.equal(res.status, "completed");
+      assert.equal(workspace.calls.length, 1);
     });
   });
 
@@ -84,7 +75,6 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
 
       const res = await engine.runFlow({
         userId: "u-create",
-        allowSystemNodes: true,
         flow: makeSaveFlow({
           url: "https://provider.cdn/generated/cat.png",
           projectId: "proj-42",

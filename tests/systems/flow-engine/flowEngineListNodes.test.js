@@ -37,7 +37,6 @@ describe("System 7: Flow Engine — List Base Nodes (core.sort@1, core.limit@1, 
     const sortDef = types.find((n) => n.name === "core.sort");
     assert.ok(sortDef);
     assert.equal(sortDef.version, 1);
-    assert.equal(sortDef.visibility, "public");
     assert.equal(sortDef.layer, "base");
     assert.equal(sortDef.category, "core");
     assert.deepEqual(sortDef.properties.map((p) => p.key), ["type", "sortFields", "options"]);
@@ -45,7 +44,6 @@ describe("System 7: Flow Engine — List Base Nodes (core.sort@1, core.limit@1, 
     const limitDef = types.find((n) => n.name === "core.limit");
     assert.ok(limitDef);
     assert.equal(limitDef.version, 1);
-    assert.equal(limitDef.visibility, "public");
     assert.equal(limitDef.layer, "base");
     assert.equal(limitDef.category, "core");
     assert.deepEqual(limitDef.properties.map((p) => p.key), ["maxItems", "keep"]);
@@ -53,7 +51,6 @@ describe("System 7: Flow Engine — List Base Nodes (core.sort@1, core.limit@1, 
     const dedupDef = types.find((n) => n.name === "core.remove_duplicates");
     assert.ok(dedupDef);
     assert.equal(dedupDef.version, 1);
-    assert.equal(dedupDef.visibility, "public");
     assert.equal(dedupDef.layer, "base");
     assert.equal(dedupDef.category, "core");
     assert.deepEqual(dedupDef.properties.map((p) => p.key), [

@@ -28,7 +28,6 @@ export const filterNode = {
   description: {
     name: "core.filter",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "Filter",
     category: "core",

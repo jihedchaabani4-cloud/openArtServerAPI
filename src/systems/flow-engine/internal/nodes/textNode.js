@@ -11,7 +11,6 @@ export const textNode = {
   description: {
     name: "core.text",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "Text",
     category: "core",

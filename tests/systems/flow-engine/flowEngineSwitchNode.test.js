@@ -19,7 +19,6 @@ describe("System 7: Flow Engine — core.switch@1 Multi-Output Routing Base Node
 
       assert.ok(switchNode, "core.switch must be registered in public node catalog");
       assert.equal(switchNode.version, 1);
-      assert.equal(switchNode.visibility, "public");
       assert.equal(switchNode.layer, "base");
       assert.equal(switchNode.category, "core");
       assert.equal(switchNode.dynamicOutputs, true);

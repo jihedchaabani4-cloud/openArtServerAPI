@@ -47,7 +47,6 @@ describe("System 7: Flow Engine — core.aggregate@1 Aggregate Base Node", () =>
 
       assert.ok(aggNode, "core.aggregate must be registered in public node catalog");
       assert.equal(aggNode.version, 1);
-      assert.equal(aggNode.visibility, "public");
       assert.equal(aggNode.layer, "base");
       assert.equal(aggNode.displayName, "Aggregate");
       assert.equal(aggNode.category, "core");

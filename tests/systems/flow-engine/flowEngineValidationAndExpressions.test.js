@@ -2,7 +2,6 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   FlowValidationError,
-  FlowForbiddenNodeError,
   FlowInfrastructureError,
   isFlowEngineError,
   isTransientFlowError,
@@ -352,17 +351,16 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
     });
   });
 
-  describe("Fail-closed System Node gate & NodeRegistry boot meta-schema", () => {
+  describe("NodeRegistry boot meta-schema & open custom node execution", () => {
     it("validates extraNodes through NodeRegistry boot meta-schema and rejects malformed or duplicate definitions", () => {
       const invalidBootCases = [
         { name: "non-array extraNodes", extraNodes: { bad: true } },
-        { name: "invalid visibility", extraNodes: [{ description: { name: "sys.bad", version: 1, visibility: "internal", displayName: "Bad" }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) }, execute: async () => ({ outputs: [[]] }) }] },
-        { name: "non-canonical name", extraNodes: [{ description: { name: "BadName", version: 1, visibility: "system", displayName: "Bad" }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) }, execute: async () => ({ outputs: [[]] }) }] },
-        { name: "non-integer version", extraNodes: [{ description: { name: "sys.v", version: 1.5, visibility: "system", displayName: "Bad" }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) }, execute: async () => ({ outputs: [[]] }) }] },
-        { name: "function in description", extraNodes: [{ description: { name: "sys.fn", version: 1, visibility: "system", displayName: "Bad", helper: () => {} }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) }, execute: async () => ({ outputs: [[]] }) }] },
-        { name: "missing paramsSchema", extraNodes: [{ description: { name: "sys.noparams", version: 1, visibility: "system", displayName: "Bad" }, execute: async () => ({ outputs: [[]] }) }] },
-        { name: "missing execute", extraNodes: [{ description: { name: "sys.noexec", version: 1, visibility: "system", displayName: "Bad" }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) } }] },
-        { name: "duplicate built-in core.text@1", extraNodes: [{ description: { name: "core.text", version: 1, visibility: "public", displayName: "Dup" }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) }, execute: async () => ({ outputs: [[]] }) }] },
+        { name: "non-canonical name", extraNodes: [{ description: { name: "BadName", version: 1, displayName: "Bad" }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) }, execute: async () => ({ outputs: [[]] }) }] },
+        { name: "non-integer version", extraNodes: [{ description: { name: "sys.v", version: 1.5, displayName: "Bad" }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) }, execute: async () => ({ outputs: [[]] }) }] },
+        { name: "function in description", extraNodes: [{ description: { name: "sys.fn", version: 1, displayName: "Bad", helper: () => {} }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) }, execute: async () => ({ outputs: [[]] }) }] },
+        { name: "missing paramsSchema", extraNodes: [{ description: { name: "sys.noparams", version: 1, displayName: "Bad" }, execute: async () => ({ outputs: [[]] }) }] },
+        { name: "missing execute", extraNodes: [{ description: { name: "sys.noexec", version: 1, displayName: "Bad" }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) } }] },
+        { name: "duplicate built-in core.text@1", extraNodes: [{ description: { name: "core.text", version: 1, displayName: "Dup" }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) }, execute: async () => ({ outputs: [[]] }) }] },
       ];
 
       for (const tc of invalidBootCases) {
@@ -374,13 +372,12 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
       }
     });
 
-    it("rejects visibility: system nodes fail-closed unless allowSystemNodes === true and runs cleanly when explicitly trusted", async () => {
-      const systemNode = {
+    it("executes registered custom nodes directly without system-node gating", async () => {
+      const customNode = {
         description: {
           name: "sys.audit",
           version: 1,
-          visibility: "system",
-          displayName: "System Audit",
+          displayName: "Custom Audit",
         },
         paramsSchema: {
           safeParse(v) {
@@ -395,7 +392,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         },
       };
 
-      const flowWithSystemNode = {
+      const flowWithCustomNode = {
         schemaVersion: 1,
         settings: { timeoutSeconds: 60 },
         nodes: [
@@ -407,37 +404,15 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         },
       };
 
-      // Omitted, false, and truthy non-boolean values must ALL fail closed with 403 permanent FlowForbiddenNodeError
-      for (const allowValue of [undefined, false, "true", 1, {}]) {
-        const harness = createTestFlowEngine({ extraNodes: [systemNode] });
-        const args = allowValue === undefined
-          ? { userId: "u-sys", flow: flowWithSystemNode }
-          : { userId: "u-sys", flow: flowWithSystemNode, allowSystemNodes: allowValue };
-        await assert.rejects(
-          () => harness.engine.addJob(args),
-          (err) =>
-            err instanceof FlowForbiddenNodeError &&
-            err.statusCode === 403 &&
-            err.kind === "permanent" &&
-            err.nodeId === "n_sys" &&
-            isFlowEngineError(err) &&
-            !isTransientFlowError(err),
-          `Expected 403 FlowForbiddenNodeError for allowSystemNodes=${String(allowValue)}`
-        );
-        assertPortsUntouched(harness);
-      }
-
-      // Strictly allowSystemNodes: true executes cleanly
-      const trusted = createTestFlowEngine({ extraNodes: [systemNode] });
-      const worker = await trusted.engine.consumeJobs();
+      const harness = createTestFlowEngine({ extraNodes: [customNode] });
+      const worker = await harness.engine.consumeJobs();
       try {
-        const accepted = await trusted.engine.addJob({
+        const accepted = await harness.engine.addJob({
           userId: "u-sys",
-          flow: flowWithSystemNode,
-          allowSystemNodes: true,
+          flow: flowWithCustomNode,
         });
-        await trusted.queue.drain();
-        const view = await trusted.engine.getStatus({ userId: "u-sys", runId: accepted.runId });
+        await harness.queue.drain();
+        const view = await harness.engine.getStatus({ userId: "u-sys", runId: accepted.runId });
         assert.equal(view.status, "completed");
         assert.deepEqual(view.finalOutput, { n_sys: { audited: true, upstream: "public-step" } });
       } finally {

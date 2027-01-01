@@ -16,7 +16,7 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { FlowValidationError, FlowForbiddenNodeError } from "#flow-engine/tools";
+import { FlowValidationError } from "#flow-engine/tools";
 import { createTestFlowEngine, createFakeClock } from "../../helpers/flowEngineFakes.js";
 
 const emitListNode = {
@@ -746,30 +746,7 @@ describe("System 7: Flow Engine — P0 n8n-Aligned Execution & Expression Upgrad
       assert.equal(splitErrRes.finalOutput.n_err_col.items.length, 1);
       assert.equal(splitErrRes.finalOutput.n_err_col.items[0].error.code, "FLOW_SET_TYPE_CONVERSION_FAILED");
 
-      // 4. Security invariant: FLOW_FORBIDDEN_NODE is NEVER bypassed by onError
-      await assert.rejects(
-        () =>
-          engine.runFlow({
-            allowSystemNodes: false,
-            flow: {
-              schemaVersion: 1,
-              nodes: [
-                {
-                  id: "n_sys",
-                  type: "workspace.save_media",
-                  typeVersion: 1,
-                  onError: "continueRegularOutput",
-                  params: { url: "https://example.com/a.png", projectId: "p1" },
-                },
-              ],
-              connections: {},
-            },
-            input: {},
-          }),
-        (err) => err instanceof FlowForbiddenNodeError && err.code === "FLOW_FORBIDDEN_NODE"
-      );
-
-      // 5. Run budget invariant: FLOW_RUN_TIMEOUT (via external AbortSignal) is NEVER swallowed by onError
+      // 4. Run budget invariant: FLOW_RUN_TIMEOUT (via external AbortSignal) is NEVER swallowed by onError
       const ac = new AbortController();
       setTimeout(() => ac.abort(), 30);
       const runTimeoutRes = await engine.runFlow({

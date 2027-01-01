@@ -34,7 +34,6 @@ describe("System 7: Flow Engine — core.split_out@1 Split Out Base Node", () =>
 
       assert.ok(splitOutNode, "core.split_out must be registered in public node catalog");
       assert.equal(splitOutNode.version, 1);
-      assert.equal(splitOutNode.visibility, "public");
       assert.equal(splitOutNode.layer, "base");
       assert.equal(splitOutNode.displayName, "Split Out");
       assert.equal(splitOutNode.category, "core");

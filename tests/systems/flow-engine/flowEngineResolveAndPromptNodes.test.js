@@ -10,7 +10,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { FlowForbiddenNodeError } from "#flow-engine/tools";
 import {
   createWorkspaceSystem,
   assertWorkspaceOwns,
@@ -53,38 +52,32 @@ function makePrepareFlow(params, nodeId = "n_prep") {
 }
 
 describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_prompt@1", () => {
-  describe("1. Node catalog & visibility boundaries", () => {
-    it("hides workspace.resolve_media from public listNodeTypes() and exposes core.prepare_prompt publicly", async () => {
+  describe("1. Node catalog & open access", () => {
+    it("exposes both workspace.resolve_media and core.prepare_prompt directly in listNodeTypes() and validateFlow() without any gating flag", async () => {
       const { engine } = createTestFlowEngine();
 
-      const publicNodes = await engine.listNodeTypes();
-      assert.equal(publicNodes.some((n) => n.name === "workspace.resolve_media"), false);
+      const allNodes = await engine.listNodeTypes();
 
-      const prepNode = publicNodes.find((n) => n.name === "core.prepare_prompt");
-      assert.ok(prepNode, "core.prepare_prompt must be exposed publicly");
-      assert.equal(prepNode.visibility, "public");
+      const prepNode = allNodes.find((n) => n.name === "core.prepare_prompt");
+      assert.ok(prepNode, "core.prepare_prompt must be exposed directly");
+      assert.equal(prepNode.visibility, undefined);
       assert.equal(prepNode.layer, "base");
       assert.deepEqual(
         prepNode.properties.map((p) => p.key),
         ["prompt", "characters", "elements", "media", "maxMedia"]
       );
 
-      const allNodes = await engine.listNodeTypes({ includeSystem: true });
       const resNode = allNodes.find((n) => n.name === "workspace.resolve_media");
-      assert.ok(resNode, "workspace.resolve_media must be exposed when includeSystem is true");
-      assert.equal(resNode.visibility, "system");
+      assert.ok(resNode, "workspace.resolve_media must be exposed directly");
+      assert.equal(resNode.visibility, undefined);
       assert.equal(resNode.layer, "base");
       assert.deepEqual(
         resNode.properties.map((p) => p.key),
         ["references", "slots"]
       );
 
-      await assert.rejects(
-        () => engine.validateFlow({ flow: makeResolveFlow({ references: { mediaIds: ["m1"] } }) }),
-        (err) => err instanceof FlowForbiddenNodeError && err.statusCode === 403
-      );
       assert.equal(
-        (await engine.validateFlow({ flow: makeResolveFlow({ references: { mediaIds: ["m1"] } }), allowSystemNodes: true })).valid,
+        (await engine.validateFlow({ flow: makeResolveFlow({ references: { mediaIds: ["m1"] } }) })).valid,
         true
       );
     });
@@ -97,7 +90,6 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
 
       const res = await engine.runFlow({
         userId: "u-res",
-        allowSystemNodes: true,
         flow: makeResolveFlow({
           references: {
             characterIds: ["c1", "c2", "c1"],

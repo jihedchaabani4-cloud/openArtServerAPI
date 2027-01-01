@@ -23,7 +23,6 @@ const NodeRetryPolicySchema = z
 const NodeDescriptionMetaSchema = z.object({
   name: z.string().regex(CANONICAL_NODE_NAME_RE, "Node name must match <namespace>.<action>"),
   version: z.number().int().min(1),
-  visibility: z.enum(["public", "system"]),
   displayName: z.string().min(1),
   retry: NodeRetryPolicySchema.optional(),
 });
@@ -201,9 +200,5 @@ export class NodeRegistry {
 
   list() {
     return [...this._map.values()];
-  }
-
-  listPublic() {
-    return [...this._map.values()].filter((d) => d.description.visibility === "public");
   }
 }

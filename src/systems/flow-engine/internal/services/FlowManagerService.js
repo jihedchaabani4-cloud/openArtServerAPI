@@ -11,7 +11,7 @@ import {
   MAX_RETRY_WAIT_MS,
   MIN_RETRY_MAX_TRIES,
 } from "../schema/flowSchema.js";
-import { deepFreeze } from "../schema/objectUtils.js";
+import { deepFreeze, isPlainObject } from "../schema/objectUtils.js";
 import { FlowExecutor } from "../core/FlowExecutor.js";
 import { buildAllSkippedNodeSummaries } from "./RunHistoryService.js";
 import {
@@ -92,14 +92,8 @@ export class FlowManagerService {
     this._clock = clock;
   }
 
-  async listNodeTypes({ includeSystem = false } = {}) {
-    if (typeof includeSystem !== "boolean") {
-      throw new FlowValidationError("includeSystem must be a boolean", {
-        code: "FLOW_INVALID_INCLUDE_SYSTEM",
-      });
-    }
-
-    const defs = includeSystem === true ? this._registry.list() : this._registry.listPublic();
+  async listNodeTypes() {
+    const defs = this._registry.list();
     const catalogCache = new Map();
 
     const getModelOptionsForDomain = (domain) => {
@@ -238,19 +232,13 @@ export class FlowManagerService {
     });
   }
 
-  async _resolveRootFlow({ flow, flowId, userId, allowSystemNodes }) {
+  async _resolveRootFlow({ flow, flowId, userId }) {
     if (flow !== undefined && flow !== null) {
-      return {
-        resolvedFlow: flow,
-        effectiveAllowSystemNodes: allowSystemNodes === true,
-      };
+      return flow;
     }
 
     if (!flowId) {
-      return {
-        resolvedFlow: flow,
-        effectiveAllowSystemNodes: allowSystemNodes === true,
-      };
+      return flow;
     }
 
     if (typeof this._flowLoader !== "function") {
@@ -288,14 +276,7 @@ export class FlowManagerService {
       });
     }
 
-    if (
-      typeof loaded !== "object" ||
-      Array.isArray(loaded) ||
-      !loaded.flow ||
-      typeof loaded.flow !== "object" ||
-      Array.isArray(loaded.flow) ||
-      (loaded.trust !== "user" && loaded.trust !== "platform")
-    ) {
+    if (!isPlainObject(loaded) || !isPlainObject(loaded.flow)) {
       throw new FlowInfrastructureError(
         `flowLoader returned an invalid result for flow "${flowId}"`,
         {
@@ -307,27 +288,22 @@ export class FlowManagerService {
       );
     }
 
-    return {
-      resolvedFlow: loaded.flow,
-      effectiveAllowSystemNodes: allowSystemNodes === true || loaded.trust === "platform",
-    };
+    return loaded.flow;
   }
 
-  async validateFlow({ flow, userId = null, flowId = null, allowSystemNodes = false } = {}) {
+  async validateFlow({ flow, userId = null, flowId = null } = {}) {
     const resolvedUserId = typeof userId === "string" && userId.trim() ? userId.trim() : null;
     const normalizedFlowId = typeof flowId === "string" && flowId.trim() ? flowId.trim() : null;
-    const { resolvedFlow, effectiveAllowSystemNodes } = await this._resolveRootFlow({
+    const resolvedFlow = await this._resolveRootFlow({
       flow,
       flowId: normalizedFlowId,
       userId: resolvedUserId,
-      allowSystemNodes,
     });
     const bundle = await preloadSubflows(resolvedFlow, {
       registry: this._registry,
       flowLoader: this._flowLoader,
       userId: resolvedUserId,
       rootFlowId: normalizedFlowId,
-      allowSystemNodes: effectiveAllowSystemNodes,
     });
     return {
       valid: true,
@@ -344,7 +320,6 @@ export class FlowManagerService {
     runId = null,
     flowId = null,
     idempotencyKey = null,
-    allowSystemNodes = false,
     recordHistory = false,
     onNodeStart = null,
     signal = null,
@@ -375,29 +350,26 @@ export class FlowManagerService {
     const normalizedIdempotencyKey = normalizeIdempotencyKey(idempotencyKey);
     const normalizedFlowId = typeof flowId === "string" && flowId.trim() ? flowId.trim() : null;
 
-    const { resolvedFlow, effectiveAllowSystemNodes } =
+    const resolvedFlow =
       preloadedSubflows !== null && preloadedSubflows !== undefined
-        ? { resolvedFlow: flow, effectiveAllowSystemNodes: allowSystemNodes === true }
+        ? flow
         : await this._resolveRootFlow({
             flow,
             flowId: normalizedFlowId,
             userId: resolvedUserId,
-            allowSystemNodes,
           });
 
     const bundle =
       preloadedSubflows !== null && preloadedSubflows !== undefined
-        ? validatePreloadedSubflows(resolvedFlow, preloadedSubflows, {
+        ? await validatePreloadedSubflows(resolvedFlow, preloadedSubflows, {
             registry: this._registry,
             rootFlowId: normalizedFlowId,
-            allowSystemNodes: effectiveAllowSystemNodes,
           })
         : await preloadSubflows(resolvedFlow, {
             registry: this._registry,
             flowLoader: this._flowLoader,
             userId: resolvedUserId,
             rootFlowId: normalizedFlowId,
-            allowSystemNodes: effectiveAllowSystemNodes,
           });
 
     if (recordHistory === true) {
@@ -427,7 +399,6 @@ export class FlowManagerService {
       snapshot: frozenSnapshot,
       preloadedSubflows: frozenPreloadedSubflows,
       input: frozenInput,
-      allowSystemNodes: effectiveAllowSystemNodes,
       idempotencyKey: normalizedIdempotencyKey,
       signal,
     });
@@ -530,7 +501,7 @@ export class FlowManagerService {
     }
   }
 
-  async addJob({ userId, flow, flowId = null, input = {}, idempotencyKey = null, allowSystemNodes = false } = {}) {
+  async addJob({ userId, flow, flowId = null, input = {}, idempotencyKey = null } = {}) {
     const normalizedUserId = normalizeRequiredString(userId, "userId", "FLOW_INVALID_USER_ID");
     if (input !== null && (typeof input !== "object" || Array.isArray(input))) {
       throw new FlowValidationError("input must be a plain JSON object", { code: "FLOW_INVALID_INPUT" });
@@ -540,11 +511,10 @@ export class FlowManagerService {
 
     this._requirePortsForStart();
 
-    const { resolvedFlow, effectiveAllowSystemNodes } = await this._resolveRootFlow({
+    const resolvedFlow = await this._resolveRootFlow({
       flow,
       flowId: normalizedFlowId,
       userId: normalizedUserId,
-      allowSystemNodes,
     });
 
     const bundle = await preloadSubflows(resolvedFlow, {
@@ -552,7 +522,6 @@ export class FlowManagerService {
       flowLoader: this._flowLoader,
       userId: normalizedUserId,
       rootFlowId: normalizedFlowId,
-      allowSystemNodes: effectiveAllowSystemNodes,
     });
 
     const runId = randomUUID();
@@ -729,7 +698,6 @@ export class FlowManagerService {
         snapshot: frozenSnapshot,
         ...(frozenPreloadedSubflows ? { preloadedSubflows: frozenPreloadedSubflows } : {}),
         input: frozenInput,
-        allowSystemNodes: effectiveAllowSystemNodes,
         idempotencyKey: normalizedIdempotencyKey,
         enqueuedAt: nowIso,
         traceContext: getCleanContext(),

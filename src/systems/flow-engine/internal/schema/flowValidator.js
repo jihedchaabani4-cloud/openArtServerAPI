@@ -3,7 +3,7 @@
  *
  * Enforces:
  * - Zod v4 Flow Document v1 schema (`schemaVersion: 1`, `1..50` nodes, `timeoutSeconds` `1..1800`)
- * - Registered `(type, typeVersion)` lookup & fail-closed `System Node` gate (`allowSystemNodes === true`)
+ * - Registered `(type, typeVersion)` lookup
  * - Deterministic Kahn topological ordering (rejects cycles with `CYCLE_DETECTED`)
  * - n8n-native fan-in across all nodes (rejects duplicate identical edges with `FLOW_DUPLICATE_CONNECTION`)
  * - Static pre-enqueue expression AST validation (syntax, roots, prototype safety, limits,
@@ -12,7 +12,7 @@
 import { parseFlowDocument } from "./flowSchema.js";
 import { collectParamExpressions } from "./expressionResolver.js";
 import { setOwnProp } from "./objectUtils.js";
-import { FlowForbiddenNodeError, FlowValidationError } from "../errors.js";
+import { FlowValidationError } from "../errors.js";
 
 export function computeTopologicalOrder(nodes, connections = {}, { registry = null } = {}) {
   const nodeById = new Map();
@@ -221,7 +221,7 @@ function filterRawParamKeys(params, rawParamKeys) {
   return filtered;
 }
 
-export function validateFlow(rawFlow, { registry, allowSystemNodes = false } = {}) {
+export function validateFlow(rawFlow, { registry } = {}) {
   const flow = parseFlowDocument(rawFlow);
 
   const seenSingletonTypes = new Set();
@@ -233,12 +233,6 @@ export function validateFlow(rawFlow, { registry, allowSystemNodes = false } = {
         code: "FLOW_UNKNOWN_NODE_TYPE",
         nodeId: node.id,
       });
-    }
-    if (def.description.visibility === "system" && allowSystemNodes !== true) {
-      throw new FlowForbiddenNodeError(
-        `Node "${node.id}" uses system node "${node.type}@${node.typeVersion}" which requires allowSystemNodes: true`,
-        { nodeId: node.id }
-      );
     }
     if (def.singletonPerFlow === true) {
       const singletonKey = `${node.type}@${node.typeVersion}`;

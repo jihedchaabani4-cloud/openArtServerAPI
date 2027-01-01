@@ -30,7 +30,6 @@ export const limitNode = Object.freeze({
   description: {
     name: "core.limit",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "Limit",
     category: "core",

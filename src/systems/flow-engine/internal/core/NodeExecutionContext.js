@@ -18,6 +18,7 @@ export function createNodeExecutionContext({
   inputPorts = null,
   signal,
   timeoutMs,
+  now = () => Date.now(),
   models = null,
   workspace = null,
   subflow = null,
@@ -30,6 +31,7 @@ export function createNodeExecutionContext({
   );
   const safeParams = Object.freeze({ ...(params && typeof params === "object" ? params : {}) });
   const nodeLogger = baseLogger.child({ runId, userId, nodeId });
+  const clockNow = typeof now === "function" ? now : () => Date.now();
 
   return Object.freeze({
     runId,
@@ -38,6 +40,7 @@ export function createNodeExecutionContext({
     params: safeParams,
     signal,
     timeoutMs,
+    now: clockNow,
     logger: nodeLogger,
     models: models ?? null,
     workspace: workspace ?? null,

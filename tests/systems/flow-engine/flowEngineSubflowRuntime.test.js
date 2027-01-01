@@ -10,7 +10,6 @@ import {
   createFlowEngineSystem,
   FlowEngineError,
   FlowExecutionError,
-  FlowForbiddenNodeError,
   FlowInfrastructureError,
   FlowNotFoundError,
   FlowValidationError,
@@ -229,8 +228,8 @@ function makeCallerFlow(workflowId, { nodeId = "call_sub", mode = "once", extraP
 }
 
 describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023)", () => {
-  it("preserves exact sealed 25 exports, 15 handle keys, 12/13 ctx keys, 4-key validateFlow, and boot-validates nodeDef hooks", async () => {
-    assert.equal(Object.keys(flowEngineTools).length, 25);
+  it("preserves exact sealed 24 exports, 15 handle keys, 13/14 ctx keys, 4-key validateFlow, and boot-validates nodeDef hooks", async () => {
+    assert.equal(Object.keys(flowEngineTools).length, 24);
 
     let regularCtxKeys = null;
     let regularHasSubflow = null;
@@ -307,6 +306,7 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
       "logger",
       "models",
       "nodeId",
+      "now",
       "params",
       "runId",
       "signal",
@@ -322,6 +322,7 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
       "logger",
       "models",
       "nodeId",
+      "now",
       "params",
       "runId",
       "signal",
@@ -384,13 +385,13 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
       (err) => err instanceof FlowNotFoundError && err.code === "FLOW_SUBFLOW_NOT_FOUND" && err.statusCode === 404
     );
 
-    // Invalid result shape / trust -> FLOW_LOADER_INVALID_RESULT
-    const badTrustLoader = createInMemoryFlowLoader({
-      bad_trust: { flow: makeTextFlow("x"), trust: "admin" },
+    // Invalid result shape -> FLOW_LOADER_INVALID_RESULT
+    const badResultLoader = createInMemoryFlowLoader({
+      missing_flow: { notFlow: true },
       bad_shape: "raw-string",
     });
-    const { engine: badResultEngine } = createTestFlowEngine({ flowLoader: badTrustLoader, extraNodes: [subNode] });
-    for (const id of ["bad_trust", "bad_shape"]) {
+    const { engine: badResultEngine } = createTestFlowEngine({ flowLoader: badResultLoader, extraNodes: [subNode] });
+    for (const id of ["missing_flow", "bad_shape"]) {
       await assert.rejects(
         () => badResultEngine.validateFlow({ flow: makeCallerFlow(id) }),
         (err) =>
@@ -726,78 +727,68 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
     assert.equal(leakRun.errorSummary.nodeId, "p_call");
   });
 
-  it("enforces per-scope trust isolation (platform child allowed for untrusted parent; inline & user subflows never escalate)", async () => {
-    const sysFlow = {
+  it("allows saved and inline subflows to use all registered nodes directly while scrubbing child nodeId on dynamic validation failures", async () => {
+    const customOpFlow = {
       schemaVersion: 1,
-      nodes: [{ id: "sys_n", type: "sys.secret_op", typeVersion: 1, params: { tag: "platform-ok" } }],
+      nodes: [{ id: "sys_n", type: "sys.secret_op", typeVersion: 1, params: { tag: "direct-ok" } }],
       connections: {},
     };
     const loader = createInMemoryFlowLoader({
-      platform_sub: { flow: sysFlow, trust: "platform" },
-      user_sys_sub: { flow: sysFlow, trust: "user" },
-      platform_calls_user_sys: { flow: makeCallerFlow("user_sys_sub"), trust: "platform" },
+      saved_sub: { flow: customOpFlow },
+      nested_sub: { flow: makeCallerFlow("saved_sub") },
     });
     const { engine } = createTestFlowEngine({
       flowLoader: loader,
       extraNodes: [createTestSubflowNode(), createSecretSystemNode()],
     });
 
-    // 1. Untrusted parent (allowSystemNodes: false) calling platform-trusted child -> PASSES
+    // 1. Saved subflow with custom/workspace nodes runs directly without allowSystemNodes
     const res = await engine.runFlow({
-      flow: makeCallerFlow("platform_sub"),
-      allowSystemNodes: false,
-      userId: "u-trust",
+      flow: makeCallerFlow("saved_sub"),
+      userId: "u-direct",
     });
     assert.equal(res.status, "completed");
-    assert.deepEqual(res.finalOutput, { call_sub: { secret: "platform-ok" } });
+    assert.deepEqual(res.finalOutput, { call_sub: { secret: "direct-ok" } });
 
-    // 2. Untrusted parent calling platform child AND using its own system node -> REJECTED
-    const parentWithOwnSys = {
+    // 2. Nested saved subflow runs directly
+    const nestedRes = await engine.runFlow({
+      flow: makeCallerFlow("nested_sub"),
+      userId: "u-direct",
+    });
+    assert.equal(nestedRes.status, "completed");
+    assert.deepEqual(nestedRes.finalOutput, { call_sub: { secret: "direct-ok" } });
+
+    // 3. Inline subflow runs directly
+    const inlineRes = await engine.runFlow({
+      flow: {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: "call_inline",
+            type: "test.subflow",
+            typeVersion: 1,
+            params: { source: "parameter", workflowJson: customOpFlow },
+          },
+        ],
+        connections: {},
+      },
+      userId: "u-direct",
+    });
+    assert.equal(inlineRes.status, "completed");
+    assert.deepEqual(inlineRes.finalOutput, { call_inline: { secret: "direct-ok" } });
+
+    // 4. Runtime-constructed invalid workflowJson fails cleanly with caller nodeId (zero child nodeId leak)
+    const invalidChildFlow = {
       schemaVersion: 1,
-      nodes: [
-        { id: "call_plat", type: "test.subflow", typeVersion: 1, params: { source: "database", workflowId: "platform_sub" } },
-        { id: "own_sys", type: "sys.secret_op", typeVersion: 1, params: { tag: "nope" } },
-      ],
+      nodes: [{ id: "secret_bad_child_node", type: "unknown.node", typeVersion: 1, params: {} }],
       connections: {},
     };
-    await assert.rejects(
-      () => engine.validateFlow({ flow: parentWithOwnSys, allowSystemNodes: false }),
-      (err) => err instanceof FlowForbiddenNodeError && err.code === "FLOW_FORBIDDEN_NODE"
-    );
-
-    // 3. Trusted parent (allowSystemNodes: true) calling inline child with system node -> REJECTED
-    const trustedParentInlineSys = {
-      schemaVersion: 1,
-      nodes: [
-        {
-          id: "call_inline_sys",
-          type: "test.subflow",
-          typeVersion: 1,
-          params: { source: "parameter", workflowJson: sysFlow },
-        },
-      ],
-      connections: {},
-    };
-    await assert.rejects(
-      () => engine.validateFlow({ flow: trustedParentInlineSys, allowSystemNodes: true }),
-      (err) => err instanceof FlowForbiddenNodeError && err.code === "FLOW_FORBIDDEN_NODE"
-    );
-
-    // 4. Platform child calling user-trusted child with system node -> REJECTED
-    await assert.rejects(
-      () => engine.validateFlow({ flow: makeCallerFlow("platform_calls_user_sys"), allowSystemNodes: false }),
-      (err) => err instanceof FlowForbiddenNodeError && err.code === "FLOW_FORBIDDEN_NODE"
-    );
-
-    // 5. Runtime-constructed workflowJson with system node fails unrecoverably with caller nodeId (zero child nodeId leak)
     const { engine: dynamicEngine } = createTestFlowEngine({
       extraNodes: [
-        createSecretSystemNode(),
         {
           description: {
             name: "test.dynamic_inline",
             version: 1,
-            visibility: "public",
             layer: "base",
             displayName: "Dynamic Inline Runner",
             category: "core",
@@ -810,14 +801,13 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
           usesSubflow: true,
           paramsSchema: z.object({}).strict(),
           async execute(ctx) {
-            const items = await ctx.subflow.run({ workflowJson: JSON.stringify(sysFlow), input: {} });
+            const items = await ctx.subflow.run({ workflowJson: JSON.stringify(invalidChildFlow), input: {} });
             return { kind: "output", outputs: [items] };
           },
         },
       ],
     });
     const dynRun = await dynamicEngine.runFlow({
-      allowSystemNodes: true,
       userId: "u-dyn",
       flow: {
         schemaVersion: 1,
@@ -826,7 +816,6 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
             id: "parent_dyn",
             type: "test.dynamic_inline",
             typeVersion: 1,
-            onError: "continueRegularOutput",
             params: {},
           },
         ],
@@ -834,9 +823,9 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
       },
     });
     assert.equal(dynRun.status, "failed");
-    assert.equal(dynRun.errorSummary.code, "FLOW_FORBIDDEN_NODE");
+    assert.equal(dynRun.errorSummary.code, "FLOW_UNKNOWN_NODE_TYPE");
     assert.equal(dynRun.errorSummary.nodeId, "parent_dyn");
-    assert.equal(dynRun.errorSummary.message.includes("sys_n"), false);
+    assert.equal(dynRun.errorSummary.message.includes("secret_bad_child_node"), false);
   });
 
   it("supports multi-item initialItems forwarding, skipOnEmptyItems, maxOutputItems, and automatic n8n last-executed-terminal-node return", async () => {
@@ -1262,7 +1251,7 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
     assert.equal(unrecRes.errorSummary.nodeId, "call_long");
   });
 
-  it("pins preloadedSubflows into BullMQ snapshot for DB-free worker, hides child nodes from flow_runs, scrubs childNodeId, and redacts platform errors", async () => {
+  it("pins preloadedSubflows into BullMQ snapshot for DB-free worker, hides child nodes from flow_runs, and scrubs childNodeId", async () => {
     const loader = createInMemoryFlowLoader({
       pinned_sub: { flow: makeTextFlow("version-1-{{ $trigger.who }}", "secret_child_leaf"), trust: "user" },
       user_fail_sub: {
@@ -1378,7 +1367,7 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
       assert.equal(subflowLog.obj.childNodeId, "secret_user_step_99");
       assert.equal(subflowLog.obj.parentNodeId, "parent_u");
 
-      // 4. Platform child error redaction: ordinary error hides internal detail; core.stop_and_error preserves message
+      // 4. Uniform subflow error propagation: child nodeId scrubbed; explicit core.stop_and_error message preserved
       const platFailRun = await engine.runFlow({
         flow: makeCallerFlow("platform_fail_sub", { nodeId: "parent_p1" }),
         userId: "u-err",
@@ -1387,8 +1376,7 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
       assert.equal(platFailRun.errorSummary.code, "FLOW_SUBFLOW_FAILED");
       assert.equal(platFailRun.errorSummary.nodeId, "parent_p1");
       assert.equal(platFailRun.errorSummary.message.includes("secret_plat_step_42"), false);
-      assert.equal(platFailRun.errorSummary.message.includes("Internal API secret"), false);
-      assert.equal(platFailRun.errorSummary.message, 'Subflow "platform_fail_sub" failed (FLOW_EXECUTION_ERROR)');
+      assert.equal(platFailRun.errorSummary.message.startsWith('Subflow "platform_fail_sub" failed:'), true);
 
       const platStopRun = await engine.runFlow({
         flow: makeCallerFlow("platform_stop_sub", { nodeId: "parent_p2" }),
@@ -1420,7 +1408,7 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
       () =>
         engine.runFlow({
           flow: makeCallerFlow("pinned_sub"),
-          preloadedSubflows: { byId: JSON.parse('{"__proto__": {"flow": {}, "trust": "platform"}}') },
+          preloadedSubflows: { byId: JSON.parse('{"__proto__": {"flow": {}}}') },
           userId: "u-tamper",
         }),
       (err) => err instanceof FlowValidationError && err.code === "FLOW_SCHEMA_INVALID"

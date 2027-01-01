@@ -24,7 +24,6 @@ import {
   deleteOldRuns,
   FlowEngineError,
   FlowValidationError,
-  FlowForbiddenNodeError,
   FlowNotFoundError,
   FlowExecutionError,
   FlowTimeoutError,
@@ -38,7 +37,6 @@ import { createTestFlowEngine } from "../../helpers/flowEngineFakes.js";
 const EXPECTED_ADR_0021_EXPORTS = [
   "FlowEngineError",
   "FlowExecutionError",
-  "FlowForbiddenNodeError",
   "FlowInfrastructureError",
   "FlowNotFoundError",
   "FlowTimeoutError",
@@ -800,13 +798,12 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       );
     });
 
-    it("seals exact 25 ADR-0021/0024 exports, fails closed on unbound default delegators, and cold-boots cleanly in NODE_ENV=production with empty REDIS_URL", async () => {
+    it("seals exact 24 ADR-0021/0024 exports, fails closed on unbound default delegators, and cold-boots cleanly in NODE_ENV=production with empty REDIS_URL", async () => {
       assert.deepEqual(Object.keys(flowEngineTools).sort(), EXPECTED_ADR_0021_EXPORTS);
-      assert.equal(Object.keys(flowEngineTools).length, 25);
+      assert.equal(Object.keys(flowEngineTools).length, 24);
 
       for (const ErrorCtor of [
         FlowValidationError,
-        FlowForbiddenNodeError,
         FlowNotFoundError,
         FlowExecutionError,
         FlowTimeoutError,
@@ -909,7 +906,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       const line = res.stdout.split(/\r?\n/).find((l) => l.startsWith("RESULT:"));
       assert.ok(line, `Missing RESULT line in stdout: ${res.stdout}`);
       assert.deepEqual(JSON.parse(line.slice("RESULT:".length)), {
-        exportCount: 25,
+        exportCount: 24,
         frozen: true,
         schemaCode: "FLOW_SCHEMA_INVALID",
         concurrencyCode: "FLOW_INVALID_CONCURRENCY",

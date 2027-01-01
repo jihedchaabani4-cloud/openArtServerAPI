@@ -40,7 +40,6 @@ describe("System 7: Flow Engine — core.if@1 Conditional Branching Base Node", 
 
       assert.ok(ifNode, "core.if must be registered in public node catalog");
       assert.equal(ifNode.version, 1);
-      assert.equal(ifNode.visibility, "public");
       assert.equal(ifNode.layer, "base");
       assert.equal(ifNode.category, "core");
       assert.deepEqual(

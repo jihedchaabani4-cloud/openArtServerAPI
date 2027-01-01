@@ -7,7 +7,6 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { FlowForbiddenNodeError } from "#flow-engine/tools";
 import { getCatalog, getModelSchema, validateModelInputs } from "#models/tools";
 import { createTestFlowEngine } from "../../helpers/flowEngineFakes.js";
 import generateImageFlow from "../../../scripts/flows/generate-image.flow.json" with { type: "json" };
@@ -116,19 +115,17 @@ function createImageHarness({ runModelImpl, safetyImpl, workspaceOverrides = {} 
 }
 
 describe("Platform Workflow: platform_generate_image (100% Base Nodes)", () => {
-  it("saves cleanly with trust: platform, exposes symmetric 5-field inputContract, and rejects user trust", async () => {
+  it("saves cleanly with both platform and user trust and exposes symmetric 5-field inputContract", async () => {
     const { engine } = createImageHarness();
 
-    await assert.rejects(
-      () =>
-        engine.saveFlow({
-          userId: "u-alice",
-          trust: "user",
-          name: "User Cannot Save System Image Flow",
-          flow: generateImageFlow,
-        }),
-      (err) => err instanceof FlowForbiddenNodeError
-    );
+    const userSaved = await engine.saveFlow({
+      userId: "u-alice",
+      trust: "user",
+      name: "User Image Flow",
+      flow: generateImageFlow,
+    });
+    assert.equal(userSaved.trust, "user");
+    assert.equal(userSaved.userId, "u-alice");
 
     const saved = await engine.saveFlow({
       trust: "platform",

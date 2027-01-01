@@ -21,7 +21,6 @@ export const subflowTriggerNode = Object.freeze({
   description: {
     name: SUBFLOW_TRIGGER_NODE_TYPE,
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "When Executed by Another Workflow",
     category: "core",

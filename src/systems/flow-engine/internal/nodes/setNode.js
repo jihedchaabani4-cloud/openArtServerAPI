@@ -189,7 +189,6 @@ export const setNode = {
   description: {
     name: "core.set",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "Edit Fields (Set)",
     category: "core",

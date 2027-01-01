@@ -2,36 +2,25 @@
  * Pure shared parameter validation, JSON parsing, and prototype-safety utilities
  * for sub-flow nodes (`core.execute_flow@1`, `core.loop@1`) under Rule R21.
  *
- * Imports ONLY `../schema/flowSchema.js`, `../schema/objectUtils.js`, and `../errors.js`.
+ * Imports ONLY `#shared`, `../schema/flowSchema.js`, `../schema/objectUtils.js`, and `../errors.js`.
  */
+import { z } from "#shared";
 import { MAX_FLOW_ID_LENGTH } from "../schema/flowSchema.js";
 import {
   FORBIDDEN_PROTOTYPE_KEYS,
   MAX_OBJECT_DEPTH,
-  PlainObjectSchema,
   assertNoForbiddenKeys,
-  findForbiddenKeyOrDepth,
   isPlainObject,
   sanitizeValueRecursive,
-  setOwnProp,
 } from "../schema/objectUtils.js";
 import { FlowValidationError } from "../errors.js";
 
-export { PlainObjectSchema, isPlainObject, setOwnProp };
 export const MAX_WORKFLOW_JSON_BYTES = 256 * 1024;
 export const MAX_WORKFLOW_INPUTS_DEPTH = MAX_OBJECT_DEPTH;
 
-export function assertNoForbiddenKeysRecursive(
-  value,
-  nodeId,
-  { maxDepth = null, label = "parameter" } = {}
-) {
-  assertNoForbiddenKeys(value, { nodeId, label, maxDepth });
-}
-
-export function hasForbiddenKeysOrExcessDepth(value, { maxDepth = null } = {}) {
-  return findForbiddenKeyOrDepth(value, { maxDepth });
-}
+export const isExprString = (v) => typeof v === "string" && v.includes("{{");
+export const exprOr = (schema) =>
+  z.union([z.string().refine(isExprString, "Expected an expression string or valid value"), schema]);
 
 export function parseAndValidateWorkflowJson(rawWorkflowJson, nodeId) {
   let candidate = rawWorkflowJson;
@@ -43,7 +32,7 @@ export function parseAndValidateWorkflowJson(rawWorkflowJson, nodeId) {
         {
           code: "FLOW_NODE_PARAMS_INVALID",
           nodeId,
-          context: { maxBytes: MAX_WORKFLOW_JSON_BYTES, actualBytes: byteLen },
+          context: { path: ["workflowJson"], maxBytes: MAX_WORKFLOW_JSON_BYTES, actualBytes: byteLen },
         }
       );
     }
@@ -53,6 +42,7 @@ export function parseAndValidateWorkflowJson(rawWorkflowJson, nodeId) {
       throw new FlowValidationError("workflowJson must be a valid JSON object string", {
         code: "FLOW_NODE_PARAMS_INVALID",
         nodeId,
+        context: { path: ["workflowJson"] },
         cause: err,
       });
     }
@@ -62,11 +52,12 @@ export function parseAndValidateWorkflowJson(rawWorkflowJson, nodeId) {
     throw new FlowValidationError("workflowJson must be a plain FlowDocument object or JSON object string", {
       code: "FLOW_NODE_PARAMS_INVALID",
       nodeId,
+      context: { path: ["workflowJson"] },
     });
   }
 
   // Run prototype-key check OUTSIDE JSON.parse's try/catch so security errors are never masked.
-  assertNoForbiddenKeysRecursive(candidate, nodeId, { label: "workflowJson" });
+  assertNoForbiddenKeys(candidate, { nodeId, label: "workflowJson" });
   return candidate;
 }
 
@@ -78,162 +69,46 @@ export function sanitizeWorkflowInputs(value, nodeId) {
   });
 }
 
-export function validateSubflowSourceParams(data, ctx) {
-  if (data.source === "database") {
-    if (data.workflowJson !== undefined) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["workflowJson"],
-        message: 'workflowJson must not be provided when source is "database"',
-      });
-    }
-    if (typeof data.workflowId !== "string") {
-      ctx.addIssue({
-        code: "custom",
-        path: ["workflowId"],
-        message: 'workflowId is required when source is "database"',
-      });
-    } else {
-      if (data.workflowId.includes("{{") || data.workflowId.includes("}}")) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["workflowId"],
-          message: "workflowId must be a static literal without expressions",
-        });
-      }
-      const trimmed = data.workflowId.trim();
-      if (trimmed.length === 0) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["workflowId"],
-          message: "workflowId must not be empty",
-        });
-      } else if (trimmed.length > MAX_FLOW_ID_LENGTH) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["workflowId"],
-          message: `workflowId must not exceed ${MAX_FLOW_ID_LENGTH} characters`,
-        });
-      } else if (FORBIDDEN_PROTOTYPE_KEYS.has(trimmed)) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["workflowId"],
-          message: `workflowId must not use forbidden prototype key "${trimmed}"`,
-        });
-      }
-    }
-  } else if (data.source === "parameter") {
-    if (data.workflowId !== undefined) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["workflowId"],
-        message: 'workflowId must not be provided when source is "parameter"',
-      });
-    }
-    if (data.workflowJson === undefined) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["workflowJson"],
-        message: 'workflowJson is required when source is "parameter"',
-      });
-    } else {
-      let candidate = data.workflowJson;
-      if (typeof data.workflowJson === "string") {
-        const byteLen = Buffer.byteLength(data.workflowJson, "utf8");
-        if (byteLen > MAX_WORKFLOW_JSON_BYTES) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["workflowJson"],
-            message: `workflowJson exceeds maximum allowed size of ${MAX_WORKFLOW_JSON_BYTES} UTF-8 bytes`,
-          });
-          candidate = null;
-        } else {
-          try {
-            candidate = JSON.parse(data.workflowJson);
-          } catch {
-            ctx.addIssue({
-              code: "custom",
-              path: ["workflowJson"],
-              message: "workflowJson must be a valid JSON object string",
-            });
-            candidate = null;
-          }
-        }
-      }
-      if (candidate !== null) {
-        if (!isPlainObject(candidate)) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["workflowJson"],
-            message: "workflowJson must be a plain FlowDocument object",
-          });
-        } else {
-          const protoErr = hasForbiddenKeysOrExcessDepth(candidate);
-          if (protoErr) {
-            ctx.addIssue({
-              code: "custom",
-              path: ["workflowJson"],
-              message: `workflowJson ${protoErr}`,
-            });
-          }
-        }
-      }
-    }
-  }
-}
-
-export function extractStaticSubflowTarget(rawParams, nodeId) {
-  const source = rawParams.source ?? "database";
+export function validateSubflowSource(rawParams, nodeId = null) {
+  const source = rawParams?.source ?? "database";
   if (source !== "database" && source !== "parameter") {
-    throw new FlowValidationError(`Node "${nodeId}" parameter "source" must be "database" or "parameter"`, {
+    throw new FlowValidationError('parameter "source" must be "database" or "parameter"', {
       code: "FLOW_NODE_PARAMS_INVALID",
       nodeId,
+      context: { path: ["source"] },
     });
   }
 
   if (source === "database") {
     if (rawParams.workflowJson !== undefined) {
-      throw new FlowValidationError(
-        `Node "${nodeId}" must not provide workflowJson when source is "database"`,
-        {
-          code: "FLOW_NODE_PARAMS_INVALID",
-          nodeId,
-        }
-      );
+      throw new FlowValidationError('workflowJson must not be provided when source is "database"', {
+        code: "FLOW_NODE_PARAMS_INVALID",
+        nodeId,
+        context: { path: ["workflowJson"] },
+      });
     }
     if (
       typeof rawParams.workflowId === "string" &&
       (rawParams.workflowId.includes("{{") || rawParams.workflowId.includes("}}"))
     ) {
-      throw new FlowValidationError(
-        `Node "${nodeId}" parameter "workflowId" must be a static literal; expressions are not allowed`,
-        {
-          code: "FLOW_SUBFLOW_ID_EXPRESSION_FORBIDDEN",
-          nodeId,
-        }
-      );
+      throw new FlowValidationError("workflowId must be a static literal; expressions are not allowed", {
+        code: "FLOW_SUBFLOW_ID_EXPRESSION_FORBIDDEN",
+        nodeId,
+        context: { path: ["workflowId"] },
+      });
     }
     if (typeof rawParams.workflowId !== "string") {
-      throw new FlowValidationError(
-        `Node "${nodeId}" parameter "workflowId" is required when source is "database"`,
-        {
-          code: "FLOW_NODE_PARAMS_INVALID",
-          nodeId,
-        }
-      );
+      throw new FlowValidationError('workflowId is required when source is "database"', {
+        code: "FLOW_NODE_PARAMS_INVALID",
+        nodeId,
+        context: { path: ["workflowId"] },
+      });
     }
     const trimmedId = rawParams.workflowId.trim();
-    if (
-      trimmedId.length === 0 ||
-      trimmedId.length > MAX_FLOW_ID_LENGTH ||
-      FORBIDDEN_PROTOTYPE_KEYS.has(trimmedId)
-    ) {
+    if (trimmedId.length === 0 || trimmedId.length > MAX_FLOW_ID_LENGTH || FORBIDDEN_PROTOTYPE_KEYS.has(trimmedId)) {
       throw new FlowValidationError(
-        `Node "${nodeId}" parameter "workflowId" must be a valid non-empty string up to ${MAX_FLOW_ID_LENGTH} characters`,
-        {
-          code: "FLOW_NODE_PARAMS_INVALID",
-          nodeId,
-        }
+        `workflowId must be a valid non-empty string up to ${MAX_FLOW_ID_LENGTH} characters`,
+        { code: "FLOW_NODE_PARAMS_INVALID", nodeId, context: { path: ["workflowId"] } }
       );
     }
     return [{ kind: "id", workflowId: trimmedId }];
@@ -241,23 +116,60 @@ export function extractStaticSubflowTarget(rawParams, nodeId) {
 
   // source === "parameter"
   if (rawParams.workflowId !== undefined) {
-    throw new FlowValidationError(
-      `Node "${nodeId}" must not provide workflowId when source is "parameter"`,
-      {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      }
-    );
+    throw new FlowValidationError('workflowId must not be provided when source is "parameter"', {
+      code: "FLOW_NODE_PARAMS_INVALID",
+      nodeId,
+      context: { path: ["workflowId"] },
+    });
   }
   if (rawParams.workflowJson === undefined) {
-    throw new FlowValidationError(
-      `Node "${nodeId}" parameter "workflowJson" is required when source is "parameter"`,
-      {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      }
-    );
+    throw new FlowValidationError('workflowJson is required when source is "parameter"', {
+      code: "FLOW_NODE_PARAMS_INVALID",
+      nodeId,
+      context: { path: ["workflowJson"] },
+    });
   }
   const parsedWorkflowObj = parseAndValidateWorkflowJson(rawParams.workflowJson, nodeId);
   return [{ kind: "inline", flow: parsedWorkflowObj }];
+}
+
+export function refineSubflowSource(data, ctx) {
+  try {
+    validateSubflowSource(data, null);
+  } catch (err) {
+    if (err instanceof FlowValidationError) {
+      ctx.addIssue({
+        code: "custom",
+        path: err.context?.path || ["source"],
+        message: err.message,
+      });
+    } else {
+      throw err;
+    }
+  }
+}
+
+export function validateStaticSubflowNode(rawParams, staticSchema, nodeId) {
+  if (!isPlainObject(rawParams)) {
+    throw new FlowValidationError(`Node "${nodeId}" params must be a plain object`, {
+      code: "FLOW_NODE_PARAMS_INVALID",
+      nodeId,
+    });
+  }
+  // Scan all own keys (including nested conditions/options/inputs) BEFORE Zod can strip `__proto__`.
+  assertNoForbiddenKeys(rawParams, { nodeId, label: `Node "${nodeId}" params` });
+
+  // Validate source/workflowId FIRST so expression workflowId always throws FLOW_SUBFLOW_ID_EXPRESSION_FORBIDDEN.
+  const refs = validateSubflowSource(rawParams, nodeId);
+
+  const parsed = staticSchema.safeParse(rawParams);
+  if (!parsed.success) {
+    const first = parsed.error?.issues?.[0];
+    throw new FlowValidationError(
+      `Invalid parameters for node "${nodeId}": ${first?.message || "validation failed"}`,
+      { code: "FLOW_NODE_PARAMS_INVALID", nodeId }
+    );
+  }
+
+  return { data: parsed.data, refs };
 }

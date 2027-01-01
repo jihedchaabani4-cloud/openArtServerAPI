@@ -1,9 +1,9 @@
 /**
- * Built-in Execute Sub-workflow Public Base Node (`core.execute_flow@1`, visibility: "public").
+ * Built-in Execute Sub-workflow Base Node (`core.execute_flow@1`).
  *
  * Pure n8n-aligned Execute Sub-workflow node under Rule R21 (imports ONLY `#shared`,
- * `../schema/flowSchema.js`, `../errors.js`, and `./subflowParamUtils.js`; delegates
- * execution exclusively via `ctx.subflow.run`):
+ * `../schema/flowSchema.js`, `../schema/objectUtils.js`, `../errors.js`, and
+ * `./subflowParamUtils.js`; delegates execution exclusively via `ctx.subflow.run`):
  *   - `source: "database"` (saved workflow preloaded via `workflowId`) or `"parameter"` (inline `workflowJson`).
  *   - `mode: "once"` (run once with all incoming items or explicit `workflowInputs`) or `"each"` (per item).
  *   - `workflowInputs` (optional plain object with full expression support; omitted = n8n "Accept all data").
@@ -11,64 +11,55 @@
  */
 import { z } from "#shared";
 import { MAX_SUBFLOW_OUTPUT_ITEMS } from "../schema/flowSchema.js";
-import { FORBIDDEN_PROTOTYPE_KEYS } from "../schema/objectUtils.js";
+import { PlainObjectSchema, findForbiddenKeyOrDepth } from "../schema/objectUtils.js";
 import { FlowExecutionError, FlowValidationError } from "../errors.js";
 import {
   MAX_WORKFLOW_INPUTS_DEPTH,
   MAX_WORKFLOW_JSON_BYTES,
-  PlainObjectSchema,
-  assertNoForbiddenKeysRecursive,
-  extractStaticSubflowTarget,
-  hasForbiddenKeysOrExcessDepth,
-  isPlainObject,
+  exprOr,
+  isExprString,
   parseAndValidateWorkflowJson,
+  refineSubflowSource,
   sanitizeWorkflowInputs,
-  validateSubflowSourceParams,
+  validateStaticSubflowNode,
 } from "./subflowParamUtils.js";
 
 export { MAX_WORKFLOW_JSON_BYTES, MAX_WORKFLOW_INPUTS_DEPTH };
 
-const ALLOWED_PARAM_KEYS = new Set([
-  "source",
-  "workflowId",
-  "workflowJson",
-  "mode",
-  "workflowInputs",
-  "timeoutMs",
-]);
+function makeExecuteFlowParamsSchema({ allowExpressions }) {
+  const timeoutSchema = z.number().finite().positive();
 
-const ExecuteFlowParamsSchema = z
-  .object({
-    source: z.enum(["database", "parameter"]).default("database"),
-    workflowId: z.string().optional(),
-    workflowJson: z.union([PlainObjectSchema, z.string()]).optional(),
-    mode: z.enum(["once", "each"]).default("once"),
-    workflowInputs: PlainObjectSchema.optional(),
-    timeoutMs: z.number().finite().positive().optional(),
-  })
-  .strict()
-  .superRefine((data, ctx) => {
-    validateSubflowSourceParams(data, ctx);
-
-    if (data.workflowInputs !== undefined) {
-      const inputsErr = hasForbiddenKeysOrExcessDepth(data.workflowInputs, {
-        maxDepth: MAX_WORKFLOW_INPUTS_DEPTH,
-      });
-      if (inputsErr) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["workflowInputs"],
-          message: `workflowInputs ${inputsErr}`,
-        });
+  return z
+    .object({
+      source: z.enum(["database", "parameter"]).default("database"),
+      workflowId: z.string().optional(),
+      workflowJson: z.union([PlainObjectSchema, z.string()]).optional(),
+      mode: z.enum(["once", "each"]).default("once"),
+      workflowInputs: (allowExpressions ? exprOr(PlainObjectSchema) : PlainObjectSchema).optional(),
+      timeoutMs: (allowExpressions ? exprOr(timeoutSchema) : timeoutSchema).optional(),
+    })
+    .strict()
+    .superRefine((data, ctx) => {
+      if (!allowExpressions) {
+        refineSubflowSource(data, ctx);
       }
-    }
-  });
+
+      if (data.workflowInputs !== undefined && !isExprString(data.workflowInputs)) {
+        const inputsErr = findForbiddenKeyOrDepth(data.workflowInputs, { maxDepth: MAX_WORKFLOW_INPUTS_DEPTH });
+        if (inputsErr) {
+          ctx.addIssue({ code: "custom", path: ["workflowInputs"], message: `workflowInputs ${inputsErr}` });
+        }
+      }
+    });
+}
+
+const ExecuteFlowParamsSchema = makeExecuteFlowParamsSchema({ allowExpressions: false });
+const StaticExecuteFlowParamsSchema = makeExecuteFlowParamsSchema({ allowExpressions: true });
 
 export const executeFlowNode = Object.freeze({
   description: {
     name: "core.execute_flow",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "Execute Sub-workflow",
     category: "core",
@@ -89,20 +80,8 @@ export const executeFlowNode = Object.freeze({
           { value: "parameter", label: "Inline Workflow JSON (Parameter)" },
         ],
       },
-      {
-        key: "workflowId",
-        type: "string",
-        displayName: "Workflow ID",
-        required: false,
-        supportsExpressions: false,
-      },
-      {
-        key: "workflowJson",
-        type: "json",
-        displayName: "Workflow JSON",
-        required: false,
-        supportsExpressions: false,
-      },
+      { key: "workflowId", type: "string", displayName: "Workflow ID", required: false, supportsExpressions: false },
+      { key: "workflowJson", type: "json", displayName: "Workflow JSON", required: false, supportsExpressions: false },
       {
         key: "mode",
         type: "options",
@@ -115,13 +94,7 @@ export const executeFlowNode = Object.freeze({
           { value: "each", label: "Run once for each item" },
         ],
       },
-      {
-        key: "workflowInputs",
-        type: "json",
-        displayName: "Workflow Inputs",
-        required: false,
-        supportsExpressions: true,
-      },
+      { key: "workflowInputs", type: "json", displayName: "Workflow Inputs", required: false, supportsExpressions: true },
     ],
   },
   usesSubflow: true,
@@ -139,75 +112,7 @@ export const executeFlowNode = Object.freeze({
   },
 
   subflowRefExtractor(node) {
-    const nodeId = node?.id ?? null;
-    const rawParams = node?.params ?? {};
-
-    if (!isPlainObject(rawParams)) {
-      throw new FlowValidationError(`Node "${nodeId}" params must be a plain object`, {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-
-    for (const ownKey of Object.getOwnPropertyNames(rawParams)) {
-      if (FORBIDDEN_PROTOTYPE_KEYS.has(ownKey)) {
-        throw new FlowValidationError(`Node "${nodeId}" params contains forbidden prototype key "${ownKey}"`, {
-          code: "FLOW_NODE_PARAMS_INVALID",
-          nodeId,
-          context: { key: ownKey },
-        });
-      }
-      if (!ALLOWED_PARAM_KEYS.has(ownKey)) {
-        throw new FlowValidationError(`Node "${nodeId}" has unknown parameter "${ownKey}"`, {
-          code: "FLOW_NODE_PARAMS_INVALID",
-          nodeId,
-          context: { key: ownKey },
-        });
-      }
-    }
-
-    const mode = rawParams.mode ?? "once";
-    if (mode !== "once" && mode !== "each") {
-      throw new FlowValidationError(`Node "${nodeId}" parameter "mode" must be "once" or "each"`, {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-
-    if (rawParams.workflowInputs !== undefined) {
-      const isExprString =
-        typeof rawParams.workflowInputs === "string" && rawParams.workflowInputs.includes("{{");
-      if (!isExprString) {
-        if (!isPlainObject(rawParams.workflowInputs)) {
-          throw new FlowValidationError(`Node "${nodeId}" parameter "workflowInputs" must be a plain object`, {
-            code: "FLOW_NODE_PARAMS_INVALID",
-            nodeId,
-          });
-        }
-        assertNoForbiddenKeysRecursive(rawParams.workflowInputs, nodeId, {
-          maxDepth: MAX_WORKFLOW_INPUTS_DEPTH,
-          label: "workflowInputs",
-        });
-      }
-    }
-
-    if (rawParams.timeoutMs !== undefined) {
-      const isExprString =
-        typeof rawParams.timeoutMs === "string" && rawParams.timeoutMs.includes("{{");
-      if (
-        !isExprString &&
-        (typeof rawParams.timeoutMs !== "number" ||
-          !Number.isFinite(rawParams.timeoutMs) ||
-          rawParams.timeoutMs <= 0)
-      ) {
-        throw new FlowValidationError(`Node "${nodeId}" parameter "timeoutMs" must be a positive finite number`, {
-          code: "FLOW_NODE_PARAMS_INVALID",
-          nodeId,
-        });
-      }
-    }
-
-    return extractStaticSubflowTarget(rawParams, nodeId);
+    return validateStaticSubflowNode(node?.params ?? {}, StaticExecuteFlowParamsSchema, node?.id ?? null).refs;
   },
 
   paramsSchema: ExecuteFlowParamsSchema,

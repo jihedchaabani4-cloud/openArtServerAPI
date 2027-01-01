@@ -176,7 +176,6 @@ export const removeDuplicatesNode = Object.freeze({
   description: {
     name: "core.remove_duplicates",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "Remove Duplicates",
     category: "core",

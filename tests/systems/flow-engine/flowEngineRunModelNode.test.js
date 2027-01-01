@@ -38,7 +38,6 @@ describe("System 7: Flow Engine — models.run@1 Universal Schema-Driven Model R
 
       assert.ok(runNode, "models.run must be registered in public node catalog");
       assert.equal(runNode.version, 1);
-      assert.equal(runNode.visibility, "public");
       assert.equal(runNode.layer, "base");
       assert.equal(runNode.displayName, "Run Model");
       assert.equal(runNode.category, "models");

@@ -27,7 +27,6 @@ export const ifNode = {
   description: {
     name: "core.if",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "If",
     category: "core",

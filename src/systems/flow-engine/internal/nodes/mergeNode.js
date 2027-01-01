@@ -111,7 +111,6 @@ export const mergeNode = {
   description: {
     name: "core.merge",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "Merge",
     category: "core",

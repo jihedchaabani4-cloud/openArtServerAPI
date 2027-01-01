@@ -93,7 +93,6 @@ export const saveMediaNode = {
   description: {
     name: "workspace.save_media",
     version: 1,
-    visibility: "system",
     layer: "base",
     displayName: "Save Media",
     category: "workspace",

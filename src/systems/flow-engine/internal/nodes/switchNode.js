@@ -57,7 +57,6 @@ export const switchNode = {
   description: {
     name: "core.switch",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "Switch",
     category: "core",

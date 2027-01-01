@@ -18,7 +18,6 @@ describe("System 7: Flow Engine — core.set@1 Edit Fields (Set) Base Node", () 
 
       assert.ok(setNode, "core.set must be registered in public node catalog");
       assert.equal(setNode.version, 1);
-      assert.equal(setNode.visibility, "public");
       assert.equal(setNode.layer, "base");
       assert.equal(setNode.category, "core");
       assert.deepEqual(

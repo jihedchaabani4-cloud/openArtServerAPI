@@ -94,7 +94,6 @@ export const preparePromptNode = {
   description: {
     name: "core.prepare_prompt",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "Prepare Prompt",
     category: "core",

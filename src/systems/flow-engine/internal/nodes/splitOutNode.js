@@ -79,7 +79,6 @@ export const splitOutNode = {
   description: {
     name: "core.split_out",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "Split Out",
     category: "core",

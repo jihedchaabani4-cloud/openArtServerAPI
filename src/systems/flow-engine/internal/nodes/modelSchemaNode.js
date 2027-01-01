@@ -67,7 +67,6 @@ export const modelSchemaNode = {
   description: {
     name: "models.schema",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "Get Model Schema",
     category: "models",

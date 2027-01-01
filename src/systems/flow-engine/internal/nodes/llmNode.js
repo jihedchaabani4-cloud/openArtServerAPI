@@ -20,7 +20,6 @@ export const llmNode = {
   description: {
     name: "ai.llm",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "LLM",
     category: "ai",

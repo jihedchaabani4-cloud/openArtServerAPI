@@ -7,7 +7,6 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   FlowExecutionError,
-  FlowForbiddenNodeError,
   FlowValidationError,
 } from "#flow-engine/tools";
 import { z } from "#shared";
@@ -84,7 +83,6 @@ describe("System 7: Flow Engine — core.execute_flow@1 Public Base Node (ADR-00
 
     assert.ok(execNode, "core.execute_flow must be exposed in public listNodeTypes()");
     assert.equal(execNode.version, 1);
-    assert.equal(execNode.visibility, "public");
     assert.equal(execNode.layer, "base");
     assert.equal(execNode.category, "core");
     assert.equal(execNode.displayName, "Execute Sub-workflow");
@@ -396,7 +394,7 @@ describe("System 7: Flow Engine — core.execute_flow@1 Public Base Node (ADR-00
     assert.deepEqual(alwaysRes.finalOutput, { exec_zero: {} });
   });
 
-  it('supports source: "parameter" (inline object and JSON string), scopes child expressions cleanly, and blocks System Nodes even when parent has allowSystemNodes: true', async () => {
+  it('supports source: "parameter" (inline object and JSON string), scopes child expressions cleanly, and allows workspace nodes directly', async () => {
     const { engine } = createTestFlowEngine();
 
     const inlineChildObj = {
@@ -468,8 +466,8 @@ describe("System 7: Flow Engine — core.execute_flow@1 Public Base Node (ADR-00
     assert.equal(strRun.status, "completed");
     assert.deepEqual(strRun.finalOutput, { exec_str: { text: "out:inner-string-mode" } });
 
-    // 3. Inline sub-flow containing System Node (workspace.save_media) rejected EVEN when parent has allowSystemNodes: true
-    const inlineWithSystemNode = {
+    // 3. Inline sub-flow containing workspace.save_media validates cleanly directly (all nodes are open)
+    const inlineWithWorkspaceNode = {
       schemaVersion: 1,
       nodes: [
         {
@@ -481,25 +479,21 @@ describe("System 7: Flow Engine — core.execute_flow@1 Public Base Node (ADR-00
       ],
       connections: {},
     };
-    await assert.rejects(
-      () =>
-        engine.validateFlow({
-          allowSystemNodes: true,
-          flow: {
-            schemaVersion: 1,
-            nodes: [
-              {
-                id: "exec_sys",
-                type: "core.execute_flow",
-                typeVersion: 1,
-                params: { source: "parameter", workflowJson: inlineWithSystemNode },
-              },
-            ],
-            connections: {},
+    const inlineWorkspaceValidation = await engine.validateFlow({
+      flow: {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: "exec_sys",
+            type: "core.execute_flow",
+            typeVersion: 1,
+            params: { source: "parameter", workflowJson: inlineWithWorkspaceNode },
           },
-        }),
-      (err) => err instanceof FlowForbiddenNodeError && err.code === "FLOW_FORBIDDEN_NODE"
-    );
+        ],
+        connections: {},
+      },
+    });
+    assert.equal(inlineWorkspaceValidation.valid, true);
 
     // 4. Circular inline JS object rejected with FLOW_SUBFLOW_CYCLE
     const circularInline = {

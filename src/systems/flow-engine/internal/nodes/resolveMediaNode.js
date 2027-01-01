@@ -233,7 +233,6 @@ export const resolveMediaNode = {
   description: {
     name: "workspace.resolve_media",
     version: 1,
-    visibility: "system",
     layer: "base",
     displayName: "Resolve Workspace Media",
     category: "workspace",

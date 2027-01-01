@@ -20,7 +20,6 @@ describe("System 7: Flow Engine — core.merge@1 Multi-Input Merge Base Node", (
 
       assert.ok(mergeNode, "core.merge must be registered in public node catalog");
       assert.equal(mergeNode.version, 1);
-      assert.equal(mergeNode.visibility, "public");
       assert.equal(mergeNode.layer, "base");
       assert.equal(mergeNode.category, "core");
       assert.equal(mergeNode.dynamicInputs, true);

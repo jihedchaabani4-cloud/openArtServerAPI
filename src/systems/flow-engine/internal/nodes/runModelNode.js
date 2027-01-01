@@ -132,7 +132,6 @@ export const runModelNode = {
   description: {
     name: "models.run",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "Run Model",
     category: "models",

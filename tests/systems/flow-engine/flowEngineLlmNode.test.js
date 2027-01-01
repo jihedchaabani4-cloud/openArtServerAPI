@@ -814,9 +814,9 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
   });
 
   describe("5. Node Catalog (listNodeTypes) & Dynamic LLM Model Selection via #models/tools", () => {
-    it("listNodeTypes exposes ai.llm with exactly 3 params (model, systemPrompt, prompt) and populates model.options dynamically from #models/tools getCatalog", async () => {
-      const secretSystemNode = {
-        description: { name: "sys.internal", version: 1, visibility: "system", displayName: "Internal" },
+    it("listNodeTypes exposes all registered nodes including ai.llm with 3 params and populates model.options dynamically from #models/tools getCatalog", async () => {
+      const extraNode = {
+        description: { name: "custom.helper", version: 1, displayName: "Custom Helper" },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
         async execute() {
           return { kind: "output", outputs: [[{ json: { ok: true } }]] };
@@ -825,14 +825,16 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
 
       const { engine } = createTestFlowEngine({
         models: { getCatalog, validateModelInputs, runModel },
-        extraNodes: [secretSystemNode],
+        extraNodes: [extraNode],
       });
 
-      const publicNodes = await engine.listNodeTypes();
-      assert.equal(publicNodes.some((n) => n.name === "sys.internal"), false, "System nodes must stay hidden by default");
+      const allNodes = await engine.listNodeTypes();
+      assert.equal(allNodes.some((n) => n.name === "custom.helper"), true, "All registered nodes must be exposed directly");
+      assert.equal(allNodes.some((n) => n.name === "workspace.resolve_media"), true);
+      assert.equal(allNodes.some((n) => n.name === "workspace.save_media"), true);
 
-      const llmDesc = publicNodes.find((n) => n.name === "ai.llm");
-      assert.ok(llmDesc, "ai.llm must be listed in public node catalog");
+      const llmDesc = allNodes.find((n) => n.name === "ai.llm");
+      assert.ok(llmDesc, "ai.llm must be listed in node catalog");
       assert.deepEqual(
         llmDesc.properties.map((p) => p.key),
         ["model", "systemPrompt", "prompt"],
@@ -850,10 +852,6 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       assert.ok(modelProp.options.some((o) => o.value === "gemini_2_0_flash"));
       // Must NOT leak non-LLM models into ai.llm options
       assert.equal(modelProp.options.some((o) => o.value === "kling_3_0_pro"), false);
-
-      // includeSystem: true reveals system nodes
-      const allNodes = await engine.listNodeTypes({ includeSystem: true });
-      assert.equal(allNodes.some((n) => n.name === "sys.internal"), true);
     });
 
     it("executes any model chosen from listNodeTypes() options via #models/tools runModel (static or expression)", async () => {

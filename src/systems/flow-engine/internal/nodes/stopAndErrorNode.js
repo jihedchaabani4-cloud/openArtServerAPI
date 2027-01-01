@@ -138,7 +138,6 @@ export const stopAndErrorNode = {
   description: {
     name: "core.stop_and_error",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "Stop and Error",
     category: "core",

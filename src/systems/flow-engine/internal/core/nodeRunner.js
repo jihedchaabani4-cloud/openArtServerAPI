@@ -313,6 +313,7 @@ export async function runSingleNode({
         inputPorts: unitInputPorts,
         signal: nodeController.signal,
         timeoutMs: attemptRemainingMs,
+        now: () => clock.now(),
         models,
         workspace,
         subflow: subflowPort,

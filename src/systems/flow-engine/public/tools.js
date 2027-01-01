@@ -10,7 +10,6 @@
 import {
   FlowEngineError,
   FlowValidationError,
-  FlowForbiddenNodeError,
   FlowNotFoundError,
   FlowExecutionError,
   FlowTimeoutError,
@@ -206,7 +205,6 @@ export async function deleteFlow(args) {
 export {
   FlowEngineError,
   FlowValidationError,
-  FlowForbiddenNodeError,
   FlowNotFoundError,
   FlowExecutionError,
   FlowTimeoutError,

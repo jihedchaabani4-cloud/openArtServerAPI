@@ -19,7 +19,6 @@ import { computeTopologicalOrder, validateFlow as validateChildFlow } from "../s
 import {
   FlowEngineError,
   FlowExecutionError,
-  FlowForbiddenNodeError,
   FlowNotFoundError,
   FlowTimeoutError,
   FlowValidationError,
@@ -161,8 +160,6 @@ export class FlowExecutor {
         }
 
         let childFlow;
-        let childTrust;
-        let childAllowSystemNodes;
         let subflowTarget;
 
         if (hasWorkflowId) {
@@ -181,10 +178,7 @@ export class FlowExecutor {
               context: { workflowId: normalizedId },
             });
           }
-          const entry = byId[normalizedId];
-          childFlow = entry.flow;
-          childTrust = entry.trust === "platform" ? "platform" : "user";
-          childAllowSystemNodes = childTrust === "platform";
+          childFlow = byId[normalizedId].flow;
           subflowTarget = normalizedId;
         } else {
           let candidateFlow = workflowJson;
@@ -226,17 +220,8 @@ export class FlowExecutor {
           });
           let validatedChild;
           try {
-            validatedChild = validateChildFlow(candidateFlow, {
-              registry: self._registry,
-              allowSystemNodes: false,
-            });
+            validatedChild = validateChildFlow(candidateFlow, { registry: self._registry });
           } catch (childValErr) {
-            if (childValErr instanceof FlowForbiddenNodeError) {
-              throw new FlowForbiddenNodeError("Subflow attempted to execute a forbidden system node", {
-                code: "FLOW_FORBIDDEN_NODE",
-                nodeId: callerNodeId,
-              });
-            }
             if (childValErr instanceof FlowEngineError) {
               throw new FlowValidationError(
                 `Invalid inline subflow: ${scrubChildNodeId(childValErr.message, childValErr.nodeId)}`,
@@ -249,8 +234,6 @@ export class FlowExecutor {
             throw childValErr;
           }
           childFlow = validatedChild.flow;
-          childTrust = "user";
-          childAllowSystemNodes = false;
           subflowTarget = "inline";
         }
 
@@ -298,7 +281,6 @@ export class FlowExecutor {
           preloadedSubflows,
           input: deepFreeze(childTriggerInput),
           initialItems: deepFreeze(childInitialItems),
-          allowSystemNodes: childAllowSystemNodes,
           signal,
           depth: childDepth,
           stepBudget,
@@ -343,12 +325,6 @@ export class FlowExecutor {
               nodeId: callerNodeId,
             });
           }
-          if (childErr.code === "FLOW_FORBIDDEN_NODE") {
-            throw new FlowForbiddenNodeError("Subflow attempted to execute a forbidden system node", {
-              code: "FLOW_FORBIDDEN_NODE",
-              nodeId: callerNodeId,
-            });
-          }
           if (childErr.code === "FLOW_EXECUTION_BUDGET_EXCEEDED") {
             throw new FlowExecutionError(
               `Flow run exceeded maximum execution budget of ${stepBudget.max} node steps`,
@@ -364,13 +340,7 @@ export class FlowExecutor {
           const kind = childErr.kind === "transient" ? "transient" : "permanent";
           const statusCode = kind === "transient" ? 502 : 422;
           const scrubbed = scrubChildNodeId(childErr.message, childErr.nodeId);
-          const isCallerFacingChildError =
-            childErr.code === "FLOW_STOPPED_WITH_ERROR" ||
-            childErr.code === "FLOW_SUBFLOW_INPUT_INVALID";
-          const message =
-            childTrust === "platform" && !isCallerFacingChildError
-              ? capMessage(`Subflow "${subflowTarget}" failed (${childErr.code || "FLOW_EXECUTION_ERROR"})`)
-              : capMessage(`Subflow "${subflowTarget}" failed: ${scrubbed}`);
+          const message = capMessage(`Subflow "${subflowTarget}" failed: ${scrubbed}`);
 
           throw new FlowExecutionError(message, {
             code: "FLOW_SUBFLOW_FAILED",
@@ -393,7 +363,6 @@ export class FlowExecutor {
     preloadedSubflows = null,
     input = {},
     initialItems = null,
-    allowSystemNodes = false,
     idempotencyKey = null,
     signal = null,
     depth = 0,
@@ -655,12 +624,6 @@ export class FlowExecutor {
             code: "FLOW_UNKNOWN_NODE_TYPE",
             nodeId: node.id,
           });
-        }
-        if (nodeDef.description.visibility === "system" && allowSystemNodes !== true) {
-          throw new FlowForbiddenNodeError(
-            `Node "${node.id}" uses system node "${node.type}@${node.typeVersion}" which requires allowSystemNodes: true`,
-            { nodeId: node.id }
-          );
         }
 
         let runsList = nodeExecutions.get(node.id);

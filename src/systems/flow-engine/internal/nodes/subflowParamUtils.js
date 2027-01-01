@@ -2,136 +2,35 @@
  * Pure shared parameter validation, JSON parsing, and prototype-safety utilities
  * for sub-flow nodes (`core.execute_flow@1`, `core.loop@1`) under Rule R21.
  *
- * Imports ONLY `#shared`, `../schema/flowSchema.js`, and `../errors.js`.
+ * Imports ONLY `../schema/flowSchema.js`, `../schema/objectUtils.js`, and `../errors.js`.
  */
-import { z } from "#shared";
-import { FORBIDDEN_PROTOTYPE_KEYS, MAX_FLOW_ID_LENGTH } from "../schema/flowSchema.js";
+import { MAX_FLOW_ID_LENGTH } from "../schema/flowSchema.js";
+import {
+  FORBIDDEN_PROTOTYPE_KEYS,
+  MAX_OBJECT_DEPTH,
+  PlainObjectSchema,
+  assertNoForbiddenKeys,
+  findForbiddenKeyOrDepth,
+  isPlainObject,
+  sanitizeValueRecursive,
+  setOwnProp,
+} from "../schema/objectUtils.js";
 import { FlowValidationError } from "../errors.js";
 
+export { PlainObjectSchema, isPlainObject, setOwnProp };
 export const MAX_WORKFLOW_JSON_BYTES = 256 * 1024;
-export const MAX_WORKFLOW_INPUTS_DEPTH = 20;
+export const MAX_WORKFLOW_INPUTS_DEPTH = MAX_OBJECT_DEPTH;
 
-export function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-export function setOwnProp(target, key, value) {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
-
-export const PlainObjectSchema = z.custom(isPlainObject, {
-  message: "Expected a plain JSON object",
-});
-
-/**
- * Recursively scans values for forbidden prototype keys (via `Object.getOwnPropertyNames`)
- * and optional maximum nesting depth.
- *
- * When `maxDepth !== null`, uses ancestor-stack backtracking (`finally { visited.delete(value) }`)
- * so in-memory shared DAG sub-objects are checked along every path; when `maxDepth === null`,
- * marks objects visited globally for O(N) cycle-safe prototype scanning.
- */
 export function assertNoForbiddenKeysRecursive(
   value,
   nodeId,
-  { maxDepth = null, depth = 0, visited = new Set(), label = "parameter" } = {}
+  { maxDepth = null, label = "parameter" } = {}
 ) {
-  if (maxDepth !== null && depth > maxDepth) {
-    throw new FlowValidationError(`${label} exceeds maximum nesting depth of ${maxDepth}`, {
-      code: "FLOW_NODE_PARAMS_INVALID",
-      nodeId,
-    });
-  }
-  if (value === null || typeof value !== "object") {
-    return;
-  }
-  if (visited.has(value)) {
-    return;
-  }
-  visited.add(value);
-
-  try {
-    for (const ownKey of Object.getOwnPropertyNames(value)) {
-      if (FORBIDDEN_PROTOTYPE_KEYS.has(ownKey)) {
-        throw new FlowValidationError(`Forbidden prototype key "${ownKey}" in ${label}`, {
-          code: "FLOW_NODE_PARAMS_INVALID",
-          nodeId,
-          context: { key: ownKey },
-        });
-      }
-    }
-
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        assertNoForbiddenKeysRecursive(item, nodeId, {
-          maxDepth,
-          depth: depth + 1,
-          visited,
-          label,
-        });
-      }
-    } else if (isPlainObject(value)) {
-      for (const child of Object.values(value)) {
-        assertNoForbiddenKeysRecursive(child, nodeId, {
-          maxDepth,
-          depth: depth + 1,
-          visited,
-          label,
-        });
-      }
-    }
-  } finally {
-    if (maxDepth !== null) {
-      visited.delete(value);
-    }
-  }
+  assertNoForbiddenKeys(value, { nodeId, label, maxDepth });
 }
 
-export function hasForbiddenKeysOrExcessDepth(value, { maxDepth = null, depth = 0, visited = new Set() } = {}) {
-  if (maxDepth !== null && depth > maxDepth) {
-    return `exceeds maximum nesting depth of ${maxDepth}`;
-  }
-  if (value === null || typeof value !== "object") {
-    return null;
-  }
-  if (visited.has(value)) {
-    return null;
-  }
-  visited.add(value);
-
-  try {
-    for (const ownKey of Object.getOwnPropertyNames(value)) {
-      if (FORBIDDEN_PROTOTYPE_KEYS.has(ownKey)) {
-        return `contains forbidden prototype key "${ownKey}"`;
-      }
-    }
-
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        const err = hasForbiddenKeysOrExcessDepth(item, { maxDepth, depth: depth + 1, visited });
-        if (err) return err;
-      }
-    } else if (isPlainObject(value)) {
-      for (const child of Object.values(value)) {
-        const err = hasForbiddenKeysOrExcessDepth(child, { maxDepth, depth: depth + 1, visited });
-        if (err) return err;
-      }
-    }
-    return null;
-  } finally {
-    if (maxDepth !== null) {
-      visited.delete(value);
-    }
-  }
+export function hasForbiddenKeysOrExcessDepth(value, { maxDepth = null } = {}) {
+  return findForbiddenKeyOrDepth(value, { maxDepth });
 }
 
 export function parseAndValidateWorkflowJson(rawWorkflowJson, nodeId) {
@@ -171,55 +70,12 @@ export function parseAndValidateWorkflowJson(rawWorkflowJson, nodeId) {
   return candidate;
 }
 
-export function sanitizeWorkflowInputs(value, nodeId, depth = 0) {
-  if (depth > MAX_WORKFLOW_INPUTS_DEPTH) {
-    throw new FlowValidationError(
-      `workflowInputs exceeds maximum nesting depth of ${MAX_WORKFLOW_INPUTS_DEPTH}`,
-      {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      }
-    );
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeWorkflowInputs(item, nodeId, depth + 1));
-  }
-  if (isPlainObject(value)) {
-    for (const ownKey of Object.getOwnPropertyNames(value)) {
-      if (FORBIDDEN_PROTOTYPE_KEYS.has(ownKey)) {
-        throw new FlowValidationError(`Forbidden prototype key "${ownKey}" in workflowInputs`, {
-          code: "FLOW_NODE_PARAMS_INVALID",
-          nodeId,
-          context: { key: ownKey },
-        });
-      }
-    }
-    const out = {};
-    for (const [k, v] of Object.entries(value)) {
-      setOwnProp(out, k, sanitizeWorkflowInputs(v, nodeId, depth + 1));
-    }
-    return out;
-  }
-  if (value !== null && typeof value === "object") {
-    for (const ownKey of Object.getOwnPropertyNames(value)) {
-      if (FORBIDDEN_PROTOTYPE_KEYS.has(ownKey)) {
-        throw new FlowValidationError(`Forbidden prototype key "${ownKey}" in workflowInputs`, {
-          code: "FLOW_NODE_PARAMS_INVALID",
-          nodeId,
-          context: { key: ownKey },
-        });
-      }
-    }
-    try {
-      return structuredClone(value);
-    } catch {
-      throw new FlowValidationError("workflowInputs contains a non-cloneable value", {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-  }
-  return value;
+export function sanitizeWorkflowInputs(value, nodeId) {
+  return sanitizeValueRecursive(value, {
+    nodeId,
+    label: "workflowInputs",
+    maxDepth: MAX_WORKFLOW_INPUTS_DEPTH,
+  });
 }
 
 export function validateSubflowSourceParams(data, ctx) {

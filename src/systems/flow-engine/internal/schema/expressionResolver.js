@@ -31,6 +31,7 @@
  *   `allowMissingValues: true` or handled by a `??` / `$ifEmpty` fallback.
  */
 import { FlowValidationError } from "../errors.js";
+import { FORBIDDEN_PROTOTYPE_KEYS, isPlainObject, setOwnProp } from "./objectUtils.js";
 
 export const MAX_EXPRESSION_BYTES = 2048;
 export const MAX_AST_DEPTH = 12;
@@ -41,18 +42,6 @@ export const MAX_SPLIT_PARTS = 1_000;
 
 const MAX_COALESCE_OPERANDS = 16;
 const MAX_PARAMS_NESTING_DEPTH = 32;
-
-const FORBIDDEN_KEYS = Object.freeze(
-  new Set([
-    "__proto__",
-    "constructor",
-    "prototype",
-    "__defineGetter__",
-    "__lookupGetter__",
-    "__defineSetter__",
-    "__lookupSetter__",
-  ])
-);
 
 const ALLOWED_METHODS = Object.freeze(
   Object.assign(Object.create(null), {
@@ -92,14 +81,6 @@ const ALLOWED_MATH_METHODS = Object.freeze(
 );
 
 const HAS_OWN = Object.prototype.hasOwnProperty;
-
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
 
 function isEmptyHelperValue(val) {
   if (val === undefined || val === null || val === "") return true;
@@ -451,7 +432,7 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
               expression: rawToken,
             });
           }
-          if (FORBIDDEN_KEYS.has(field)) {
+          if (FORBIDDEN_PROTOTYPE_KEYS.has(field)) {
             throw new FlowValidationError(
               `Forbidden property "${field}" in expression ${rawToken}`,
               {
@@ -632,7 +613,7 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
         expression: rawToken,
       });
     }
-    if (FORBIDDEN_KEYS.has(methodName)) {
+    if (FORBIDDEN_PROTOTYPE_KEYS.has(methodName)) {
       throw new FlowValidationError(`Forbidden property "${methodName}" on Math in expression ${rawToken}`, {
         code: "EXPRESSION_FORBIDDEN_KEY",
         nodeId,
@@ -1695,7 +1676,7 @@ function evaluateAst(ast, evalCtx) {
     );
   }
   if (ast.type === "MemberAccess") {
-    if (FORBIDDEN_KEYS.has(ast.property)) {
+    if (FORBIDDEN_PROTOTYPE_KEYS.has(ast.property)) {
       throw new FlowValidationError(
         `Forbidden property "${ast.property}" in expression ${evalCtx.rawToken}`,
         {
@@ -1845,12 +1826,7 @@ export function resolveNodeParams(value, evalCtx, depth = 0) {
   if (isPlainObject(value)) {
     const resolved = {};
     for (const [k, v] of Object.entries(value)) {
-      Object.defineProperty(resolved, k, {
-        value: resolveNodeParams(v, evalCtx, depth + 1),
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      setOwnProp(resolved, k, resolveNodeParams(v, evalCtx, depth + 1));
     }
     return resolved;
   }

@@ -26,14 +26,16 @@ import {
   serializeFlowError,
 } from "../errors.js";
 import {
-  assertNoForbiddenPrototypeKeys,
+  assertNoForbiddenKeys,
+  deepFreeze,
+  isPlainObject,
+  setOwnProp,
+} from "../schema/objectUtils.js";
+import {
   attachNodeIdToError,
   capMessage,
   classifyNodeError,
-  deepFreeze,
-  isPlainObject,
   scrubChildNodeId,
-  setOwnProp,
 } from "./errorClassifier.js";
 import { runSingleNode } from "./nodeRunner.js";
 
@@ -228,7 +230,11 @@ export class FlowExecutor {
               }
             );
           }
-          assertNoForbiddenPrototypeKeys(candidateFlow, callerNodeId);
+          assertNoForbiddenKeys(candidateFlow, {
+            nodeId: callerNodeId,
+            label: "workflowJson",
+            code: "FLOW_SUBFLOW_INVALID_TARGET",
+          });
           let validatedChild;
           try {
             validatedChild = validateChildFlow(candidateFlow, {

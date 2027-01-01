@@ -15,31 +15,23 @@
  */
 import { z } from "#shared";
 import { FlowValidationError } from "../errors.js";
+import {
+  FORBIDDEN_PROTOTYPE_KEYS,
+  MAX_DOT_DEPTH,
+  MAX_OBJECT_DEPTH,
+  deleteByPath,
+  getByPath,
+  isPlainObject,
+  parseFieldPath,
+  setByPath,
+} from "../schema/objectUtils.js";
 
 export const DEFAULT_REMOVE_DUPLICATES_TIMEOUT_MS = 5_000;
 export const MAX_COMPARE_FIELDS = 50;
-export const MAX_DEDUP_DOT_DEPTH = 10;
-export const MAX_DEDUP_NESTING_DEPTH = 20;
+export const MAX_DEDUP_DOT_DEPTH = MAX_DOT_DEPTH;
+export const MAX_DEDUP_NESTING_DEPTH = MAX_OBJECT_DEPTH;
 
-const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const HAS_OWN = Object.prototype.hasOwnProperty;
-
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function setOwnProp(target, key, value) {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
+const NOT_FOUND = Symbol("NOT_FOUND");
 
 function normalizeFieldList(raw) {
   if (typeof raw === "string") {
@@ -52,81 +44,6 @@ function normalizeFieldList(raw) {
     return raw.map((s) => (typeof s === "string" ? s.trim() : s));
   }
   return raw;
-}
-
-function parseFieldPath(rawPath, { disableDotNotation, nodeId }) {
-  if (disableDotNotation) {
-    if (FORBIDDEN_KEYS.has(rawPath)) {
-      throw new FlowValidationError(`Forbidden field key "${rawPath}" in core.remove_duplicates`, {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-    return [rawPath];
-  }
-
-  const segments = rawPath.split(".");
-  if (segments.length > MAX_DEDUP_DOT_DEPTH) {
-    throw new FlowValidationError(
-      `Field path "${rawPath}" exceeds maximum dot depth of ${MAX_DEDUP_DOT_DEPTH}`,
-      { code: "FLOW_NODE_PARAMS_INVALID", nodeId }
-    );
-  }
-  for (const seg of segments) {
-    if (seg.length === 0) {
-      throw new FlowValidationError(`Invalid empty segment in field path "${rawPath}"`, {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-    if (FORBIDDEN_KEYS.has(seg)) {
-      throw new FlowValidationError(`Forbidden field key "${seg}" in core.remove_duplicates`, {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-  }
-  return segments;
-}
-
-function getValueAtPath(obj, segments) {
-  let curr = obj;
-  for (const seg of segments) {
-    if (curr === null || curr === undefined || typeof curr !== "object") {
-      return { found: false, value: undefined };
-    }
-    if (!HAS_OWN.call(curr, seg)) {
-      return { found: false, value: undefined };
-    }
-    curr = curr[seg];
-  }
-  return { found: true, value: curr };
-}
-
-function setValueAtPath(target, segments, value) {
-  let curr = target;
-  for (let i = 0; i < segments.length - 1; i += 1) {
-    const seg = segments[i];
-    if (!HAS_OWN.call(curr, seg) || !isPlainObject(curr[seg])) {
-      setOwnProp(curr, seg, {});
-    }
-    curr = curr[seg];
-  }
-  setOwnProp(curr, segments[segments.length - 1], value);
-}
-
-function deleteValueAtPath(target, segments) {
-  let curr = target;
-  for (let i = 0; i < segments.length - 1; i += 1) {
-    const seg = segments[i];
-    if (!curr || typeof curr !== "object" || !HAS_OWN.call(curr, seg)) {
-      return;
-    }
-    curr = curr[seg];
-  }
-  if (curr && typeof curr === "object" && HAS_OWN.call(curr, segments[segments.length - 1])) {
-    delete curr[segments[segments.length - 1]];
-  }
 }
 
 function canonicalize(value, nodeId, depth = 0, stack = new Set()) {
@@ -162,7 +79,7 @@ function canonicalize(value, nodeId, depth = 0, stack = new Set()) {
     }
 
     for (const ownKey of Object.getOwnPropertyNames(value)) {
-      if (FORBIDDEN_KEYS.has(ownKey)) {
+      if (FORBIDDEN_PROTOTYPE_KEYS.has(ownKey)) {
         throw new FlowValidationError(
           `Forbidden prototype key "${ownKey}" in core.remove_duplicates item`,
           { code: "FLOW_NODE_PARAMS_INVALID", nodeId, context: { key: ownKey } }
@@ -318,11 +235,12 @@ export const removeDuplicatesNode = Object.freeze({
     const disableDotNotation = options?.disableDotNotation === true;
     const removeOtherFields = options?.removeOtherFields === true;
 
+    const pathOpts = { disableDotNotation, nodeId: ctx.nodeId, label: "core.remove_duplicates" };
     const compiledPaths =
       compare === "selectedFields"
-        ? fieldsToCompare.map((p) => parseFieldPath(p, { disableDotNotation, nodeId: ctx.nodeId }))
+        ? fieldsToCompare.map((p) => parseFieldPath(p, pathOpts))
         : compare === "allFieldsExcept"
-          ? fieldsToExclude.map((p) => parseFieldPath(p, { disableDotNotation, nodeId: ctx.nodeId }))
+          ? fieldsToExclude.map((p) => parseFieldPath(p, pathOpts))
           : [];
 
     const seen = new Set();
@@ -338,9 +256,9 @@ export const removeDuplicatesNode = Object.freeze({
       } else if (compare === "selectedFields") {
         const subset = {};
         for (const segs of compiledPaths) {
-          const { found, value } = getValueAtPath(clonedJson, segs);
-          if (found) {
-            setValueAtPath(subset, segs, structuredClone(value));
+          const value = getByPath(clonedJson, segs, { allowNonPlain: true, notFound: NOT_FOUND });
+          if (value !== NOT_FOUND) {
+            setByPath(subset, segs, structuredClone(value));
           }
         }
         compareTarget = subset;
@@ -349,7 +267,7 @@ export const removeDuplicatesNode = Object.freeze({
         const filtered = isPlainObject(clonedJson) ? structuredClone(clonedJson) : clonedJson;
         if (isPlainObject(filtered)) {
           for (const segs of compiledPaths) {
-            deleteValueAtPath(filtered, segs);
+            deleteByPath(filtered, segs, { allowNonPlain: true });
           }
         }
         compareTarget = filtered;

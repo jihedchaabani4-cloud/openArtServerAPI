@@ -14,107 +14,23 @@
  */
 import { z } from "#shared";
 import { FlowValidationError } from "../errors.js";
+import {
+  MAX_DOT_DEPTH,
+  MAX_OBJECT_DEPTH,
+  assertSafeKey,
+  getByPath,
+  isPlainObject,
+  parseFieldPath,
+  sanitizeValueRecursive,
+  setByPath,
+  setOwnProp,
+} from "../schema/objectUtils.js";
 
 export const DEFAULT_SPLIT_OUT_TIMEOUT_MS = 5_000;
 export const MAX_SPLIT_OUT_ITEMS = 1_000;
 export const MAX_SPLIT_OUT_FIELDS_TO_INCLUDE = 50;
-export const MAX_SPLIT_OUT_DOT_DEPTH = 10;
-export const MAX_SPLIT_OUT_NESTING_DEPTH = 20;
-
-const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function setOwnProp(target, key, value) {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
-
-function assertSafeKey(key, nodeId) {
-  if (FORBIDDEN_KEYS.has(key)) {
-    throw new FlowValidationError(`Forbidden field key "${key}" in core.split_out`, {
-      code: "FLOW_NODE_PARAMS_INVALID",
-      nodeId,
-    });
-  }
-}
-
-function parseFieldPath(rawPath, { disableDotNotation, nodeId, label }) {
-  if (disableDotNotation) {
-    if (FORBIDDEN_KEYS.has(rawPath)) {
-      throw new FlowValidationError(`Forbidden field key "${rawPath}" in core.split_out ${label}`, {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-    return [rawPath];
-  }
-
-  const segments = rawPath.split(".");
-  if (segments.length > MAX_SPLIT_OUT_DOT_DEPTH) {
-    throw new FlowValidationError(
-      `Field path "${rawPath}" exceeds maximum dot-notation depth (${MAX_SPLIT_OUT_DOT_DEPTH})`,
-      { code: "FLOW_NODE_PARAMS_INVALID", nodeId }
-    );
-  }
-  for (const seg of segments) {
-    if (seg.length === 0) {
-      throw new FlowValidationError(`Invalid dot-notation field path "${rawPath}" in core.split_out ${label}`, {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-    assertSafeKey(seg, nodeId);
-  }
-  return segments;
-}
-
-function sanitizeValueRecursive(value, nodeId, depth = 0) {
-  if (depth > MAX_SPLIT_OUT_NESTING_DEPTH) {
-    throw new FlowValidationError(
-      `core.split_out value exceeds maximum nesting depth (${MAX_SPLIT_OUT_NESTING_DEPTH})`,
-      { code: "FLOW_NODE_PARAMS_INVALID", nodeId }
-    );
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeValueRecursive(item, nodeId, depth + 1));
-  }
-  if (isPlainObject(value)) {
-    for (const ownKey of Object.getOwnPropertyNames(value)) {
-      assertSafeKey(ownKey, nodeId);
-    }
-    const out = {};
-    for (const [k, v] of Object.entries(value)) {
-      assertSafeKey(k, nodeId);
-      setOwnProp(out, k, sanitizeValueRecursive(v, nodeId, depth + 1));
-    }
-    return out;
-  }
-  if (value !== null && typeof value === "object") {
-    for (const ownKey of Object.getOwnPropertyNames(value)) {
-      assertSafeKey(ownKey, nodeId);
-    }
-    try {
-      return structuredClone(value);
-    } catch {
-      throw new FlowValidationError("core.split_out value is not cloneable", {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-  }
-  return value;
-}
+export const MAX_SPLIT_OUT_DOT_DEPTH = MAX_DOT_DEPTH;
+export const MAX_SPLIT_OUT_NESTING_DEPTH = MAX_OBJECT_DEPTH;
 
 function sanitizeParentWithoutPath(obj, skipSegments, nodeId, depth = 0) {
   if (depth > MAX_SPLIT_OUT_NESTING_DEPTH) {
@@ -126,7 +42,7 @@ function sanitizeParentWithoutPath(obj, skipSegments, nodeId, depth = 0) {
   if (!isPlainObject(obj)) return {};
 
   for (const ownKey of Object.getOwnPropertyNames(obj)) {
-    assertSafeKey(ownKey, nodeId);
+    assertSafeKey(ownKey, { nodeId, label: "core.split_out" });
   }
 
   const out = {};
@@ -134,7 +50,7 @@ function sanitizeParentWithoutPath(obj, skipSegments, nodeId, depth = 0) {
   const isSkipLeaf = depth === skipSegments.length - 1;
 
   for (const [k, v] of Object.entries(obj)) {
-    assertSafeKey(k, nodeId);
+    assertSafeKey(k, { nodeId, label: "core.split_out" });
     if (k === matchKey) {
       if (isSkipLeaf) {
         continue;
@@ -144,37 +60,9 @@ function sanitizeParentWithoutPath(obj, skipSegments, nodeId, depth = 0) {
         continue;
       }
     }
-    setOwnProp(out, k, sanitizeValueRecursive(v, nodeId, depth + 1));
+    setOwnProp(out, k, sanitizeValueRecursive(v, { nodeId, label: "core.split_out" }, depth + 1));
   }
   return out;
-}
-
-function getByPath(obj, segments) {
-  if (!isPlainObject(obj)) return undefined;
-  let cursor = obj;
-  for (const seg of segments) {
-    if (!isPlainObject(cursor) || !Object.prototype.hasOwnProperty.call(cursor, seg)) {
-      return undefined;
-    }
-    cursor = cursor[seg];
-  }
-  return cursor;
-}
-
-function setByPath(target, segments, value) {
-  let cursor = target;
-  for (let i = 0; i < segments.length - 1; i += 1) {
-    const seg = segments[i];
-    const existing = Object.prototype.hasOwnProperty.call(cursor, seg) ? cursor[seg] : undefined;
-    if (isPlainObject(existing)) {
-      cursor = existing;
-    } else {
-      const next = {};
-      setOwnProp(cursor, seg, next);
-      cursor = next;
-    }
-  }
-  setOwnProp(cursor, segments[segments.length - 1], value);
 }
 
 const SplitOutOptionsSchema = z
@@ -252,61 +140,32 @@ export const splitOutNode = {
     .superRefine((val, ctx) => {
       const disableDotNotation = val.options.disableDotNotation;
 
-      try {
-        parseFieldPath(val.fieldToSplitOut, {
-          disableDotNotation,
-          nodeId: null,
-          label: "fieldToSplitOut",
-        });
-      } catch (err) {
-        if (err instanceof FlowValidationError) {
-          ctx.addIssue({ code: "custom", path: ["fieldToSplitOut"], message: err.message });
-        } else {
-          throw err;
-        }
-      }
-
-      if (val.options.destinationFieldName !== undefined) {
+      const checkPath = (rawPath, issuePath, label) => {
         try {
-          parseFieldPath(val.options.destinationFieldName, {
-            disableDotNotation,
-            nodeId: null,
-            label: "options.destinationFieldName",
-          });
+          parseFieldPath(rawPath, { disableDotNotation, label: `core.split_out ${label}` });
         } catch (err) {
           if (err instanceof FlowValidationError) {
-            ctx.addIssue({ code: "custom", path: ["options", "destinationFieldName"], message: err.message });
+            ctx.addIssue({ code: "custom", path: issuePath, message: err.message });
           } else {
             throw err;
           }
         }
-      }
+      };
 
-      if (val.include === "selectedOtherFields") {
-        if (!Array.isArray(val.fieldsToInclude) || val.fieldsToInclude.length === 0) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["fieldsToInclude"],
-            message: 'include "selectedOtherFields" requires a non-empty fieldsToInclude array',
-          });
-        }
+      checkPath(val.fieldToSplitOut, ["fieldToSplitOut"], "fieldToSplitOut");
+      if (val.options.destinationFieldName !== undefined) {
+        checkPath(val.options.destinationFieldName, ["options", "destinationFieldName"], "options.destinationFieldName");
       }
-
+      if (val.include === "selectedOtherFields" && (!Array.isArray(val.fieldsToInclude) || val.fieldsToInclude.length === 0)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["fieldsToInclude"],
+          message: 'include "selectedOtherFields" requires a non-empty fieldsToInclude array',
+        });
+      }
       if (Array.isArray(val.fieldsToInclude)) {
         for (let i = 0; i < val.fieldsToInclude.length; i += 1) {
-          try {
-            parseFieldPath(val.fieldsToInclude[i], {
-              disableDotNotation,
-              nodeId: null,
-              label: "fieldsToInclude",
-            });
-          } catch (err) {
-            if (err instanceof FlowValidationError) {
-              ctx.addIssue({ code: "custom", path: ["fieldsToInclude", i], message: err.message });
-            } else {
-              throw err;
-            }
-          }
+          checkPath(val.fieldsToInclude[i], ["fieldsToInclude", i], "fieldsToInclude");
         }
       }
     }),
@@ -315,30 +174,19 @@ export const splitOutNode = {
     const { fieldToSplitOut, include, fieldsToInclude, options } = ctx.params;
     const disableDotNotation = options.disableDotNotation;
 
-    const splitSegments = parseFieldPath(fieldToSplitOut, {
-      disableDotNotation,
-      nodeId: ctx.nodeId,
-      label: "fieldToSplitOut",
-    });
+    const parsePath = (rawPath, label) =>
+      parseFieldPath(rawPath, { disableDotNotation, nodeId: ctx.nodeId, label: `core.split_out ${label}` });
+    const splitSegments = parsePath(fieldToSplitOut, "fieldToSplitOut");
     const leafName = disableDotNotation ? fieldToSplitOut : splitSegments[splitSegments.length - 1];
     const destSegments =
       options.destinationFieldName !== undefined
-        ? parseFieldPath(options.destinationFieldName, {
-            disableDotNotation,
-            nodeId: ctx.nodeId,
-            label: "options.destinationFieldName",
-          })
+        ? parsePath(options.destinationFieldName, "options.destinationFieldName")
         : [leafName];
     const includeSegmentList =
       include === "selectedOtherFields"
-        ? (fieldsToInclude || []).map((fieldPath) =>
-            parseFieldPath(fieldPath, {
-              disableDotNotation,
-              nodeId: ctx.nodeId,
-              label: "fieldsToInclude",
-            })
-          )
+        ? (fieldsToInclude || []).map((fieldPath) => parsePath(fieldPath, "fieldsToInclude"))
         : [];
+    const sanitizeOpts = { nodeId: ctx.nodeId, label: "core.split_out" };
 
     const incoming = ctx.getInputItems();
     const resultItems = [];
@@ -374,13 +222,13 @@ export const splitOutNode = {
         for (const incSegments of includeSegmentList) {
           const val = getByPath(parentJson, incSegments);
           if (val !== undefined) {
-            setByPath(parentBase, incSegments, sanitizeValueRecursive(val, ctx.nodeId, 0));
+            setByPath(parentBase, incSegments, sanitizeValueRecursive(val, sanitizeOpts));
           }
         }
       }
 
       for (const el of target) {
-        const sanitizedEl = sanitizeValueRecursive(el, ctx.nodeId, 0);
+        const sanitizedEl = sanitizeValueRecursive(el, sanitizeOpts);
         let out;
 
         if (include === "noOtherFields") {

@@ -17,13 +17,16 @@ import {
   FlowNotFoundError,
   FlowValidationError,
 } from "../errors.js";
+import {
+  FORBIDDEN_PROTOTYPE_KEYS,
+  PlainObjectSchema,
+  setOwnProp,
+} from "../schema/objectUtils.js";
 
 export const DEFAULT_RESOLVE_MEDIA_TIMEOUT_MS = 30_000;
 export const MAX_RESOLVE_IDS_PER_TYPE = 50;
 export const MAX_RESOLVE_SLOTS = 20;
 export const MAX_SLOT_LIST_ITEMS = 20;
-
-const FORBIDDEN_SLOT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 const NON_EMPTY_ID = z.string().trim().min(1, "ID must be a non-empty string");
 
@@ -75,29 +78,32 @@ const SLOT_VALUE_SCHEMA = z.union([
     .max(MAX_SLOT_LIST_ITEMS, `At most ${MAX_SLOT_LIST_ITEMS} items are allowed per slot list`),
 ]);
 
-const SLOTS_INPUT_SCHEMA = z
-  .record(z.string().trim().min(1, "Slot name must be non-empty"), SLOT_VALUE_SCHEMA)
-  .nullish()
-  .superRefine((val, ctx) => {
-    if (!val) return;
-    const keys = Object.keys(val);
-    if (keys.length > MAX_RESOLVE_SLOTS) {
-      ctx.addIssue({
-        code: "custom",
-        message: `At most ${MAX_RESOLVE_SLOTS} slots are allowed`,
-      });
-    }
-    for (const key of keys) {
-      if (FORBIDDEN_SLOT_KEYS.has(key)) {
-        ctx.addIssue({
-          code: "custom",
-          path: [key],
-          message: `Slot key "${key}" is forbidden`,
-        });
+const SLOTS_INPUT_SCHEMA = PlainObjectSchema.superRefine((val, ctx) => {
+  const ownKeys = Object.getOwnPropertyNames(val);
+  if (ownKeys.length > MAX_RESOLVE_SLOTS) {
+    ctx.addIssue({ code: "custom", message: `At most ${MAX_RESOLVE_SLOTS} slots are allowed` });
+  }
+  for (const key of ownKeys) {
+    const trimmed = key.trim();
+    if (FORBIDDEN_PROTOTYPE_KEYS.has(key) || FORBIDDEN_PROTOTYPE_KEYS.has(trimmed)) {
+      ctx.addIssue({ code: "custom", path: [key], message: `Slot key "${key}" is forbidden` });
+    } else if (trimmed.length === 0) {
+      ctx.addIssue({ code: "custom", path: [key], message: "Slot name must be non-empty" });
+    } else {
+      const entryRes = SLOT_VALUE_SCHEMA.safeParse(val[key]);
+      if (!entryRes.success) {
+        for (const issue of entryRes.error.issues) ctx.addIssue({ ...issue, path: [key, ...issue.path] });
       }
     }
-  })
-  .transform((val) => (val && typeof val === "object" ? val : {}));
+  }
+})
+  .nullish()
+  .transform((val) => {
+    if (!val || typeof val !== "object") return {};
+    const out = {};
+    for (const [key, entry] of Object.entries(val)) setOwnProp(out, key.trim(), SLOT_VALUE_SCHEMA.parse(entry));
+    return out;
+  });
 
 function isCompletedHttpMediaRecord(record) {
   if (!record || typeof record !== "object") return false;
@@ -278,7 +284,7 @@ export const resolveMediaNode = {
     if (!hasAnyWork) {
       const emptySlots = {};
       for (const [key, spec] of slotEntries) {
-        emptySlots[key] = Array.isArray(spec) ? [] : null;
+        setOwnProp(emptySlots, key, Array.isArray(spec) ? [] : null);
       }
       return {
         kind: "output",
@@ -404,12 +410,7 @@ export const resolveMediaNode = {
 
       const resolvedSlots = {};
       for (const [key, value] of resolvedSlotPairs) {
-        Object.defineProperty(resolvedSlots, key, {
-          value,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        setOwnProp(resolvedSlots, key, value);
       }
 
       return {

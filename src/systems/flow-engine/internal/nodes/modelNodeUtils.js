@@ -1,9 +1,10 @@
 /**
  * Pure model-node helpers shared across AI & media generation/upscale nodes.
  *
- * Strictly pure under Rule R21 (imports ONLY `../errors.js`).
+ * Strictly pure under Rule R21 (imports ONLY `../errors.js` and `../schema/objectUtils.js`).
  */
 import { FlowValidationError } from "../errors.js";
+import { FORBIDDEN_PROTOTYPE_KEYS, setOwnProp } from "../schema/objectUtils.js";
 
 export const INACTIVE_MODEL_STATUSES = Object.freeze(new Set(["maintenance", "deprecated", "disabled"]));
 
@@ -12,10 +13,18 @@ export const BASE_RESERVED_CONFIG_KEYS = Object.freeze([
   "output_count",
   "batch_size",
   "timeoutMs",
-  "__proto__",
-  "constructor",
-  "prototype",
+  ...FORBIDDEN_PROTOTYPE_KEYS,
 ]);
+
+export function extractTextOutput(res) {
+  if (typeof res === "string") return res;
+  if (res && typeof res === "object") {
+    if (typeof res.content === "string") return res.content;
+    if (typeof res.text === "string") return res.text;
+    if (typeof res.raw === "string") return res.raw;
+  }
+  return "";
+}
 
 function extractUrlFromEntry(item) {
   if (typeof item === "string" && item.trim()) {
@@ -55,22 +64,31 @@ export function extractFirstMediaUrl(res, preferredFields = ["images", "videos"]
   return null;
 }
 
-export function maybeMapModelValidationError(err, modelId, nodeId, { nodeType = "model", label = "Model" } = {}) {
-  if (!err || typeof err !== "object") return null;
+export function maybeMapModelValidationError(
+  err,
+  modelId,
+  nodeId,
+  { nodeType = "model", label = "Model", validationCode = "FLOW_MODEL_PARAMS_INVALID", fallbackToInvalid = false } = {}
+) {
   if (err instanceof FlowValidationError) return err;
-  const name = err.name || "";
+  const fallback = () =>
+    fallbackToInvalid
+      ? new FlowValidationError(
+          err instanceof Error && err.message ? err.message : `Invalid ${label} "${modelId}"`,
+          { code: "FLOW_MODEL_INVALID", statusCode: 400, nodeId, context: { modelId }, cause: err }
+        )
+      : null;
+  if (!err || typeof err !== "object") return fallback();
 
+  const name = err.name || "";
   if (err.code === "MODEL_DOMAIN_MISMATCH") {
-    return new FlowValidationError(
-      err.message || `Model "${modelId}" is not eligible for ${nodeType}`,
-      {
-        code: "FLOW_MODEL_DOMAIN_MISMATCH",
-        statusCode: 400,
-        nodeId,
-        context: { modelId },
-        cause: err,
-      }
-    );
+    return new FlowValidationError(err.message || `Model "${modelId}" is not eligible for ${nodeType}`, {
+      code: "FLOW_MODEL_DOMAIN_MISMATCH",
+      statusCode: 400,
+      nodeId,
+      context: { modelId },
+      cause: err,
+    });
   }
   if (err.statusCode === 404 || name === "ModelsNotFoundError" || name === "ModelNotFoundError") {
     return new FlowValidationError(err.message || `${label} model "${modelId}" not found`, {
@@ -90,14 +108,14 @@ export function maybeMapModelValidationError(err, modelId, nodeId, { nodeType = 
     err.statusCode === 400
   ) {
     return new FlowValidationError(err.message || `Invalid config for "${modelId}"`, {
-      code: "FLOW_MODEL_PARAMS_INVALID",
+      code: validationCode,
       statusCode: 400,
       nodeId,
       context: { modelId, ...(err.code ? { upstreamCode: err.code } : {}) },
       cause: err,
     });
   }
-  return null;
+  return fallback();
 }
 
 export function resolveModelSchema(modelsPort, modelId, nodeId, opts = {}) {
@@ -155,7 +173,7 @@ export function filterConfigForModel(rawConfig, modelParameters, reservedKeys) {
       continue;
     }
     if (value !== undefined) {
-      filtered[key] = value;
+      setOwnProp(filtered, key, value);
     }
   }
 

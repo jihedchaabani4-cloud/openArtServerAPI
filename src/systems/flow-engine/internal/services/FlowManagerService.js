@@ -11,6 +11,7 @@ import {
   MAX_RETRY_WAIT_MS,
   MIN_RETRY_MAX_TRIES,
 } from "../schema/flowSchema.js";
+import { deepFreeze } from "../schema/objectUtils.js";
 import { FlowExecutor } from "../core/FlowExecutor.js";
 import {
   FlowEngineError,
@@ -24,15 +25,6 @@ const logger = createLogger("flow-engine");
 const LIVE_STATUS_TTL_SECONDS = 3600;
 const IDEMPOTENCY_TTL_SECONDS = 86_400;
 const MAX_IDEMPOTENCY_KEY_LENGTH = 255;
-
-function deepFreeze(value) {
-  if (!value || typeof value !== "object") return value;
-  Object.freeze(value);
-  for (const child of Object.values(value)) {
-    deepFreeze(child);
-  }
-  return value;
-}
 
 function normalizeIdempotencyKey(raw) {
   if (raw === undefined || raw === null) return null;

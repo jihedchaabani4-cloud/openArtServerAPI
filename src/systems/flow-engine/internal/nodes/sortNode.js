@@ -10,79 +10,16 @@
  *     prototype-key blocking without mutating incoming items.
  */
 import { z } from "#shared";
-import { FlowValidationError } from "../errors.js";
+import {
+  MAX_DOT_DEPTH,
+  getByPath,
+  isPlainObject,
+  parseFieldPath,
+} from "../schema/objectUtils.js";
 
 export const DEFAULT_SORT_TIMEOUT_MS = 5_000;
 export const MAX_SORT_FIELDS = 20;
-export const MAX_SORT_DOT_DEPTH = 10;
-
-const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const HAS_OWN = Object.prototype.hasOwnProperty;
-
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function parseFieldPath(rawPath, { disableDotNotation, nodeId }) {
-  if (disableDotNotation) {
-    if (FORBIDDEN_KEYS.has(rawPath)) {
-      throw new FlowValidationError(`Forbidden field key "${rawPath}" in core.sort`, {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-    return [rawPath];
-  }
-
-  const segments = rawPath.split(".");
-  if (segments.length > MAX_SORT_DOT_DEPTH) {
-    throw new FlowValidationError(
-      `Field path "${rawPath}" exceeds maximum dot depth of ${MAX_SORT_DOT_DEPTH}`,
-      { code: "FLOW_NODE_PARAMS_INVALID", nodeId }
-    );
-  }
-  for (const seg of segments) {
-    if (seg.length === 0) {
-      throw new FlowValidationError(`Invalid empty segment in field path "${rawPath}"`, {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-    if (FORBIDDEN_KEYS.has(seg)) {
-      throw new FlowValidationError(`Forbidden field key "${seg}" in core.sort`, {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-  }
-  return segments;
-}
-
-function getValueAtPath(obj, segments) {
-  let curr = obj;
-  for (const seg of segments) {
-    if (curr === null || curr === undefined || typeof curr !== "object") {
-      return undefined;
-    }
-    if (Array.isArray(curr)) {
-      const idx = Number(seg);
-      if (!Number.isInteger(idx) || idx < 0 || idx >= curr.length) {
-        return undefined;
-      }
-      curr = curr[idx];
-      continue;
-    }
-    if (!HAS_OWN.call(curr, seg)) {
-      return undefined;
-    }
-    curr = curr[seg];
-  }
-  return curr;
-}
+export const MAX_SORT_DOT_DEPTH = MAX_DOT_DEPTH;
 
 function valueRank(val) {
   if (val === undefined || val === null) return 5;
@@ -235,16 +172,17 @@ export const sortNode = Object.freeze({
 
     const disableDotNotation = ctx.params.options?.disableDotNotation === true;
     const compiledFields = ctx.params.sortFields.map((spec) => ({
-      segments: parseFieldPath(spec.fieldName, { disableDotNotation, nodeId: ctx.nodeId }),
+      segments: parseFieldPath(spec.fieldName, { disableDotNotation, nodeId: ctx.nodeId, label: "core.sort" }),
       dir: spec.order === "descending" ? -1 : 1,
     }));
 
+    const getOpts = { allowArrays: true, allowNonPlain: true };
     cloned.sort((a, b) => {
       const jsonA = isPlainObject(a.item.json) || Array.isArray(a.item.json) ? a.item.json : {};
       const jsonB = isPlainObject(b.item.json) || Array.isArray(b.item.json) ? b.item.json : {};
       for (const field of compiledFields) {
-        const valA = getValueAtPath(jsonA, field.segments);
-        const valB = getValueAtPath(jsonB, field.segments);
+        const valA = getByPath(jsonA, field.segments, getOpts);
+        const valB = getByPath(jsonB, field.segments, getOpts);
         const cmp = compareValues(valA, valB);
         if (cmp !== 0) {
           return cmp * field.dir;

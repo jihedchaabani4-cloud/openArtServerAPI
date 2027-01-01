@@ -11,76 +11,19 @@
  */
 import { z } from "#shared";
 import { FlowValidationError } from "../errors.js";
+import {
+  FORBIDDEN_PROTOTYPE_KEYS,
+  PlainObjectSchema,
+  isPlainObject,
+  parseFieldPath,
+  sanitizeValueRecursive,
+  setByPath,
+  setOwnProp,
+} from "../schema/objectUtils.js";
 
 export const DEFAULT_SET_TIMEOUT_MS = 5_000;
 export const MAX_SET_ASSIGNMENTS = 50;
 export const MAX_SET_JSON_BYTES = 256 * 1024;
-const MAX_DOT_DEPTH = 10;
-const MAX_JSON_DEPTH = 20;
-const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function setOwnProp(target, key, value) {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
-
-function assertSafeKey(key, nodeId) {
-  if (FORBIDDEN_KEYS.has(key)) {
-    throw new FlowValidationError(`Forbidden field key "${key}" in core.set`, {
-      code: "FLOW_NODE_PARAMS_INVALID",
-      nodeId,
-    });
-  }
-}
-
-function sanitizeValueRecursive(value, nodeId, depth = 0) {
-  if (depth > MAX_JSON_DEPTH) {
-    throw new FlowValidationError(`core.set value exceeds maximum nesting depth (${MAX_JSON_DEPTH})`, {
-      code: "FLOW_NODE_PARAMS_INVALID",
-      nodeId,
-    });
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeValueRecursive(item, nodeId, depth + 1));
-  }
-  if (isPlainObject(value)) {
-    for (const ownKey of Object.getOwnPropertyNames(value)) {
-      assertSafeKey(ownKey, nodeId);
-    }
-    const out = {};
-    for (const [k, v] of Object.entries(value)) {
-      assertSafeKey(k, nodeId);
-      setOwnProp(out, k, sanitizeValueRecursive(v, nodeId, depth + 1));
-    }
-    return out;
-  }
-  if (value !== null && typeof value === "object") {
-    for (const ownKey of Object.getOwnPropertyNames(value)) {
-      assertSafeKey(ownKey, nodeId);
-    }
-    try {
-      return structuredClone(value);
-    } catch {
-      throw new FlowValidationError("core.set value is not cloneable", {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-  }
-  return value;
-}
 
 function parseAndSanitizeRawJsonOutput(rawOutput, nodeId = null) {
   let candidate = rawOutput;
@@ -110,17 +53,18 @@ function parseAndSanitizeRawJsonOutput(rawOutput, nodeId = null) {
     });
   }
   // Strictly outside JSON.parse try/catch so prototype-key and depth errors are never masked
-  return sanitizeValueRecursive(candidate, nodeId, 0);
+  return sanitizeValueRecursive(candidate, { nodeId, label: "core.set" });
 }
 
 function coerceAssignmentValue(value, type, { ignoreConversionErrors, fieldName, nodeId }) {
+  const sanitizeOpts = { nodeId, label: "core.set" };
   if (!type) {
-    return sanitizeValueRecursive(value, nodeId);
+    return sanitizeValueRecursive(value, sanitizeOpts);
   }
 
   const fail = (reason) => {
     if (ignoreConversionErrors) {
-      return sanitizeValueRecursive(value, nodeId);
+      return sanitizeValueRecursive(value, sanitizeOpts);
     }
     throw new FlowValidationError(
       `Field "${fieldName}" could not be converted to ${type}: ${reason}`,
@@ -158,7 +102,7 @@ function coerceAssignmentValue(value, type, { ignoreConversionErrors, fieldName,
       return fail('expected a boolean, 0/1, or "true"/"false"');
     }
     case "object": {
-      if (isPlainObject(value)) return sanitizeValueRecursive(value, nodeId);
+      if (isPlainObject(value)) return sanitizeValueRecursive(value, sanitizeOpts);
       if (typeof value === "string") {
         const rawBytes = Buffer.byteLength(value, "utf8");
         if (rawBytes > MAX_SET_JSON_BYTES) {
@@ -173,12 +117,12 @@ function coerceAssignmentValue(value, type, { ignoreConversionErrors, fieldName,
         } catch {
           return fail("invalid JSON object string");
         }
-        if (isPlainObject(parsed)) return sanitizeValueRecursive(parsed, nodeId);
+        if (isPlainObject(parsed)) return sanitizeValueRecursive(parsed, sanitizeOpts);
       }
       return fail("expected a plain object or JSON object string");
     }
     case "array": {
-      if (Array.isArray(value)) return sanitizeValueRecursive(value, nodeId);
+      if (Array.isArray(value)) return sanitizeValueRecursive(value, sanitizeOpts);
       if (typeof value === "string") {
         const rawBytes = Buffer.byteLength(value, "utf8");
         if (rawBytes > MAX_SET_JSON_BYTES) {
@@ -193,52 +137,13 @@ function coerceAssignmentValue(value, type, { ignoreConversionErrors, fieldName,
         } catch {
           return fail("invalid JSON array string");
         }
-        if (Array.isArray(parsed)) return sanitizeValueRecursive(parsed, nodeId);
+        if (Array.isArray(parsed)) return sanitizeValueRecursive(parsed, sanitizeOpts);
       }
       return fail("expected an array or JSON array string");
     }
     default:
       return fail(`unsupported type "${type}"`);
   }
-}
-
-function setFieldValue(target, rawName, value, { dotNotation, nodeId }) {
-  if (!dotNotation) {
-    assertSafeKey(rawName, nodeId);
-    setOwnProp(target, rawName, value);
-    return;
-  }
-
-  const segments = rawName.split(".");
-  if (segments.length > MAX_DOT_DEPTH) {
-    throw new FlowValidationError(
-      `Field path "${rawName}" exceeds maximum dot-notation depth (${MAX_DOT_DEPTH})`,
-      { code: "FLOW_NODE_PARAMS_INVALID", nodeId }
-    );
-  }
-  for (const seg of segments) {
-    if (seg.length === 0) {
-      throw new FlowValidationError(`Invalid dot-notation field path "${rawName}"`, {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-    assertSafeKey(seg, nodeId);
-  }
-
-  let cursor = target;
-  for (let i = 0; i < segments.length - 1; i += 1) {
-    const seg = segments[i];
-    const existing = Object.prototype.hasOwnProperty.call(cursor, seg) ? cursor[seg] : undefined;
-    if (isPlainObject(existing)) {
-      cursor = existing;
-    } else {
-      const next = {};
-      setOwnProp(cursor, seg, next);
-      cursor = next;
-    }
-  }
-  setOwnProp(cursor, segments[segments.length - 1], value);
 }
 
 function buildBaseObject(incomingJson, { includeOtherFields, include, includeFields, excludeFields, nodeId }) {
@@ -249,12 +154,13 @@ function buildBaseObject(incomingJson, { includeOtherFields, include, includeFie
   const selectedSet = include === "selected" ? new Set(includeFields || []) : null;
   const excludedSet = include === "except" ? new Set(excludeFields || []) : null;
   const base = {};
+  const sanitizeOpts = { nodeId, label: "core.set" };
 
   for (const [k, v] of Object.entries(incomingJson)) {
-    if (FORBIDDEN_KEYS.has(k)) continue;
+    if (FORBIDDEN_PROTOTYPE_KEYS.has(k)) continue;
     if (selectedSet && !selectedSet.has(k)) continue;
     if (excludedSet && excludedSet.has(k)) continue;
-    setOwnProp(base, k, sanitizeValueRecursive(v, nodeId));
+    setOwnProp(base, k, sanitizeValueRecursive(v, sanitizeOpts));
   }
 
   return base;
@@ -275,11 +181,6 @@ const SetOptionsSchema = z
   })
   .strict()
   .default({ dotNotation: true, ignoreConversionErrors: false });
-
-// Preserve raw plain objects (including own `__proto__` keys) rather than letting `z.record` strip them silently
-const PlainObjectSchema = z.custom((value) => isPlainObject(value), {
-  message: "jsonOutput must be a plain JSON object or JSON string",
-});
 
 export const setNode = {
   defaultTimeoutMs: DEFAULT_SET_TIMEOUT_MS,
@@ -460,10 +361,12 @@ export const setNode = {
           fieldName: entry.name,
           nodeId: ctx.nodeId,
         });
-        setFieldValue(output, entry.name, coerced, {
-          dotNotation: options.dotNotation,
+        const segments = parseFieldPath(entry.name, {
+          disableDotNotation: !options.dotNotation,
           nodeId: ctx.nodeId,
+          label: "core.set",
         });
+        setByPath(output, segments, coerced);
       }
     } else {
       const sanitized = parseAndSanitizeRawJsonOutput(jsonOutput, ctx.nodeId);

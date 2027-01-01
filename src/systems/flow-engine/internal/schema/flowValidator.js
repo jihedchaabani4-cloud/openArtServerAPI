@@ -11,6 +11,7 @@
  */
 import { parseFlowDocument } from "./flowSchema.js";
 import { collectParamExpressions } from "./expressionResolver.js";
+import { setOwnProp } from "./objectUtils.js";
 import { FlowForbiddenNodeError, FlowValidationError } from "../errors.js";
 
 export function computeTopologicalOrder(nodes, connections = {}, { registry = null } = {}) {
@@ -214,12 +215,7 @@ function filterRawParamKeys(params, rawParamKeys) {
   const filtered = {};
   for (const [k, v] of Object.entries(params)) {
     if (!skipSet.has(k)) {
-      Object.defineProperty(filtered, k, {
-        value: v,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      setOwnProp(filtered, k, v);
     }
   }
   return filtered;

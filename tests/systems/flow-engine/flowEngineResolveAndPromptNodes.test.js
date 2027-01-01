@@ -157,6 +157,36 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
       }
     });
 
+    it("rejects all 7 forbidden prototype keys (including __defineGetter__ / __lookupGetter__ / __defineSetter__ / __lookupSetter__) as slot names", async () => {
+      const workspace = createFakeWorkspacePort();
+      const { engine } = createTestFlowEngine({ workspace });
+
+      for (const badKey of [
+        "__proto__",
+        "constructor",
+        "prototype",
+        "__defineGetter__",
+        "__lookupGetter__",
+        "__defineSetter__",
+        "__lookupSetter__",
+      ]) {
+        const slots = {};
+        Object.defineProperty(slots, badKey, {
+          value: { mediaId: "m1" },
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+        const badRes = await engine.runFlow({
+          userId: "u-res",
+          allowSystemNodes: true,
+          flow: makeResolveFlow({ slots }),
+        });
+        assert.equal(badRes.status, "failed", `slot key "${badKey}" must be rejected`);
+        assert.equal(badRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+      }
+    });
+
     it("short-circuits without DB/workspace/userId when references and slots have no IDs, and fails closed when IDs exist without userId or port", async () => {
       const { engine: noPortEngine } = createTestFlowEngine({ workspace: null });
 

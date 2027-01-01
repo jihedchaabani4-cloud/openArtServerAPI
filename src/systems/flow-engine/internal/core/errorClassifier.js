@@ -1,9 +1,8 @@
 /**
  * Pure error classification, safety redaction, and timer helpers for FlowExecutor (Rule R21).
  *
- * Imports ONLY `../errors.js` and `../schema/flowSchema.js` — zero IO, zero DB/Redis.
+ * Imports ONLY `../errors.js` — zero IO, zero DB/Redis.
  */
-import { FORBIDDEN_PROTOTYPE_KEYS } from "../schema/flowSchema.js";
 import {
   FlowEngineError,
   FlowExecutionError,
@@ -49,59 +48,6 @@ const UNRECOVERABLE_ON_ERROR_CODES = new Set([
 ]);
 
 export const MAX_SUBFLOW_ERROR_MESSAGE_LENGTH = 512;
-
-export function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-export function setOwnProp(target, key, value) {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
-
-export function deepFreeze(value) {
-  if (!value || typeof value !== "object") return value;
-  Object.freeze(value);
-  for (const child of Object.values(value)) {
-    deepFreeze(child);
-  }
-  return value;
-}
-
-export function assertNoForbiddenPrototypeKeys(value, callerNodeId, visited = new Set()) {
-  if (value === null || typeof value !== "object") return;
-  if (visited.has(value)) return;
-  visited.add(value);
-  for (const ownKey of Object.getOwnPropertyNames(value)) {
-    if (FORBIDDEN_PROTOTYPE_KEYS.has(ownKey)) {
-      throw new FlowValidationError(
-        `workflowJson contains forbidden prototype key "${ownKey}"`,
-        {
-          code: "FLOW_SUBFLOW_INVALID_TARGET",
-          nodeId: callerNodeId,
-          context: { key: ownKey },
-        }
-      );
-    }
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      assertNoForbiddenPrototypeKeys(item, callerNodeId, visited);
-    }
-  } else if (isPlainObject(value)) {
-    for (const child of Object.values(value)) {
-      assertNoForbiddenPrototypeKeys(child, callerNodeId, visited);
-    }
-  }
-}
 
 function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

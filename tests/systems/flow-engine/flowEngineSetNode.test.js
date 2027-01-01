@@ -637,5 +637,84 @@ describe("System 7: Flow Engine — core.set@1 Edit Fields (Set) Base Node", () 
       assert.equal(hugeAssignRes.status, "failed");
       assert.equal(hugeAssignRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
     });
+
+    it("rejects expanded 7-key prototype blocklist (__defineGetter__, __lookupGetter__, __defineSetter__, __lookupSetter__) in manual paths, raw JSON, and values", async () => {
+      const { engine } = createTestFlowEngine();
+      const getterSetterKeys = [
+        "__defineGetter__",
+        "__lookupGetter__",
+        "__defineSetter__",
+        "__lookupSetter__",
+      ];
+
+      for (const badKey of getterSetterKeys) {
+        // 1. Manual dot-notation path
+        const dotRes = await engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_set",
+                type: "core.set",
+                typeVersion: 1,
+                params: {
+                  mode: "manual",
+                  assignments: [{ name: `safe.${badKey}`, value: 1 }],
+                },
+              },
+            ],
+            connections: {},
+          },
+          input: {},
+        });
+        assert.equal(dotRes.status, "failed", `manual dot path ${badKey} must fail`);
+        assert.equal(dotRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+
+        // 2. Manual with dotNotation disabled
+        const literalRes = await engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_set",
+                type: "core.set",
+                typeVersion: 1,
+                params: {
+                  mode: "manual",
+                  options: { dotNotation: false },
+                  assignments: [{ name: badKey, value: 1 }],
+                },
+              },
+            ],
+            connections: {},
+          },
+          input: {},
+        });
+        assert.equal(literalRes.status, "failed", `manual literal ${badKey} must fail`);
+        assert.equal(literalRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+
+        // 3. Raw mode JSON string
+        const rawRes = await engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_set",
+                type: "core.set",
+                typeVersion: 1,
+                params: {
+                  mode: "raw",
+                  jsonOutput: "{{ $trigger.raw }}",
+                },
+              },
+            ],
+            connections: {},
+          },
+          input: { raw: JSON.stringify({ [badKey]: { bad: true } }) },
+        });
+        assert.equal(rawRes.status, "failed", `raw JSON ${badKey} must fail`);
+        assert.equal(rawRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+      }
+    });
   });
 });

@@ -6,6 +6,7 @@
  * `options.typeValidation`) plus `in` / `notIn` list membership operators.
  */
 import { z } from "#shared";
+import { isPlainObject } from "../schema/objectUtils.js";
 
 export const MAX_CONDITIONS_PER_RULE = 50;
 
@@ -43,12 +44,6 @@ export const ConditionOptionsSchema = z
   })
   .strict()
   .default({ caseSensitive: true, typeValidation: "strict" });
-
-function isPlainObject(val) {
-  if (val === null || typeof val !== "object" || Array.isArray(val)) return false;
-  const proto = Object.getPrototypeOf(val);
-  return proto === Object.prototype || proto === null;
-}
 
 function isEmptyValue(val) {
   if (val === null || val === undefined) return true;

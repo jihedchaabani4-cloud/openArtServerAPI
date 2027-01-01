@@ -14,81 +14,23 @@
  */
 import { z } from "#shared";
 import { FlowValidationError } from "../errors.js";
+import {
+  MAX_OBJECT_DEPTH,
+  getByPath,
+  isPlainObject,
+  parseFieldPath,
+  sanitizeValueRecursive,
+  setOwnProp,
+} from "../schema/objectUtils.js";
 
 export const DEFAULT_MERGE_TIMEOUT_MS = 5_000;
 export const MAX_MERGE_INPUTS = 10;
 export const MAX_MERGE_FIELDS = 10;
 export const MAX_MERGE_OUTPUT_ITEMS = 1_000;
-export const MAX_MERGE_DEPTH = 20;
-const MAX_DOT_DEPTH = 10;
-const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function setOwnProp(target, key, value) {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
-
-function assertSafeKey(key, nodeId) {
-  if (FORBIDDEN_KEYS.has(key)) {
-    throw new FlowValidationError(`Forbidden field key "${key}" in core.merge`, {
-      code: "FLOW_NODE_PARAMS_INVALID",
-      nodeId,
-    });
-  }
-}
-
-function sanitizeValueRecursive(value, nodeId, depth = 0) {
-  if (depth > MAX_MERGE_DEPTH) {
-    throw new FlowValidationError(`core.merge value exceeds maximum nesting depth (${MAX_MERGE_DEPTH})`, {
-      code: "FLOW_NODE_PARAMS_INVALID",
-      nodeId,
-    });
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeValueRecursive(item, nodeId, depth + 1));
-  }
-  if (isPlainObject(value)) {
-    for (const ownKey of Object.getOwnPropertyNames(value)) {
-      assertSafeKey(ownKey, nodeId);
-    }
-    const out = {};
-    for (const [k, v] of Object.entries(value)) {
-      assertSafeKey(k, nodeId);
-      setOwnProp(out, k, sanitizeValueRecursive(v, nodeId, depth + 1));
-    }
-    return out;
-  }
-  if (value !== null && typeof value === "object") {
-    for (const ownKey of Object.getOwnPropertyNames(value)) {
-      assertSafeKey(ownKey, nodeId);
-    }
-    try {
-      return structuredClone(value);
-    } catch {
-      throw new FlowValidationError("core.merge value is not cloneable", {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-  }
-  return value;
-}
+export const MAX_MERGE_DEPTH = MAX_OBJECT_DEPTH;
 
 function cloneSafeJson(obj, nodeId = null) {
-  if (!isPlainObject(obj)) return {};
-  return sanitizeValueRecursive(obj, nodeId, 0);
+  return isPlainObject(obj) ? sanitizeValueRecursive(obj, { nodeId, label: "core.merge" }) : {};
 }
 
 function mergePreSanitizedObjects(objects, clashHandling = "preferLast") {
@@ -109,51 +51,9 @@ function mergeJsonObjects(objects, clashHandling = "preferLast", nodeId = null) 
   const sanitizedObjs = [];
   for (const obj of objects) {
     if (!isPlainObject(obj)) continue;
-    sanitizedObjs.push(sanitizeValueRecursive(obj, nodeId, 0));
+    sanitizedObjs.push(sanitizeValueRecursive(obj, { nodeId, label: "core.merge" }));
   }
   return mergePreSanitizedObjects(sanitizedObjs, clashHandling);
-}
-
-function assertValidFieldPath(rawPath, { disableDotNotation, nodeId }) {
-  if (disableDotNotation) {
-    if (FORBIDDEN_KEYS.has(rawPath)) {
-      throw new FlowValidationError(`Forbidden field key "${rawPath}" in core.merge`, {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-    return [rawPath];
-  }
-
-  const segments = rawPath.split(".");
-  if (segments.length > MAX_DOT_DEPTH) {
-    throw new FlowValidationError(
-      `Field path "${rawPath}" exceeds maximum dot-notation depth (${MAX_DOT_DEPTH})`,
-      { code: "FLOW_NODE_PARAMS_INVALID", nodeId }
-    );
-  }
-  for (const seg of segments) {
-    if (seg.length === 0 || FORBIDDEN_KEYS.has(seg)) {
-      throw new FlowValidationError(`Invalid or forbidden field path "${rawPath}" in core.merge`, {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-  }
-  return segments;
-}
-
-function readFieldPath(obj, rawPath, { disableDotNotation, nodeId }) {
-  const segments = assertValidFieldPath(rawPath, { disableDotNotation, nodeId });
-  if (!isPlainObject(obj)) return undefined;
-  let cursor = obj;
-  for (const seg of segments) {
-    if (!isPlainObject(cursor) || !Object.prototype.hasOwnProperty.call(cursor, seg)) {
-      return undefined;
-    }
-    cursor = cursor[seg];
-  }
-  return cursor;
 }
 
 function fieldValuesMatch(a, b, fuzzyCompare) {
@@ -419,31 +319,20 @@ export const mergeNode = {
         const rawInput2 = Array.isArray(ports[1]) ? ports[1] : [];
         const matchedInput2Indices = new Set();
 
-        // Pre-validate field paths even when inputs are empty so forbidden keys & depth limits always fail closed
-        for (const pair of mergeByFields) {
-          readFieldPath({}, pair.field1, {
-            disableDotNotation: options.disableDotNotation,
-            nodeId: ctx.nodeId,
-          });
-          readFieldPath({}, pair.field2, {
-            disableDotNotation: options.disableDotNotation,
-            nodeId: ctx.nodeId,
-          });
-        }
+        // Pre-validate & compile field paths even when inputs are empty so forbidden keys & depth limits always fail closed
+        const pathOpts = { disableDotNotation: options.disableDotNotation, nodeId: ctx.nodeId, label: "core.merge" };
+        const compiledPairs = mergeByFields.map((pair) => ({
+          seg1: parseFieldPath(pair.field1, pathOpts),
+          seg2: parseFieldPath(pair.field2, pathOpts),
+        }));
 
         const input1 = rawInput1.map((item) => cloneSafeJson(item?.json, ctx.nodeId));
         const input2 = rawInput2.map((item) => cloneSafeJson(item?.json, ctx.nodeId));
 
         const isPairMatch = (json1, json2) =>
-          mergeByFields.every((pair) => {
-            const v1 = readFieldPath(json1, pair.field1, {
-              disableDotNotation: options.disableDotNotation,
-              nodeId: ctx.nodeId,
-            });
-            const v2 = readFieldPath(json2, pair.field2, {
-              disableDotNotation: options.disableDotNotation,
-              nodeId: ctx.nodeId,
-            });
+          compiledPairs.every((pair) => {
+            const v1 = getByPath(json1, pair.seg1);
+            const v2 = getByPath(json2, pair.seg2);
             return fieldValuesMatch(v1, v2, options.fuzzyCompare);
           });
 

@@ -8,12 +8,17 @@
  * map (`{ byId }`) ready to be frozen into Worker RAM or the BullMQ delivery envelope.
  */
 import {
-  FORBIDDEN_PROTOTYPE_KEYS,
   MAX_BUNDLE_NODES,
   MAX_FLOW_ID_LENGTH,
   MAX_PRELOADED_SUBFLOWS,
   MAX_SUBFLOW_DEPTH,
 } from "./flowSchema.js";
+import {
+  FORBIDDEN_PROTOTYPE_KEYS,
+  assertNoForbiddenKeys,
+  isPlainObject,
+  setOwnProp,
+} from "./objectUtils.js";
 import { validateFlow } from "./flowValidator.js";
 import {
   FlowEngineError,
@@ -21,34 +26,6 @@ import {
   FlowNotFoundError,
   FlowValidationError,
 } from "../errors.js";
-
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function setOwnProp(target, key, value) {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
-
-function assertNoForbiddenKeys(obj, label) {
-  for (const key of Object.getOwnPropertyNames(obj)) {
-    if (FORBIDDEN_PROTOTYPE_KEYS.has(key)) {
-      throw new FlowValidationError(`${label} contains forbidden prototype key "${key}"`, {
-        code: "FLOW_SCHEMA_INVALID",
-        context: { key },
-      });
-    }
-  }
-}
 
 function normalizeAndValidateWorkflowId(rawId, nodeId) {
   if (typeof rawId !== "string") {
@@ -398,14 +375,22 @@ export function validatePreloadedSubflows(
       code: "FLOW_SCHEMA_INVALID",
     });
   }
-  assertNoForbiddenKeys(preloadedSubflows, "preloadedSubflows");
+  assertNoForbiddenKeys(preloadedSubflows, {
+    label: "preloadedSubflows",
+    code: "FLOW_SCHEMA_INVALID",
+    shallow: true,
+  });
 
   if (!isPlainObject(preloadedSubflows.byId)) {
     throw new FlowValidationError("preloadedSubflows.byId must be a plain object", {
       code: "FLOW_SCHEMA_INVALID",
     });
   }
-  assertNoForbiddenKeys(preloadedSubflows.byId, "preloadedSubflows.byId");
+  assertNoForbiddenKeys(preloadedSubflows.byId, {
+    label: "preloadedSubflows.byId",
+    code: "FLOW_SCHEMA_INVALID",
+    shallow: true,
+  });
 
   const rawById = preloadedSubflows.byId;
   const entryKeys = Object.keys(rawById);
@@ -438,7 +423,11 @@ export function validatePreloadedSubflows(
         context: { workflowId: key },
       });
     }
-    assertNoForbiddenKeys(entry, `preloadedSubflows.byId["${key}"]`);
+    assertNoForbiddenKeys(entry, {
+      label: `preloadedSubflows.byId["${key}"]`,
+      code: "FLOW_SCHEMA_INVALID",
+      shallow: true,
+    });
     if (!isPlainObject(entry.flow) || (entry.trust !== "user" && entry.trust !== "platform")) {
       throw new FlowValidationError(
         `Preloaded subflow entry for "${key}" must provide a plain flow and trust ("user" | "platform")`,

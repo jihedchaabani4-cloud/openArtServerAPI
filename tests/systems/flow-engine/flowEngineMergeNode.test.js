@@ -853,5 +853,69 @@ describe("System 7: Flow Engine — core.merge@1 Multi-Input Merge Base Node", (
       assert.equal(deepRes.status, "failed");
       assert.equal(deepRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
     });
+
+    it("rejects expanded 7-key prototype blocklist (__defineGetter__, __lookupGetter__, __defineSetter__, __lookupSetter__) in mergeByFields paths and payloads", async () => {
+      const { engine } = createTestFlowEngine({ extraNodes: [emitListNode] });
+      const getterSetterKeys = [
+        "__defineGetter__",
+        "__lookupGetter__",
+        "__defineSetter__",
+        "__lookupSetter__",
+      ];
+
+      for (const badKey of getterSetterKeys) {
+        // 1. Forbidden key in combineByFields path
+        const pathRes = await engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              { id: "n0", type: "test.emit_list", typeVersion: 1, params: { items: [{ id: 1 }] } },
+              { id: "n1", type: "test.emit_list", typeVersion: 1, params: { items: [{ id: 1 }] } },
+              {
+                id: "n_m",
+                type: "core.merge",
+                typeVersion: 1,
+                params: {
+                  mode: "combine",
+                  combineBy: "combineByFields",
+                  mergeByFields: [{ field1: `meta.${badKey}`, field2: "id" }],
+                },
+              },
+            ],
+            connections: {
+              n0: { main: [[{ node: "n_m", type: "main", index: 0 }]] },
+              n1: { main: [[{ node: "n_m", type: "main", index: 1 }]] },
+            },
+          },
+          input: {},
+        });
+        assert.equal(pathRes.status, "failed", `mergeByFields path ${badKey} must fail`);
+        assert.equal(pathRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+
+        // 2. Forbidden key in incoming payload
+        const payload = {};
+        Object.defineProperty(payload, badKey, {
+          value: { bad: true },
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+        const payloadRes = await engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              { id: "n0", type: "test.emit_list", typeVersion: 1, params: { items: [{ nested: payload }] } },
+              { id: "n_m", type: "core.merge", typeVersion: 1, params: { mode: "append" } },
+            ],
+            connections: {
+              n0: { main: [[{ node: "n_m", type: "main", index: 0 }]] },
+            },
+          },
+          input: {},
+        });
+        assert.equal(payloadRes.status, "failed", `append payload ${badKey} must fail`);
+        assert.equal(payloadRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+      }
+    });
   });
 });

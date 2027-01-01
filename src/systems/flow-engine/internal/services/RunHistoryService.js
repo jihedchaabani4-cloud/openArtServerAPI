@@ -3,7 +3,7 @@
  */
 import { createLogger, parsePaginationParams } from "#shared";
 import { FlowEngineError, FlowInfrastructureError, FlowNotFoundError, FlowValidationError } from "../errors.js";
-import { FORBIDDEN_PROTOTYPE_KEYS } from "../schema/flowSchema.js";
+import { FORBIDDEN_PROTOTYPE_KEYS, setOwnProp } from "../schema/objectUtils.js";
 
 const logger = createLogger("flow-engine");
 export const MAX_FINAL_OUTPUT_BYTES = 65_536;
@@ -90,15 +90,6 @@ function sanitizeNodeSummary(summary = {}) {
     startedAt: summary.startedAt ?? null,
     finishedAt: summary.finishedAt ?? null,
   };
-}
-
-function setOwnProp(target, key, value) {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
 }
 
 function stripDisallowedKeys(value, seen = new WeakSet()) {

@@ -24,12 +24,12 @@ import {
   FlowValidationError,
   serializeFlowError,
 } from "../errors.js";
+import { setOwnProp } from "../schema/objectUtils.js";
 import {
   attachNodeIdToError,
   classifyNodeError,
   isRecoverableNodeError,
   isRetryableNodeError,
-  setOwnProp,
   sleepWithAbort,
 } from "./errorClassifier.js";
 import { extractPortsAndLineage, resolvePairedItemJson } from "./pairedItemResolver.js";

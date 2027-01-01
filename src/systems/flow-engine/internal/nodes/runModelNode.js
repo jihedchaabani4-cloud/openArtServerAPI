@@ -27,15 +27,17 @@ import { z } from "#shared";
 import { FlowExecutionError, FlowInfrastructureError, FlowValidationError } from "../errors.js";
 import { isSafePublicHttpUrl } from "./urlUtils.js";
 import {
+  MAX_OBJECT_DEPTH,
   PlainObjectSchema,
   isPlainObject,
   sanitizeValueRecursive,
   setOwnProp,
-} from "./objectUtils.js";
+} from "../schema/objectUtils.js";
 import {
   BASE_RESERVED_CONFIG_KEYS,
   assertModelActive,
   extractFirstMediaUrl,
+  extractTextOutput,
   filterConfigForModel,
   maybeMapModelValidationError,
   resolveModelSchema,
@@ -43,7 +45,7 @@ import {
 
 export const DEFAULT_RUN_MODEL_TIMEOUT_MS = 600_000;
 export const MAX_RUN_MODEL_PROMPT_BYTES = 16_384;
-export const MAX_RUN_MODEL_CONFIG_DEPTH = 20;
+export const MAX_RUN_MODEL_CONFIG_DEPTH = MAX_OBJECT_DEPTH;
 
 const RESERVED_CONFIG_KEYS = new Set(BASE_RESERVED_CONFIG_KEYS);
 const EXEMPT_TEXT_KEYS = new Set(["prompt", "negative_prompt", "system_prompt"]);
@@ -122,16 +124,6 @@ function inspectAndNormalizeNestedUrls(value, { pathLabel, keyImpliesUrl, modelI
     return out;
   }
   return value;
-}
-
-function extractTextOutput(res) {
-  if (typeof res === "string") return res;
-  if (res && typeof res === "object") {
-    if (typeof res.content === "string") return res.content;
-    if (typeof res.text === "string") return res.text;
-    if (typeof res.raw === "string") return res.raw;
-  }
-  return "";
 }
 
 export const runModelNode = {

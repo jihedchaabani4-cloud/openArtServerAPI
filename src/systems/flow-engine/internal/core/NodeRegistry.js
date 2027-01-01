@@ -4,21 +4,13 @@
 import { z } from "#shared";
 import { FlowInfrastructureError } from "../errors.js";
 import {
-  FORBIDDEN_PROTOTYPE_KEYS,
   MAX_RETRY_MAX_TRIES,
   MAX_RETRY_WAIT_MS,
   MIN_RETRY_MAX_TRIES,
 } from "../schema/flowSchema.js";
+import { FORBIDDEN_PROTOTYPE_KEYS, isPlainObject } from "../schema/objectUtils.js";
 
 const CANONICAL_NODE_NAME_RE = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/;
-
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
 
 const NodeRetryPolicySchema = z
   .object({

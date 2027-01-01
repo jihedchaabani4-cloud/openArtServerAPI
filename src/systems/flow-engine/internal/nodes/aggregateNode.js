@@ -14,151 +14,22 @@
  */
 import { z } from "#shared";
 import { FlowValidationError } from "../errors.js";
+import {
+  MAX_DOT_DEPTH,
+  MAX_OBJECT_DEPTH,
+  deleteByPath,
+  getByPath,
+  isPlainObject,
+  parseFieldPath,
+  sanitizeValueRecursive,
+  setByPath,
+} from "../schema/objectUtils.js";
 
 export const DEFAULT_AGGREGATE_TIMEOUT_MS = 5_000;
 export const MAX_AGGREGATE_ELEMENTS = 1_000;
 export const MAX_AGGREGATE_FIELDS = 50;
-export const MAX_AGGREGATE_DOT_DEPTH = 10;
-export const MAX_AGGREGATE_NESTING_DEPTH = 20;
-
-const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function setOwnProp(target, key, value) {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
-
-function assertSafeKey(key, nodeId) {
-  if (FORBIDDEN_KEYS.has(key)) {
-    throw new FlowValidationError(`Forbidden field key "${key}" in core.aggregate`, {
-      code: "FLOW_NODE_PARAMS_INVALID",
-      nodeId,
-    });
-  }
-}
-
-function parseFieldPath(rawPath, { disableDotNotation, nodeId, label }) {
-  if (disableDotNotation) {
-    if (FORBIDDEN_KEYS.has(rawPath)) {
-      throw new FlowValidationError(`Forbidden field key "${rawPath}" in core.aggregate ${label}`, {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-    return [rawPath];
-  }
-
-  const segments = rawPath.split(".");
-  if (segments.length > MAX_AGGREGATE_DOT_DEPTH) {
-    throw new FlowValidationError(
-      `Field path "${rawPath}" exceeds maximum dot-notation depth (${MAX_AGGREGATE_DOT_DEPTH})`,
-      { code: "FLOW_NODE_PARAMS_INVALID", nodeId }
-    );
-  }
-  for (const seg of segments) {
-    if (seg.length === 0) {
-      throw new FlowValidationError(`Invalid dot-notation field path "${rawPath}" in core.aggregate ${label}`, {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-    assertSafeKey(seg, nodeId);
-  }
-  return segments;
-}
-
-function sanitizeValueRecursive(value, nodeId, depth = 0) {
-  if (depth > MAX_AGGREGATE_NESTING_DEPTH) {
-    throw new FlowValidationError(
-      `core.aggregate value exceeds maximum nesting depth (${MAX_AGGREGATE_NESTING_DEPTH})`,
-      { code: "FLOW_NODE_PARAMS_INVALID", nodeId }
-    );
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeValueRecursive(item, nodeId, depth + 1));
-  }
-  if (isPlainObject(value)) {
-    for (const ownKey of Object.getOwnPropertyNames(value)) {
-      assertSafeKey(ownKey, nodeId);
-    }
-    const out = {};
-    for (const [k, v] of Object.entries(value)) {
-      assertSafeKey(k, nodeId);
-      setOwnProp(out, k, sanitizeValueRecursive(v, nodeId, depth + 1));
-    }
-    return out;
-  }
-  if (value !== null && typeof value === "object") {
-    for (const ownKey of Object.getOwnPropertyNames(value)) {
-      assertSafeKey(ownKey, nodeId);
-    }
-    try {
-      return structuredClone(value);
-    } catch {
-      throw new FlowValidationError("core.aggregate value is not cloneable", {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-  }
-  return value;
-}
-
-function getByPath(obj, segments) {
-  if (!isPlainObject(obj)) return undefined;
-  let cursor = obj;
-  for (const seg of segments) {
-    if (!isPlainObject(cursor) || !Object.prototype.hasOwnProperty.call(cursor, seg)) {
-      return undefined;
-    }
-    cursor = cursor[seg];
-  }
-  return cursor;
-}
-
-function setByPath(target, segments, value) {
-  let cursor = target;
-  for (let i = 0; i < segments.length - 1; i += 1) {
-    const seg = segments[i];
-    const existing = Object.prototype.hasOwnProperty.call(cursor, seg) ? cursor[seg] : undefined;
-    if (isPlainObject(existing)) {
-      cursor = existing;
-    } else {
-      const next = {};
-      setOwnProp(cursor, seg, next);
-      cursor = next;
-    }
-  }
-  setOwnProp(cursor, segments[segments.length - 1], value);
-}
-
-function deleteByPath(target, segments) {
-  if (!isPlainObject(target) || segments.length === 0) return;
-  let cursor = target;
-  for (let i = 0; i < segments.length - 1; i += 1) {
-    const seg = segments[i];
-    if (!isPlainObject(cursor) || !Object.prototype.hasOwnProperty.call(cursor, seg)) {
-      return;
-    }
-    cursor = cursor[seg];
-  }
-  const leaf = segments[segments.length - 1];
-  if (isPlainObject(cursor) && Object.prototype.hasOwnProperty.call(cursor, leaf)) {
-    delete cursor[leaf];
-  }
-}
+export const MAX_AGGREGATE_DOT_DEPTH = MAX_DOT_DEPTH;
+export const MAX_AGGREGATE_NESTING_DEPTH = MAX_OBJECT_DEPTH;
 
 function assertElementCap(count, nodeId) {
   if (count > MAX_AGGREGATE_ELEMENTS) {
@@ -283,7 +154,7 @@ export const aggregateNode = {
       const disableDotNotation = val.options.disableDotNotation;
       const checkPath = (rawPath, issuePath, label) => {
         try {
-          parseFieldPath(rawPath, { disableDotNotation, nodeId: null, label });
+          parseFieldPath(rawPath, { disableDotNotation, label: `core.aggregate ${label}` });
         } catch (err) {
           if (err instanceof FlowValidationError) {
             ctx.addIssue({ code: "custom", path: issuePath, message: err.message });
@@ -374,25 +245,20 @@ export const aggregateNode = {
     }
 
     const disableDotNotation = options.disableDotNotation;
+    const sanitizeOpts = { nodeId: ctx.nodeId, label: "core.aggregate" };
+    const parsePath = (rawPath, label) =>
+      parseFieldPath(rawPath, { disableDotNotation, nodeId: ctx.nodeId, label: `core.aggregate ${label}` });
 
     if (aggregate === "aggregateIndividualFields") {
       const output = {};
 
       for (const rule of fieldsToAggregate) {
-        const sourceSegments = parseFieldPath(rule.fieldToAggregate, {
-          disableDotNotation,
-          nodeId: ctx.nodeId,
-          label: "fieldToAggregate",
-        });
+        const sourceSegments = parsePath(rule.fieldToAggregate, "fieldToAggregate");
         const leafName = disableDotNotation
           ? rule.fieldToAggregate
           : sourceSegments[sourceSegments.length - 1];
         const targetSegments = rule.renameField
-          ? parseFieldPath(rule.outputFieldName, {
-              disableDotNotation,
-              nodeId: ctx.nodeId,
-              label: "outputFieldName",
-            })
+          ? parsePath(rule.outputFieldName, "outputFieldName")
           : [leafName];
 
         const collected = [];
@@ -418,13 +284,13 @@ export const aggregateNode = {
                 continue;
               }
               assertElementCap(collected.length + 1, ctx.nodeId);
-              collected.push(sanitizeValueRecursive(el, ctx.nodeId, 0));
+              collected.push(sanitizeValueRecursive(el, sanitizeOpts));
             }
             continue;
           }
 
           assertElementCap(collected.length + 1, ctx.nodeId);
-          collected.push(sanitizeValueRecursive(val, ctx.nodeId, 0));
+          collected.push(sanitizeValueRecursive(val, sanitizeOpts));
         }
 
         setByPath(output, targetSegments, collected);
@@ -440,42 +306,29 @@ export const aggregateNode = {
     // aggregate === "aggregateAllItemData"
     assertElementCap(incoming.length, ctx.nodeId);
 
-    const destSegments = parseFieldPath(destinationFieldName, {
-      disableDotNotation,
-      nodeId: ctx.nodeId,
-      label: "destinationFieldName",
-    });
-
+    const destSegments = parsePath(destinationFieldName, "destinationFieldName");
     const includeSegmentList =
-      include === "specifiedFields"
-        ? (fieldsToInclude || []).map((p) =>
-            parseFieldPath(p, { disableDotNotation, nodeId: ctx.nodeId, label: "fieldsToInclude" })
-          )
-        : [];
+      include === "specifiedFields" ? (fieldsToInclude || []).map((p) => parsePath(p, "fieldsToInclude")) : [];
     const excludeSegmentList =
-      include === "allFieldsExcept"
-        ? (fieldsToExclude || []).map((p) =>
-            parseFieldPath(p, { disableDotNotation, nodeId: ctx.nodeId, label: "fieldsToExclude" })
-          )
-        : [];
+      include === "allFieldsExcept" ? (fieldsToExclude || []).map((p) => parsePath(p, "fieldsToExclude")) : [];
 
     const mapped = incoming.map((item) => {
       const json = item?.json;
       if (include === "allFields") {
-        return isPlainObject(json) ? sanitizeValueRecursive(json, ctx.nodeId, 0) : {};
+        return isPlainObject(json) ? sanitizeValueRecursive(json, sanitizeOpts) : {};
       }
       if (include === "specifiedFields") {
         const entry = {};
         for (const incSegments of includeSegmentList) {
           const val = getByPath(json, incSegments);
           if (val !== undefined) {
-            setByPath(entry, incSegments, sanitizeValueRecursive(val, ctx.nodeId, 0));
+            setByPath(entry, incSegments, sanitizeValueRecursive(val, sanitizeOpts));
           }
         }
         return entry;
       }
       // allFieldsExcept
-      const entry = isPlainObject(json) ? sanitizeValueRecursive(json, ctx.nodeId, 0) : {};
+      const entry = isPlainObject(json) ? sanitizeValueRecursive(json, sanitizeOpts) : {};
       for (const excSegments of excludeSegmentList) {
         deleteByPath(entry, excSegments);
       }

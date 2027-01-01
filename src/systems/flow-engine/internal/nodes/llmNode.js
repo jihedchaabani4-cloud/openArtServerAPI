@@ -8,52 +8,11 @@
  * Safety-neutral in V1.
  */
 import { z } from "#shared";
-import { FlowInfrastructureError, FlowValidationError } from "../errors.js";
+import { FlowInfrastructureError } from "../errors.js";
+import { extractTextOutput, maybeMapModelValidationError } from "./modelNodeUtils.js";
 
 export const DEFAULT_LLM_MODEL = "gemini-3.1-flash-lite";
 export const DEFAULT_LLM_TIMEOUT_MS = 60_000;
-
-function extractTextOutput(res) {
-  if (typeof res === "string") return res;
-  if (res && typeof res === "object") {
-    if (typeof res.content === "string") return res.content;
-    if (typeof res.text === "string") return res.text;
-    if (typeof res.raw === "string") return res.raw;
-  }
-  return "";
-}
-
-function normalizeModelValidationError(err, modelId, nodeId) {
-  if (err instanceof FlowValidationError) {
-    return err;
-  }
-  const message = err instanceof Error && err.message ? err.message : `Invalid LLM model "${modelId}"`;
-  if (err?.code === "MODEL_DOMAIN_MISMATCH") {
-    return new FlowValidationError(message, {
-      code: "FLOW_MODEL_DOMAIN_MISMATCH",
-      statusCode: 400,
-      nodeId,
-      context: { modelId },
-      cause: err,
-    });
-  }
-  if (err?.statusCode === 404 || err?.name === "ModelsNotFoundError") {
-    return new FlowValidationError(message, {
-      code: "FLOW_MODEL_NOT_FOUND",
-      statusCode: 404,
-      nodeId,
-      context: { modelId },
-      cause: err,
-    });
-  }
-  return new FlowValidationError(message, {
-    code: "FLOW_MODEL_INVALID",
-    statusCode: 400,
-    nodeId,
-    context: { modelId },
-    cause: err,
-  });
-}
 
 export const llmNode = {
   defaultTimeoutMs: DEFAULT_LLM_TIMEOUT_MS,
@@ -132,7 +91,12 @@ export const llmNode = {
           allowedDomains: ["llm"],
         });
       } catch (err) {
-        throw normalizeModelValidationError(err, model, ctx.nodeId);
+        throw maybeMapModelValidationError(err, model, ctx.nodeId, {
+          nodeType: "ai.llm",
+          label: "LLM",
+          validationCode: "FLOW_MODEL_INVALID",
+          fallbackToInvalid: true,
+        });
       }
     }
 

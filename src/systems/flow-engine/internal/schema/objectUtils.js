@@ -58,51 +58,68 @@ export function assertSafeKey(
   }
 }
 
-export function findForbiddenKeyOrDepth(
+function inspectForbiddenKeyOrDepth(
   value,
   { maxDepth = null, plainOnly = false, shallow = false } = {},
   depth = 0,
-  visited = new Set()
+  stack = new Set(),
+  completed = maxDepth === null ? new Set() : null
 ) {
-  if (maxDepth !== null && depth > maxDepth) return `exceeds maximum nesting depth of ${maxDepth}`;
+  if (maxDepth !== null && depth > maxDepth) {
+    return { message: `exceeds maximum nesting depth of ${maxDepth}`, key: null };
+  }
   if (value === null || typeof value !== "object") return null;
-  if (visited.has(value)) return plainOnly ? "contains a circular reference" : null;
-  visited.add(value);
+  if (stack.has(value)) {
+    return plainOnly ? { message: "contains a circular reference", key: null } : null;
+  }
+  if (completed?.has(value)) return null;
+  stack.add(value);
 
   try {
     if (plainOnly && !Array.isArray(value) && !isPlainObject(value)) {
-      return "must contain only plain JSON objects and primitives";
+      return { message: "must contain only plain JSON objects and primitives", key: null };
     }
     for (const ownKey of Object.getOwnPropertyNames(value)) {
       if (FORBIDDEN_PROTOTYPE_KEYS.has(ownKey)) {
-        return `contains forbidden prototype key "${ownKey}"`;
+        return { message: `contains forbidden prototype key "${ownKey}"`, key: ownKey };
       }
     }
     if (shallow) return null;
 
     if (Array.isArray(value)) {
       for (const item of value) {
-        const err = findForbiddenKeyOrDepth(item, { maxDepth, plainOnly }, depth + 1, visited);
+        const err = inspectForbiddenKeyOrDepth(item, { maxDepth, plainOnly }, depth + 1, stack, completed);
         if (err) return err;
       }
     } else if (isPlainObject(value)) {
       for (const ownKey of Object.getOwnPropertyNames(value)) {
-        const err = findForbiddenKeyOrDepth(value[ownKey], { maxDepth, plainOnly }, depth + 1, visited);
+        const err = inspectForbiddenKeyOrDepth(value[ownKey], { maxDepth, plainOnly }, depth + 1, stack, completed);
         if (err) return err;
       }
     }
+    completed?.add(value);
     return null;
   } finally {
-    if (maxDepth !== null) visited.delete(value);
+    stack.delete(value);
   }
+}
+
+export function findForbiddenKeyOrDepth(value, opts = {}) {
+  return inspectForbiddenKeyOrDepth(value, opts)?.message ?? null;
 }
 
 export function assertNoForbiddenKeys(
   value,
   { nodeId = null, label = "parameter", maxDepth = null, plainOnly = false, shallow = false, code = "FLOW_NODE_PARAMS_INVALID" } = {}
 ) {
-  const err = findForbiddenKeyOrDepth(value, { maxDepth, plainOnly, shallow });
-  if (err) throw new FlowValidationError(`${label} ${err}`, { code, nodeId });
+  const res = inspectForbiddenKeyOrDepth(value, { maxDepth, plainOnly, shallow });
+  if (res) {
+    throw new FlowValidationError(`${label} ${res.message}`, {
+      code,
+      nodeId,
+      ...(res.key ? { context: { key: res.key } } : {}),
+    });
+  }
 }
 
 export function sanitizeValueRecursive(
@@ -206,6 +223,7 @@ export function getByPath(
 }
 
 export function setByPath(target, segments, value) {
+  if (segments.length === 0) return;
   let cursor = target;
   for (let i = 0; i < segments.length - 1; i += 1) {
     const seg = segments[i];

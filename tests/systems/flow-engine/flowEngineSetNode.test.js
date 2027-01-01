@@ -714,6 +714,66 @@ describe("System 7: Flow Engine — core.set@1 Edit Fields (Set) Base Node", () 
         });
         assert.equal(rawRes.status, "failed", `raw JSON ${badKey} must fail`);
         assert.equal(rawRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+
+        // 4. Manual assignment value containing forbidden prototype key
+        const valObj = {};
+        Object.defineProperty(valObj, badKey, {
+          value: 1,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+        const assignValRes = await engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_set",
+                type: "core.set",
+                typeVersion: 1,
+                params: {
+                  mode: "manual",
+                  assignments: [{ name: "ok", value: valObj }],
+                },
+              },
+            ],
+            connections: {},
+          },
+          input: {},
+        });
+        assert.equal(assignValRes.status, "failed", `manual assignment value ${badKey} must fail`);
+        assert.equal(assignValRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+
+        // 5. includeOtherFields: true strips forbidden incoming top-level keys without copying them
+        const incomingWithBadKey = { keep: "yes" };
+        Object.defineProperty(incomingWithBadKey, badKey, {
+          value: "evil",
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+        const incOtherRes = await engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_set",
+                type: "core.set",
+                typeVersion: 1,
+                params: {
+                  mode: "manual",
+                  includeOtherFields: true,
+                  assignments: [{ name: "added", value: 1 }],
+                },
+              },
+            ],
+            connections: {},
+          },
+          input: incomingWithBadKey,
+        });
+        assert.equal(incOtherRes.status, "completed");
+        assert.deepEqual(incOtherRes.finalOutput.n_set, { keep: "yes", added: 1 });
+        assert.equal(Object.prototype.hasOwnProperty.call(incOtherRes.finalOutput.n_set, badKey), false);
       }
     });
   });

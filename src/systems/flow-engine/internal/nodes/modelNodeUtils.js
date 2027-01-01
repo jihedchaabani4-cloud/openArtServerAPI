@@ -74,7 +74,11 @@ export function maybeMapModelValidationError(
   const fallback = () =>
     fallbackToInvalid
       ? new FlowValidationError(
-          err instanceof Error && err.message ? err.message : `Invalid ${label} "${modelId}"`,
+          err instanceof Error && err.message
+            ? err.message
+            : label === "Model"
+              ? `Invalid model "${modelId}"`
+              : `Invalid ${label} model "${modelId}"`,
           { code: "FLOW_MODEL_INVALID", statusCode: 400, nodeId, context: { modelId }, cause: err }
         )
       : null;

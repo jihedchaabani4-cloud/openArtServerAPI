@@ -256,7 +256,11 @@ export const removeDuplicatesNode = Object.freeze({
       } else if (compare === "selectedFields") {
         const subset = {};
         for (const segs of compiledPaths) {
-          const value = getByPath(clonedJson, segs, { allowNonPlain: true, notFound: NOT_FOUND });
+          const value = getByPath(clonedJson, segs, {
+            allowArrays: true,
+            allowNonPlain: true,
+            notFound: NOT_FOUND,
+          });
           if (value !== NOT_FOUND) {
             setByPath(subset, segs, structuredClone(value));
           }

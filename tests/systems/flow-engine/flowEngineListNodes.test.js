@@ -355,6 +355,34 @@ describe("System 7: Flow Engine — List Base Nodes (core.sort@1, core.limit@1, 
       [1, 3]
     );
 
+    // selectedFields supports array-indexed dot paths (e.g. "tags.0") without silently dropping distinct items
+    const arrayIndexRun = await engine.runFlow({
+      userId: "u-dedup",
+      input: {
+        items: [
+          { id: 1, tags: ["alpha", "x"] },
+          { id: 2, tags: ["alpha", "y"] },
+          { id: 3, tags: ["beta", "x"] },
+        ],
+      },
+      flow: makePipeline([
+        {
+          id: "d_arr",
+          type: "core.remove_duplicates",
+          typeVersion: 1,
+          params: {
+            compare: "selectedFields",
+            fieldsToCompare: ["tags.0"],
+          },
+        },
+      ]),
+    });
+    assert.equal(arrayIndexRun.status, "completed");
+    assert.deepEqual(
+      arrayIndexRun.finalOutput.agg.result.map((r) => r.id),
+      [1, 3]
+    );
+
     // Validation & prototype-key rejections
     for (const badParams of [
       { compare: "selectedFields" },

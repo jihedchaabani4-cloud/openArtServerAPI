@@ -5,8 +5,6 @@ import { z } from "#shared";
 import { FlowValidationError } from "../errors.js";
 import { FORBIDDEN_PROTOTYPE_KEYS } from "./objectUtils.js";
 
-export { FORBIDDEN_PROTOTYPE_KEYS };
-
 export const MAX_FLOW_NODES = 50;
 export const MAX_TIMEOUT_SECONDS = 1800;
 export const MAX_PRELOADED_SUBFLOWS = 20;

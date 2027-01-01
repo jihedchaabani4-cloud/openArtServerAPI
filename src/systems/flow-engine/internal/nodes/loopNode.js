@@ -15,7 +15,8 @@
  *     parent shared 200-step budget, and monotonic run deadline (no `defaultTimeoutMs`).
  */
 import { z } from "#shared";
-import { FORBIDDEN_PROTOTYPE_KEYS, MAX_SUBFLOW_OUTPUT_ITEMS } from "../schema/flowSchema.js";
+import { MAX_SUBFLOW_OUTPUT_ITEMS } from "../schema/flowSchema.js";
+import { FORBIDDEN_PROTOTYPE_KEYS } from "../schema/objectUtils.js";
 import { collectParamExpressions, resolveNodeParams } from "../schema/expressionResolver.js";
 import { FlowExecutionError, FlowValidationError } from "../errors.js";
 import {

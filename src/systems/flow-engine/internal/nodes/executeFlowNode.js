@@ -10,7 +10,8 @@
  *   - Intentionally omits `defaultTimeoutMs` so AI/media sub-flows inherit parent budget & child timeoutSeconds.
  */
 import { z } from "#shared";
-import { FORBIDDEN_PROTOTYPE_KEYS, MAX_SUBFLOW_OUTPUT_ITEMS } from "../schema/flowSchema.js";
+import { MAX_SUBFLOW_OUTPUT_ITEMS } from "../schema/flowSchema.js";
+import { FORBIDDEN_PROTOTYPE_KEYS } from "../schema/objectUtils.js";
 import { FlowExecutionError, FlowValidationError } from "../errors.js";
 import {
   MAX_WORKFLOW_INPUTS_DEPTH,

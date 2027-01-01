@@ -5,7 +5,7 @@
  */
 import { FlowValidationError } from "../errors.js";
 
-export const STRICT_ISO_UTC_RE =
+const STRICT_ISO_UTC_RE =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|\+00:00)$/;
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

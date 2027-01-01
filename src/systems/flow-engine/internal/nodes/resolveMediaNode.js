@@ -19,7 +19,7 @@ import {
 } from "../errors.js";
 import {
   FORBIDDEN_PROTOTYPE_KEYS,
-  PlainObjectSchema,
+  isPlainObject,
   setOwnProp,
 } from "../schema/objectUtils.js";
 
@@ -78,31 +78,41 @@ const SLOT_VALUE_SCHEMA = z.union([
     .max(MAX_SLOT_LIST_ITEMS, `At most ${MAX_SLOT_LIST_ITEMS} items are allowed per slot list`),
 ]);
 
-const SLOTS_INPUT_SCHEMA = PlainObjectSchema.superRefine((val, ctx) => {
-  const ownKeys = Object.getOwnPropertyNames(val);
-  if (ownKeys.length > MAX_RESOLVE_SLOTS) {
-    ctx.addIssue({ code: "custom", message: `At most ${MAX_RESOLVE_SLOTS} slots are allowed` });
-  }
-  for (const key of ownKeys) {
-    const trimmed = key.trim();
-    if (FORBIDDEN_PROTOTYPE_KEYS.has(key) || FORBIDDEN_PROTOTYPE_KEYS.has(trimmed)) {
-      ctx.addIssue({ code: "custom", path: [key], message: `Slot key "${key}" is forbidden` });
-    } else if (trimmed.length === 0) {
-      ctx.addIssue({ code: "custom", path: [key], message: "Slot name must be non-empty" });
-    } else {
-      const entryRes = SLOT_VALUE_SCHEMA.safeParse(val[key]);
-      if (!entryRes.success) {
-        for (const issue of entryRes.error.issues) ctx.addIssue({ ...issue, path: [key, ...issue.path] });
+const SLOTS_INPUT_SCHEMA = z
+  .unknown()
+  .optional()
+  .transform((val, ctx) => {
+    if (val === null || val === undefined) return {};
+    if (!isPlainObject(val)) {
+      ctx.addIssue({ code: "custom", message: "Expected a plain JSON object" });
+      return z.NEVER;
+    }
+    const ownKeys = Object.getOwnPropertyNames(val);
+    let hasError = false;
+    if (ownKeys.length > MAX_RESOLVE_SLOTS) {
+      ctx.addIssue({ code: "custom", message: `At most ${MAX_RESOLVE_SLOTS} slots are allowed` });
+      hasError = true;
+    }
+    const out = {};
+    for (const key of ownKeys) {
+      const trimmed = key.trim();
+      if (FORBIDDEN_PROTOTYPE_KEYS.has(key) || FORBIDDEN_PROTOTYPE_KEYS.has(trimmed)) {
+        ctx.addIssue({ code: "custom", path: [key], message: `Slot key "${key}" is forbidden` });
+        hasError = true;
+      } else if (trimmed.length === 0) {
+        ctx.addIssue({ code: "custom", path: [key], message: "Slot name must be non-empty" });
+        hasError = true;
+      } else {
+        const entryRes = SLOT_VALUE_SCHEMA.safeParse(val[key]);
+        if (!entryRes.success) {
+          hasError = true;
+          for (const issue of entryRes.error.issues) ctx.addIssue({ ...issue, path: [key, ...issue.path] });
+        } else {
+          setOwnProp(out, trimmed, entryRes.data);
+        }
       }
     }
-  }
-})
-  .nullish()
-  .transform((val) => {
-    if (!val || typeof val !== "object") return {};
-    const out = {};
-    for (const [key, entry] of Object.entries(val)) setOwnProp(out, key.trim(), SLOT_VALUE_SCHEMA.parse(entry));
-    return out;
+    return hasError ? z.NEVER : out;
   });
 
 function isCompletedHttpMediaRecord(record) {

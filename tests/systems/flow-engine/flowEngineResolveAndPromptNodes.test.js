@@ -169,6 +169,8 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
         "__lookupGetter__",
         "__defineSetter__",
         "__lookupSetter__",
+        " __proto__ ",
+        " __defineGetter__ ",
       ]) {
         const slots = {};
         Object.defineProperty(slots, badKey, {
@@ -183,6 +185,16 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
           flow: makeResolveFlow({ slots }),
         });
         assert.equal(badRes.status, "failed", `slot key "${badKey}" must be rejected`);
+        assert.equal(badRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+      }
+
+      for (const nonPlainSlots of [[], "str", 123]) {
+        const badRes = await engine.runFlow({
+          userId: "u-res",
+          allowSystemNodes: true,
+          flow: makeResolveFlow({ slots: nonPlainSlots }),
+        });
+        assert.equal(badRes.status, "failed", `non-plain slots ${JSON.stringify(nonPlainSlots)} must be rejected`);
         assert.equal(badRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
       }
     });

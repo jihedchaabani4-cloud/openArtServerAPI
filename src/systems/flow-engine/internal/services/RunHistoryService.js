@@ -8,16 +8,30 @@ import { FORBIDDEN_PROTOTYPE_KEYS, setOwnProp } from "../schema/objectUtils.js";
 const logger = createLogger("flow-engine");
 export const MAX_FINAL_OUTPUT_BYTES = 65_536;
 const TERMINAL_STATUSES = new Set(["completed", "failed"]);
-const DISALLOWED_PERSISTED_KEYS = new Set([
-  "$trigger",
-  "prompt",
-  "systemPrompt",
-  "systemInstruction",
-  "input",
-  "inputs",
-  "params",
-  "rawPayload",
-]);
+const STRIPPED_INTERNAL_OUTPUT_KEYS = new Set(["$trigger", "$json", "$node", "$input"]);
+const DEFAULT_FINISH_RETRY_DELAYS_MS = Object.freeze([200, 600]);
+
+function isTransientFinishError(err) {
+  if (!err || typeof err !== "object") return true;
+  if (err.retryable === false) return false;
+  const pgCode = typeof err.code === "string" ? err.code : "";
+  if (/^(22|23|42)/.test(pgCode)) return false;
+  const status = err.statusCode ?? err.status ?? err.response?.status ?? null;
+  if (typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+    return false;
+  }
+  return true;
+}
+
+function sleepJittered(baseMs) {
+  if (!Number.isFinite(baseMs) || baseMs <= 0) return Promise.resolve();
+  const jitterFactor = 0.8 + Math.random() * 0.4;
+  const delay = Math.max(1, Math.round(baseMs * jitterFactor));
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, delay);
+    timer.unref?.();
+  });
+}
 
 function wrapRepositoryError(err, message, code) {
   if (err instanceof FlowEngineError) {
@@ -125,7 +139,7 @@ function stripDisallowedKeys(value, seen = new WeakSet()) {
 
     const out = {};
     for (const [key, child] of Object.entries(value)) {
-      if (DISALLOWED_PERSISTED_KEYS.has(key) || FORBIDDEN_PROTOTYPE_KEYS.has(key)) continue;
+      if (STRIPPED_INTERNAL_OUTPUT_KEYS.has(key) || FORBIDDEN_PROTOTYPE_KEYS.has(key)) continue;
       setOwnProp(out, key, stripDisallowedKeys(child, seen));
     }
     return out;
@@ -192,8 +206,11 @@ export function normalizeRunRowToSummary(row) {
 }
 
 export class RunHistoryService {
-  constructor({ repository = null } = {}) {
+  constructor({ repository = null, finishRetryDelaysMs = DEFAULT_FINISH_RETRY_DELAYS_MS } = {}) {
     this._repo = repository;
+    this._finishRetryDelaysMs = Array.isArray(finishRetryDelaysMs)
+      ? finishRetryDelaysMs
+      : DEFAULT_FINISH_RETRY_DELAYS_MS;
   }
 
   assertConfigured() {
@@ -244,16 +261,6 @@ export class RunHistoryService {
 
   // --- Update ---
 
-  async finishNode({ runId, nodeId, status, cost = 0, error = null, startedAt = null, finishedAt = null }) {
-    const repo = this._requireRepository();
-    await repo.updateNodeSummary({
-      runId,
-      nodeId,
-      summary: sanitizeNodeSummary({ status, cost, error, startedAt, finishedAt }),
-    });
-    return { persisted: true };
-  }
-
   async finishRun({
     runId,
     status,
@@ -265,7 +272,7 @@ export class RunHistoryService {
     clearIdempotencyKey = false,
   }) {
     const repo = this._requireRepository();
-    const updated = await repo.finalizeRun({
+    const payload = {
       runId,
       status,
       finalOutput: sanitizeAndCapFinalOutput(finalOutput),
@@ -274,12 +281,30 @@ export class RunHistoryService {
       errorSummary: sanitizeErrorSummary(errorSummary),
       finishedAt,
       clearIdempotencyKey: clearIdempotencyKey === true,
-    });
-    if (!updated) {
-      logger.error({ runId, status }, "FLOW_HISTORY_FINISH_RUN_NOT_UPDATED");
-      return { persisted: false };
+    };
+
+    const maxRetries = this._finishRetryDelaysMs.length;
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      try {
+        const updated = await repo.finalizeRun(payload);
+        if (!updated) {
+          logger.error({ runId, status }, "FLOW_HISTORY_FINISH_RUN_NOT_UPDATED");
+          return { persisted: false };
+        }
+        return { persisted: true };
+      } catch (err) {
+        if (attempt < maxRetries && isTransientFinishError(err)) {
+          logger.warn(
+            { runId, status, attempt: attempt + 1, maxAttempts: maxRetries + 1, err },
+            "FLOW_HISTORY_FINISH_RUN_RETRY"
+          );
+          await sleepJittered(this._finishRetryDelaysMs[attempt]);
+          continue;
+        }
+        throw err;
+      }
     }
-    return { persisted: true };
+    return { persisted: false };
   }
 
   async markPendingFailedBestEffort({ runId, errorSummary, finishedAt, clearIdempotencyKey = true }) {
@@ -298,6 +323,72 @@ export class RunHistoryService {
     } catch (err) {
       logger.warn({ runId, err }, "FLOW_HISTORY_COMPENSATION_FAILED");
       return { persisted: false };
+    }
+  }
+
+  supportsPerRunStuckSweep() {
+    return Boolean(
+      typeof this._repo?.findStuckRunningRunIds === "function" &&
+      typeof this._repo?.markStuckRunById === "function"
+    );
+  }
+
+  async findStuckRunningRunIds({ cutoffIso, limit = 100 }) {
+    const repo = this._requireRepository();
+    try {
+      const ids = await repo.findStuckRunningRunIds({ cutoffIso, limit });
+      return Array.isArray(ids) ? ids : [];
+    } catch (err) {
+      throw wrapRepositoryError(err, "Failed to find stuck running flow runs", "FLOW_HISTORY_SWEEP_FAILED");
+    }
+  }
+
+  async markStuckRunById({ runId, cutoffIso, finishedAt, errorSummary }) {
+    const repo = this._requireRepository();
+    try {
+      return Boolean(
+        await repo.markStuckRunById({
+          runId,
+          cutoffIso,
+          finishedAt,
+          errorSummary: sanitizeErrorSummary(errorSummary),
+        })
+      );
+    } catch (err) {
+      throw wrapRepositoryError(err, "Failed to mark stuck flow run as failed", "FLOW_HISTORY_SWEEP_FAILED");
+    }
+  }
+
+  supportsPendingZombieSweep() {
+    return Boolean(
+      typeof this._repo?.findStuckPendingRuns === "function" &&
+      typeof this._repo?.markStuckPendingById === "function"
+    );
+  }
+
+  async findStuckPendingRuns({ cutoffIso, limit = 100 }) {
+    const repo = this._requireRepository();
+    try {
+      const rows = await repo.findStuckPendingRuns({ cutoffIso, limit });
+      return Array.isArray(rows) ? rows : [];
+    } catch (err) {
+      throw wrapRepositoryError(err, "Failed to find stuck pending flow runs", "FLOW_HISTORY_SWEEP_FAILED");
+    }
+  }
+
+  async markStuckPendingById({ runId, cutoffIso, finishedAt, errorSummary }) {
+    const repo = this._requireRepository();
+    try {
+      return Boolean(
+        await repo.markStuckPendingById({
+          runId,
+          cutoffIso,
+          finishedAt,
+          errorSummary: sanitizeErrorSummary(errorSummary),
+        })
+      );
+    } catch (err) {
+      throw wrapRepositoryError(err, "Failed to mark stuck pending flow run as failed", "FLOW_HISTORY_SWEEP_FAILED");
     }
   }
 
@@ -440,16 +531,6 @@ export class RunHistoryService {
           return { persisted: true };
         } catch (err) {
           logger.error({ runId, userId, err }, "FLOW_HISTORY_START_RUN_FAILED");
-          return { persisted: false };
-        }
-      },
-
-      async finishNode(args) {
-        if (!self._repo) return { persisted: false };
-        try {
-          return await self.finishNode(args);
-        } catch (err) {
-          logger.error({ runId: args?.runId, nodeId: args?.nodeId, err }, "FLOW_HISTORY_FINISH_NODE_FAILED");
           return { persisted: false };
         }
       },

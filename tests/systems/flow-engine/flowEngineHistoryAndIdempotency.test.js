@@ -493,15 +493,14 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
       }
     });
 
-    it("strips all disallowed prompt/input keys from persisted final_output and never persists intermediate payloads", async () => {
+    it("preserves legitimate terminal domain keys (prompt, input, params) while stripping internal $trigger/$json/$node/$input, prototype keys, and intermediate payloads (H6)", async () => {
       const { engine, queue, history } = createTestFlowEngine({
         extraNodes: [
           {
             description: {
-              name: "test.leaky",
+              name: "test.terminal_dto",
               version: 1,
-              visibility: "public",
-              displayName: "Leaky Payload Node",
+              displayName: "Terminal DTO Node",
             },
             paramsSchema: {
               safeParse(v) {
@@ -509,31 +508,24 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
               },
             },
             async execute() {
-              return {
-                kind: "output",
-                outputs: [
-                  [
-                    {
-                      json: {
-                        text: "safe-terminal-text",
-                        $trigger: { leaked: true },
-                        prompt: "SECRET_PROMPT_TEXT",
-                        systemPrompt: "SECRET_SYSTEM_PROMPT",
-                        systemInstruction: "SECRET_SYSTEM_INSTRUCTION",
-                        input: "SECRET_INPUT",
-                        inputs: { a: "SECRET_INPUTS" },
-                        params: { p: "SECRET_PARAMS" },
-                        rawPayload: { raw: "SECRET_RAW" },
-                        nested: {
-                          ok: true,
-                          prompt: "NESTED_SECRET_PROMPT",
-                          rawPayload: "NESTED_RAW",
-                        },
-                      },
-                    },
-                  ],
-                ],
+              const out = JSON.parse(
+                '{"__proto__":{"polluted":true},"constructor":"bad","prototype":"bad","__defineGetter__":"bad","__lookupGetter__":"bad","__defineSetter__":"bad","__lookupSetter__":"bad"}'
+              );
+              out.text = "safe-terminal-text";
+              out.$trigger = { leaked: "INTERNAL_TRIGGER_LEAK" };
+              out.$json = { leaked: "INTERNAL_JSON_LEAK" };
+              out.$node = { leaked: "INTERNAL_NODE_LEAK" };
+              out.$input = { leaked: "INTERNAL_INPUT_LEAK" };
+              out.prompt = "A serene sunset over mountains";
+              out.systemPrompt = "You are helpful";
+              out.input = { aspect_ratio: "16:9" };
+              out.params = { steps: 20 };
+              out.nested = {
+                ok: true,
+                prompt: "nested-prompt-ok",
+                $trigger: "NESTED_TRIGGER_LEAK",
               };
+              return { kind: "output", outputs: [[{ json: out }]] };
             },
           },
         ],
@@ -546,7 +538,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
           settings: { timeoutSeconds: 60 },
           nodes: [
             { id: "n_mid", type: "core.text", typeVersion: 1, params: { text: "MID_ONLY_{{ $trigger.k }}" } },
-            { id: "n_end", type: "test.leaky", typeVersion: 1, params: {} },
+            { id: "n_end", type: "test.terminal_dto", typeVersion: 1, params: {} },
           ],
           connections: {
             n_mid: { main: [[{ node: "n_end", type: "main", index: 0 }]] },
@@ -565,25 +557,57 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         for (const forbidden of [
           "TRIGGER_SECRET_K",
           "MID_ONLY_",
-          "SECRET_PROMPT_TEXT",
-          "SECRET_SYSTEM_PROMPT",
-          "SECRET_SYSTEM_INSTRUCTION",
-          "SECRET_INPUT",
-          "SECRET_INPUTS",
-          "SECRET_PARAMS",
-          "SECRET_RAW",
-          "NESTED_SECRET_PROMPT",
-          "NESTED_RAW",
+          "INTERNAL_TRIGGER_LEAK",
+          "INTERNAL_JSON_LEAK",
+          "INTERNAL_NODE_LEAK",
+          "INTERNAL_INPUT_LEAK",
+          "NESTED_TRIGGER_LEAK",
         ]) {
           assert.equal(serializedRow.includes(forbidden), false, `Persisted row must not contain "${forbidden}"`);
+        }
+
+        for (const protoKey of [
+          "__proto__",
+          "constructor",
+          "prototype",
+          "__defineGetter__",
+          "__lookupGetter__",
+          "__defineSetter__",
+          "__lookupSetter__",
+        ]) {
+          assert.equal(Object.prototype.hasOwnProperty.call(rawRow.final_output.n_end, protoKey), false);
         }
 
         assert.deepEqual(rawRow.final_output, {
           n_end: {
             text: "safe-terminal-text",
-            nested: { ok: true },
+            prompt: "A serene sunset over mountains",
+            systemPrompt: "You are helpful",
+            input: { aspect_ratio: "16:9" },
+            params: { steps: 20 },
+            nested: { ok: true, prompt: "nested-prompt-ok" },
           },
         });
+
+        // Also verify core.prepare_prompt@1 terminal prompt survives 1:1 in getRun()
+        const prepAccepted = await engine.addJob({
+          userId: "u-strip",
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_prep",
+                type: "core.prepare_prompt",
+                typeVersion: 1,
+                params: { prompt: "Cinematic portrait in rain" },
+              },
+            ],
+            connections: {},
+          },
+        });
+        await queue.drain();
+        const prepRun = await engine.getRun({ userId: "u-strip", runId: prepAccepted.runId });
+        assert.equal(prepRun.finalOutput.n_prep.prompt, "Cinematic portrait in rain");
       } finally {
         await worker.stop();
       }
@@ -596,12 +620,11 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
             description: {
               name: "test.shared_ref",
               version: 1,
-              visibility: "public",
               displayName: "Shared Ref Node",
             },
             paramsSchema: { safeParse: (v) => ({ success: true, data: v || {} }) },
             async execute() {
-              const meta = { tag: "shared-v1", prompt: "STRIP_ME" };
+              const meta = { tag: "shared-v1", $trigger: "STRIP_ME" };
               const cyclic = { label: "cycle-root" };
               cyclic.self = cyclic;
               const payload = JSON.parse('{"__proto__":{"polluted":true},"safe":"ok"}');
@@ -644,13 +667,46 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
       }
     });
 
-    it("swallows finalizeRun DB failures, keeps short-TTL zero-output Redis fallback, and degrades getStatus cleanly even when DB row stays stale-running", async () => {
-      const { engine, queue, activeRuns, history } = createTestFlowEngine();
-      const worker = await engine.consumeJobs();
+    it("retries transient finalizeRun failures 3 times, reconciles 3600s terminal fallback via sweepNow, and never retries permanent DB errors (H7)", async () => {
+      const { engine, clock, queue, activeRuns, history } = createTestFlowEngine();
+      const worker = await engine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: false });
 
       try {
-        // Inject failure ONLY on finalizeRun so insertRun, markRunning, and updateNodeSummary succeed!
-        history.setFailOnOperation("finalizeRun", new Error("Simulated Postgres connection reset on finalizeRun"));
+        // 1. One-shot transient DB blip recovers automatically on attempt 2 with full finalOutput persisted
+        history.resetOpCounts();
+        history.setFailOnOperation("finalizeRun", new Error("One-shot Postgres connection reset"));
+        const blipRun = await engine.addJob({
+          userId: "u-blip",
+          flow: makeTextFlow("RECOVERED_FULL_OUTPUT", "n_blip"),
+        });
+        await queue.drain();
+
+        assert.equal(history.getOpCounts().finalizeRun, 2, "Transient 1-shot blip must succeed on retry attempt 2");
+        const blipView = await engine.getRun({ userId: "u-blip", runId: blipRun.runId });
+        assert.equal(blipView.status, "completed");
+        assert.deepEqual(blipView.finalOutput, { n_blip: { text: "RECOVERED_FULL_OUTPUT" } });
+        assert.equal(activeRuns.hasLiveStatus(blipRun.runId), false);
+
+        // 2. Permanent Postgres constraint/syntax error (22P02) is NOT retried (1 attempt only)
+        history.resetOpCounts();
+        history.setFailOnOperation("finalizeRun", () =>
+          Object.assign(new Error("invalid input syntax for type uuid"), { code: "22P02" })
+        );
+        const permFail = await engine.addJob({
+          userId: "u-perm-db",
+          flow: makeTextFlow("perm-fail"),
+        });
+        await queue.drain();
+        assert.equal(history.getOpCounts().finalizeRun, 1, "Permanent 22P02 DB error must not retry");
+        history.setFailOnOperation("finalizeRun", null);
+
+        // 3. Persistent finalizeRun failure across all 3 tries keeps 3600s zero-output Redis fallback
+        //    and reconciles cleanly to completed (never FLOW_RUN_STUCK_TIMEOUT) once DB recovers!
+        history.resetOpCounts();
+        history.setFailOnOperation(
+          "finalizeRun",
+          () => new Error("Simulated Postgres connection reset on finalizeRun")
+        );
 
         const accepted = await engine.addJob({
           userId: "u-res",
@@ -659,10 +715,55 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         });
         await queue.drain();
 
-        // DB row is stuck in stale "running" because finalizeRun threw, while Redis has short-TTL terminal fallback
+        assert.equal(history.getOpCounts().finalizeRun, 3, "Must attempt 1 initial + 2 transient retries");
         assert.equal(history.getRawRow(accepted.runId).status, "running");
         assert.equal(activeRuns.hasLiveStatus(accepted.runId), true);
-        assert.ok(activeRuns.getLiveTtlMs(accepted.runId) <= 300_000, "Terminal fallback TTL must be short (<= 300s)");
+        assert.ok(
+          activeRuns.getLiveTtlMs(accepted.runId) <= 3_600_000 &&
+          activeRuns.getLiveTtlMs(accepted.runId) > 300_000,
+          "Terminal fallback TTL must be 3600s (longer than 30m stuck threshold)"
+        );
+
+        // Redis terminal record must contain ZERO prompts, inputs, or outputs
+        const rawRedis = activeRuns.getLiveRaw(accepted.runId);
+        const serializedRedis = JSON.stringify(rawRedis);
+        assert.equal(serializedRedis.includes("SENSITIVE_OUTPUT_SHOULD_NOT_BE_IN_REDIS"), false);
+        assert.equal(serializedRedis.includes("TRIGGER_PAYLOAD_SHOULD_NOT_BE_IN_REDIS"), false);
+
+        // Restore Postgres, advance past 30m stuck-running threshold (< 60m fallback TTL), and run sweepNow()
+        history.setFailOnOperation("finalizeRun", null);
+        clock.advanceBy(31 * 60 * 1000);
+        const swept = await worker.sweepNow();
+        assert.equal(swept.runIds.includes(accepted.runId), false, "Reconciled run must NOT be marked stuck");
+        const reconciledDb = await engine.getRun({ userId: "u-res", runId: accepted.runId });
+        assert.equal(reconciledDb.status, "completed", "Stuck-running sweep must reconcile live completed state");
+        assert.equal(reconciledDb.errorSummary, null);
+        assert.equal(activeRuns.hasLiveStatus(accepted.runId), false);
+      } finally {
+        await worker.stop();
+      }
+    });
+
+    it("swallows finalizeRun DB failures, keeps zero-output Redis fallback, and degrades getStatus cleanly while DB row stays stale-running", async () => {
+      const { engine, queue, activeRuns, history } = createTestFlowEngine();
+      const worker = await engine.consumeJobs();
+
+      try {
+        history.setFailOnOperation(
+          "finalizeRun",
+          () => new Error("Simulated Postgres connection reset on finalizeRun")
+        );
+
+        const accepted = await engine.addJob({
+          userId: "u-res",
+          flow: makeTextFlow("SENSITIVE_OUTPUT_SHOULD_NOT_BE_IN_REDIS"),
+          input: { triggerTag: "TRIGGER_PAYLOAD_SHOULD_NOT_BE_IN_REDIS" },
+        });
+        await queue.drain();
+
+        assert.equal(history.getRawRow(accepted.runId).status, "running");
+        assert.equal(activeRuns.hasLiveStatus(accepted.runId), true);
+        assert.ok(activeRuns.getLiveTtlMs(accepted.runId) <= 3_600_000, "Terminal fallback TTL must be <= 3600s");
 
         // Redis terminal record must contain ZERO prompts, inputs, or outputs
         const rawRedis = activeRuns.getLiveRaw(accepted.runId);
@@ -713,7 +814,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
           true,
           "Redis terminal fallback must be preserved when finalizeRun updates 0 rows"
         );
-        assert.ok(activeRuns.getLiveTtlMs(accepted.runId) <= 300_000, "Terminal fallback TTL must be <= 300s");
+        assert.ok(activeRuns.getLiveTtlMs(accepted.runId) <= 3_600_000, "Terminal fallback TTL must be <= 3600s");
 
         const statusView = await engine.getStatus({ userId: "u-zero-row", runId: accepted.runId });
         assert.equal(statusView.status, "completed");
@@ -1566,7 +1667,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
   });
 
   describe("Slice 6 — Single-flush DB persistence & cooperative cancelRun (ADR-0024)", () => {
-    it("flushes all nodeSummaries in ONE atomic finalizeRun DB write (zero per-node updateNodeSummary round-trips) for both completed and failed runs", async () => {
+    it("flushes all nodeSummaries in ONE atomic finalizeRun DB write for both completed and failed runs", async () => {
       const { engine, queue, history } = createTestFlowEngine();
       const worker = await engine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: false });
 
@@ -1606,7 +1707,6 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         const okOps = history.getOpCounts();
         assert.equal(okOps.insertRun, 1);
         assert.equal(okOps.markRunning, 1);
-        assert.equal(okOps.updateNodeSummary, 0, "Zero per-node DB writes during execution");
         assert.equal(okOps.finalizeRun, 1, "Single atomic finalizeRun write flushes all nodeSummaries");
 
         const okRun = await engine.getRun({ userId: "u-flush", runId: okAccepted.runId });
@@ -1635,8 +1735,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         await queue.drain();
 
         const failOps = history.getOpCounts();
-        assert.equal(failOps.updateNodeSummary, 0, "Zero per-node DB writes on failed/skipped nodes");
-        assert.equal(failOps.finalizeRun, 1);
+        assert.equal(failOps.finalizeRun, 1, "Single atomic finalizeRun write on failed/skipped nodes");
         const failRun = await engine.getRun({ userId: "u-flush", runId: failAccepted.runId });
         assert.equal(failRun.status, "failed");
         assert.equal(failRun.nodeSummaries.n1.status, "failed");

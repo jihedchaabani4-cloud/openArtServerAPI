@@ -176,9 +176,11 @@ export function filterConfigForModel(rawConfig, modelParameters, reservedKeys) {
       droppedKeys.push(key);
       continue;
     }
-    if (value !== undefined) {
-      setOwnProp(filtered, key, value);
+    if (value === undefined) continue;
+    if (value === null && modelParameters?.[key]?.required !== true) {
+      continue;
     }
+    setOwnProp(filtered, key, value);
   }
 
   return { filtered, droppedKeys };

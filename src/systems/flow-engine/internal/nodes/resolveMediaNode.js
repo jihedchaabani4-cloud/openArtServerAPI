@@ -22,6 +22,7 @@ import {
   isPlainObject,
   setOwnProp,
 } from "../schema/objectUtils.js";
+import { isSafePublicHttpUrl } from "./urlUtils.js";
 
 export const DEFAULT_RESOLVE_MEDIA_TIMEOUT_MS = 30_000;
 export const MAX_RESOLVE_IDS_PER_TYPE = 50;
@@ -119,7 +120,7 @@ function isCompletedHttpMediaRecord(record) {
   if (!record || typeof record !== "object") return false;
   if (typeof record.url !== "string") return false;
   const trimmed = record.url.trim();
-  if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) return false;
+  if (!isSafePublicHttpUrl(trimmed)) return false;
   if (typeof record.status === "string" && record.status.trim().toLowerCase() !== "success") {
     return false;
   }
@@ -149,7 +150,7 @@ function dedupeHttpUrls(rawUrls) {
   for (const url of rawUrls) {
     if (typeof url !== "string") continue;
     const trimmed = url.trim();
-    if (!trimmed || (!trimmed.startsWith("http://") && !trimmed.startsWith("https://"))) continue;
+    if (!trimmed || !isSafePublicHttpUrl(trimmed)) continue;
     if (seen.has(trimmed)) continue;
     seen.add(trimmed);
     out.push(trimmed);

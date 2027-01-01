@@ -210,12 +210,14 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         assert.equal(statusView.isTerminal, true);
         assert.equal(statusView.errorSummary.code, "FLOW_RUN_STUCK_TIMEOUT");
         assert.equal(statusView.errorSummary.kind, "transient");
+        assert.equal(statusView.errorSummary.nodeId, "n_llm", "Stuck-running sweep must preserve Redis currentNode crash forensics");
         assert.ok(statusView.finishedAt);
 
         const historyView = await engine.getRun({ userId: "user-crash", runId: dropped.runId });
         assert.equal(historyView.status, "failed");
         assert.equal(historyView.errorSummary.code, "FLOW_RUN_STUCK_TIMEOUT");
         assert.equal(historyView.errorSummary.kind, "transient");
+        assert.equal(historyView.errorSummary.nodeId, "n_llm");
 
         // Younger running run (11 min old) and pending run remain untouched
         assert.equal((await engine.getRun({ userId: "user-crash", runId: recentRunId })).status, "running");
@@ -224,6 +226,92 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         // Repeating sweepNow is idempotent (0 more swept)
         assert.deepEqual(await handle.sweepNow(), { sweptCount: 0, runIds: [] });
         assert.equal(llmExecutions, 0, "Swept run must never be replayed");
+      } finally {
+        await handle.stop();
+      }
+    });
+
+    it("sweeps orphaned pending zombies > 60m with FLOW_RUN_STUCK_PENDING, releases idempotency keys, skips live queued jobs, and fails safe on Redis outage (H7)", async () => {
+      const { engine, clock, queue, activeRuns, history } = createTestFlowEngine();
+      const handle = await engine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: false });
+
+      try {
+        const textFlow = {
+          schemaVersion: 1,
+          nodes: [{ id: "n1", type: "core.text", typeVersion: 1, params: { text: "pending-test" } }],
+          connections: {},
+        };
+
+        // 1. Live queued pending job (remains in queue -> must NEVER be swept even past 60m)
+        const liveQueued = await engine.addJob({
+          userId: "u-zomb",
+          flow: textFlow,
+          idempotencyKey: "k-live",
+        });
+
+        // 2. Orphaned pending zombie (DB row + live Redis + idempotency key exist, but job vanished from BullMQ)
+        const orphanId = randomUUID();
+        const t0Iso = new Date(clock.now()).toISOString();
+        history.seedRow({
+          id: orphanId,
+          user_id: "u-zomb",
+          status: "pending",
+          client_idempotency_key: "k-orphan",
+          created_at: t0Iso,
+        });
+        await activeRuns.claimIdempotency("u-zomb", "k-orphan", orphanId, 86_400);
+        await activeRuns.setLiveStatus(
+          orphanId,
+          {
+            runId: orphanId,
+            userId: "u-zomb",
+            flowId: null,
+            status: "pending",
+            currentNode: null,
+            startedAt: null,
+            finishedAt: null,
+            createdAt: t0Iso,
+            errorSummary: null,
+          },
+          3600
+        );
+
+        // Advance 65 minutes (> 60m STUCK_PENDING_THRESHOLD_MS)
+        clock.advanceBy(65 * 60 * 1000);
+
+        // A. When queue.hasQueuedOrActiveJob throws (Redis outage), sweeper MUST fail safe and skip!
+        queue.setFailHasQueuedOrActiveJob(new Error("Redis connection down"));
+        const outageSweep = await handle.sweepNow();
+        assert.deepEqual(outageSweep, { sweptCount: 0, runIds: [] });
+        assert.equal((await engine.getRun({ userId: "u-zomb", runId: orphanId })).status, "pending");
+        queue.setFailHasQueuedOrActiveJob(null);
+
+        // B. Normal sweep catches ONLY the orphaned pending zombie and leaves the live queued job intact!
+        const swept = await handle.sweepNow();
+        assert.equal(swept.sweptCount, 1);
+        assert.deepEqual(swept.runIds, [orphanId]);
+
+        const orphanView = await engine.getRun({ userId: "u-zomb", runId: orphanId });
+        assert.equal(orphanView.status, "failed");
+        assert.equal(orphanView.errorSummary.code, "FLOW_RUN_STUCK_PENDING");
+        assert.equal(orphanView.errorSummary.kind, "transient");
+        assert.equal(orphanView.errorSummary.nodeId, null);
+        assert.equal(history.getRawRow(orphanId).client_idempotency_key, null);
+        assert.equal(activeRuns.hasLiveStatus(orphanId), false);
+        assert.equal(activeRuns.hasIdempotencyKey("u-zomb", "k-orphan"), false);
+
+        // Live queued job is untouched
+        assert.equal((await engine.getRun({ userId: "u-zomb", runId: liveQueued.runId })).status, "pending");
+
+        // Re-enqueuing with the released idempotencyKey now succeeds with a brand-new runId!
+        const retried = await engine.addJob({
+          userId: "u-zomb",
+          flow: textFlow,
+          idempotencyKey: "k-orphan",
+        });
+        assert.equal(retried.queued, true);
+        assert.equal(retried.deduplicated, false);
+        assert.notEqual(retried.runId, orphanId);
       } finally {
         await handle.stop();
       }
@@ -253,7 +341,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
 
       // 2. Failing boot sweep is non-fatal: worker still starts and executes jobs normally
       const hNonFatal = createTestFlowEngine();
-      hNonFatal.history.setFailOnOperation("markStuckRunningAsFailed", new Error("Simulated transient DB outage on boot"));
+      hNonFatal.history.setFailOnOperation("findStuckRunningRunIds", new Error("Simulated transient DB outage on boot"));
       const worker = await hNonFatal.engine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: true });
       try {
         assert.equal(worker.isRunning, true);
@@ -339,13 +427,13 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         const baseRepo = createTestFlowEngine().history;
         const slowHistory = {
           ...baseRepo,
-          async markStuckRunningAsFailed(args) {
+          async findStuckRunningRunIds(args) {
             inFlight += 1;
             if (inFlight > maxConcurrentSweeps) maxConcurrentSweeps = inFlight;
             sweepEntered();
             await sweepGate;
             try {
-              return await baseRepo.markStuckRunningAsFailed(args);
+              return await baseRepo.findStuckRunningRunIds(args);
             } finally {
               inFlight -= 1;
               sweepFinished = true;
@@ -438,10 +526,10 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         };
         const slowHistory1 = {
           ...base1.history,
-          async markStuckRunningAsFailed(args) {
+          async findStuckRunningRunIds(args) {
             sweepCalls += 1;
             await new Promise((r) => setTimeout(r, 15));
-            return base1.history.markStuckRunningAsFailed(args);
+            return base1.history.findStuckRunningRunIds(args);
           },
         };
 
@@ -488,13 +576,13 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         };
         const history2 = {
           ...base2.history,
-          async markStuckRunningAsFailed(args) {
+          async findStuckRunningRunIds(args) {
             midSweepCount += 1;
             if (midSweepCount === 1) {
               bootEntered();
               await bootGate;
             }
-            return base2.history.markStuckRunningAsFailed(args);
+            return base2.history.findStuckRunningRunIds(args);
           },
         };
 
@@ -547,9 +635,9 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
         };
         const history3 = {
           ...base3.history,
-          async markStuckRunningAsFailed(args) {
+          async findStuckRunningRunIds(args) {
             sweeps3 += 1;
-            return base3.history.markStuckRunningAsFailed(args);
+            return base3.history.findStuckRunningRunIds(args);
           },
         };
 

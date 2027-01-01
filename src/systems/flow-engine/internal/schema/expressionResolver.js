@@ -38,6 +38,7 @@ export const MAX_AST_DEPTH = 12;
 export const MAX_AST_NODES = 128;
 export const MAX_METHOD_ARGS = 8;
 export const MAX_EXPR_STRING_BYTES = 65_536;
+export const MAX_TEMPLATE_SEGMENTS = 128;
 export const MAX_SPLIT_PARTS = 1_000;
 
 const MAX_COALESCE_OPERANDS = 16;
@@ -1001,6 +1002,19 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
 
 export function tokenizeTemplate(str, nodeId = null) {
   const segments = [];
+  const pushSegment = (segment) => {
+    segments.push(segment);
+    if (segments.length > MAX_TEMPLATE_SEGMENTS) {
+      throw new FlowValidationError(
+        `Template exceeds maximum allowed segment count of ${MAX_TEMPLATE_SEGMENTS}`,
+        {
+          code: "EXPRESSION_LIMIT_EXCEEDED",
+          nodeId,
+          context: { maxSegments: MAX_TEMPLATE_SEGMENTS },
+        }
+      );
+    }
+  };
   let cursor = 0;
   let literalStart = 0;
   const len = str.length;
@@ -1012,7 +1026,7 @@ export function tokenizeTemplate(str, nodeId = null) {
 
     if (str[cursor] === "{" && str[cursor + 1] === "{") {
       if (cursor > literalStart) {
-        segments.push({ kind: "literal", value: str.slice(literalStart, cursor) });
+        pushSegment({ kind: "literal", value: str.slice(literalStart, cursor) });
       }
 
       const openIdx = cursor;
@@ -1068,7 +1082,7 @@ export function tokenizeTemplate(str, nodeId = null) {
 
       const inner = str.slice(openIdx + 2, closeIdx);
       const ast = parseExpressionAst(inner, rawToken, nodeId);
-      segments.push({ kind: "expr", raw: rawToken, ast });
+      pushSegment({ kind: "expr", raw: rawToken, ast });
 
       cursor = closeIdx + 2;
       literalStart = cursor;
@@ -1079,7 +1093,7 @@ export function tokenizeTemplate(str, nodeId = null) {
   }
 
   if (literalStart < len) {
-    segments.push({ kind: "literal", value: str.slice(literalStart) });
+    pushSegment({ kind: "literal", value: str.slice(literalStart) });
   }
 
   const isStandalone = segments.length === 1 && segments[0].kind === "expr";
@@ -1784,27 +1798,40 @@ export function resolveTemplateString(
     return resolved !== null && typeof resolved === "object" ? structuredClone(resolved) : resolved;
   }
 
-  let output = "";
+  const parts = [];
+  let totalBytes = 0;
   for (const seg of segments) {
-    if (seg.kind === "literal") {
-      output += seg.value;
-    } else {
-      const val = evaluateAst(seg.ast, {
-        trigger,
-        json,
-        allInputItems,
-        itemIndex,
-        nowMs,
-        runData,
-        rawToken: seg.raw,
-        nodeId,
-        allowMissingValues,
-        resolveNodeItemJson,
-      });
-      output += interpolateValue(val);
+    const piece =
+      seg.kind === "literal"
+        ? seg.value
+        : interpolateValue(
+            evaluateAst(seg.ast, {
+              trigger,
+              json,
+              allInputItems,
+              itemIndex,
+              nowMs,
+              runData,
+              rawToken: seg.raw,
+              nodeId,
+              allowMissingValues,
+              resolveNodeItemJson,
+            })
+          );
+    totalBytes += Buffer.byteLength(piece, "utf8");
+    if (totalBytes > MAX_EXPR_STRING_BYTES) {
+      throw new FlowValidationError(
+        `Interpolated template exceeds maximum allowed length of ${MAX_EXPR_STRING_BYTES} UTF-8 bytes`,
+        {
+          code: "EXPRESSION_LIMIT_EXCEEDED",
+          nodeId,
+          context: { maxBytes: MAX_EXPR_STRING_BYTES, actualBytes: totalBytes },
+        }
+      );
     }
+    parts.push(piece);
   }
-  return output;
+  return parts.join("");
 }
 
 export function resolveNodeParams(value, evalCtx, depth = 0) {

@@ -22,7 +22,7 @@ const MIN_CONCURRENCY = 3;
 const MAX_CONCURRENCY = 6;
 const DEFAULT_SWEEP_INTERVAL_MS = 60_000;
 const LIVE_STATUS_TTL_SECONDS = 3600;
-const TERMINAL_FALLBACK_TTL_SECONDS = 300;
+const TERMINAL_FALLBACK_TTL_SECONDS = 3600;
 const WORKER_LOCK_DURATION_MS = 300_000;
 const WORKER_LOCK_RENEW_MS = 60_000;
 const WORKER_STALLED_INTERVAL_MS = 60_000;
@@ -115,6 +115,19 @@ export class BullMQFlowQueueAdapter {
     } catch {
       return { removed: false, snapshot: null };
     }
+  }
+
+  async hasQueuedOrActiveJob(runId) {
+    const queue = await this._getQueue();
+    const job = await queue.getJob(runId);
+    if (!job) return false;
+    const state = await job.getState();
+    return (
+      state === "waiting" ||
+      state === "active" ||
+      state === "delayed" ||
+      state === "prioritized"
+    );
   }
 
   async startConsumer(processor, { concurrency = DEFAULT_FLOW_WORKER_CONCURRENCY } = {}) {
@@ -252,6 +265,7 @@ export function createFlowWorkerController({
     new StuckRunSweeperService({
       runHistoryService,
       activeRuns,
+      queue,
       clock,
     });
 

@@ -660,5 +660,51 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
       assert.equal(notReady.status, "failed");
       assert.equal(notReady.errorSummary.code, "FLOW_RESOLVE_MEDIA_INVALID");
     });
+
+    it("rejects private, loopback, and special IPv6 SSRF URLs returned by workspace media/character getters (M8)", async () => {
+      const ssrfUrls = [
+        "http://127.0.0.1/secret.png",
+        "http://169.254.169.254/latest/meta-data",
+        "http://[2002:7f00:1::1]/a.png",
+        "http://[2001::1]/a.png",
+        "http://[2001:0:4136:e378::1]/a.png",
+      ];
+
+      for (const badUrl of ssrfUrls) {
+        const workspace = createFakeWorkspacePort({
+          async getMediaById(id) {
+            return { id, url: badUrl, status: "success", mediaType: "image" };
+          },
+          async getCharacterPromptContext({ characterId }) {
+            return {
+              id: characterId,
+              name: "BadChar",
+              description: "",
+              traits: [],
+              referenceMediaUrls: [badUrl, "https://cdn.example.com/public.png"],
+            };
+          },
+        });
+        const { engine } = createTestFlowEngine({ workspace });
+
+        // Unsafe URL in slot media fails closed with FLOW_RESOLVE_MEDIA_INVALID
+        const slotRes = await engine.runFlow({
+          userId: "u-ssrf",
+          flow: makeResolveFlow({ slots: { input_image: { mediaId: "m-bad" } } }),
+        });
+        assert.equal(slotRes.status, "failed", `Expected SSRF block for slot URL ${badUrl}`);
+        assert.equal(slotRes.errorSummary.code, "FLOW_RESOLVE_MEDIA_INVALID");
+
+        // Unsafe URL inside character referenceMediaUrls is filtered out while public URL survives
+        const charRes = await engine.runFlow({
+          userId: "u-ssrf",
+          flow: makeResolveFlow({ references: { characterIds: ["c-1"] } }),
+        });
+        assert.equal(charRes.status, "completed");
+        assert.deepEqual(charRes.finalOutput.n_resolve.references.characters[0].media, [
+          "https://cdn.example.com/public.png",
+        ]);
+      }
+    });
   });
 });

@@ -573,5 +573,38 @@ describe("System 7: Flow Engine — workspace.save_media@1 Base Node", () => {
       assert.equal(createdRow.status, "failed");
       assert.match(createdRow.error_message, /Upstream storage timeout/i);
     });
+
+    it("blocks IPv6 6to4, Teredo, documentation, site-local, discard, and zero-prefix SSRF URLs while allowing public IPv6 (M8)", async () => {
+      const workspace = createFakeWorkspacePort();
+      const { engine } = createTestFlowEngine({ workspace });
+
+      const blockedUrls = [
+        "http://[2002:7f00:1::1]/a.png",
+        "http://[2001::1]/a.png",
+        "http://[2001:0:4136:e378::1]/a.png",
+        "http://[2001:db8::1]/a.png",
+        "http://[fec0::1]/a.png",
+        "http://[100:0:0:1::1]/a.png",
+        "http://[0:0:0:0:0:ffff:7f00:1]/a.png",
+      ];
+
+      for (const badUrl of blockedUrls) {
+        const res = await engine.runFlow({
+          userId: "u-ipv6",
+          flow: makeSaveFlow({ url: badUrl, projectId: "proj-1" }),
+        });
+        assert.equal(res.status, "failed", `Expected SSRF block for ${badUrl}`);
+        assert.equal(res.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+      }
+      assert.equal(workspace.calls.length, 0);
+
+      // Real public IPv6 address remains allowed
+      const publicIpv6Res = await engine.runFlow({
+        userId: "u-ipv6",
+        flow: makeSaveFlow({ url: "https://[2001:4860:4860::8888]/img.png", projectId: "proj-1" }),
+      });
+      assert.equal(publicIpv6Res.status, "completed");
+      assert.equal(workspace.calls.length, 1);
+    });
   });
 });

@@ -51,6 +51,7 @@ class BillingContextMissingError extends Error {
     this.code = "BILLING_CONTEXT_MISSING";
     this.category = "SERVER_FAULT";
     this.statusCode = 500;
+    this.retryable = false;
   }
 }
 

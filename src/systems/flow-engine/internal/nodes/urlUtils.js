@@ -23,14 +23,22 @@ export function isPrivateOrLocalHostname(rawHost) {
     return true;
   }
 
-  // IPv6 unique local (fc00::/7 -> fc/fd), link-local (fe80::/10 -> fe8..feb), multicast (ff00::/8),
-  // NAT64 (64:ff9b::/96, 64:ff9b:1::/48), IPv4-translated (::ffff:0:/96), IPv4-mapped (::ffff:),
-  // IPv4-compatible / unspecified-prefix (::/96 -> ::<hex> or ::<ipv4>), discard (100::/64)
+  // IPv6 unique local (fc00::/7), link-local (fe80::/10) + deprecated site-local (fec0::/10),
+  // multicast (ff00::/8), NAT64 (64:ff9b::/96, 64:ff9b:1::/48), discard (100::/64),
+  // 6to4 (2002::/16), Teredo (2001:0000::/32), documentation (2001:db8::/32), zero-prefix (0000::/16),
+  // IPv4-translated (::ffff:0:/96), IPv4-mapped (::ffff:), IPv4-compatible / unspecified-prefix (::/96)
   if (host.includes(":")) {
-    if (/^(fc|fd|ff)/i.test(host) || /^fe[89ab]/i.test(host)) {
+    if (/^(fc|fd|ff)/i.test(host) || /^fe[89abcdef]/i.test(host)) {
       return true;
     }
-    if (/^64:ff9b(?::1)?:/i.test(host) || /^100::/i.test(host)) {
+    if (
+      /^64:ff9b(?::1)?:/i.test(host) ||
+      /^100:(?::|0+:)/i.test(host) ||
+      /^2002:/i.test(host) ||
+      /^2001:(?:0{1,4}:|:)/i.test(host) ||
+      /^2001:0?db8:/i.test(host) ||
+      /^(?:0{1,4}:)+/i.test(host)
+    ) {
       return true;
     }
     const mappedV4 = /^::(?:ffff:(?:0:)?)?(\d+\.\d+\.\d+\.\d+)$/i.exec(host);

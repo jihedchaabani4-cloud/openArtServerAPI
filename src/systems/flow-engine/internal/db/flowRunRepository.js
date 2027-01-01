@@ -132,37 +132,6 @@ export class SupabaseFlowRunRepository {
     });
   }
 
-  async updateNodeSummary({ runId, nodeId, summary }) {
-    const db = await this._getClient();
-    const { data: current, error: readErr } = await db
-      .from(this.tableName)
-      .select("node_summaries")
-      .eq("id", runId)
-      .maybeSingle();
-
-    if (readErr) throw readErr;
-    if (!current) return null;
-
-    const existingSummaries =
-      current.node_summaries && typeof current.node_summaries === "object" && !Array.isArray(current.node_summaries)
-        ? current.node_summaries
-        : {};
-    const nextSummaries = {
-      ...existingSummaries,
-      [nodeId]: summary,
-    };
-
-    const { data, error: writeErr } = await db
-      .from(this.tableName)
-      .update({ node_summaries: nextSummaries })
-      .eq("id", runId)
-      .select("id")
-      .maybeSingle();
-
-    if (writeErr) throw writeErr;
-    return data;
-  }
-
   async finalizeRun({
     runId,
     status,
@@ -194,6 +163,75 @@ export class SupabaseFlowRunRepository {
 
     if (error) throw error;
     return data || null;
+  }
+
+  async findStuckRunningRunIds({ cutoffIso, limit = 100 }) {
+    const db = await this._getClient();
+    const safeLimit = Number.isInteger(Number(limit)) ? Math.max(1, Math.min(500, Number(limit))) : 100;
+    const { data, error } = await db
+      .from(this.tableName)
+      .select("id")
+      .eq("status", "running")
+      .lt("started_at", cutoffIso)
+      .order("started_at", { ascending: true })
+      .limit(safeLimit);
+
+    if (error) throw error;
+    return (data || []).map((row) => row.id);
+  }
+
+  async markStuckRunById({ runId, cutoffIso, finishedAt, errorSummary }) {
+    const db = await this._getClient();
+    const { data, error } = await db
+      .from(this.tableName)
+      .update({
+        status: "failed",
+        finished_at: finishedAt,
+        error_summary: errorSummary,
+      })
+      .eq("id", runId)
+      .eq("status", "running")
+      .lt("started_at", cutoffIso)
+      .select("id")
+      .maybeSingle();
+
+    if (error) throw error;
+    return Boolean(data);
+  }
+
+  async findStuckPendingRuns({ cutoffIso, limit = 100 }) {
+    const db = await this._getClient();
+    const safeLimit = Number.isInteger(Number(limit)) ? Math.max(1, Math.min(500, Number(limit))) : 100;
+    const { data, error } = await db
+      .from(this.tableName)
+      .select("id, user_id, client_idempotency_key")
+      .eq("status", "pending")
+      .lt("created_at", cutoffIso)
+      .order("created_at", { ascending: true })
+      .limit(safeLimit);
+
+    if (error) throw error;
+    return data || [];
+  }
+
+  async markStuckPendingById({ runId, cutoffIso, finishedAt, errorSummary }) {
+    const db = await this._getClient();
+    const { data, error } = await db
+      .from(this.tableName)
+      .update({
+        status: "failed",
+        finished_at: finishedAt,
+        error_summary: errorSummary,
+        client_idempotency_key: null,
+      })
+      .eq("id", runId)
+      .eq("status", "pending")
+      .lt("created_at", cutoffIso)
+      .select("id")
+      .maybeSingle();
+
+    if (error) throw error;
+    return Boolean(data);
   }
 
   async markStuckRunningAsFailed({ cutoffIso, finishedAt, errorSummary }) {

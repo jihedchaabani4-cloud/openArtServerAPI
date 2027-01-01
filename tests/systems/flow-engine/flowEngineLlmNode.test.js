@@ -975,5 +975,81 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         await worker.stop();
       }
     });
+
+    it("classifies BillingContextMissingError and configuration errors as permanent with 0 retries under retryOnFail (M1)", async () => {
+      let calls = 0;
+      const errors = [
+        Object.assign(new Error("userId is required for charged operations"), {
+          name: "BillingContextMissingError",
+          code: "BILLING_CONTEXT_MISSING",
+          statusCode: 500,
+        }),
+        Object.assign(new Error("Provider API key missing"), {
+          name: "ModelsConfigurationError",
+          code: "CONFIGURATION_ERROR",
+          category: "CONFIGURATION",
+          statusCode: 500,
+        }),
+      ];
+
+      for (const upstreamErr of errors) {
+        calls = 0;
+        const { engine } = createTestFlowEngine({
+          models: {
+            getCatalog,
+            validateModelInputs,
+            async runModel() {
+              calls += 1;
+              throw upstreamErr;
+            },
+          },
+        });
+
+        // ai.llm@1 with retryOnFail: true -> 0 retries
+        const llmRes = await engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_llm",
+                type: "ai.llm",
+                typeVersion: 1,
+                retryOnFail: true,
+                maxTries: 3,
+                waitBetweenTries: 0,
+                params: { prompt: "hello" },
+              },
+            ],
+            connections: {},
+          },
+        });
+        assert.equal(llmRes.status, "failed");
+        assert.equal(llmRes.errorSummary.kind, "permanent");
+        assert.equal(calls, 1, `ai.llm must NOT retry ${upstreamErr.code}`);
+
+        // models.run@1 with retryOnFail: true -> 0 retries
+        calls = 0;
+        const runRes = await engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_run",
+                type: "models.run",
+                typeVersion: 1,
+                retryOnFail: true,
+                maxTries: 3,
+                waitBetweenTries: 0,
+                params: { model: "gemini_3_1_flash_lite", config: { prompt: "hello" } },
+              },
+            ],
+            connections: {},
+          },
+        });
+        assert.equal(runRes.status, "failed");
+        assert.equal(runRes.errorSummary.kind, "permanent");
+        assert.equal(calls, 1, `models.run must NOT retry ${upstreamErr.code}`);
+      }
+    });
   });
 });

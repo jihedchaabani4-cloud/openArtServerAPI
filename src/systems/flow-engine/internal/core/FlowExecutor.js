@@ -44,7 +44,6 @@ const DEFAULT_RUN_TIMEOUT_MS = MAX_RUN_TIMEOUT_SECONDS * 1000;
 const MAX_WORKFLOW_JSON_BYTES = 256 * 1024;
 const NOOP_WRITE_ONLY_HISTORY = Object.freeze({
   startRun: async () => ({ persisted: false }),
-  finishNode: async () => ({ persisted: false }),
   finishRun: async () => ({ persisted: false }),
 });
 

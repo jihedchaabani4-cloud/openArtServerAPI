@@ -53,6 +53,7 @@ export function createFlowEngineSystem(config = {}) {
     flowLoader = undefined,
     clock = SYSTEM_CLOCK,
     extraNodes = [],
+    finishRetryDelaysMs = undefined,
     bindDefault = false,
   } = config || {};
 
@@ -78,7 +79,10 @@ export function createFlowEngineSystem(config = {}) {
   const resolvedActiveRuns = activeRuns === undefined ? new RedisActiveRunsAdapter() : activeRuns;
   const resolvedHistory = history === undefined ? new SupabaseFlowRunRepository() : history;
   const resolvedFlowStore = flowStore === undefined ? new SupabaseFlowStoreRepository() : flowStore;
-  const runHistoryService = new RunHistoryService({ repository: resolvedHistory });
+  const runHistoryService = new RunHistoryService({
+    repository: resolvedHistory,
+    ...(finishRetryDelaysMs !== undefined ? { finishRetryDelaysMs } : {}),
+  });
   const flowStoreService = new FlowStoreService({
     repository: resolvedFlowStore,
     registry,
@@ -105,6 +109,7 @@ export function createFlowEngineSystem(config = {}) {
   const sweeper = new StuckRunSweeperService({
     runHistoryService,
     activeRuns: resolvedActiveRuns,
+    queue: resolvedQueue,
     clock,
   });
   const worker = createFlowWorkerController({

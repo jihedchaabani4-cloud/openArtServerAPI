@@ -906,7 +906,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         assert.equal(okView.status, "completed");
         assert.deepEqual(okView.finalOutput, { n_count: { bytes: 65_536, chars: 32_768 } });
 
-        // 2. 65,540 UTF-8 bytes via multi-byte emoji mixed template (JS string .length is only 32,770 < 65,536!) -> fails
+        // 2. 65,540 UTF-8 bytes via multi-byte emoji mixed template fails fail-fast in expressionResolver (H9)
         executed.length = 0;
         const halfEmoji = "😀".repeat(8_192); // 32,768 bytes each
         const overEmojiRun = await harness.engine.addJob({
@@ -926,12 +926,28 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         await harness.queue.drain();
         const overEmojiView = await harness.engine.getStatus({ userId: "u-utf8", runId: overEmojiRun.runId });
         assert.equal(overEmojiView.status, "failed");
-        assert.equal(overEmojiView.errorSummary.code, "FLOW_TEXT_LIMIT_EXCEEDED");
+        assert.equal(overEmojiView.errorSummary.code, "EXPRESSION_LIMIT_EXCEEDED");
         assert.equal(overEmojiView.errorSummary.kind, "permanent");
         assert.equal(overEmojiView.errorSummary.nodeId, "n_over");
-        assert.deepEqual(executed, [], "Downstream node must not execute after core.text 64 KB overflow");
+        assert.deepEqual(executed, [], "Downstream node must not execute after mixed-template 64 KB overflow");
 
-        // 3. 65,537 ASCII bytes via standalone expression -> fails
+        // 3. 65,540 multi-byte UTF-8 bytes via standalone expression hits core.text's 64 KB byte cap
+        const overStandaloneEmoji = await harness.engine.addJob({
+          userId: "u-utf8",
+          input: { payload: "😀".repeat(16_385) },
+          flow: {
+            schemaVersion: 1,
+            nodes: [{ id: "n_emoji_standalone", type: "core.text", typeVersion: 1, params: { text: "{{ $trigger.payload }}" } }],
+            connections: {},
+          },
+        });
+        await harness.queue.drain();
+        const overStandaloneView = await harness.engine.getStatus({ userId: "u-utf8", runId: overStandaloneEmoji.runId });
+        assert.equal(overStandaloneView.status, "failed");
+        assert.equal(overStandaloneView.errorSummary.code, "FLOW_TEXT_LIMIT_EXCEEDED");
+        assert.equal(overStandaloneView.errorSummary.nodeId, "n_emoji_standalone");
+
+        // 4. 65,537 ASCII bytes via standalone expression -> fails
         const overAsciiRun = await harness.engine.addJob({
           userId: "u-utf8",
           input: { payload: "a".repeat(65_537) },
@@ -946,6 +962,40 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         assert.equal(overAsciiView.status, "failed");
         assert.equal(overAsciiView.errorSummary.code, "FLOW_TEXT_LIMIT_EXCEEDED");
         assert.equal(overAsciiView.errorSummary.nodeId, "n_ascii");
+
+        // 5. H9: Repeated interpolation (5x 40 KB) and >128 template segments both fail EXPRESSION_LIMIT_EXCEEDED
+        const ampRes = await harness.engine.runFlow({
+          userId: "u-utf8",
+          input: { s: "x".repeat(40_000) },
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_amp",
+                type: "core.text",
+                typeVersion: 1,
+                params: { text: "{{ $trigger.s }}{{ $trigger.s }}{{ $trigger.s }}{{ $trigger.s }}{{ $trigger.s }}" },
+              },
+            ],
+            connections: {},
+          },
+        });
+        assert.equal(ampRes.status, "failed");
+        assert.equal(ampRes.errorSummary.code, "EXPRESSION_LIMIT_EXCEEDED");
+        assert.equal(ampRes.errorSummary.nodeId, "n_amp");
+
+        const tooManySegmentsTemplate = "{{ $trigger.a }} ".repeat(70); // 140 segments > MAX_TEMPLATE_SEGMENTS (128)
+        await assert.rejects(
+          () =>
+            harness.engine.validateFlow({
+              flow: {
+                schemaVersion: 1,
+                nodes: [{ id: "n_segs", type: "core.text", typeVersion: 1, params: { text: tooManySegmentsTemplate } }],
+                connections: {},
+              },
+            }),
+          (err) => err instanceof FlowValidationError && err.code === "EXPRESSION_LIMIT_EXCEEDED"
+        );
       } finally {
         await worker.stop();
       }

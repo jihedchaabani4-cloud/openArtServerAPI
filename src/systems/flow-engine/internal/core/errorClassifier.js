@@ -37,6 +37,14 @@ const TRANSIENT_ERROR_CODES = new Set([
   "ABORT_ERR",
 ]);
 
+const NON_RETRYABLE_UPSTREAM_CODES = new Set([
+  "BILLING_CONTEXT_MISSING",
+  "CONFIGURATION_ERROR",
+  "AUTH_REQUIRED",
+  "FORBIDDEN",
+  "UNAUTHENTICATED",
+]);
+
 const UNRECOVERABLE_ON_ERROR_CODES = new Set([
   "FLOW_STOP_REQUESTED",
   "FLOW_RUN_TIMEOUT",
@@ -150,7 +158,13 @@ export function classifyNodeError(err, nodeId) {
   }
 
   let isTransient = false;
-  if (err?.retryable === false) {
+  if (
+    err?.retryable === false ||
+    NON_RETRYABLE_UPSTREAM_CODES.has(rawCode) ||
+    err?.name === "BillingContextMissingError" ||
+    err?.name === "ModelsConfigurationError" ||
+    err?.category === "CONFIGURATION"
+  ) {
     isTransient = false;
   } else if (err?.retryable === true) {
     isTransient = true;

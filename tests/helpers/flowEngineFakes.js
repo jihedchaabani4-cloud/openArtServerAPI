@@ -36,11 +36,13 @@ export function createFakeClock(initialMs = Date.parse("2026-12-24T12:00:00.000Z
 export function createInMemoryFlowQueue() {
   const pending = [];
   const history = [];
+  const activeRunIds = new Set();
   let consumer = null;
   let running = false;
   let lastConcurrency = null;
   let failNextEnqueue = null;
   let failNextRemovePending = null;
+  let failHasQueuedOrActiveJob = null;
   let disableRemovePending = false;
   let dropNext = false;
 
@@ -74,6 +76,17 @@ export function createInMemoryFlowQueue() {
       };
     },
 
+    async hasQueuedOrActiveJob(runId) {
+      if (failHasQueuedOrActiveJob) {
+        const err =
+          typeof failHasQueuedOrActiveJob === "function"
+            ? failHasQueuedOrActiveJob(runId)
+            : failHasQueuedOrActiveJob;
+        if (err) throw err;
+      }
+      return activeRunIds.has(runId) || pending.some((j) => j?.runId === runId);
+    },
+
     async startConsumer(processor, { concurrency = 4 } = {}) {
       consumer = processor;
       running = true;
@@ -97,7 +110,12 @@ export function createInMemoryFlowQueue() {
             dropNext = false;
             continue;
           }
-          await consumer(clone(job));
+          if (job?.runId) activeRunIds.add(job.runId);
+          try {
+            await consumer(clone(job));
+          } finally {
+            if (job?.runId) activeRunIds.delete(job.runId);
+          }
         }
       };
       const workers = Array.from({ length: Math.min(maxParallel, Math.max(1, pending.length)) }, () => runBatch());
@@ -114,7 +132,12 @@ export function createInMemoryFlowQueue() {
         dropNext = false;
         return true;
       }
-      await consumer(clone(job));
+      if (job?.runId) activeRunIds.add(job.runId);
+      try {
+        await consumer(clone(job));
+      } finally {
+        if (job?.runId) activeRunIds.delete(job.runId);
+      }
       return true;
     },
 
@@ -132,6 +155,10 @@ export function createInMemoryFlowQueue() {
 
     setFailNextRemovePending(err) {
       failNextRemovePending = err;
+    },
+
+    setFailHasQueuedOrActiveJob(errOrFn) {
+      failHasQueuedOrActiveJob = errOrFn ?? null;
     },
 
     setDisableRemovePending(flag) {
@@ -338,7 +365,6 @@ export function createInMemoryFlowRunRepository({ clock = createFakeClock() } = 
   const opCounts = {
     insertRun: 0,
     markRunning: 0,
-    updateNodeSummary: 0,
     finalizeRun: 0,
   };
   const opFaults = new Map();
@@ -455,18 +481,6 @@ export function createInMemoryFlowRunRepository({ clock = createFakeClock() } = 
       return clone(row);
     },
 
-    async updateNodeSummary({ runId, nodeId, summary }) {
-      opCounts.updateNodeSummary += 1;
-      checkWriteFault("updateNodeSummary");
-      const existing = rows.get(runId);
-      if (!existing) return;
-      existing.node_summaries = {
-        ...existing.node_summaries,
-        [nodeId]: clone(summary),
-      };
-      existing.updated_at = new Date(clock.now()).toISOString();
-    },
-
     async finalizeRun({
       runId,
       status,
@@ -552,6 +566,59 @@ export function createInMemoryFlowRunRepository({ clock = createFakeClock() } = 
       return { deletedCount };
     },
 
+    async findStuckRunningRunIds({ cutoffIso, limit = 100 }) {
+      checkReadFault("findStuckRunningRunIds");
+      const cutoff = Date.parse(cutoffIso);
+      return [...rows.values()]
+        .filter((row) => row.status === "running" && row.started_at && Date.parse(row.started_at) < cutoff)
+        .sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at))
+        .slice(0, limit)
+        .map((row) => row.id);
+    },
+
+    async markStuckRunById({ runId, cutoffIso, finishedAt, errorSummary }) {
+      checkWriteFault("markStuckRunById");
+      const cutoff = Date.parse(cutoffIso);
+      const row = rows.get(runId);
+      if (!row || row.status !== "running" || !row.started_at || !(Date.parse(row.started_at) < cutoff)) {
+        return false;
+      }
+      row.status = "failed";
+      row.finished_at = finishedAt;
+      row.error_summary = clone(errorSummary);
+      row.updated_at = finishedAt;
+      return true;
+    },
+
+    async findStuckPendingRuns({ cutoffIso, limit = 100 }) {
+      checkReadFault("findStuckPendingRuns");
+      const cutoff = Date.parse(cutoffIso);
+      return [...rows.values()]
+        .filter((row) => row.status === "pending" && row.created_at && Date.parse(row.created_at) < cutoff)
+        .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
+        .slice(0, limit)
+        .map((row) => ({
+          id: row.id,
+          user_id: row.user_id,
+          client_idempotency_key: row.client_idempotency_key,
+        }));
+    },
+
+    async markStuckPendingById({ runId, cutoffIso, finishedAt, errorSummary }) {
+      checkWriteFault("markStuckPendingById");
+      const cutoff = Date.parse(cutoffIso);
+      const row = rows.get(runId);
+      if (!row || row.status !== "pending" || !row.created_at || !(Date.parse(row.created_at) < cutoff)) {
+        return false;
+      }
+      row.status = "failed";
+      row.finished_at = finishedAt;
+      row.error_summary = clone(errorSummary);
+      row.client_idempotency_key = null;
+      row.updated_at = finishedAt;
+      return true;
+    },
+
     async markStuckRunningAsFailed({ cutoffIso, finishedAt, errorSummary }) {
       checkWriteFault("markStuckRunningAsFailed");
       const cutoff = Date.parse(cutoffIso);
@@ -612,7 +679,6 @@ export function createInMemoryFlowRunRepository({ clock = createFakeClock() } = 
     resetOpCounts() {
       opCounts.insertRun = 0;
       opCounts.markRunning = 0;
-      opCounts.updateNodeSummary = 0;
       opCounts.finalizeRun = 0;
     },
 
@@ -938,6 +1004,7 @@ export function createTestFlowEngine(overrides = {}) {
     flowStore,
     models,
     workspace,
+    finishRetryDelaysMs: overrides.finishRetryDelaysMs ?? [0, 0],
     ...overrides,
   });
 

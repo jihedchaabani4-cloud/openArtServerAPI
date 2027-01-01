@@ -1158,7 +1158,7 @@ export function getReferencedNodeId(ast) {
   return ids.length > 0 ? ids[0] : null;
 }
 
-export function collectParamExpressions(value, { nodeId = null, depth = 0, out = [] } = {}) {
+function walkCollectParamExpressions(value, { nodeId, depth, out, stack, completed }) {
   if (depth > MAX_PARAMS_NESTING_DEPTH) {
     throw new FlowValidationError(`Node parameters exceed maximum nesting depth of ${MAX_PARAMS_NESTING_DEPTH}`, {
       code: "EXPRESSION_DEPTH_EXCEEDED",
@@ -1168,7 +1168,7 @@ export function collectParamExpressions(value, { nodeId = null, depth = 0, out =
 
   if (typeof value === "string") {
     if (!value.includes("{{") && !value.includes("}}")) {
-      return out;
+      return { height: 0, sawCycle: false };
     }
     const { segments } = tokenizeTemplate(value, nodeId);
     for (const seg of segments) {
@@ -1191,22 +1191,64 @@ export function collectParamExpressions(value, { nodeId = null, depth = 0, out =
         }
       }
     }
-    return out;
+    return { height: 0, sawCycle: false };
   }
 
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      collectParamExpressions(item, { nodeId, depth: depth + 1, out });
+  if (value === null || typeof value !== "object") {
+    return { height: 0, sawCycle: false };
+  }
+
+  if (stack.has(value)) {
+    return { height: 0, sawCycle: true };
+  }
+
+  if (completed.has(value)) {
+    const cachedHeight = completed.get(value);
+    if (depth + cachedHeight > MAX_PARAMS_NESTING_DEPTH) {
+      throw new FlowValidationError(`Node parameters exceed maximum nesting depth of ${MAX_PARAMS_NESTING_DEPTH}`, {
+        code: "EXPRESSION_DEPTH_EXCEEDED",
+        nodeId,
+      });
     }
-    return out;
+    return { height: cachedHeight, sawCycle: false };
   }
 
-  if (isPlainObject(value)) {
-    for (const child of Object.values(value)) {
-      collectParamExpressions(child, { nodeId, depth: depth + 1, out });
+  stack.add(value);
+  try {
+    let maxHeight = 0;
+    let sawCycle = false;
+
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const res = walkCollectParamExpressions(item, { nodeId, depth: depth + 1, out, stack, completed });
+        if (res.sawCycle) sawCycle = true;
+        if (1 + res.height > maxHeight) maxHeight = 1 + res.height;
+      }
+    } else if (isPlainObject(value)) {
+      for (const child of Object.values(value)) {
+        const res = walkCollectParamExpressions(child, { nodeId, depth: depth + 1, out, stack, completed });
+        if (res.sawCycle) sawCycle = true;
+        if (1 + res.height > maxHeight) maxHeight = 1 + res.height;
+      }
     }
-  }
 
+    if (!sawCycle) {
+      completed.set(value, maxHeight);
+    }
+    return { height: maxHeight, sawCycle };
+  } finally {
+    stack.delete(value);
+  }
+}
+
+export function collectParamExpressions(value, { nodeId = null, depth = 0, out = [] } = {}) {
+  walkCollectParamExpressions(value, {
+    nodeId,
+    depth,
+    out,
+    stack: new Set(),
+    completed: new Map(),
+  });
   return out;
 }
 

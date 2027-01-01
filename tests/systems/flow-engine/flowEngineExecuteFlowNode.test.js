@@ -1387,4 +1387,109 @@ describe("System 7: Flow Engine — core.execute_flow@1 Public Base Node (ADR-00
       await worker.stop();
     }
   });
+
+  it("handles 20-level shared-reference DAGs in O(V+E), reports depth-boundary cycles accurately, and checks non-enumerable preloadedSubflows keys", async () => {
+    const child = makeTextSubflow("ok");
+    const { engine } = createTestFlowEngine({
+      flowLoader: createInMemoryFlowLoader({ child_dag: { flow: child } }),
+    });
+
+    // 1. 20-level shared-reference DAG (3^19 paths) finishes in milliseconds without hanging
+    let dag20 = { x: 1 };
+    for (let i = 0; i < 19; i += 1) {
+      dag20 = { a: dag20, b: dag20, c: dag20 };
+    }
+    const startMs = Date.now();
+    const validRes = await engine.validateFlow({
+      userId: "u-dag",
+      flow: {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: "exec_dag",
+            type: "core.execute_flow",
+            typeVersion: 1,
+            params: { source: "database", workflowId: "child_dag", workflowInputs: dag20 },
+          },
+        ],
+        connections: {},
+      },
+    });
+    assert.equal(validRes.valid, true);
+    assert.ok(Date.now() - startMs < 2_000, "20-level shared-reference DAG should validate in O(V+E)");
+
+    // 2. One level deeper (depth 21 > MAX_WORKFLOW_INPUTS_DEPTH=20) is rejected cleanly in O(V+E)
+    const dag21 = { a: dag20, b: dag20, c: dag20 };
+    await assert.rejects(
+      () =>
+        engine.validateFlow({
+          userId: "u-dag",
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "exec_dag21",
+                type: "core.execute_flow",
+                typeVersion: 1,
+                params: { source: "database", workflowId: "child_dag", workflowInputs: dag21 },
+              },
+            ],
+            connections: {},
+          },
+        }),
+      (err) => err?.code === "FLOW_NODE_PARAMS_INVALID" && /maximum nesting depth/i.test(err.message)
+    );
+
+    // 3. Cycle at depth === maxDepth + 1 (MAX_SUBFLOW_CONTRACT_DEPTH=6 -> depth 7) with plainOnly: true reports circular reference (not depth)
+    const cyclicRoot = {};
+    let cursor = cyclicRoot;
+    for (let i = 0; i < 6; i += 1) {
+      cursor.next = {};
+      cursor = cursor.next;
+    }
+    cursor.back = cyclicRoot;
+    await assert.rejects(
+      () =>
+        engine.validateFlow({
+          userId: "u-dag",
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "trig",
+                type: "core.subflow_trigger",
+                typeVersion: 1,
+                params: {
+                  inputSource: "workflowInputs",
+                  workflowInputs: [{ name: "payload", type: "object", required: false, default: cyclicRoot }],
+                },
+              },
+            ],
+            connections: {},
+          },
+        }),
+      (err) => err?.code === "FLOW_NODE_PARAMS_INVALID" && /circular reference/i.test(err.message)
+    );
+
+    // 4. Non-enumerable own entry on preloadedSubflows.byId cannot bypass shape validation
+    const trickyById = {};
+    Object.defineProperty(trickyById, "hidden_bad", {
+      value: { flow: "not-a-flow" },
+      enumerable: false,
+      configurable: true,
+    });
+    await assert.rejects(
+      () =>
+        engine.runFlow({
+          userId: "u-dag",
+          flow: {
+            schemaVersion: 1,
+            nodes: [{ id: "t", type: "core.text", typeVersion: 1, params: { text: "hi" } }],
+            connections: {},
+          },
+          preloadedSubflows: { byId: trickyById },
+        }),
+      (err) => err?.code === "FLOW_SCHEMA_INVALID" && err?.context?.workflowId === "hidden_bad"
+    );
+  });
 });

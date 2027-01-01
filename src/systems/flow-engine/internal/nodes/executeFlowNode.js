@@ -15,7 +15,6 @@ import { PlainObjectSchema, findForbiddenKeyOrDepth } from "../schema/objectUtil
 import { FlowExecutionError, FlowValidationError } from "../errors.js";
 import {
   MAX_WORKFLOW_INPUTS_DEPTH,
-  MAX_WORKFLOW_JSON_BYTES,
   exprOr,
   isExprString,
   parseAndValidateWorkflowJson,
@@ -23,8 +22,6 @@ import {
   sanitizeWorkflowInputs,
   validateStaticSubflowNode,
 } from "./subflowParamUtils.js";
-
-export { MAX_WORKFLOW_JSON_BYTES, MAX_WORKFLOW_INPUTS_DEPTH };
 
 function makeExecuteFlowParamsSchema({ allowExpressions }) {
   const timeoutSchema = z.number().finite().positive();

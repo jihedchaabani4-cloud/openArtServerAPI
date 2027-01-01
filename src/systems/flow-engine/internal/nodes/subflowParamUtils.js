@@ -57,7 +57,11 @@ export function parseAndValidateWorkflowJson(rawWorkflowJson, nodeId) {
   }
 
   // Run prototype-key check OUTSIDE JSON.parse's try/catch so security errors are never masked.
-  assertNoForbiddenKeys(candidate, { nodeId, label: "workflowJson" });
+  assertNoForbiddenKeys(candidate, {
+    nodeId,
+    label: "workflowJson",
+    context: { path: ["workflowJson"] },
+  });
   return candidate;
 }
 

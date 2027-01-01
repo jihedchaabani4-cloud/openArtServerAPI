@@ -319,7 +319,7 @@ export async function validatePreloadedSubflows(
   });
 
   const rawById = preloadedSubflows.byId;
-  const entryKeys = Object.keys(rawById);
+  const entryKeys = Object.getOwnPropertyNames(rawById);
   if (entryKeys.length > MAX_PRELOADED_SUBFLOWS) {
     throw new FlowValidationError(
       `preloadedSubflows exceeds maximum preloaded subflows limit of ${MAX_PRELOADED_SUBFLOWS}`,

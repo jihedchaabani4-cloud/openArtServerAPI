@@ -380,6 +380,63 @@ describe("System 7: Flow Engine — List Base Nodes (core.sort@1, core.limit@1, 
       [1, 3]
     );
 
+    // Sparse array holes and non-canonical array indices ("-0", "00", " 0 ") must resolve as notFound
+    const sparseTags = [];
+    sparseTags[1] = "tail";
+    const sparseRun = await engine.runFlow({
+      userId: "u-dedup",
+      input: {
+        items: [
+          { id: 1, tags: sparseTags }, // hole at index 0 -> notFound
+          { id: 2, tags: [undefined, "tail"] }, // explicit undefined own property at index 0 -> distinct from hole
+          { id: 3, tags: ["alpha"] }, // array index 0
+        ],
+      },
+      flow: makePipeline([
+        {
+          id: "d_sparse",
+          type: "core.remove_duplicates",
+          typeVersion: 1,
+          params: { compare: "selectedFields", fieldsToCompare: ["tags.0"] },
+        },
+      ]),
+    });
+    assert.equal(sparseRun.status, "completed");
+    assert.deepEqual(
+      sparseRun.finalOutput.agg.result.map((r) => r.id),
+      [1, 2, 3]
+    );
+
+    for (const [nonCanonicalPath, objKey] of [
+      ["tags.-0", "-0"],
+      ["tags.00", "00"],
+      ["tags. 0 .v", " 0 "],
+    ]) {
+      const isNested = nonCanonicalPath.endsWith(".v");
+      const ncRun = await engine.runFlow({
+        userId: "u-dedup",
+        input: {
+          items: [
+            { id: 1, tags: isNested ? [{ v: "alpha" }] : ["alpha"] }, // array: non-canonical index -> notFound
+            { id: 2, tags: { [objKey]: isNested ? { v: "alpha" } : "alpha" } }, // plain object: literal key matches
+          ],
+        },
+        flow: makePipeline([
+          {
+            id: "d_nc",
+            type: "core.remove_duplicates",
+            typeVersion: 1,
+            params: { compare: "selectedFields", fieldsToCompare: [nonCanonicalPath] },
+          },
+        ]),
+      });
+      assert.equal(ncRun.status, "completed");
+      assert.deepEqual(
+        ncRun.finalOutput.agg.result.map((r) => r.id),
+        [1, 2]
+      );
+    }
+
     // Validation & prototype-key rejections
     for (const badParams of [
       { compare: "selectedFields" },

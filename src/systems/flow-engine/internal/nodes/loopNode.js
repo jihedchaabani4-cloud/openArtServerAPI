@@ -31,7 +31,6 @@ import {
 } from "./conditionUtils.js";
 import {
   MAX_WORKFLOW_INPUTS_DEPTH,
-  MAX_WORKFLOW_JSON_BYTES,
   exprOr,
   isExprString,
   parseAndValidateWorkflowJson,
@@ -42,7 +41,6 @@ import {
 
 export const DEFAULT_LOOP_MAX_ITERATIONS = 10;
 export const MAX_LOOP_ITERATIONS = 50;
-export { MAX_WORKFLOW_JSON_BYTES, MAX_WORKFLOW_INPUTS_DEPTH };
 
 const ConditionsArraySchema = z
   .array(ConditionRuleSchema)

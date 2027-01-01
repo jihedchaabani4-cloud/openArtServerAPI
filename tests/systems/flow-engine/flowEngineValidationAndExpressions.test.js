@@ -663,14 +663,31 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         }
       }
 
-      // Missing $json when direct upstream emits empty items
+      // Missing $json.text when upstream emits {} (alwaysOutputData: true on 0-item emitter);
+      // without alwaysOutputData, 0-item upstream cleanly skips downstream per n8n semantics.
       const harness = createTestFlowEngine({ extraNodes: [emptyProducer] });
       const worker = await harness.engine.consumeJobs();
       try {
-        const flow = {
+        const skippedFlow = {
           schemaVersion: 1,
           nodes: [
             { id: "n_empty", type: "test.empty", typeVersion: 1, params: {} },
+            { id: "n_read", type: "core.text", typeVersion: 1, params: { text: "{{ $json.text }}" } },
+          ],
+          connections: {
+            n_empty: { main: [[{ node: "n_read", type: "main", index: 0 }]] },
+          },
+        };
+        const { runId: skipRunId } = await harness.engine.addJob({ userId: "u-miss", flow: skippedFlow });
+        await harness.queue.drain();
+        const skipView = await harness.engine.getStatus({ userId: "u-miss", runId: skipRunId });
+        assert.equal(skipView.status, "completed");
+        assert.equal(skipView.nodeSummaries.n_read.status, "skipped");
+
+        const flow = {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n_empty", type: "test.empty", typeVersion: 1, alwaysOutputData: true, params: {} },
             { id: "n_read", type: "core.text", typeVersion: 1, params: { text: "{{ $json.text }}" } },
           ],
           connections: {

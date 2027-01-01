@@ -639,6 +639,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       await queue.drain();
       assert.equal(ctxFrozen, true);
       assert.deepEqual(observedCtxKeys, [
+        "evaluateParam",
         "getInputItem",
         "getInputItems",
         "getInputPorts",

@@ -14,14 +14,19 @@ import { collectParamExpressions } from "./expressionResolver.js";
 import { setOwnProp } from "./objectUtils.js";
 import { FlowValidationError } from "../errors.js";
 
+export function isMultiInputNode(def) {
+  if (!def || typeof def !== "object") return false;
+  return (
+    def.description?.dynamicInputs === true ||
+    (Array.isArray(def.description?.inputs) && def.description.inputs.length > 1)
+  );
+}
+
 export function computeTopologicalOrder(nodes, connections = {}, { registry = null } = {}) {
   const nodeById = new Map();
   const declarationIndex = new Map();
   const inDegree = new Map();
-  const originalInDegree = new Map();
   const adjacency = new Map();
-  const directUpstream = new Map();
-  const directUpstreamEdge = new Map();
   const incomingEdges = new Map();
 
   for (let i = 0; i < nodes.length; i += 1) {
@@ -29,7 +34,6 @@ export function computeTopologicalOrder(nodes, connections = {}, { registry = nu
     nodeById.set(node.id, node);
     declarationIndex.set(node.id, i);
     inDegree.set(node.id, 0);
-    originalInDegree.set(node.id, 0);
     adjacency.set(node.id, []);
     incomingEdges.set(node.id, []);
   }
@@ -86,7 +90,7 @@ export function computeTopologicalOrder(nodes, connections = {}, { registry = nu
         if (registry) {
           const targetNode = nodeById.get(targetId);
           const targetDef = registry.get(targetNode.type, targetNode.typeVersion);
-          if (targetDef && targetDef.allowIncomingConnections === false) {
+          if (targetDef && targetDef.isTrigger === true) {
             throw new FlowValidationError(
               `Trigger node "${targetId}" does not accept incoming connections`,
               {
@@ -96,7 +100,7 @@ export function computeTopologicalOrder(nodes, connections = {}, { registry = nu
               }
             );
           }
-          if (targetDef && targetDef.allowMultipleInputs !== true && inputPort > 0) {
+          if (targetDef && !isMultiInputNode(targetDef) && inputPort > 0) {
             throw new FlowValidationError(
               `Connection to "${targetId}" uses invalid input port index ${inputPort} (single-input node only accepts input port 0)`,
               {
@@ -105,6 +109,43 @@ export function computeTopologicalOrder(nodes, connections = {}, { registry = nu
                 context: { sourceId, targetId, inputPort },
               }
             );
+          }
+          if (targetDef && isMultiInputNode(targetDef)) {
+            if (targetDef.description?.dynamicInputs === true) {
+              const rawNumInputs = targetNode.params?.numberInputs;
+              const defaultNumInputs =
+                Array.isArray(targetDef.description?.inputs) && targetDef.description.inputs.length > 0
+                  ? targetDef.description.inputs.length
+                  : 2;
+              const declaredInputs =
+                Number.isInteger(rawNumInputs) && rawNumInputs >= 1
+                  ? rawNumInputs
+                  : rawNumInputs === undefined
+                    ? defaultNumInputs
+                    : null;
+              if (declaredInputs !== null && inputPort >= declaredInputs) {
+                throw new FlowValidationError(
+                  `Connection to "${targetId}" uses invalid input port index ${inputPort} (node declares ${declaredInputs} input port(s))`,
+                  {
+                    code: "FLOW_INVALID_INPUT_PORT",
+                    nodeId: targetId,
+                    context: { sourceId, targetId, inputPort, numberInputs: declaredInputs },
+                  }
+                );
+              }
+            } else if (
+              Array.isArray(targetDef.description?.inputs) &&
+              inputPort >= targetDef.description.inputs.length
+            ) {
+              throw new FlowValidationError(
+                `Connection to "${targetId}" uses invalid input port index ${inputPort} (node supports ${targetDef.description.inputs.length} input port(s))`,
+                {
+                  code: "FLOW_INVALID_INPUT_PORT",
+                  nodeId: targetId,
+                  context: { sourceId, targetId, inputPort },
+                }
+              );
+            }
           }
         }
 
@@ -117,13 +158,7 @@ export function computeTopologicalOrder(nodes, connections = {}, { registry = nu
 
         adjacency.get(sourceId).push(targetId);
         inDegree.set(targetId, inDegree.get(targetId) + 1);
-        originalInDegree.set(targetId, originalInDegree.get(targetId) + 1);
-        const edge = { sourceId, outputPort: portIndex, inputPort };
-        incomingEdges.get(targetId).push(edge);
-        if (!directUpstream.has(targetId)) {
-          directUpstream.set(targetId, sourceId);
-          directUpstreamEdge.set(targetId, edge);
-        }
+        incomingEdges.get(targetId).push({ sourceId, outputPort: portIndex, inputPort });
       }
     }
   }
@@ -142,7 +177,7 @@ export function computeTopologicalOrder(nodes, connections = {}, { registry = nu
     const node = nodeById.get(id);
     if (!node) return false;
     const def = registry.get(node.type, node.typeVersion);
-    return def?.updatesTriggerPayload === true;
+    return def?.isTrigger === true;
   };
 
   const orderedIds = [];
@@ -195,7 +230,7 @@ export function computeTopologicalOrder(nodes, connections = {}, { registry = nu
     );
   }
 
-  return { orderedIds, nodeById, directUpstream, directUpstreamEdge, incomingEdges };
+  return { orderedIds, nodeById, incomingEdges };
 }
 
 function hasOutgoingEdges(connections, nodeId) {
@@ -234,7 +269,7 @@ export function validateFlow(rawFlow, { registry } = {}) {
         nodeId: node.id,
       });
     }
-    if (def.singletonPerFlow === true) {
+    if (def.isTrigger === true) {
       const singletonKey = `${node.type}@${node.typeVersion}`;
       if (seenSingletonTypes.has(singletonKey)) {
         throw new FlowValidationError(
@@ -271,7 +306,7 @@ export function validateFlow(rawFlow, { registry } = {}) {
         }
       }
     }
-    if (def.staticParamsValidation === true && def.paramsSchema) {
+    if (def.isTrigger === true && def.paramsSchema) {
       const parsed = def.paramsSchema.safeParse(node.params ?? {});
       if (!parsed.success) {
         const first = parsed.error?.issues?.[0];
@@ -287,7 +322,7 @@ export function validateFlow(rawFlow, { registry } = {}) {
     }
   }
 
-  const { orderedIds, nodeById, directUpstream } = computeTopologicalOrder(flow.nodes, flow.connections, {
+  const { orderedIds, nodeById } = computeTopologicalOrder(flow.nodes, flow.connections, {
     registry,
   });
 
@@ -331,5 +366,5 @@ export function validateFlow(rawFlow, { registry } = {}) {
 
   const terminalNodeIds = orderedIds.filter((id) => !hasOutgoingEdges(flow.connections, id));
 
-  return { flow, executionOrder: orderedIds, nodeById, directUpstream, terminalNodeIds };
+  return { flow, executionOrder: orderedIds, nodeById, terminalNodeIds };
 }

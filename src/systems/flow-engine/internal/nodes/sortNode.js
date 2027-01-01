@@ -1,8 +1,8 @@
 /**
- * Built-in Sort Public Base Node (`core.sort@1`, visibility: "public").
+ * Built-in Sort Base Node (`core.sort@1`).
  *
  * Pure n8n-aligned Sort node under Rule R21 (imports ONLY `#shared` and `../errors.js`):
- *   - Runs once across the full incoming item batch (NOT `runPerItem`).
+ *   - Runs once across the full incoming item batch (`executionMode: "batch"`).
  *   - Supports `type: "simple"` (multi-field stable ascending/descending sort with optional
  *     `options.disableDotNotation`) and `type: "random"` (Fisher-Yates shuffle).
  *   - Omits n8n's `code` sort mode for zero-`eval` security.
@@ -102,7 +102,7 @@ const SortParamsSchema = z
   });
 
 export const sortNode = Object.freeze({
-  defaultTimeoutMs: DEFAULT_SORT_TIMEOUT_MS,
+  executionMode: "batch",
   description: {
     name: "core.sort",
     version: 1,
@@ -148,7 +148,7 @@ export const sortNode = Object.freeze({
   async execute(ctx) {
     const incoming = ctx.getInputItems();
     if (incoming.length === 0) {
-      return { kind: "branch", outputs: [[]] };
+      return { outputs: [[]] };
     }
 
     const cloned = incoming.map((item, idx) => ({
@@ -166,7 +166,7 @@ export const sortNode = Object.freeze({
         cloned[i] = cloned[j];
         cloned[j] = tmp;
       }
-      return { kind: "output", outputs: [cloned.map((entry) => entry.item)] };
+      return { outputs: [cloned.map((entry) => entry.item)] };
     }
 
     const disableDotNotation = ctx.params.options?.disableDotNotation === true;
@@ -190,6 +190,6 @@ export const sortNode = Object.freeze({
       return a.idx - b.idx;
     });
 
-    return { kind: "output", outputs: [cloned.map((entry) => entry.item)] };
+    return { outputs: [cloned.map((entry) => entry.item)] };
   },
 });

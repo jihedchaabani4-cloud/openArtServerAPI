@@ -1,8 +1,8 @@
 /**
- * Built-in Split Out Public Base Node (`core.split_out@1`, visibility: "public").
+ * Built-in Split Out Base Node (`core.split_out@1`).
  *
  * Pure n8n v1.1-style Split Out node under Rule R21 (imports ONLY `#shared` and `../errors.js`):
- *   - Runs once across the full incoming item batch (NOT `runPerItem`) so multiple incoming items
+ *   - Runs once across the full incoming item batch (`executionMode: "batch"`) so multiple incoming items
  *     flatten cleanly into a single output item stream.
  *   - Extracts the array at `fieldToSplitOut` (supporting dot notation unless `options.disableDotNotation`
  *     is `true`) and emits one item per array element.
@@ -74,7 +74,7 @@ const SplitOutOptionsSchema = z
   .default({ disableDotNotation: false });
 
 export const splitOutNode = {
-  defaultTimeoutMs: DEFAULT_SPLIT_OUT_TIMEOUT_MS,
+  executionMode: "batch",
 
   description: {
     name: "core.split_out",
@@ -249,15 +249,7 @@ export const splitOutNode = {
       }
     }
 
-    if (resultItems.length === 0) {
-      return {
-        kind: "branch",
-        outputs: [[]],
-      };
-    }
-
     return {
-      kind: "output",
       outputs: [resultItems],
     };
   },

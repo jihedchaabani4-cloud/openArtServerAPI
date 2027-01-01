@@ -1,5 +1,5 @@
 /**
- * Built-in V1 Text Node (`core.text@1`, visibility: "public").
+ * Built-in V1 Text Base Node (`core.text@1`).
  * Enforces <= 64 KB UTF-8 text payload and outputs `{ text }`.
  */
 import { z } from "#shared";
@@ -37,7 +37,6 @@ export const textNode = {
       );
     }
     return {
-      kind: "output",
       outputs: [[{ json: { text } }]],
     };
   },

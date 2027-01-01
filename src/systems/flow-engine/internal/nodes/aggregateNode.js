@@ -1,8 +1,8 @@
 /**
- * Built-in Aggregate Public Base Node (`core.aggregate@1`, visibility: "public").
+ * Built-in Aggregate Base Node (`core.aggregate@1`).
  *
  * Pure n8n-style Aggregate node under Rule R21 (imports ONLY `#shared` and `../errors.js`):
- *   - Runs once across the full incoming item batch (NOT `runPerItem`) to combine multiple
+ *   - Runs once across the full incoming item batch (`executionMode: "batch"`) to combine multiple
  *     items into a single structured output item.
  *   - Supports `aggregate: "aggregateIndividualFields"` (default: gathers individual field
  *     paths into named arrays with optional `renameField` / `outputFieldName`, `mergeLists`,
@@ -62,7 +62,7 @@ const AggregateOptionsSchema = z
   });
 
 export const aggregateNode = {
-  defaultTimeoutMs: DEFAULT_AGGREGATE_TIMEOUT_MS,
+  executionMode: "batch",
 
   description: {
     name: "core.aggregate",
@@ -237,10 +237,7 @@ export const aggregateNode = {
 
     const incoming = ctx.getInputItems();
     if (incoming.length === 0) {
-      return {
-        kind: "branch",
-        outputs: [[]],
-      };
+      return { outputs: [[]] };
     }
 
     const disableDotNotation = options.disableDotNotation;
@@ -297,7 +294,6 @@ export const aggregateNode = {
 
       const pairedItem = incoming.map((_, idx) => ({ item: idx }));
       return {
-        kind: "output",
         outputs: [[{ json: output, pairedItem }]],
       };
     }
@@ -339,7 +335,6 @@ export const aggregateNode = {
     const pairedItem = incoming.map((_, idx) => ({ item: idx }));
 
     return {
-      kind: "output",
       outputs: [[{ json: output, pairedItem }]],
     };
   },

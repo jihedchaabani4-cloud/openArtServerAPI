@@ -1,14 +1,14 @@
 /**
- * Built-in Filter Public Base Node (`core.filter@1`, visibility: "public").
+ * Built-in Filter Base Node (`core.filter@1`).
  *
  * Pure n8n v2.3-style Filter node under Rule R21 (imports ONLY `#shared` and `./conditionUtils.js`):
- *   - Evaluates 1..50 `conditions` per item (`runPerItem: true`) combined via `combinator`
+ *   - Evaluates 1..50 `conditions` per item (default `"perItem"` execution mode) combined via `combinator`
  *     (`"and"` | `"or"`) and `options` (`caseSensitive`, `typeValidation`).
  *   - Allows missing/undefined expression paths (`allowMissingExpressionValues: true`) so
  *     `exists`, `notExists`, `empty`, `notEmpty`, and optional-field checks evaluate cleanly.
  *   - Emits matching items unchanged on the single `main` ("Kept") output port and drops
- *     non-matching items; when all items are dropped (or upstream emits 0 items), emits `[]`
- *     with `kind: "branch"` so downstream nodes skip cleanly (unless `alwaysOutputData: true`).
+ *     non-matching items; when all items are dropped, emits `[]` so downstream nodes skip cleanly
+ *     (unless `alwaysOutputData: true`).
  */
 import { z } from "#shared";
 import {
@@ -21,9 +21,7 @@ import {
 export const DEFAULT_FILTER_TIMEOUT_MS = 5_000;
 
 export const filterNode = {
-  defaultTimeoutMs: DEFAULT_FILTER_TIMEOUT_MS,
   allowMissingExpressionValues: true,
-  runPerItem: true,
 
   description: {
     name: "core.filter",
@@ -80,17 +78,13 @@ export const filterNode = {
   async execute(ctx) {
     const incoming = ctx.getInputItems();
     if (incoming.length === 0) {
-      return {
-        kind: "branch",
-        outputs: [[]],
-      };
+      return { outputs: [[]] };
     }
 
     const { conditions, combinator, options } = ctx.params;
     const matched = evaluateConditionGroup({ conditions, combinator, options });
 
     return {
-      kind: "branch",
       outputs: [matched ? [...incoming] : []],
     };
   },

@@ -1,5 +1,5 @@
 /**
- * Built-in Model Schema Inspector Public Base Node (`models.schema@1`, visibility: "public").
+ * Built-in Model Schema Inspector Base Node (`models.schema@1`).
  *
  * Pure under Rule R21 (imports ONLY `#shared`, `../errors.js`, and `./modelNodeUtils.js`;
  * zero static `#models/tools` import):
@@ -62,8 +62,6 @@ function buildSupportsMap(parameters) {
 }
 
 export const modelSchemaNode = {
-  defaultTimeoutMs: DEFAULT_MODEL_SCHEMA_TIMEOUT_MS,
-
   description: {
     name: "models.schema",
     version: 1,
@@ -170,7 +168,6 @@ export const modelSchemaNode = {
     const id = modelSchema.id || modelSchema.modelId || modelId;
 
     return {
-      kind: "output",
       outputs: [
         [
           {

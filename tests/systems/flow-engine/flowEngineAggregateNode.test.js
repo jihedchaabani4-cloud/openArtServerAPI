@@ -321,11 +321,33 @@ describe("System 7: Flow Engine — core.aggregate@1 Aggregate Base Node", () =>
       const skipped = await engine.runFlow({ flow: makeEmptyAggFlow(false), input: {} });
       assert.equal(skipped.status, "completed");
       assert.deepEqual(skipped.finalOutput, {});
+      assert.equal(skipped.nodeSummaries.n_agg.status, "skipped");
       assert.equal(skipped.nodeSummaries.n_after.status, "skipped");
 
-      const always = await engine.runFlow({ flow: makeEmptyAggFlow(true), input: {} });
-      assert.equal(always.status, "completed");
-      assert.deepEqual(always.finalOutput, { n_after: { text: "after" } });
+      // Under real n8n semantics, alwaysOutputData: true applies when a node actually executes and produces 0 items
+      // (e.g. as a subflow root receiving initialItems: [], or directly on the 0-producing node).
+      const alwaysOnRootSubflow = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n_empty", type: "test.empty_out", typeVersion: 1, alwaysOutputData: true, params: {} },
+            {
+              id: "n_agg",
+              type: "core.aggregate",
+              typeVersion: 1,
+              params: { aggregate: "aggregateAllItemData" },
+            },
+            { id: "n_after", type: "core.text", typeVersion: 1, params: { text: "after" } },
+          ],
+          connections: {
+            n_empty: { main: [[{ node: "n_agg", type: "main", index: 0 }]] },
+            n_agg: { main: [[{ node: "n_after", type: "main", index: 0 }]] },
+          },
+        },
+        input: {},
+      });
+      assert.equal(alwaysOnRootSubflow.status, "completed");
+      assert.deepEqual(alwaysOnRootSubflow.finalOutput, { n_after: { text: "after" } });
     });
   });
 

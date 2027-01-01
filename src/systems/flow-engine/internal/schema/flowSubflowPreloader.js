@@ -224,7 +224,6 @@ async function walkSubflowBundle(rawFlow, { registry, rootFlowId = null, resolve
     rootFlow: rootResult.flow,
     executionOrder: rootResult.executionOrder,
     nodeById: rootResult.nodeById,
-    directUpstream: rootResult.directUpstream,
     terminalNodeIds: rootResult.terminalNodeIds,
     preloadedSubflows: buildPreloadedMap(resolvedById),
   };

@@ -1,5 +1,5 @@
 /**
- * Built-in Resolve Media System Base Node (`workspace.resolve_media@1`, visibility: "system").
+ * Built-in Resolve Media Base Node (`workspace.resolve_media@1`).
  *
  * Symmetric IDs -> Data fetcher under Rule R21 (zero static `#workspace/tools` import —
  * calls the separate injected `#workspace/tools` getters directly):
@@ -229,8 +229,6 @@ function maybeMapWorkspaceResolveError(err, nodeId) {
 }
 
 export const resolveMediaNode = {
-  defaultTimeoutMs: DEFAULT_RESOLVE_MEDIA_TIMEOUT_MS,
-
   description: {
     name: "workspace.resolve_media",
     version: 1,
@@ -297,7 +295,6 @@ export const resolveMediaNode = {
         setOwnProp(emptySlots, key, Array.isArray(spec) ? [] : null);
       }
       return {
-        kind: "output",
         outputs: [
           [
             {
@@ -424,7 +421,6 @@ export const resolveMediaNode = {
       }
 
       return {
-        kind: "output",
         outputs: [
           [
             {

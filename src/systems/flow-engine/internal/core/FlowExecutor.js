@@ -15,7 +15,11 @@ import {
   MAX_RUN_NODE_EXECUTIONS,
   MAX_SUBFLOW_DEPTH,
 } from "../schema/flowSchema.js";
-import { computeTopologicalOrder, validateFlow as validateChildFlow } from "../schema/flowValidator.js";
+import {
+  computeTopologicalOrder,
+  isMultiInputNode,
+  validateFlow as validateChildFlow,
+} from "../schema/flowValidator.js";
 import {
   FlowEngineError,
   FlowExecutionError,
@@ -97,7 +101,6 @@ function createEmptyWaitingState(wiredEdges) {
   return {
     ports: Array.from({ length: maxInputPort + 1 }, (_, idx) => (wiredPorts.has(idx) ? [] : null)),
     origins: Array.from({ length: maxInputPort + 1 }, (_, idx) => (wiredPorts.has(idx) ? [] : null)),
-    activeDeliveries: 0,
   };
 }
 
@@ -471,12 +474,11 @@ export class FlowExecutor {
         }
       }
 
-      const enqueueDownstream = (sourceId, sourceRunIndex, cleanPorts, isBranch) => {
+      const enqueueDownstream = (sourceId, sourceRunIndex, cleanPorts) => {
         const outs = outgoingEdges.get(sourceId) || [];
         for (const edge of outs) {
           const portItems = Array.isArray(cleanPorts[edge.outputPort]) ? cleanPorts[edge.outputPort] : [];
-          const portActive = portItems.length > 0 || !isBranch;
-          if (!portActive) continue;
+          if (portItems.length === 0) continue;
 
           const targetNode = nodeById.get(edge.targetId);
           if (!targetNode) continue;
@@ -488,7 +490,7 @@ export class FlowExecutor {
             sourceItemIndex: idx,
           }));
 
-          if (targetDef?.allowMultipleInputs === true) {
+          if (isMultiInputNode(targetDef)) {
             let waiting = waitingExecution.get(edge.targetId);
             if (!waiting) {
               waiting = createEmptyWaitingState(incomingEdges.get(edge.targetId) || []);
@@ -497,7 +499,6 @@ export class FlowExecutor {
             if (Array.isArray(waiting.ports[edge.inputPort])) {
               waiting.ports[edge.inputPort].push(...portItems);
               waiting.origins[edge.inputPort].push(...originsForEdge);
-              waiting.activeDeliveries += 1;
             }
           } else {
             nodeExecutionStack.push({
@@ -645,12 +646,13 @@ export class FlowExecutor {
             outputLineage: [passLineage],
           });
           runData.set(node.id, passThrough);
-          const acc = accumulatedOutputs.get(node.id) || [];
-          acc.push(...passThrough);
-          accumulatedOutputs.set(node.id, acc);
-
-          if (terminalSet.has(node.id) && passThrough.length > 0) {
-            lastActiveTerminalNodeId = node.id;
+          if (terminalSet.has(node.id)) {
+            const acc = accumulatedOutputs.get(node.id) || [];
+            acc.push(...passThrough);
+            accumulatedOutputs.set(node.id, acc);
+            if (passThrough.length > 0) {
+              lastActiveTerminalNodeId = node.id;
+            }
           }
           if (!Object.prototype.hasOwnProperty.call(nodeSummaries, node.id)) {
             setOwnProp(nodeSummaries, node.id, {
@@ -661,7 +663,7 @@ export class FlowExecutor {
               finishedAt: null,
             });
           }
-          enqueueDownstream(node.id, runIndex, [passThrough], true);
+          enqueueDownstream(node.id, runIndex, [passThrough]);
           currentNodeId = null;
           currentNodeStartedAt = null;
           continue;
@@ -718,7 +720,6 @@ export class FlowExecutor {
         const {
           cleanPorts,
           portLineage,
-          isBranch,
           standardPortEnd,
           hasAnyStandardOutput,
           providerDurationMs,
@@ -746,12 +747,15 @@ export class FlowExecutor {
           standardFlattened.length > 0 ? standardFlattened : standardPortEnd > 0 ? (cleanPorts[0] || []) : [];
         runData.set(node.id, runOutputItems);
 
-        const acc = accumulatedOutputs.get(node.id) || [];
-        acc.push(...runOutputItems);
-        accumulatedOutputs.set(node.id, acc);
+        if (terminalSet.has(node.id)) {
+          const acc = accumulatedOutputs.get(node.id) || [];
+          acc.push(...runOutputItems);
+          accumulatedOutputs.set(node.id, acc);
+        }
 
         if (
-          nodeDef.updatesTriggerPayload === true &&
+          nodeDef.isTrigger === true &&
+          !recoveredErrorSummary &&
           !routedToErrorPort &&
           !skippedDueToEmptyItems &&
           Array.isArray(cleanPorts[0]) &&
@@ -800,7 +804,7 @@ export class FlowExecutor {
           "FLOW_NODE_COMPLETED"
         );
 
-        enqueueDownstream(node.id, runIndex, cleanPorts, isBranch);
+        enqueueDownstream(node.id, runIndex, cleanPorts);
         currentNodeId = null;
         currentNodeStartedAt = null;
       }

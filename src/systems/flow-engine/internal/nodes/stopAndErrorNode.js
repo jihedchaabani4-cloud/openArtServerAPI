@@ -1,5 +1,5 @@
 /**
- * Built-in Stop and Error Public Base Node (`core.stop_and_error@1`, visibility: "public").
+ * Built-in Stop and Error Base Node (`core.stop_and_error@1`).
  *
  * Pure n8n-style Stop and Error terminal node under Rule R21 (imports ONLY `#shared` and `../errors.js`):
  *   - Supports `errorType: "errorMessage"` (default) and `errorType: "errorObject"`.
@@ -133,8 +133,6 @@ function extractErrorObjectMessage(sanitizedObj, serializedObj) {
 }
 
 export const stopAndErrorNode = {
-  defaultTimeoutMs: DEFAULT_STOP_AND_ERROR_TIMEOUT_MS,
-
   description: {
     name: "core.stop_and_error",
     version: 1,

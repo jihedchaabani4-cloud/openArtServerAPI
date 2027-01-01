@@ -89,25 +89,30 @@ export function resolvePairedItemJson({
     return fallbackResolve();
   }
 
-  const startOriginPort =
-    Array.isArray(startInputOrigins[startInputPort]) && startInputOrigins[startInputPort].length > 0
-      ? startInputOrigins[startInputPort]
-      : startInputOrigins.find((port) => Array.isArray(port) && port.length > 0) || null;
+  const queue = [];
+  const pushClampedOrigin = (originPort) => {
+    if (!Array.isArray(originPort) || originPort.length === 0) return;
+    const idx =
+      Number.isInteger(startItemIndex) && startItemIndex >= 0 && startItemIndex < originPort.length
+        ? startItemIndex
+        : 0;
+    const origin = originPort[idx];
+    if (origin) {
+      queue.push(origin);
+    }
+  };
 
-  if (!startOriginPort || startOriginPort.length === 0) {
+  // Seed primary input port first, then append clamped origins from every other wired port.
+  pushClampedOrigin(startInputOrigins[startInputPort]);
+  for (let p = 0; p < startInputOrigins.length; p += 1) {
+    if (p === startInputPort) continue;
+    pushClampedOrigin(startInputOrigins[p]);
+  }
+
+  if (queue.length === 0) {
     return fallbackResolve();
   }
 
-  const clampedStartIdx =
-    Number.isInteger(startItemIndex) && startItemIndex >= 0 && startItemIndex < startOriginPort.length
-      ? startItemIndex
-      : 0;
-  const initialOrigin = startOriginPort[clampedStartIdx];
-  if (!initialOrigin) {
-    return fallbackResolve();
-  }
-
-  const queue = [initialOrigin];
   const visited = new Set();
   let hops = 0;
 

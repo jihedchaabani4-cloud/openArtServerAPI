@@ -7,7 +7,7 @@
  *   - Per-node timeout racing clamped to the run deadline
  *   - Configurable transient retry (`retryOnFail`, `maxTries`, `waitBetweenTries`)
  *   - Node-level `onError` (`stopWorkflow`, `continueRegularOutput`, `continueErrorOutput`)
- *   - `executeOnce`, `alwaysOutputData`, `skipOnEmptyItems`, and `maxOutputItems`
+ *   - `executeOnce`, `alwaysOutputData`, universal 0-item guard, and `maxOutputItems`
  *   - Clean extraction of `{ cleanPorts, portLineage }` without leaking `pairedItem` into DTOs
  */
 import { createLogger } from "#shared";
@@ -100,23 +100,30 @@ export async function runSingleNode({
   createSubflowPort,
 }) {
   const onErrorMode = node.onError || "stopWorkflow";
-  const effectiveInputItems =
-    node.executeOnce === true && inputItems.length > 1 ? [inputItems[0]] : inputItems;
   const effectiveInputPorts =
-    node.executeOnce === true && inputItems.length > 1 ? [effectiveInputItems] : inputPorts;
-  const wantsPerItem =
-    typeof nodeDef.isPerItem === "function"
-      ? nodeDef.isPerItem(node) === true
-      : nodeDef.runPerItem === true;
-  const isPerItemExecution =
-    node.executeOnce !== true && wantsPerItem && effectiveInputItems.length > 1;
+    node.executeOnce === true
+      ? inputPorts.map((p) => (Array.isArray(p) ? p.slice(0, 1) : null))
+      : inputPorts;
+  const effectiveInputOrigins =
+    node.executeOnce === true
+      ? inputOrigins.map((p) => (Array.isArray(p) ? p.slice(0, 1) : null))
+      : inputOrigins;
+  const effectiveInputItems =
+    node.executeOnce === true ? inputItems.slice(0, 1) : inputItems;
+
+  const rawExecutionMode =
+    typeof nodeDef.executionMode === "function"
+      ? nodeDef.executionMode(node)
+      : (nodeDef.executionMode ?? "perItem");
+  const isPerItemExecution = rawExecutionMode === "perItem";
+
   const hasStaticOutputBounds =
     nodeDef.description?.dynamicOutputs !== true && Array.isArray(nodeDef.description?.outputs);
   const staticStandardPortCount = hasStaticOutputBounds ? nodeDef.description.outputs.length : null;
 
   const nodeStartClockMs = clock.now();
   const remainingMs = Math.max(1, effectiveDeadlineMs - nodeStartClockMs);
-  const rawDefaultTimeout = nodeDef.defaultTimeoutMs ?? nodeDef.description?.defaultTimeoutMs;
+  const rawDefaultTimeout = nodeDef.description?.defaultTimeoutMs;
   const nodeDefaultTimeoutMs =
     typeof rawDefaultTimeout === "number" && Number.isFinite(rawDefaultTimeout) && rawDefaultTimeout > 0
       ? rawDefaultTimeout
@@ -260,13 +267,18 @@ export async function runSingleNode({
     resolveNodeItemJson: (targetNodeId) =>
       resolvePairedItemJson({
         targetNodeId,
-        startInputOrigins: inputOrigins,
+        startInputOrigins: effectiveInputOrigins,
         startInputPort: primaryInputPort,
         startItemIndex: itemIndex,
         nodeExecutions,
         runData,
       }),
   });
+
+  const rawParamKeySet =
+    Array.isArray(nodeDef?.rawParamKeys) && nodeDef.rawParamKeys.length > 0
+      ? new Set(nodeDef.rawParamKeys)
+      : null;
 
   const invokeUnit = async ({
     rawParams,
@@ -295,10 +307,41 @@ export async function runSingleNode({
       );
     }
 
+    const evaluateParam = (paramKey, evalItemIndex = 0) => {
+      if (typeof paramKey !== "string" || paramKey.length === 0) {
+        throw new FlowValidationError("evaluateParam requires a non-empty parameter key", {
+          code: "FLOW_NODE_PARAMS_INVALID",
+          nodeId: node.id,
+        });
+      }
+      if (rawParamKeySet?.has(paramKey)) {
+        throw new FlowValidationError(`Parameter "${paramKey}" is a raw parameter and cannot be evaluated`, {
+          code: "FLOW_NODE_PARAMS_INVALID",
+          nodeId: node.id,
+        });
+      }
+      const safeRaw = rawParams && typeof rawParams === "object" ? rawParams : {};
+      if (!Object.prototype.hasOwnProperty.call(safeRaw, paramKey) || safeRaw[paramKey] === undefined) {
+        return undefined;
+      }
+      const safeIdx = Number.isInteger(evalItemIndex) && evalItemIndex >= 0 ? evalItemIndex : 0;
+      const targetItem = allInputItems[safeIdx];
+      const resolvedSlice = resolveNodeParams(
+        { [paramKey]: safeRaw[paramKey] },
+        makeEvalCtx({
+          json: targetItem?.json,
+          allInputItems,
+          itemIndex: safeIdx,
+          nowMs: clock.now(),
+        })
+      );
+      return resolvedSlice[paramKey];
+    };
+
     return runWithRetry(() => {
       const attemptRemainingMs = Math.max(1, nodeDeadlineMs - clock.now());
       const subflowPort =
-        nodeDef.usesSubflow === true
+        typeof nodeDef.subflowRefExtractor === "function"
           ? createSubflowPort({
               callerNodeId: node.id,
               signal: nodeController.signal,
@@ -314,6 +357,7 @@ export async function runSingleNode({
         params: parsed.data,
         inputItems: unitInputItems,
         inputPorts: unitInputPorts,
+        evaluateParam,
         signal: nodeController.signal,
         timeoutMs: attemptRemainingMs,
         now: () => clock.now(),
@@ -330,17 +374,14 @@ export async function runSingleNode({
 
   let cleanPorts = [[]];
   let portLineage = [[]];
-  let isBranch = false;
   let providerDurationMs = undefined;
   let recoveredErrorSummary = null;
   let routedToErrorPort = false;
   let errorPortIndex = staticStandardPortCount;
-  const skippedDueToEmptyItems =
-    nodeDef.skipOnEmptyItems === true && effectiveInputItems.length === 0;
+  const skippedDueToEmptyItems = effectiveInputItems.length === 0;
 
   try {
     if (skippedDueToEmptyItems) {
-      isBranch = true;
       if (onErrorMode === "continueErrorOutput") {
         errorPortIndex = staticStandardPortCount !== null ? staticStandardPortCount : 1;
         cleanPorts = Array.from({ length: errorPortIndex + 1 }, () => []);
@@ -352,6 +393,24 @@ export async function runSingleNode({
       const errorItems = [];
       const errorLineage = [];
       let maxStandardPorts = 0;
+
+      const emitRecoveredError = (errItemIndex, serializedErr) => {
+        const errItemLineage = [{ item: errItemIndex, input: primaryInputPort }];
+        if (onErrorMode === "continueRegularOutput") {
+          if (aggregatedPorts.length === 0) {
+            aggregatedPorts.push([]);
+            aggregatedLineage.push([]);
+          }
+          assertOutputCap(node.id, nodeDef.maxOutputItems, aggregatedPorts[0].length + 1);
+          aggregatedPorts[0].push({ json: { error: serializedErr } });
+          aggregatedLineage[0].push(errItemLineage);
+        } else if (onErrorMode === "continueErrorOutput") {
+          assertOutputCap(node.id, nodeDef.maxOutputItems, errorItems.length + 1);
+          errorItems.push({ json: { error: serializedErr } });
+          errorLineage.push(errItemLineage);
+          routedToErrorPort = true;
+        }
+      };
 
       for (let itemIndex = 0; itemIndex < effectiveInputItems.length; itemIndex += 1) {
         if (runController.signal.aborted || clock.now() >= effectiveDeadlineMs) {
@@ -385,14 +444,10 @@ export async function runSingleNode({
             providerDurationMs = (providerDurationMs ?? 0) + itemResult.providerDurationMs;
           }
 
-          const extracted = extractPortsAndLineage(itemResult?.outputs, {
+          pendingResult = extractPortsAndLineage(itemResult?.outputs, {
             defaultItemIndex: itemIndex,
             defaultInputPort: primaryInputPort,
           });
-          pendingResult = extracted;
-          if (itemResult?.kind === "branch" || extracted.cleanPorts.length > 1) {
-            isBranch = true;
-          }
         } catch (itemErr) {
           const normalizedErr = normalizeCaughtError(itemErr);
           const classifiedErr = classifyNodeError(normalizedErr, node.id);
@@ -404,23 +459,13 @@ export async function runSingleNode({
           }
           const serializedErr = serializeFlowError(classifiedErr, node.id);
           recoveredErrorSummary = serializedErr;
-          const errItemLineage = [{ item: itemIndex, input: primaryInputPort }];
-
-          if (onErrorMode === "continueRegularOutput") {
-            if (aggregatedPorts.length === 0) {
-              aggregatedPorts.push([]);
-              aggregatedLineage.push([]);
+          emitRecoveredError(itemIndex, serializedErr);
+          if (nodeTimedOut) {
+            for (let rem = itemIndex + 1; rem < effectiveInputItems.length; rem += 1) {
+              emitRecoveredError(rem, serializedErr);
             }
-            assertOutputCap(node.id, nodeDef.maxOutputItems, aggregatedPorts[0].length + 1);
-            aggregatedPorts[0].push({ json: { error: serializedErr } });
-            aggregatedLineage[0].push(errItemLineage);
-          } else if (onErrorMode === "continueErrorOutput") {
-            assertOutputCap(node.id, nodeDef.maxOutputItems, errorItems.length + 1);
-            errorItems.push({ json: { error: serializedErr } });
-            errorLineage.push(errItemLineage);
-            routedToErrorPort = true;
+            break;
           }
-          if (nodeTimedOut) break;
         }
 
         // Enforce maxOutputItems outside per-item catch so cardinality caps always abort cleanly.
@@ -441,9 +486,6 @@ export async function runSingleNode({
             aggregatedPorts[p].push(...pendingResult.cleanPorts[p]);
             aggregatedLineage[p].push(...pendingResult.portLineage[p]);
           }
-          if (aggregatedPorts.length > 1) {
-            isBranch = true;
-          }
         }
       }
 
@@ -456,60 +498,17 @@ export async function runSingleNode({
         }
         aggregatedPorts[errorPortIndex] = errorItems;
         aggregatedLineage[errorPortIndex] = errorLineage;
-        isBranch = true;
       }
 
       cleanPorts = aggregatedPorts.length > 0 ? aggregatedPorts : [[]];
       portLineage = aggregatedLineage.length > 0 ? aggregatedLineage : [[]];
     } else {
       try {
-        const batchParamKey =
-          typeof nodeDef.mapBatchInputsParam === "string" &&
-          effectiveInputItems.length > 1 &&
-          node.params &&
-          Object.prototype.hasOwnProperty.call(node.params, nodeDef.mapBatchInputsParam) &&
-          node.params[nodeDef.mapBatchInputsParam] !== undefined
-            ? nodeDef.mapBatchInputsParam
-            : null;
-
-        let batchInputItems = effectiveInputItems;
-        let batchInputPorts = effectiveInputPorts;
-        let paramsToResolve = node.params ?? {};
-
-        if (batchParamKey) {
-          const rawBatchParam = node.params[batchParamKey];
-          const mappedItems = [];
-          for (let bi = 0; bi < effectiveInputItems.length; bi += 1) {
-            const resolvedSlice = resolveNodeParams(
-              { [batchParamKey]: rawBatchParam },
-              makeEvalCtx({
-                json: effectiveInputItems[bi]?.json,
-                allInputItems: effectiveInputItems,
-                itemIndex: bi,
-                nowMs: clock.now(),
-              })
-            );
-            const mappedVal = resolvedSlice[batchParamKey];
-            const validatedVal =
-              typeof nodeDef.validateMappedBatchInput === "function"
-                ? nodeDef.validateMappedBatchInput(mappedVal, node.id)
-                : mappedVal;
-            mappedItems.push({ json: validatedVal });
-          }
-          batchInputItems = mappedItems;
-          batchInputPorts = [mappedItems];
-          paramsToResolve = {};
-          for (const [k, v] of Object.entries(node.params)) {
-            if (k !== batchParamKey) {
-              setOwnProp(paramsToResolve, k, v);
-            }
-          }
-        }
-
         const result = await invokeUnit({
-          rawParams: paramsToResolve,
-          unitInputItems: batchInputItems,
-          unitInputPorts: batchInputPorts,
+          rawParams: node.params ?? {},
+          unitInputItems: effectiveInputItems,
+          unitInputPorts: effectiveInputPorts,
+          allInputItems: effectiveInputItems,
           itemIndex: 0,
           nowMs: clock.now(),
         });
@@ -528,7 +527,6 @@ export async function runSingleNode({
         }
         cleanPorts = extracted.cleanPorts;
         portLineage = extracted.portLineage;
-        isBranch = result?.kind === "branch" || cleanPorts.length > 1;
 
         if (onErrorMode === "continueErrorOutput") {
           errorPortIndex =
@@ -539,7 +537,6 @@ export async function runSingleNode({
           }
           cleanPorts[errorPortIndex] = [];
           portLineage[errorPortIndex] = [];
-          isBranch = true;
         }
       } catch (nodeErr) {
         const normalizedErr = normalizeCaughtError(nodeErr);
@@ -555,14 +552,12 @@ export async function runSingleNode({
         if (onErrorMode === "continueRegularOutput") {
           cleanPorts = [[{ json: { error: serializedErr } }]];
           portLineage = [[[{ item: 0, input: primaryInputPort }]]];
-          isBranch = false;
         } else if (onErrorMode === "continueErrorOutput") {
           errorPortIndex = staticStandardPortCount !== null ? staticStandardPortCount : 1;
           cleanPorts = Array.from({ length: errorPortIndex }, () => []);
           portLineage = Array.from({ length: errorPortIndex }, () => []);
           cleanPorts[errorPortIndex] = [{ json: { error: serializedErr } }];
           portLineage[errorPortIndex] = [[{ item: 0, input: primaryInputPort }]];
-          isBranch = true;
           routedToErrorPort = true;
         }
       }
@@ -593,7 +588,6 @@ export async function runSingleNode({
   return {
     cleanPorts,
     portLineage,
-    isBranch,
     standardPortEnd,
     hasAnyStandardOutput,
     providerDurationMs,

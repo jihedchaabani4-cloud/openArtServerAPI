@@ -1,5 +1,5 @@
 /**
- * Built-in Prepare Prompt Public Base Node (`core.prepare_prompt@1`, visibility: "public").
+ * Built-in Prepare Prompt Base Node (`core.prepare_prompt@1`).
  *
  * 100% pure, DB-free, and model-agnostic under Rule R21 (imports ONLY `#shared` and `./urlUtils.js`):
  *   - Takes raw `prompt` + typed reference lists (`characters`, `elements`, `media`)
@@ -89,8 +89,6 @@ function assignUniqueDisplayLabels(entities) {
 }
 
 export const preparePromptNode = {
-  defaultTimeoutMs: DEFAULT_PREPARE_PROMPT_TIMEOUT_MS,
-
   description: {
     name: "core.prepare_prompt",
     version: 1,
@@ -333,7 +331,6 @@ export const preparePromptNode = {
       : rewrittenPrompt;
 
     return {
-      kind: "output",
       outputs: [
         [
           {

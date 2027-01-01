@@ -223,9 +223,6 @@ export const loopNode = Object.freeze({
       { key: "workflowInputs", type: "json", displayName: "Initial Workflow Inputs", required: false, supportsExpressions: true },
     ],
   },
-  usesSubflow: true,
-  runPerItem: true,
-  skipOnEmptyItems: true,
   maxOutputItems: MAX_SUBFLOW_OUTPUT_ITEMS,
   rawParamKeys: Object.freeze(["workflowJson", "conditions"]),
   literalEnumParams: Object.freeze({
@@ -270,7 +267,7 @@ export const loopNode = Object.freeze({
 
     const incoming = ctx.getInputItems();
     if (incoming.length === 0) {
-      return { kind: "branch", outputs: [[]] };
+      return { outputs: [[]] };
     }
 
     const target =
@@ -423,16 +420,14 @@ export const loopNode = Object.freeze({
     }
 
     if (ctx.params.outputMode === "all") {
-      return allCollected.length === 0
-        ? { kind: "branch", outputs: [[]] }
-        : { kind: "output", outputs: [allCollected] };
+      return { outputs: [allCollected] };
     }
     if (stoppedOnEmpty) {
-      return { kind: "branch", outputs: [[]] };
+      return { outputs: [[]] };
     }
     if (iterationsRun === 0) {
-      return { kind: "output", outputs: [[{ json: currentState }]] };
+      return { outputs: [[{ json: currentState }]] };
     }
-    return { kind: "output", outputs: [lastOutputItems] };
+    return { outputs: [lastOutputItems] };
   },
 });

@@ -373,7 +373,8 @@ describe("System 7: Flow Engine — core.if@1 Conditional Branching Base Node", 
         },
       };
       const collectAllNode = {
-        description: { name: "test.collect_all", version: 1, visibility: "public", displayName: "Collect All" },
+        executionMode: "batch",
+        description: { name: "test.collect_all", version: 1, displayName: "Collect All" },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v }) },
         async execute(ctx) {
           return { kind: "output", outputs: [[{ json: { items: ctx.getInputItems().map((it) => it.json) } }]] };

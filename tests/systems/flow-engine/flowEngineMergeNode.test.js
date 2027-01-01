@@ -228,10 +228,10 @@ describe("System 7: Flow Engine — core.merge@1 Multi-Input Merge Base Node", (
       };
 
       const collectAllNode = {
+        executionMode: "batch",
         description: {
           name: "test.collect_all",
           version: 1,
-          visibility: "public",
           displayName: "Collect All",
         },
         paramsSchema: {
@@ -504,7 +504,8 @@ describe("System 7: Flow Engine — core.merge@1 Multi-Input Merge Base Node", (
       },
     };
     const collectAllNode = {
-      description: { name: "test.collect_all", version: 1, visibility: "public", displayName: "Collect All" },
+      executionMode: "batch",
+      description: { name: "test.collect_all", version: 1, displayName: "Collect All" },
       paramsSchema: { safeParse: (v) => ({ success: true, data: v }) },
       async execute(ctx) {
         return { kind: "output", outputs: [[{ json: { items: ctx.getInputItems().map((it) => it.json) } }]] };
@@ -590,7 +591,7 @@ describe("System 7: Flow Engine — core.merge@1 Multi-Input Merge Base Node", (
       assert.deepEqual(literalDot.finalOutput.n_c.items, [{ "user.id": "u1", role: "admin", region: "EU" }]);
 
       // MAX_DOT_DEPTH (10) enforced on mergeByFields dot paths
-      const tooDeepPath = await runTwoInputMerge([], [], {
+      const tooDeepPath = await runTwoInputMerge([{ id: 1 }], [{ id: 1 }], {
         mode: "combine",
         combineBy: "combineByFields",
         mergeByFields: [{ field1: "a.b.c.d.e.f.g.h.i.j.k", field2: "id" }],
@@ -915,6 +916,73 @@ describe("System 7: Flow Engine — core.merge@1 Multi-Input Merge Base Node", (
         assert.equal(payloadRes.status, "failed", `append payload ${badKey} must fail`);
         assert.equal(payloadRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
       }
+    });
+
+    it("enforces core.merge input-port bounds (index < numberInputs) and requires numberInputs === 2 for combineByFields (M8)", async () => {
+      const { engine } = createTestFlowEngine();
+
+      // 1. Default numberInputs (2): wiring port index 2 is rejected statically by validateFlow
+      await assert.rejects(
+        () =>
+          engine.validateFlow({
+            flow: {
+              schemaVersion: 1,
+              nodes: [
+                { id: "a", type: "core.text", typeVersion: 1, params: { text: "1" } },
+                { id: "m", type: "core.merge", typeVersion: 1, params: { mode: "append" } },
+              ],
+              connections: {
+                a: { main: [[{ node: "m", type: "main", index: 2 }]] },
+              },
+            },
+          }),
+        (err) => err instanceof FlowValidationError && err.code === "FLOW_INVALID_INPUT_PORT"
+      );
+
+      // 2. Explicit numberInputs: 3: wiring port index 3 is rejected statically by validateFlow
+      await assert.rejects(
+        () =>
+          engine.validateFlow({
+            flow: {
+              schemaVersion: 1,
+              nodes: [
+                { id: "a", type: "core.text", typeVersion: 1, params: { text: "1" } },
+                { id: "m", type: "core.merge", typeVersion: 1, params: { mode: "append", numberInputs: 3 } },
+              ],
+              connections: {
+                a: { main: [[{ node: "m", type: "main", index: 3 }]] },
+              },
+            },
+          }),
+        (err) => err instanceof FlowValidationError && err.code === "FLOW_INVALID_INPUT_PORT"
+      );
+
+      // 3. combineByFields requires numberInputs === 2
+      const badCombineFields = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "a", type: "core.text", typeVersion: 1, params: { text: "1" } },
+            {
+              id: "m",
+              type: "core.merge",
+              typeVersion: 1,
+              params: {
+                mode: "combine",
+                combineBy: "combineByFields",
+                numberInputs: 3,
+                mergeByFields: [{ field1: "text", field2: "text" }],
+              },
+            },
+          ],
+          connections: {
+            a: { main: [[{ node: "m", type: "main", index: 0 }]] },
+          },
+        },
+        input: {},
+      });
+      assert.equal(badCombineFields.status, "failed");
+      assert.equal(badCombineFields.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
     });
   });
 });

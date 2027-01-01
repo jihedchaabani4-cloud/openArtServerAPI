@@ -11,10 +11,10 @@ import { FlowValidationError } from "#flow-engine/tools";
 import { createTestFlowEngine } from "../../helpers/flowEngineFakes.js";
 
 const emitListNode = {
+  executionMode: "batch",
   description: {
     name: "test.emit_list",
     version: 1,
-    visibility: "public",
     displayName: "Emit List",
   },
   paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },

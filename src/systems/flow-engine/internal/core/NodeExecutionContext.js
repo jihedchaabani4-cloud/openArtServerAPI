@@ -16,6 +16,7 @@ export function createNodeExecutionContext({
   params = {},
   inputItems = [],
   inputPorts = null,
+  evaluateParam = null,
   signal,
   timeoutMs,
   now = () => Date.now(),
@@ -45,6 +46,12 @@ export function createNodeExecutionContext({
     models: models ?? null,
     workspace: workspace ?? null,
     ...(subflow ? { subflow } : {}),
+    evaluateParam(paramKey, itemIndex = 0) {
+      if (typeof evaluateParam !== "function") {
+        throw new Error(`evaluateParam is not available on node "${nodeId}"`);
+      }
+      return evaluateParam(paramKey, itemIndex);
+    },
     getInputItems(inputIndex) {
       if (inputIndex === undefined) {
         return safeItems;

@@ -1,9 +1,9 @@
 /**
- * Built-in Remove Duplicates Public Base Node (`core.remove_duplicates@1`, visibility: "public").
+ * Built-in Remove Duplicates Base Node (`core.remove_duplicates@1`).
  *
  * Pure n8n-aligned Remove Duplicates node (current-input mode) under Rule R21
  * (imports ONLY `#shared` and `../errors.js`):
- *   - Runs once across the full incoming item batch (NOT `runPerItem`), preserving
+ *   - Runs once across the full incoming item batch (`executionMode: "batch"`), preserving
  *     first-occurrence order.
  *   - Supports `compare`: `"allFields"` (default), `"allFieldsExcept"` (with `fieldsToExclude`),
  *     and `"selectedFields"` (with `fieldsToCompare`), accepting either arrays or n8n-style
@@ -172,7 +172,7 @@ const RemoveDuplicatesParamsSchema = z
   });
 
 export const removeDuplicatesNode = Object.freeze({
-  defaultTimeoutMs: DEFAULT_REMOVE_DUPLICATES_TIMEOUT_MS,
+  executionMode: "batch",
   description: {
     name: "core.remove_duplicates",
     version: 1,
@@ -227,7 +227,7 @@ export const removeDuplicatesNode = Object.freeze({
   async execute(ctx) {
     const incoming = ctx.getInputItems();
     if (incoming.length === 0) {
-      return { kind: "branch", outputs: [[]] };
+      return { outputs: [[]] };
     }
 
     const { compare, fieldsToExclude, fieldsToCompare, options } = ctx.params;
@@ -286,6 +286,6 @@ export const removeDuplicatesNode = Object.freeze({
       out.push({ json: finalJson, pairedItem: { item: itemIdx } });
     }
 
-    return { kind: "output", outputs: [out] };
+    return { outputs: [out] };
   },
 });

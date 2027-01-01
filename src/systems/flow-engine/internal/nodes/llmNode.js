@@ -1,5 +1,5 @@
 /**
- * Built-in V1 LLM Public Node (`ai.llm@1`, visibility: "public").
+ * Built-in V1 LLM Base Node (`ai.llm@1`).
  *
  * Pure under Rule R21 (zero static `#models/tools` import): exposes 3 focused
  * parameters (`model`, `systemPrompt`, `prompt`), validates the chosen LLM-domain
@@ -15,8 +15,6 @@ export const DEFAULT_LLM_MODEL = "gemini-3.1-flash-lite";
 export const DEFAULT_LLM_TIMEOUT_MS = 60_000;
 
 export const llmNode = {
-  defaultTimeoutMs: DEFAULT_LLM_TIMEOUT_MS,
-
   description: {
     name: "ai.llm",
     version: 1,
@@ -115,7 +113,6 @@ export const llmNode = {
         : undefined;
 
     return {
-      kind: "output",
       outputs: [[{ json: { text } }]],
       ...(providerDurationMs !== undefined ? { providerDurationMs } : {}),
     };

@@ -778,4 +778,48 @@ describe("System 7: Flow Engine — core.subflow_trigger@1 (n8n Execute Sub-work
     assert.equal(badProtoRun.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
     assert.equal(({}).polluted, undefined);
   });
+
+  it("preserves original $trigger when core.subflow_trigger@1 recovers under onError: continueRegularOutput (M2)", async () => {
+    const { engine } = createTestFlowEngine();
+    const res = await engine.runFlow({
+      userId: "u-m2",
+      input: { originTag: "kept-trigger-value" },
+      flow: {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: "in_trigger",
+            type: "core.subflow_trigger",
+            typeVersion: 1,
+            onError: "continueRegularOutput",
+            params: {
+              inputSource: "workflowInputs",
+              workflowInputs: [{ name: "requiredField", type: "string", required: true }],
+            },
+          },
+          {
+            id: "inspect",
+            type: "core.set",
+            typeVersion: 1,
+            params: {
+              mode: "manual",
+              assignments: [
+                { name: "errCode", value: "{{ $json.error.code }}" },
+                { name: "triggerStillIntact", value: "{{ $trigger.originTag }}" },
+              ],
+            },
+          },
+        ],
+        connections: {
+          in_trigger: { main: [[{ node: "inspect", type: "main", index: 0 }]] },
+        },
+      },
+    });
+
+    assert.equal(res.status, "completed");
+    assert.deepEqual(res.finalOutput.inspect, {
+      errCode: "FLOW_SUBFLOW_INPUT_INVALID",
+      triggerStillIntact: "kept-trigger-value",
+    });
+  });
 });

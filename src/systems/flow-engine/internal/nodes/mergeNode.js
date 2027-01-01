@@ -1,8 +1,8 @@
 /**
- * Built-in Multi-Input Merge Public Base Node (`core.merge@1`, visibility: "public").
+ * Built-in Multi-Input Merge Base Node (`core.merge@1`).
  *
  * Pure n8n v3.3-style Merge node under Rule R21 (imports ONLY `#shared` and `../errors.js`):
- *   - Declares `allowMultipleInputs: true` so `FlowExecutor` / `flowValidator` route 2..10
+ *   - Declares `description.dynamicInputs: true` so `FlowExecutor` / `flowValidator` route 2..10
  *     converging branches cleanly without hardcoding node names in the engine.
  *   - Supports n8n v3.3 modes:
  *       - `append`: concatenates items from all input ports in order (ideal for re-converging
@@ -105,8 +105,7 @@ const MergeOptionsSchema = z
   });
 
 export const mergeNode = {
-  defaultTimeoutMs: DEFAULT_MERGE_TIMEOUT_MS,
-  allowMultipleInputs: true,
+  executionMode: "batch",
 
   description: {
     name: "core.merge",
@@ -210,6 +209,13 @@ export const mergeNode = {
     .strict()
     .superRefine((val, ctx) => {
       if (val.mode === "combine" && val.combineBy === "combineByFields") {
+        if (val.numberInputs !== 2) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["numberInputs"],
+            message: 'combineBy "combineByFields" requires numberInputs to be 2',
+          });
+        }
         if (!Array.isArray(val.mergeByFields) || val.mergeByFields.length === 0) {
           ctx.addIssue({
             code: "custom",
@@ -409,12 +415,7 @@ export const mergeNode = {
       }
     }
 
-    if (resultItems.length === 0) {
-      return { kind: "branch", outputs: [[]] };
-    }
-
     return {
-      kind: "output",
       outputs: [resultItems],
     };
   },

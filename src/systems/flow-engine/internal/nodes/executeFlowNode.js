@@ -11,7 +11,7 @@
  */
 import { z } from "#shared";
 import { MAX_SUBFLOW_OUTPUT_ITEMS } from "../schema/flowSchema.js";
-import { PlainObjectSchema, findForbiddenKeyOrDepth } from "../schema/objectUtils.js";
+import { PlainObjectSchema, findForbiddenKeyOrDepth, isPlainObject } from "../schema/objectUtils.js";
 import { FlowExecutionError, FlowValidationError } from "../errors.js";
 import {
   MAX_WORKFLOW_INPUTS_DEPTH,
@@ -94,19 +94,13 @@ export const executeFlowNode = Object.freeze({
       { key: "workflowInputs", type: "json", displayName: "Workflow Inputs", required: false, supportsExpressions: true },
     ],
   },
-  usesSubflow: true,
+  executionMode: (node) => (node?.params?.mode === "each" ? "perItem" : "batch"),
   rawParamKeys: Object.freeze(["workflowJson"]),
   literalEnumParams: Object.freeze({
     source: Object.freeze(["database", "parameter"]),
     mode: Object.freeze(["once", "each"]),
   }),
-  skipOnEmptyItems: true,
   maxOutputItems: MAX_SUBFLOW_OUTPUT_ITEMS,
-  isPerItem: (node) => node?.params?.mode === "each",
-  mapBatchInputsParam: "workflowInputs",
-  validateMappedBatchInput(value, nodeId) {
-    return sanitizeWorkflowInputs(value, nodeId);
-  },
 
   subflowRefExtractor(node) {
     return validateStaticSubflowNode(node?.params ?? {}, StaticExecuteFlowParamsSchema, node?.id ?? null).refs;
@@ -126,7 +120,7 @@ export const executeFlowNode = Object.freeze({
 
     const incoming = ctx.getInputItems();
     if (incoming.length === 0) {
-      return { kind: "branch", outputs: [[]] };
+      return { outputs: [[]] };
     }
 
     const target =
@@ -136,8 +130,23 @@ export const executeFlowNode = Object.freeze({
 
     let childItems;
     if (ctx.params.workflowInputs !== undefined) {
-      const sanitizedInputs = sanitizeWorkflowInputs(ctx.params.workflowInputs, ctx.nodeId);
-      childItems = await ctx.subflow.run({ ...target, input: sanitizedInputs });
+      const sanitizedFirst = sanitizeWorkflowInputs(ctx.params.workflowInputs, ctx.nodeId);
+      if (ctx.params.mode === "once" && incoming.length > 1) {
+        const mappedItems = [{ json: sanitizedFirst }];
+        for (let i = 1; i < incoming.length; i += 1) {
+          const evaluated = ctx.evaluateParam("workflowInputs", i);
+          if (!isPlainObject(evaluated)) {
+            throw new FlowValidationError(
+              `Invalid parameters for node "${ctx.nodeId}": workflowInputs must resolve to a plain JSON object`,
+              { code: "FLOW_NODE_PARAMS_INVALID", nodeId: ctx.nodeId }
+            );
+          }
+          mappedItems.push({ json: sanitizeWorkflowInputs(evaluated, ctx.nodeId) });
+        }
+        childItems = await ctx.subflow.run({ ...target, items: mappedItems });
+      } else {
+        childItems = await ctx.subflow.run({ ...target, input: sanitizedFirst });
+      }
     } else {
       childItems = await ctx.subflow.run({ ...target, items: incoming });
     }
@@ -154,9 +163,6 @@ export const executeFlowNode = Object.freeze({
       );
     }
 
-    if (safeItems.length === 0) {
-      return { kind: "branch", outputs: [[]] };
-    }
-    return { kind: "output", outputs: [safeItems] };
+    return { outputs: [safeItems] };
   },
 });

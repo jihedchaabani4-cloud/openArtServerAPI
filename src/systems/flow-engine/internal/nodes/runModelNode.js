@@ -1,5 +1,5 @@
 /**
- * Built-in Universal Schema-Driven Model Runner Public Base Node (`models.run@1`, visibility: "public").
+ * Built-in Universal Schema-Driven Model Runner Base Node (`models.run@1`).
  *
  * Pure under Rule R21 (imports ONLY `#shared`, `../errors.js`, `./urlUtils.js`, and `./modelNodeUtils.js`;
  * zero static `#models/tools` import):
@@ -127,8 +127,6 @@ function inspectAndNormalizeNestedUrls(value, { pathLabel, keyImpliesUrl, modelI
 }
 
 export const runModelNode = {
-  defaultTimeoutMs: DEFAULT_RUN_MODEL_TIMEOUT_MS,
-
   description: {
     name: "models.run",
     version: 1,
@@ -325,7 +323,6 @@ export const runModelNode = {
     if (domain === "llm") {
       const text = extractTextOutput(res);
       return {
-        kind: "output",
         outputs: [[{ json: { result: text, status: "completed" } }]],
         ...(providerDurationMs !== undefined ? { providerDurationMs } : {}),
       };
@@ -346,7 +343,6 @@ export const runModelNode = {
     }
 
     return {
-      kind: "output",
       outputs: [[{ json: { result: url, status: "completed" } }]],
       ...(providerDurationMs !== undefined ? { providerDurationMs } : {}),
     };

@@ -1103,22 +1103,24 @@ describe("System 7: Flow Engine — core.execute_flow@1 Public Base Node (ADR-00
       assert.equal(childCalls, 0);
       assert.equal(zeroRes.nodeSummaries.after.status, "skipped");
 
-      // Same with alwaysOutputData: true emits {}
+      // When core.execute_flow actually runs and its child returns 0 items, alwaysOutputData: true emits {}
+      const emptyChildFlow = {
+        schemaVersion: 1,
+        nodes: [{ id: "cz", type: "test.emit_count", typeVersion: 1, params: { count: 0 } }],
+        connections: {},
+      };
       const alwaysFlow = {
         schemaVersion: 1,
         nodes: [
-          { id: "zero", type: "test.emit_count", typeVersion: 1, params: { count: 0 } },
           {
             id: "call",
             type: "core.execute_flow",
             typeVersion: 1,
             alwaysOutputData: true,
-            params: { workflowId: "counted_child", mode, workflowInputs: { x: "{{ $json.missing_key }}" } },
+            params: { source: "parameter", workflowJson: emptyChildFlow, mode },
           },
         ],
-        connections: {
-          zero: { main: [[{ node: "call", type: "main", index: 0 }]] },
-        },
+        connections: {},
       };
       const alwaysRes = await engine.runFlow({ userId: "u-zero", flow: alwaysFlow });
       assert.equal(alwaysRes.status, "completed");

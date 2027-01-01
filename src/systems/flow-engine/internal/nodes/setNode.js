@@ -1,5 +1,5 @@
 /**
- * Built-in Edit Fields (Set) Public Base Node (`core.set@1`, visibility: "public").
+ * Built-in Edit Fields (Set) Base Node (`core.set@1`).
  *
  * Pure n8n v3.5-style Edit Fields (Set) node under Rule R21 (imports ONLY `#shared` and `../errors.js`):
  *   - Supports `mode: "manual"` (ordered `assignments[]` with optional type conversion + dot notation)
@@ -183,9 +183,6 @@ const SetOptionsSchema = z
   .default({ dotNotation: true, ignoreConversionErrors: false });
 
 export const setNode = {
-  defaultTimeoutMs: DEFAULT_SET_TIMEOUT_MS,
-  runPerItem: true,
-
   description: {
     name: "core.set",
     version: 1,
@@ -375,7 +372,6 @@ export const setNode = {
     }
 
     return {
-      kind: "output",
       outputs: [[{ json: output }]],
     };
   },

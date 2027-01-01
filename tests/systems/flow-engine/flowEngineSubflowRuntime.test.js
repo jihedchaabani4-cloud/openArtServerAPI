@@ -26,7 +26,6 @@ function createTestSubflowNode({ maxOutputItems = 1000, onExecute = null } = {})
     description: {
       name: "test.subflow",
       version: 1,
-      visibility: "public",
       layer: "base",
       displayName: "Test Subflow Caller",
       category: "core",
@@ -36,15 +35,13 @@ function createTestSubflowNode({ maxOutputItems = 1000, onExecute = null } = {})
       outputs: [{ key: "main", type: "main", displayName: "Output" }],
       properties: [],
     },
-    usesSubflow: true,
+    executionMode: (node) => (node?.params?.mode === "each" ? "perItem" : "batch"),
     rawParamKeys: ["workflowJson"],
     literalEnumParams: {
       source: ["database", "parameter"],
       mode: ["once", "each"],
     },
-    skipOnEmptyItems: true,
     maxOutputItems,
-    isPerItem: (node) => node?.params?.mode === "each",
     subflowRefExtractor(node) {
       const p = node?.params || {};
       const source = p.source ?? "database";
@@ -300,6 +297,7 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
     assert.deepEqual(run.finalOutput, { n_sub: { text: "hello-sub" } });
     assert.equal(regularHasSubflow, false);
     assert.deepEqual(regularCtxKeys, [
+      "evaluateParam",
       "getInputItem",
       "getInputItems",
       "getInputPorts",
@@ -316,6 +314,7 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
     ]);
     assert.equal(subflowPortFrozen, true);
     assert.deepEqual(subflowCtxKeys, [
+      "evaluateParam",
       "getInputItem",
       "getInputItems",
       "getInputPorts",
@@ -332,23 +331,33 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
       "workspace",
     ]);
 
-    // Boot-validation of optional nodeDef hooks
+    // Boot-validation of strict 7-hook nodeDef contract (rejects unknown keys, top-level defaultTimeoutMs, and invalid hook types)
     const baseDef = {
-      description: { name: "test.badhook", version: 1, visibility: "public", displayName: "Bad Hook" },
+      description: { name: "test.badhook", version: 1, displayName: "Bad Hook" },
       paramsSchema: z.object({}),
-      execute: async () => ({ kind: "output", outputs: [[]] }),
+      execute: async () => ({ outputs: [[]] }),
     };
     const invalidOverrides = [
-      { usesSubflow: "yes" },
+      { unknownHook: true },
+      { defaultTimeoutMs: 5000 },
+      { usesSubflow: true },
+      { runPerItem: true },
+      { isPerItem: () => true },
+      { skipOnEmptyItems: true },
+      { allowMultipleInputs: true },
+      { executionMode: "invalid" },
+      { executionMode: 123 },
+      { isTrigger: "yes" },
+      { allowMissingExpressionValues: "yes" },
       { subflowRefExtractor: "not-a-fn" },
       { rawParamKeys: [""] },
       { rawParamKeys: "workflowJson" },
       { literalEnumParams: { mode: [] } },
       { literalEnumParams: "bad" },
-      { isPerItem: true },
-      { skipOnEmptyItems: "yes" },
       { maxOutputItems: 0 },
       { maxOutputItems: 1.5 },
+      { description: { name: "test.badhook", version: 1, displayName: "Bad Timeout", defaultTimeoutMs: 0 } },
+      { description: { name: "test.badhook", version: 1, displayName: "Neg Timeout", defaultTimeoutMs: -5 } },
     ];
     for (const bad of invalidOverrides) {
       assert.throws(
@@ -798,7 +807,7 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
             outputs: [{ key: "main", type: "main", displayName: "Out" }],
             properties: [],
           },
-          usesSubflow: true,
+          subflowRefExtractor: () => [],
           paramsSchema: z.object({}).strict(),
           async execute(ctx) {
             const items = await ctx.subflow.run({ workflowJson: JSON.stringify(invalidChildFlow), input: {} });
@@ -1016,7 +1025,7 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
     const emptyUpRes = await engine.runFlow({ flow: emptyUpstreamFlow, input: { keep: "no" }, userId: "u-empty" });
     assert.equal(emptyUpRes.status, "completed");
     assert.equal(subflowExecCount, 0);
-    // Downstream of skipped filter is itself inactive unless reached via empty non-branch; test direct empty via emit_many(0)
+    // Strict n8n empty propagation: upstream 0-item emitter skips downstream call_sub without invoking child
     const directZeroFlow = {
       schemaVersion: 1,
       nodes: [
@@ -1036,7 +1045,35 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
     const directZeroRes = await engine.runFlow({ flow: directZeroFlow, userId: "u-empty" });
     assert.equal(directZeroRes.status, "completed");
     assert.equal(subflowExecCount, 0);
-    assert.deepEqual(directZeroRes.finalOutput, { call_sub: {} });
+    assert.equal(directZeroRes.nodeSummaries.call_sub.status, "skipped");
+    assert.deepEqual(directZeroRes.finalOutput, {});
+
+    // When call_sub itself runs and its child returns 0 items, alwaysOutputData: true emits {}
+    const emptyChildAlwaysRes = await engine.runFlow({
+      flow: {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: "call_sub",
+            type: "test.subflow",
+            typeVersion: 1,
+            alwaysOutputData: true,
+            params: {
+              source: "parameter",
+              workflowJson: {
+                schemaVersion: 1,
+                nodes: [{ id: "z_child", type: "test.emit_many", typeVersion: 1, params: { count: 0 } }],
+                connections: {},
+              },
+            },
+          },
+        ],
+        connections: {},
+      },
+      userId: "u-empty",
+    });
+    assert.equal(emptyChildAlwaysRes.status, "completed");
+    assert.deepEqual(emptyChildAlwaysRes.finalOutput, { call_sub: {} });
 
     // Disabled terminal node with non-empty passthrough returns its items
     const disabledTerminalChild = {

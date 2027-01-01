@@ -2167,5 +2167,210 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         await worker.stop();
       }
     });
+
+    it("keeps cancel poller alive during worker.stop() drain and recovers from transient getCancelledRunIds failures", async () => {
+      const clock = createFakeClock();
+      const baseQueue = createInMemoryFlowQueue();
+      const activeRuns = createInMemoryActiveRunsStore({ clock });
+      const history = createInMemoryFlowRunRepository({ clock });
+
+      // Simulate BullMQ worker.close() waiting for in-flight jobs to drain during stopConsumer().
+      let inFlightDrain = null;
+      const drainingQueue = {
+        ...baseQueue,
+        async stopConsumer() {
+          if (inFlightDrain) {
+            await inFlightDrain;
+          }
+          await baseQueue.stopConsumer();
+        },
+      };
+
+      // Fail the first getCancelledRunIds call transiently, then succeed on subsequent ticks.
+      let pollAttempts = 0;
+      const origGetCancelled = activeRuns.getCancelledRunIds.bind(activeRuns);
+      const flakyActiveRuns = {
+        ...activeRuns,
+        async getCancelledRunIds(ids) {
+          pollAttempts += 1;
+          if (pollAttempts === 1) {
+            throw new Error("Transient Redis MGET hiccup");
+          }
+          return origGetCancelled(ids);
+        },
+      };
+
+      let markEntered;
+      const entered = new Promise((r) => {
+        markEntered = r;
+      });
+      const waitNode = {
+        description: {
+          name: "test.drain_wait",
+          version: 1,
+          layer: "base",
+          displayName: "Drain Wait",
+          category: "core",
+          summary: "Waits for abort.",
+          capabilities: [],
+          inputs: [],
+          outputs: [{ key: "main", type: "main", displayName: "Out" }],
+          properties: [],
+        },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v || {} }) },
+        async execute(ctx) {
+          markEntered();
+          return new Promise((_, reject) => {
+            const onAbort = () => reject(ctx.signal.reason);
+            if (ctx.signal?.aborted) {
+              onAbort();
+              return;
+            }
+            ctx.signal?.addEventListener("abort", onAbort, { once: true });
+          });
+        },
+      };
+
+      const apiEngine = createFlowEngineSystem({
+        queue: drainingQueue,
+        activeRuns: flakyActiveRuns,
+        history,
+        clock,
+        extraNodes: [waitNode],
+      });
+      const workerEngine = createFlowEngineSystem({
+        queue: drainingQueue,
+        activeRuns: flakyActiveRuns,
+        history,
+        clock,
+        extraNodes: [waitNode],
+      });
+
+      const worker = await workerEngine.consumeJobs({
+        sweepIntervalMs: 0,
+        runInitialSweep: false,
+        cancelPollIntervalMs: 20,
+      });
+
+      const job = await apiEngine.addJob({
+        userId: "u-drain",
+        flow: {
+          schemaVersion: 1,
+          nodes: [{ id: "n_wait", type: "test.drain_wait", typeVersion: 1, params: {} }],
+          connections: {},
+        },
+      });
+
+      inFlightDrain = baseQueue.drain();
+      await entered;
+
+      // Begin graceful worker.stop() drain FIRST, then issue cross-process cancel mid-drain.
+      const stopPromise = worker.stop();
+      await apiEngine.cancelRun({ userId: "u-drain", runId: job.runId });
+      await stopPromise;
+
+      assert.ok(pollAttempts >= 2, "Poller must survive transient MGET error and abort on next tick during drain");
+      const view = await apiEngine.getRun({ userId: "u-drain", runId: job.runId });
+      assert.equal(view.status, "failed");
+      assert.equal(view.errorSummary.code, "FLOW_STOP_REQUESTED");
+    });
+
+    it("returns alreadyTerminal without writing a bogus failed Redis fallback when removePendingJob races with a completed DB row", async () => {
+      const { engine, activeRuns, history, clock } = createTestFlowEngine();
+      const job = await engine.addJob({
+        userId: "u-race",
+        flow: makeTextFlow("raced", "n_race"),
+      });
+
+      // Simulate concurrent completion in Postgres while live Redis still says pending and job remained in queue.
+      await history.finalizeRun({
+        runId: job.runId,
+        status: "completed",
+        finalOutput: { n_race: { text: "raced" } },
+        nodeSummaries: {
+          n_race: { status: "completed", cost: 0, error: null, startedAt: null, finishedAt: null },
+        },
+        totalCostCredits: 0,
+        errorSummary: null,
+        finishedAt: new Date(clock.now()).toISOString(),
+      });
+
+      const cancelRes = await engine.cancelRun({ userId: "u-race", runId: job.runId });
+      assert.deepEqual(cancelRes, {
+        runId: job.runId,
+        status: "completed",
+        cancelled: false,
+        alreadyTerminal: true,
+      });
+      assert.equal(activeRuns.hasLiveStatus(job.runId), false, "Must NOT write a fake failed Redis fallback");
+      assert.equal(await activeRuns.isCancelRequested(job.runId), false);
+    });
+
+    it("trims flowId in runFlow, rejects blank userId in validateFlow, and classifies plain external ac.abort() as FLOW_RUN_TIMEOUT", async () => {
+      const syncRejectOnAbortNode = {
+        description: {
+          name: "test.sync_abort_throw",
+          version: 1,
+          layer: "base",
+          displayName: "Sync Abort Throw",
+          category: "core",
+          summary: "Throws a plain Error synchronously on signal abort.",
+          capabilities: [],
+          inputs: [],
+          outputs: [{ key: "main", type: "main", displayName: "Out" }],
+          properties: [],
+        },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v || {} }) },
+        async execute(ctx) {
+          return new Promise((_, reject) => {
+            ctx.signal.addEventListener(
+              "abort",
+              () => {
+                reject(new Error("raw node abort error"));
+              },
+              { once: true }
+            );
+          });
+        },
+      };
+
+      const { engine, history } = createTestFlowEngine({ extraNodes: [syncRejectOnAbortNode] });
+
+      // 1. validateFlow rejects blank/non-string userId consistently with runFlow
+      for (const badUserId of ["", "   ", 123]) {
+        await assert.rejects(
+          () => engine.validateFlow({ flow: makeTextFlow("ok"), userId: badUserId }),
+          (err) => err instanceof FlowValidationError && err.code === "FLOW_INVALID_USER_ID"
+        );
+      }
+
+      // 2. runFlow trims flowId in both returned view and persisted DB row
+      const trimmedRun = await engine.runFlow({
+        userId: "u-trim-flow",
+        flowId: "  flow-id-42  ",
+        flow: makeTextFlow("hello"),
+        recordHistory: true,
+      });
+      assert.equal(trimmedRun.status, "completed");
+      assert.equal(trimmedRun.flowId, "flow-id-42");
+      assert.equal(history.getRawRow(trimmedRun.runId).flow_id, "flow-id-42");
+
+      // 3. Plain external ac.abort() (non-FlowEngineError DOMException) classifies as FLOW_RUN_TIMEOUT
+      const ac = new AbortController();
+      const abortRunPromise = engine.runFlow({
+        userId: "u-abort",
+        signal: ac.signal,
+        flow: {
+          schemaVersion: 1,
+          nodes: [{ id: "n_sync", type: "test.sync_abort_throw", typeVersion: 1, params: {} }],
+          connections: {},
+        },
+      });
+      setTimeout(() => ac.abort(), 15);
+      const abortRes = await abortRunPromise;
+      assert.equal(abortRes.status, "failed");
+      assert.equal(abortRes.errorSummary.code, "FLOW_RUN_TIMEOUT");
+      assert.equal(abortRes.errorSummary.nodeId, "n_sync");
+    });
   });
 });

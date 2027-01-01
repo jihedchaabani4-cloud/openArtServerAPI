@@ -166,8 +166,8 @@ export async function runSingleNode({
       reason instanceof FlowEngineError
         ? attachNodeIdToError(reason, node.id)
         : createRunTimeoutError(node.id);
-    nodeController.abort(abortErr);
     rejectOnAbort(abortErr);
+    nodeController.abort(abortErr);
   };
 
   if (runController.signal.aborted) {
@@ -180,15 +180,18 @@ export async function runSingleNode({
     nodeTimer = setTimeout(() => {
       nodeTimedOut = true;
       const timeoutErr = makeNodeTimeoutError();
-      nodeController.abort(timeoutErr);
       rejectOnAbort(timeoutErr);
+      nodeController.abort(timeoutErr);
     }, nodeTimeoutMs);
     nodeTimer.unref?.();
   }
 
   const normalizeCaughtError = (nodeErr) => {
-    if (runController.signal.aborted && runController.signal.reason instanceof FlowEngineError) {
-      return attachNodeIdToError(runController.signal.reason, node.id);
+    if (runController.signal.aborted) {
+      const reason = runController.signal.reason;
+      return reason instanceof FlowEngineError
+        ? attachNodeIdToError(reason, node.id)
+        : createRunTimeoutError(node.id);
     }
     if (nodeTimedOut) {
       return nodeController.signal.reason instanceof FlowTimeoutError

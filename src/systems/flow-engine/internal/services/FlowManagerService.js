@@ -77,7 +77,6 @@ export class FlowManagerService {
     workspace = null,
     flowLoader = null,
     activeRunControllers = null,
-    onCancelRun = null,
     clock = { now: () => Date.now() },
   }) {
     this._registry = registry;
@@ -88,7 +87,6 @@ export class FlowManagerService {
     this._workspace = workspace;
     this._flowLoader = flowLoader ?? null;
     this._activeRunControllers = activeRunControllers ?? null;
-    this._onCancelRun = typeof onCancelRun === "function" ? onCancelRun : null;
     this._clock = clock;
   }
 
@@ -292,7 +290,10 @@ export class FlowManagerService {
   }
 
   async validateFlow({ flow, userId = null, flowId = null } = {}) {
-    const resolvedUserId = typeof userId === "string" && userId.trim() ? userId.trim() : null;
+    const resolvedUserId =
+      userId !== null && userId !== undefined
+        ? normalizeRequiredString(userId, "userId", "FLOW_INVALID_USER_ID")
+        : null;
     const normalizedFlowId = typeof flowId === "string" && flowId.trim() ? flowId.trim() : null;
     const resolvedFlow = await this._resolveRootFlow({
       flow,
@@ -395,7 +396,7 @@ export class FlowManagerService {
     const result = await executor.execute({
       runId: resolvedRunId,
       userId: resolvedUserId,
-      flowId: flowId ?? null,
+      flowId: normalizedFlowId,
       snapshot: frozenSnapshot,
       preloadedSubflows: frozenPreloadedSubflows,
       input: frozenInput,
@@ -406,7 +407,7 @@ export class FlowManagerService {
     return {
       runId: resolvedRunId,
       userId: resolvedUserId,
-      flowId: flowId ?? null,
+      flowId: normalizedFlowId,
       status: result.status,
       isTerminal: true,
       currentNode: null,
@@ -819,9 +820,26 @@ export class FlowManagerService {
         });
       }
       if (live.status === "completed" || live.status === "failed") {
+        let terminalStatus = live.status;
+        try {
+          const dbRun = await this._history.getRun({
+            userId: normalizedUserId,
+            runId: normalizedRunId,
+          });
+          if (dbRun.isTerminal === true) {
+            terminalStatus = dbRun.status;
+          }
+        } catch (err) {
+          if (!(err instanceof FlowNotFoundError)) {
+            logger.warn(
+              { runId: normalizedRunId, userId: normalizedUserId, err },
+              "FLOW_CANCEL_TERMINAL_HISTORY_READ_FAILED"
+            );
+          }
+        }
         return {
           runId: normalizedRunId,
-          status: live.status,
+          status: terminalStatus,
           cancelled: false,
           alreadyTerminal: true,
         };
@@ -868,13 +886,6 @@ export class FlowManagerService {
         })
       );
     }
-    if (this._onCancelRun) {
-      try {
-        this._onCancelRun(normalizedRunId);
-      } catch (err) {
-        logger.warn({ runId: normalizedRunId, userId: normalizedUserId, err }, "FLOW_LOCAL_ABORT_FAILED");
-      }
-    }
 
     // 3. Race-free pending cancel: atomically remove unstarted queue job & finalize all nodes as "skipped".
     if (currentStatus === "pending" && typeof this._queue?.removePendingJob === "function") {
@@ -901,6 +912,7 @@ export class FlowManagerService {
           nodeId: null,
         };
         let persisted = false;
+        let finishThrew = false;
         try {
           const finishRes = await this._history.finishRun({
             runId: normalizedRunId,
@@ -913,6 +925,7 @@ export class FlowManagerService {
           });
           persisted = Boolean(finishRes?.persisted);
         } catch (err) {
+          finishThrew = true;
           logger.error(
             { runId: normalizedRunId, userId: normalizedUserId, err },
             "FLOW_CANCEL_PENDING_FINISH_FAILED"
@@ -922,6 +935,38 @@ export class FlowManagerService {
         if (persisted) {
           await this._deleteLiveStatusBestEffort(normalizedRunId, normalizedUserId);
         } else {
+          if (!finishThrew) {
+            try {
+              const existing = await this._history.getRun({
+                userId: normalizedUserId,
+                runId: normalizedRunId,
+              });
+              if (existing?.isTerminal === true) {
+                await this._deleteLiveStatusBestEffort(normalizedRunId, normalizedUserId);
+                if (typeof this._activeRuns.clearCancel === "function") {
+                  try {
+                    await this._activeRuns.clearCancel(normalizedRunId);
+                  } catch {
+                    // Best-effort cancel flag cleanup.
+                  }
+                }
+                return {
+                  runId: normalizedRunId,
+                  status: existing.status,
+                  cancelled: false,
+                  alreadyTerminal: true,
+                };
+              }
+            } catch (err) {
+              if (!(err instanceof FlowNotFoundError)) {
+                logger.warn(
+                  { runId: normalizedRunId, userId: normalizedUserId, err },
+                  "FLOW_CANCEL_PENDING_RECHECK_FAILED"
+                );
+              }
+            }
+          }
+
           try {
             await this._activeRuns.setLiveStatus(
               normalizedRunId,

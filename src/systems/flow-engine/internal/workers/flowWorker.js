@@ -383,55 +383,79 @@ export function createFlowWorkerController({
     });
   }
 
-  async function defaultJobHandler(job, live) {
-    if (await live.checkCancel()) {
-      const flowDoc = job?.snapshot ?? job?.flow ?? null;
-      const nodeSummaries = buildAllSkippedNodeSummaries(flowDoc?.nodes);
-      const finishedAt = new Date(clock.now()).toISOString();
-      const errorSummary = {
-        code: "FLOW_STOP_REQUESTED",
-        kind: "permanent",
-        message: "Flow run stop requested",
-        nodeId: null,
-      };
-      let persisted = false;
-      try {
-        const finishRes = await runHistoryService.finishRun({
-          runId: job.runId,
-          status: "failed",
-          finalOutput: null,
-          nodeSummaries,
-          totalCostCredits: 0,
-          errorSummary,
-          finishedAt,
-        });
-        persisted = Boolean(finishRes?.persisted);
-      } catch (err) {
-        logger.error({ runId: job?.runId, userId: job?.userId, err }, "FLOW_HISTORY_PRE_START_CANCEL_FAILED");
-      }
-
-      const outcome = {
+  async function finalizePreStartCancel(job, live) {
+    const flowDoc = job?.snapshot ?? job?.flow ?? null;
+    const nodeSummaries = buildAllSkippedNodeSummaries(flowDoc?.nodes);
+    const finishedAt = new Date(clock.now()).toISOString();
+    const errorSummary = {
+      code: "FLOW_STOP_REQUESTED",
+      kind: "permanent",
+      message: "Flow run stop requested",
+      nodeId: null,
+    };
+    let persisted = false;
+    let finishThrew = false;
+    try {
+      const finishRes = await runHistoryService.finishRun({
         runId: job.runId,
-        userId: job.userId,
-        flowId: job.flowId ?? null,
         status: "failed",
-        isTerminal: true,
-        currentNode: null,
-        totalCostCredits: 0,
         finalOutput: null,
         nodeSummaries,
+        totalCostCredits: 0,
         errorSummary,
-        startedAt: null,
         finishedAt,
-        createdAt: job.enqueuedAt ?? finishedAt,
-        historyPersisted: persisted,
-      };
-      await live.complete(outcome);
-      return outcome;
+      });
+      persisted = Boolean(finishRes?.persisted);
+    } catch (err) {
+      finishThrew = true;
+      logger.error({ runId: job?.runId, userId: job?.userId, err }, "FLOW_HISTORY_PRE_START_CANCEL_FAILED");
+    }
+
+    if (!persisted && !finishThrew && job?.userId && job?.runId) {
+      try {
+        const existing = await runHistoryService.getRun({
+          userId: job.userId,
+          runId: job.runId,
+        });
+        if (existing?.isTerminal === true) {
+          const terminalOutcome = { ...existing, historyPersisted: true };
+          await live.complete(terminalOutcome);
+          return terminalOutcome;
+        }
+      } catch (err) {
+        logger.warn({ runId: job?.runId, userId: job?.userId, err }, "FLOW_PRE_START_CANCEL_RECHECK_FAILED");
+      }
+    }
+
+    const outcome = {
+      runId: job.runId,
+      userId: job.userId,
+      flowId: job.flowId ?? null,
+      status: "failed",
+      isTerminal: true,
+      currentNode: null,
+      totalCostCredits: 0,
+      finalOutput: null,
+      nodeSummaries,
+      errorSummary,
+      startedAt: null,
+      finishedAt,
+      createdAt: job.enqueuedAt ?? finishedAt,
+      historyPersisted: persisted,
+    };
+    await live.complete(outcome);
+    return outcome;
+  }
+
+  async function defaultJobHandler(job, live) {
+    if (await live.checkCancel()) {
+      return finalizePreStartCancel(job, live);
     }
 
     await live.markRunning();
-    await live.checkCancel();
+    if (await live.checkCancel()) {
+      return finalizePreStartCancel(job, live);
+    }
 
     const result = await executeFlow({
       runId: job.runId,
@@ -487,10 +511,13 @@ export function createFlowWorkerController({
         clearInterval(sweepTimer);
         sweepTimer = null;
       }
-      stopCancelPoller();
-      await resolvedSweeper.waitForIdle();
-      if (queue) {
-        await queue.stopConsumer();
+      try {
+        if (queue) {
+          await queue.stopConsumer();
+        }
+        await resolvedSweeper.waitForIdle();
+      } finally {
+        stopCancelPoller();
       }
       logger.info({}, "FLOW_WORKER_STOPPED");
     })().finally(() => {
@@ -586,9 +613,22 @@ export function createFlowWorkerController({
       activeSignalCleanup = signalCleanup;
     }
 
-    const wrappedHandler = async (job) => {
+    const wrappedHandler = async (rawJob) => {
       const runAbortController = new AbortController();
-      const runId = job?.runId;
+      const runId =
+        typeof rawJob?.runId === "string" && rawJob.runId.trim() ? rawJob.runId.trim() : undefined;
+      const userId =
+        typeof rawJob?.userId === "string" && rawJob.userId.trim()
+          ? rawJob.userId.trim()
+          : rawJob?.userId;
+      const job =
+        rawJob && typeof rawJob === "object"
+          ? {
+              ...rawJob,
+              ...(runId !== undefined ? { runId } : {}),
+              ...(userId !== undefined ? { userId } : {}),
+            }
+          : rawJob;
       const checkCancel = async () => {
         if (runAbortController.signal.aborted) return true;
         if (!activeRuns || !runId || typeof activeRuns.isCancelRequested !== "function") {
@@ -617,7 +657,7 @@ export function createFlowWorkerController({
       const traceCtx = {
         ...(job?.traceContext || {}),
         runId,
-        userId: job?.userId,
+        userId,
       };
 
       try {
@@ -742,5 +782,5 @@ export function createFlowWorkerController({
     return currentStart;
   }
 
-  return Object.freeze({ consumeJobs, stop, abortRun });
+  return Object.freeze({ consumeJobs, stop });
 }

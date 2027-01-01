@@ -1,5 +1,5 @@
 /**
- * Built-in Conditional Branching Public Base Node (`core.if@1`, visibility: "public").
+ * Built-in Conditional Branching Base Node (`core.if@1`).
  *
  * Pure n8n-style If node under Rule R21 (imports ONLY `#shared` and `./conditionUtils.js`):
  *   - Evaluates 1..50 `conditions` combined via `combinator` (`"and"` | `"or"`) and `options`
@@ -20,14 +20,11 @@ import {
 export const DEFAULT_IF_TIMEOUT_MS = 5_000;
 
 export const ifNode = {
-  defaultTimeoutMs: DEFAULT_IF_TIMEOUT_MS,
   allowMissingExpressionValues: true,
-  runPerItem: true,
 
   description: {
     name: "core.if",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "If",
     category: "core",
@@ -83,17 +80,13 @@ export const ifNode = {
   async execute(ctx) {
     const incoming = ctx.getInputItems();
     if (incoming.length === 0) {
-      return {
-        kind: "branch",
-        outputs: [[], []],
-      };
+      return { outputs: [[], []] };
     }
     const { conditions, combinator, options } = ctx.params;
     const matched = evaluateConditionGroup({ conditions, combinator, options });
     const passItems = [...incoming];
 
     return {
-      kind: "branch",
       outputs: matched ? [passItems, []] : [[], passItems],
     };
   },

@@ -10,7 +10,6 @@ import {
   createFlowEngineSystem,
   FlowEngineError,
   FlowExecutionError,
-  FlowForbiddenNodeError,
   FlowInfrastructureError,
   FlowNotFoundError,
   FlowValidationError,
@@ -27,7 +26,6 @@ function createTestSubflowNode({ maxOutputItems = 1000, onExecute = null } = {})
     description: {
       name: "test.subflow",
       version: 1,
-      visibility: "public",
       layer: "base",
       displayName: "Test Subflow Caller",
       category: "core",
@@ -37,15 +35,13 @@ function createTestSubflowNode({ maxOutputItems = 1000, onExecute = null } = {})
       outputs: [{ key: "main", type: "main", displayName: "Output" }],
       properties: [],
     },
-    usesSubflow: true,
+    executionMode: (node) => (node?.params?.mode === "each" ? "perItem" : "batch"),
     rawParamKeys: ["workflowJson"],
     literalEnumParams: {
       source: ["database", "parameter"],
       mode: ["once", "each"],
     },
-    skipOnEmptyItems: true,
     maxOutputItems,
-    isPerItem: (node) => node?.params?.mode === "each",
     subflowRefExtractor(node) {
       const p = node?.params || {};
       const source = p.source ?? "database";
@@ -111,11 +107,10 @@ function createSecretSystemNode() {
     description: {
       name: "sys.secret_op",
       version: 1,
-      visibility: "system",
       layer: "base",
       displayName: "System Secret Op",
       category: "system",
-      summary: "Test system node requiring allowSystemNodes: true.",
+      summary: "Test custom node for subflow execution.",
       capabilities: [],
       inputs: [{ key: "main", type: "main", displayName: "Input", required: false }],
       outputs: [{ key: "main", type: "main", displayName: "Output" }],
@@ -133,7 +128,6 @@ function createEmitManyNode() {
     description: {
       name: "test.emit_many",
       version: 1,
-      visibility: "public",
       layer: "base",
       displayName: "Emit Many Items",
       category: "core",
@@ -159,7 +153,6 @@ function createClockStepNode(clock) {
     description: {
       name: "test.clock_step",
       version: 1,
-      visibility: "public",
       layer: "base",
       displayName: "Clock Step",
       category: "core",
@@ -184,7 +177,6 @@ function createThrowingNode() {
     description: {
       name: "test.throw_err",
       version: 1,
-      visibility: "public",
       layer: "base",
       displayName: "Throw Error",
       category: "core",
@@ -229,8 +221,8 @@ function makeCallerFlow(workflowId, { nodeId = "call_sub", mode = "once", extraP
 }
 
 describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023)", () => {
-  it("preserves exact sealed 25 exports, 15 handle keys, 12/13 ctx keys, 4-key validateFlow, and boot-validates nodeDef hooks", async () => {
-    assert.equal(Object.keys(flowEngineTools).length, 25);
+  it("preserves exact sealed 24 exports, 15 handle keys, 13/14 ctx keys, 4-key validateFlow, and boot-validates nodeDef hooks", async () => {
+    assert.equal(Object.keys(flowEngineTools).length, 24);
 
     let regularCtxKeys = null;
     let regularHasSubflow = null;
@@ -248,7 +240,6 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
           description: {
             name: "test.regular_ctx",
             version: 1,
-            visibility: "public",
             layer: "base",
             displayName: "Regular Ctx Inspector",
             category: "core",
@@ -301,12 +292,14 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
     assert.deepEqual(run.finalOutput, { n_sub: { text: "hello-sub" } });
     assert.equal(regularHasSubflow, false);
     assert.deepEqual(regularCtxKeys, [
+      "evaluateParam",
       "getInputItem",
       "getInputItems",
       "getInputPorts",
       "logger",
       "models",
       "nodeId",
+      "now",
       "params",
       "runId",
       "signal",
@@ -316,12 +309,14 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
     ]);
     assert.equal(subflowPortFrozen, true);
     assert.deepEqual(subflowCtxKeys, [
+      "evaluateParam",
       "getInputItem",
       "getInputItems",
       "getInputPorts",
       "logger",
       "models",
       "nodeId",
+      "now",
       "params",
       "runId",
       "signal",
@@ -331,23 +326,33 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
       "workspace",
     ]);
 
-    // Boot-validation of optional nodeDef hooks
+    // Boot-validation of strict 7-hook nodeDef contract (rejects unknown keys, top-level defaultTimeoutMs, and invalid hook types)
     const baseDef = {
-      description: { name: "test.badhook", version: 1, visibility: "public", displayName: "Bad Hook" },
+      description: { name: "test.badhook", version: 1, displayName: "Bad Hook" },
       paramsSchema: z.object({}),
-      execute: async () => ({ kind: "output", outputs: [[]] }),
+      execute: async () => ({ outputs: [[]] }),
     };
     const invalidOverrides = [
-      { usesSubflow: "yes" },
+      { unknownHook: true },
+      { defaultTimeoutMs: 5000 },
+      { usesSubflow: true },
+      { runPerItem: true },
+      { isPerItem: () => true },
+      { skipOnEmptyItems: true },
+      { allowMultipleInputs: true },
+      { executionMode: "invalid" },
+      { executionMode: 123 },
+      { isTrigger: "yes" },
+      { allowMissingExpressionValues: "yes" },
       { subflowRefExtractor: "not-a-fn" },
       { rawParamKeys: [""] },
       { rawParamKeys: "workflowJson" },
       { literalEnumParams: { mode: [] } },
       { literalEnumParams: "bad" },
-      { isPerItem: true },
-      { skipOnEmptyItems: "yes" },
       { maxOutputItems: 0 },
       { maxOutputItems: 1.5 },
+      { description: { name: "test.badhook", version: 1, displayName: "Bad Timeout", defaultTimeoutMs: 0 } },
+      { description: { name: "test.badhook", version: 1, displayName: "Neg Timeout", defaultTimeoutMs: -5 } },
     ];
     for (const bad of invalidOverrides) {
       assert.throws(
@@ -384,13 +389,13 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
       (err) => err instanceof FlowNotFoundError && err.code === "FLOW_SUBFLOW_NOT_FOUND" && err.statusCode === 404
     );
 
-    // Invalid result shape / trust -> FLOW_LOADER_INVALID_RESULT
-    const badTrustLoader = createInMemoryFlowLoader({
-      bad_trust: { flow: makeTextFlow("x"), trust: "admin" },
+    // Invalid result shape -> FLOW_LOADER_INVALID_RESULT
+    const badResultLoader = createInMemoryFlowLoader({
+      missing_flow: { notFlow: true },
       bad_shape: "raw-string",
     });
-    const { engine: badResultEngine } = createTestFlowEngine({ flowLoader: badTrustLoader, extraNodes: [subNode] });
-    for (const id of ["bad_trust", "bad_shape"]) {
+    const { engine: badResultEngine } = createTestFlowEngine({ flowLoader: badResultLoader, extraNodes: [subNode] });
+    for (const id of ["missing_flow", "bad_shape"]) {
       await assert.rejects(
         () => badResultEngine.validateFlow({ flow: makeCallerFlow(id) }),
         (err) =>
@@ -726,78 +731,68 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
     assert.equal(leakRun.errorSummary.nodeId, "p_call");
   });
 
-  it("enforces per-scope trust isolation (platform child allowed for untrusted parent; inline & user subflows never escalate)", async () => {
-    const sysFlow = {
+  it("allows saved and inline subflows to use all registered nodes directly while scrubbing child nodeId on dynamic validation failures", async () => {
+    const customOpFlow = {
       schemaVersion: 1,
-      nodes: [{ id: "sys_n", type: "sys.secret_op", typeVersion: 1, params: { tag: "platform-ok" } }],
+      nodes: [{ id: "sys_n", type: "sys.secret_op", typeVersion: 1, params: { tag: "direct-ok" } }],
       connections: {},
     };
     const loader = createInMemoryFlowLoader({
-      platform_sub: { flow: sysFlow, trust: "platform" },
-      user_sys_sub: { flow: sysFlow, trust: "user" },
-      platform_calls_user_sys: { flow: makeCallerFlow("user_sys_sub"), trust: "platform" },
+      saved_sub: { flow: customOpFlow },
+      nested_sub: { flow: makeCallerFlow("saved_sub") },
     });
     const { engine } = createTestFlowEngine({
       flowLoader: loader,
       extraNodes: [createTestSubflowNode(), createSecretSystemNode()],
     });
 
-    // 1. Untrusted parent (allowSystemNodes: false) calling platform-trusted child -> PASSES
+    // 1. Saved subflow with custom/workspace nodes runs directly without allowSystemNodes
     const res = await engine.runFlow({
-      flow: makeCallerFlow("platform_sub"),
-      allowSystemNodes: false,
-      userId: "u-trust",
+      flow: makeCallerFlow("saved_sub"),
+      userId: "u-direct",
     });
     assert.equal(res.status, "completed");
-    assert.deepEqual(res.finalOutput, { call_sub: { secret: "platform-ok" } });
+    assert.deepEqual(res.finalOutput, { call_sub: { secret: "direct-ok" } });
 
-    // 2. Untrusted parent calling platform child AND using its own system node -> REJECTED
-    const parentWithOwnSys = {
+    // 2. Nested saved subflow runs directly
+    const nestedRes = await engine.runFlow({
+      flow: makeCallerFlow("nested_sub"),
+      userId: "u-direct",
+    });
+    assert.equal(nestedRes.status, "completed");
+    assert.deepEqual(nestedRes.finalOutput, { call_sub: { secret: "direct-ok" } });
+
+    // 3. Inline subflow runs directly
+    const inlineRes = await engine.runFlow({
+      flow: {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: "call_inline",
+            type: "test.subflow",
+            typeVersion: 1,
+            params: { source: "parameter", workflowJson: customOpFlow },
+          },
+        ],
+        connections: {},
+      },
+      userId: "u-direct",
+    });
+    assert.equal(inlineRes.status, "completed");
+    assert.deepEqual(inlineRes.finalOutput, { call_inline: { secret: "direct-ok" } });
+
+    // 4. Runtime-constructed invalid workflowJson fails cleanly with caller nodeId (zero child nodeId leak)
+    const invalidChildFlow = {
       schemaVersion: 1,
-      nodes: [
-        { id: "call_plat", type: "test.subflow", typeVersion: 1, params: { source: "database", workflowId: "platform_sub" } },
-        { id: "own_sys", type: "sys.secret_op", typeVersion: 1, params: { tag: "nope" } },
-      ],
+      nodes: [{ id: "secret_bad_child_node", type: "unknown.node", typeVersion: 1, params: {} }],
       connections: {},
     };
-    await assert.rejects(
-      () => engine.validateFlow({ flow: parentWithOwnSys, allowSystemNodes: false }),
-      (err) => err instanceof FlowForbiddenNodeError && err.code === "FLOW_FORBIDDEN_NODE"
-    );
-
-    // 3. Trusted parent (allowSystemNodes: true) calling inline child with system node -> REJECTED
-    const trustedParentInlineSys = {
-      schemaVersion: 1,
-      nodes: [
-        {
-          id: "call_inline_sys",
-          type: "test.subflow",
-          typeVersion: 1,
-          params: { source: "parameter", workflowJson: sysFlow },
-        },
-      ],
-      connections: {},
-    };
-    await assert.rejects(
-      () => engine.validateFlow({ flow: trustedParentInlineSys, allowSystemNodes: true }),
-      (err) => err instanceof FlowForbiddenNodeError && err.code === "FLOW_FORBIDDEN_NODE"
-    );
-
-    // 4. Platform child calling user-trusted child with system node -> REJECTED
-    await assert.rejects(
-      () => engine.validateFlow({ flow: makeCallerFlow("platform_calls_user_sys"), allowSystemNodes: false }),
-      (err) => err instanceof FlowForbiddenNodeError && err.code === "FLOW_FORBIDDEN_NODE"
-    );
-
-    // 5. Runtime-constructed workflowJson with system node fails unrecoverably with caller nodeId (zero child nodeId leak)
     const { engine: dynamicEngine } = createTestFlowEngine({
       extraNodes: [
-        createSecretSystemNode(),
         {
           description: {
             name: "test.dynamic_inline",
             version: 1,
-            visibility: "public",
             layer: "base",
             displayName: "Dynamic Inline Runner",
             category: "core",
@@ -807,17 +802,16 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
             outputs: [{ key: "main", type: "main", displayName: "Out" }],
             properties: [],
           },
-          usesSubflow: true,
+          subflowRefExtractor: () => [],
           paramsSchema: z.object({}).strict(),
           async execute(ctx) {
-            const items = await ctx.subflow.run({ workflowJson: JSON.stringify(sysFlow), input: {} });
+            const items = await ctx.subflow.run({ workflowJson: JSON.stringify(invalidChildFlow), input: {} });
             return { kind: "output", outputs: [items] };
           },
         },
       ],
     });
     const dynRun = await dynamicEngine.runFlow({
-      allowSystemNodes: true,
       userId: "u-dyn",
       flow: {
         schemaVersion: 1,
@@ -826,7 +820,6 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
             id: "parent_dyn",
             type: "test.dynamic_inline",
             typeVersion: 1,
-            onError: "continueRegularOutput",
             params: {},
           },
         ],
@@ -834,12 +827,12 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
       },
     });
     assert.equal(dynRun.status, "failed");
-    assert.equal(dynRun.errorSummary.code, "FLOW_FORBIDDEN_NODE");
+    assert.equal(dynRun.errorSummary.code, "FLOW_UNKNOWN_NODE_TYPE");
     assert.equal(dynRun.errorSummary.nodeId, "parent_dyn");
-    assert.equal(dynRun.errorSummary.message.includes("sys_n"), false);
+    assert.equal(dynRun.errorSummary.message.includes("secret_bad_child_node"), false);
   });
 
-  it("supports multi-item initialItems forwarding, skipOnEmptyItems, maxOutputItems, and automatic n8n last-executed-terminal-node return", async () => {
+  it("supports multi-item initialItems forwarding, universal 0-item skip, maxOutputItems, and automatic n8n last-executed-terminal-node return", async () => {
     // 1. Multi-item initialItems forwarding: 3 items into child linear flow returns all 3 transformed items
     const linearChild = {
       schemaVersion: 1,
@@ -1001,7 +994,7 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
     assert.equal(skippedRes.nodeSummaries.after_empty.status, "skipped");
     assert.deepEqual(skippedRes.finalOutput, {});
 
-    // skipOnEmptyItems: upstream core.filter drops all items -> subflow NOT executed, no expression errors
+    // Universal 0-item guard: upstream core.filter drops all items -> subflow NOT executed, no expression errors
     subflowExecCount = 0;
     const emptyUpstreamFlow = {
       schemaVersion: 1,
@@ -1027,7 +1020,7 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
     const emptyUpRes = await engine.runFlow({ flow: emptyUpstreamFlow, input: { keep: "no" }, userId: "u-empty" });
     assert.equal(emptyUpRes.status, "completed");
     assert.equal(subflowExecCount, 0);
-    // Downstream of skipped filter is itself inactive unless reached via empty non-branch; test direct empty via emit_many(0)
+    // Strict n8n empty propagation: upstream 0-item emitter skips downstream call_sub without invoking child
     const directZeroFlow = {
       schemaVersion: 1,
       nodes: [
@@ -1047,7 +1040,35 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
     const directZeroRes = await engine.runFlow({ flow: directZeroFlow, userId: "u-empty" });
     assert.equal(directZeroRes.status, "completed");
     assert.equal(subflowExecCount, 0);
-    assert.deepEqual(directZeroRes.finalOutput, { call_sub: {} });
+    assert.equal(directZeroRes.nodeSummaries.call_sub.status, "skipped");
+    assert.deepEqual(directZeroRes.finalOutput, {});
+
+    // When call_sub itself runs and its child returns 0 items, alwaysOutputData: true emits {}
+    const emptyChildAlwaysRes = await engine.runFlow({
+      flow: {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: "call_sub",
+            type: "test.subflow",
+            typeVersion: 1,
+            alwaysOutputData: true,
+            params: {
+              source: "parameter",
+              workflowJson: {
+                schemaVersion: 1,
+                nodes: [{ id: "z_child", type: "test.emit_many", typeVersion: 1, params: { count: 0 } }],
+                connections: {},
+              },
+            },
+          },
+        ],
+        connections: {},
+      },
+      userId: "u-empty",
+    });
+    assert.equal(emptyChildAlwaysRes.status, "completed");
+    assert.deepEqual(emptyChildAlwaysRes.finalOutput, { call_sub: {} });
 
     // Disabled terminal node with non-empty passthrough returns its items
     const disabledTerminalChild = {
@@ -1262,7 +1283,7 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
     assert.equal(unrecRes.errorSummary.nodeId, "call_long");
   });
 
-  it("pins preloadedSubflows into BullMQ snapshot for DB-free worker, hides child nodes from flow_runs, scrubs childNodeId, and redacts platform errors", async () => {
+  it("pins preloadedSubflows into BullMQ snapshot for DB-free worker, hides child nodes from flow_runs, and scrubs childNodeId", async () => {
     const loader = createInMemoryFlowLoader({
       pinned_sub: { flow: makeTextFlow("version-1-{{ $trigger.who }}", "secret_child_leaf"), trust: "user" },
       user_fail_sub: {
@@ -1378,7 +1399,7 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
       assert.equal(subflowLog.obj.childNodeId, "secret_user_step_99");
       assert.equal(subflowLog.obj.parentNodeId, "parent_u");
 
-      // 4. Platform child error redaction: ordinary error hides internal detail; core.stop_and_error preserves message
+      // 4. Uniform subflow error propagation: child nodeId scrubbed; explicit core.stop_and_error message preserved
       const platFailRun = await engine.runFlow({
         flow: makeCallerFlow("platform_fail_sub", { nodeId: "parent_p1" }),
         userId: "u-err",
@@ -1387,8 +1408,7 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
       assert.equal(platFailRun.errorSummary.code, "FLOW_SUBFLOW_FAILED");
       assert.equal(platFailRun.errorSummary.nodeId, "parent_p1");
       assert.equal(platFailRun.errorSummary.message.includes("secret_plat_step_42"), false);
-      assert.equal(platFailRun.errorSummary.message.includes("Internal API secret"), false);
-      assert.equal(platFailRun.errorSummary.message, 'Subflow "platform_fail_sub" failed (FLOW_EXECUTION_ERROR)');
+      assert.equal(platFailRun.errorSummary.message.startsWith('Subflow "platform_fail_sub" failed:'), true);
 
       const platStopRun = await engine.runFlow({
         flow: makeCallerFlow("platform_stop_sub", { nodeId: "parent_p2" }),
@@ -1420,11 +1440,94 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
       () =>
         engine.runFlow({
           flow: makeCallerFlow("pinned_sub"),
-          preloadedSubflows: { byId: JSON.parse('{"__proto__": {"flow": {}, "trust": "platform"}}') },
+          preloadedSubflows: { byId: JSON.parse('{"__proto__": {"flow": {}}}') },
           userId: "u-tamper",
         }),
       (err) => err instanceof FlowValidationError && err.code === "FLOW_SCHEMA_INVALID"
     );
     assert.equal(loader.getTotalCalls(), 0);
+  });
+
+  it("short-circuits 0-item skipped subflow roots before stepBudget and FLOW_NODE_COMPLETED while preserving alwaysOutputData", async () => {
+    let executedCount = 0;
+    const probeNode = {
+      description: { name: "test.root_probe", version: 1, displayName: "Root Probe" },
+      paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+      async execute() {
+        executedCount += 1;
+        return { outputs: [[{ json: { ran: true } }]] };
+      },
+    };
+    const emptyCallerNode = {
+      description: { name: "test.call_empty_sub", version: 1, displayName: "Call Empty Sub" },
+      rawParamKeys: ["workflowJson"],
+      paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+      subflowRefExtractor: () => [],
+      async execute(ctx) {
+        const items = await ctx.subflow.run({
+          workflowJson: ctx.params.workflowJson,
+          items: [],
+        });
+        return { outputs: [[{ json: { outCount: items.length } }]] };
+      },
+    };
+
+    const child50Roots = {
+      schemaVersion: 1,
+      nodes: Array.from({ length: 50 }, (_, i) => ({
+        id: `r_${i}`,
+        type: "test.root_probe",
+        typeVersion: 1,
+        params: { x: "{{ $json.missing }}" },
+      })),
+      connections: {},
+    };
+    const childAlways = {
+      schemaVersion: 1,
+      nodes: [{ id: "r_always", type: "test.root_probe", typeVersion: 1, alwaysOutputData: true, params: {} }],
+      connections: {},
+    };
+
+    const { engine } = createTestFlowEngine({ extraNodes: [probeNode, emptyCallerNode] });
+    const completedLogs = [];
+    const origInfo = baseLogger.info;
+    baseLogger.info = function captureInfo(obj, msg, ...rest) {
+      if (typeof msg === "string" && msg.includes("FLOW_NODE_COMPLETED") && obj?.nodeId?.startsWith("r_")) {
+        completedLogs.push(obj.nodeId);
+      }
+      return origInfo.call(this, obj, msg, ...rest);
+    };
+
+    try {
+      // 5 calls x 50 skipped roots = 250 (> MAX_RUN_NODE_EXECUTIONS = 200): must NOT consume stepBudget or log
+      const parentNodes = Array.from({ length: 5 }, (_, i) => ({
+        id: `c_${i}`,
+        type: "test.call_empty_sub",
+        typeVersion: 1,
+        params: { workflowJson: child50Roots },
+      }));
+      const res = await engine.runFlow({
+        userId: "u-skip-root",
+        flow: { schemaVersion: 1, nodes: parentNodes, connections: {} },
+      });
+      assert.equal(res.status, "completed");
+      assert.equal(executedCount, 0);
+      assert.deepEqual(completedLogs, []);
+
+      // alwaysOutputData: true on a 0-item root still executes normally and emits {}
+      const alwaysRes = await engine.runFlow({
+        userId: "u-skip-root",
+        flow: {
+          schemaVersion: 1,
+          nodes: [{ id: "c_a", type: "test.call_empty_sub", typeVersion: 1, params: { workflowJson: childAlways } }],
+          connections: {},
+        },
+      });
+      assert.equal(alwaysRes.status, "completed");
+      assert.equal(alwaysRes.finalOutput.c_a.outCount, 1);
+      assert.deepEqual(completedLogs, ["r_always"]);
+    } finally {
+      baseLogger.info = origInfo;
+    }
   });
 });

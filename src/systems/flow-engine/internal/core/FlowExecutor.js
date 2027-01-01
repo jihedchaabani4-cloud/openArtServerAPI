@@ -15,27 +15,32 @@ import {
   MAX_RUN_NODE_EXECUTIONS,
   MAX_SUBFLOW_DEPTH,
 } from "../schema/flowSchema.js";
-import { computeTopologicalOrder, validateFlow as validateChildFlow } from "../schema/flowValidator.js";
+import {
+  computeTopologicalOrder,
+  isMultiInputNode,
+  validateFlow as validateChildFlow,
+} from "../schema/flowValidator.js";
 import {
   FlowEngineError,
   FlowExecutionError,
-  FlowForbiddenNodeError,
   FlowNotFoundError,
   FlowTimeoutError,
   FlowValidationError,
   serializeFlowError,
 } from "../errors.js";
 import {
-  assertNoForbiddenPrototypeKeys,
+  assertNoForbiddenKeys,
+  deepFreeze,
+  isPlainObject,
+  setOwnProp,
+} from "../schema/objectUtils.js";
+import {
   attachNodeIdToError,
   capMessage,
   classifyNodeError,
-  deepFreeze,
-  isPlainObject,
   scrubChildNodeId,
-  setOwnProp,
 } from "./errorClassifier.js";
-import { runSingleNode } from "./nodeRunner.js";
+import { resolveNodeExecutionMode, runSingleNode } from "./nodeRunner.js";
 
 const logger = createLogger("flow-engine");
 const MAX_RUN_TIMEOUT_SECONDS = 1800;
@@ -43,7 +48,6 @@ const DEFAULT_RUN_TIMEOUT_MS = MAX_RUN_TIMEOUT_SECONDS * 1000;
 const MAX_WORKFLOW_JSON_BYTES = 256 * 1024;
 const NOOP_WRITE_ONLY_HISTORY = Object.freeze({
   startRun: async () => ({ persisted: false }),
-  finishNode: async () => ({ persisted: false }),
   finishRun: async () => ({ persisted: false }),
 });
 
@@ -97,7 +101,6 @@ function createEmptyWaitingState(wiredEdges) {
   return {
     ports: Array.from({ length: maxInputPort + 1 }, (_, idx) => (wiredPorts.has(idx) ? [] : null)),
     origins: Array.from({ length: maxInputPort + 1 }, (_, idx) => (wiredPorts.has(idx) ? [] : null)),
-    activeDeliveries: 0,
   };
 }
 
@@ -109,7 +112,6 @@ export class FlowExecutor {
     clock = { now: () => Date.now() },
     history = NOOP_WRITE_ONLY_HISTORY,
     onNodeStart = null,
-    shouldStop = null,
   }) {
     this._registry = registry;
     this._models = models;
@@ -117,16 +119,6 @@ export class FlowExecutor {
     this._clock = clock;
     this._history = history || NOOP_WRITE_ONLY_HISTORY;
     this._onNodeStart = onNodeStart;
-    this._shouldStop = shouldStop;
-    this._stopRequested = false;
-  }
-
-  requestStop() {
-    this._stopRequested = true;
-  }
-
-  _isStopRequested() {
-    return this._stopRequested || (typeof this._shouldStop === "function" && this._shouldStop() === true);
   }
 
   _createSubflowPort({
@@ -170,8 +162,6 @@ export class FlowExecutor {
         }
 
         let childFlow;
-        let childTrust;
-        let childAllowSystemNodes;
         let subflowTarget;
 
         if (hasWorkflowId) {
@@ -190,10 +180,7 @@ export class FlowExecutor {
               context: { workflowId: normalizedId },
             });
           }
-          const entry = byId[normalizedId];
-          childFlow = entry.flow;
-          childTrust = entry.trust === "platform" ? "platform" : "user";
-          childAllowSystemNodes = childTrust === "platform";
+          childFlow = byId[normalizedId].flow;
           subflowTarget = normalizedId;
         } else {
           let candidateFlow = workflowJson;
@@ -228,20 +215,15 @@ export class FlowExecutor {
               }
             );
           }
-          assertNoForbiddenPrototypeKeys(candidateFlow, callerNodeId);
+          assertNoForbiddenKeys(candidateFlow, {
+            nodeId: callerNodeId,
+            label: "workflowJson",
+            code: "FLOW_SUBFLOW_INVALID_TARGET",
+          });
           let validatedChild;
           try {
-            validatedChild = validateChildFlow(candidateFlow, {
-              registry: self._registry,
-              allowSystemNodes: false,
-            });
+            validatedChild = validateChildFlow(candidateFlow, { registry: self._registry });
           } catch (childValErr) {
-            if (childValErr instanceof FlowForbiddenNodeError) {
-              throw new FlowForbiddenNodeError("Subflow attempted to execute a forbidden system node", {
-                code: "FLOW_FORBIDDEN_NODE",
-                nodeId: callerNodeId,
-              });
-            }
             if (childValErr instanceof FlowEngineError) {
               throw new FlowValidationError(
                 `Invalid inline subflow: ${scrubChildNodeId(childValErr.message, childValErr.nodeId)}`,
@@ -254,8 +236,6 @@ export class FlowExecutor {
             throw childValErr;
           }
           childFlow = validatedChild.flow;
-          childTrust = "user";
-          childAllowSystemNodes = false;
           subflowTarget = "inline";
         }
 
@@ -293,7 +273,6 @@ export class FlowExecutor {
           clock: self._clock,
           history: NOOP_WRITE_ONLY_HISTORY,
           onNodeStart: null,
-          shouldStop: () => self._isStopRequested(),
         });
 
         const childResult = await childExecutor.execute({
@@ -304,7 +283,6 @@ export class FlowExecutor {
           preloadedSubflows,
           input: deepFreeze(childTriggerInput),
           initialItems: deepFreeze(childInitialItems),
-          allowSystemNodes: childAllowSystemNodes,
           signal,
           depth: childDepth,
           stepBudget,
@@ -349,12 +327,6 @@ export class FlowExecutor {
               nodeId: callerNodeId,
             });
           }
-          if (childErr.code === "FLOW_FORBIDDEN_NODE") {
-            throw new FlowForbiddenNodeError("Subflow attempted to execute a forbidden system node", {
-              code: "FLOW_FORBIDDEN_NODE",
-              nodeId: callerNodeId,
-            });
-          }
           if (childErr.code === "FLOW_EXECUTION_BUDGET_EXCEEDED") {
             throw new FlowExecutionError(
               `Flow run exceeded maximum execution budget of ${stepBudget.max} node steps`,
@@ -370,13 +342,7 @@ export class FlowExecutor {
           const kind = childErr.kind === "transient" ? "transient" : "permanent";
           const statusCode = kind === "transient" ? 502 : 422;
           const scrubbed = scrubChildNodeId(childErr.message, childErr.nodeId);
-          const isCallerFacingChildError =
-            childErr.code === "FLOW_STOPPED_WITH_ERROR" ||
-            childErr.code === "FLOW_SUBFLOW_INPUT_INVALID";
-          const message =
-            childTrust === "platform" && !isCallerFacingChildError
-              ? capMessage(`Subflow "${subflowTarget}" failed (${childErr.code || "FLOW_EXECUTION_ERROR"})`)
-              : capMessage(`Subflow "${subflowTarget}" failed: ${scrubbed}`);
+          const message = capMessage(`Subflow "${subflowTarget}" failed: ${scrubbed}`);
 
           throw new FlowExecutionError(message, {
             code: "FLOW_SUBFLOW_FAILED",
@@ -399,7 +365,6 @@ export class FlowExecutor {
     preloadedSubflows = null,
     input = {},
     initialItems = null,
-    allowSystemNodes = false,
     idempotencyKey = null,
     signal = null,
     depth = 0,
@@ -509,12 +474,11 @@ export class FlowExecutor {
         }
       }
 
-      const enqueueDownstream = (sourceId, sourceRunIndex, cleanPorts, isBranch) => {
+      const enqueueDownstream = (sourceId, sourceRunIndex, cleanPorts) => {
         const outs = outgoingEdges.get(sourceId) || [];
         for (const edge of outs) {
           const portItems = Array.isArray(cleanPorts[edge.outputPort]) ? cleanPorts[edge.outputPort] : [];
-          const portActive = portItems.length > 0 || !isBranch;
-          if (!portActive) continue;
+          if (portItems.length === 0) continue;
 
           const targetNode = nodeById.get(edge.targetId);
           if (!targetNode) continue;
@@ -526,7 +490,7 @@ export class FlowExecutor {
             sourceItemIndex: idx,
           }));
 
-          if (targetDef?.allowMultipleInputs === true) {
+          if (isMultiInputNode(targetDef)) {
             let waiting = waitingExecution.get(edge.targetId);
             if (!waiting) {
               waiting = createEmptyWaitingState(incomingEdges.get(edge.targetId) || []);
@@ -535,7 +499,6 @@ export class FlowExecutor {
             if (Array.isArray(waiting.ports[edge.inputPort])) {
               waiting.ports[edge.inputPort].push(...portItems);
               waiting.origins[edge.inputPort].push(...originsForEdge);
-              waiting.activeDeliveries += 1;
             }
           } else {
             nodeExecutionStack.push({
@@ -588,27 +551,28 @@ export class FlowExecutor {
         return null;
       };
 
+      if (runController.signal.aborted || this._clock.now() >= effectiveDeadlineMs) {
+        const reason = runController.signal.reason;
+        if (reason instanceof FlowEngineError) {
+          throw reason;
+        }
+        throw createRunTimeoutError(null);
+      }
+
       let task;
       while ((task = popNextTask()) !== null) {
         const node = nodeById.get(task.nodeId);
-        currentNodeId = node.id;
-        currentNodeStartedAt = new Date(this._clock.now()).toISOString();
-
-        if (this._isStopRequested()) {
-          throw new FlowExecutionError("Flow run stop requested", {
-            code: "FLOW_STOP_REQUESTED",
-            kind: "permanent",
-            nodeId: node.id,
-          });
-        }
 
         if (runController.signal.aborted || this._clock.now() >= effectiveDeadlineMs) {
           const reason = runController.signal.reason;
           if (reason instanceof FlowEngineError) {
-            throw attachNodeIdToError(reason, node.id);
+            throw reason.code === "FLOW_STOP_REQUESTED" ? reason : attachNodeIdToError(reason, node.id);
           }
           throw createRunTimeoutError(node.id);
         }
+
+        currentNodeId = node.id;
+        currentNodeStartedAt = new Date(this._clock.now()).toISOString();
 
         let inputPorts;
         let inputOrigins;
@@ -639,33 +603,12 @@ export class FlowExecutor {
           }
         }
 
-        if (typeof this._onNodeStart === "function") {
-          try {
-            await this._onNodeStart(node.id);
-          } catch (hookErr) {
-            logger.warn({ runId, nodeId: node.id, err: hookErr }, "FLOW_ON_NODE_START_FAILED");
-          }
-          if (this._isStopRequested()) {
-            throw new FlowExecutionError("Flow run stop requested", {
-              code: "FLOW_STOP_REQUESTED",
-              kind: "permanent",
-              nodeId: node.id,
-            });
-          }
-        }
-
         const nodeDef = this._registry.get(node.type, node.typeVersion);
         if (!nodeDef) {
           throw new FlowValidationError(`Unknown node type "${node.type}@${node.typeVersion}"`, {
             code: "FLOW_UNKNOWN_NODE_TYPE",
             nodeId: node.id,
           });
-        }
-        if (nodeDef.description.visibility === "system" && allowSystemNodes !== true) {
-          throw new FlowForbiddenNodeError(
-            `Node "${node.id}" uses system node "${node.type}@${node.typeVersion}" which requires allowSystemNodes: true`,
-            { nodeId: node.id }
-          );
         }
 
         let runsList = nodeExecutions.get(node.id);
@@ -688,12 +631,13 @@ export class FlowExecutor {
             outputLineage: [passLineage],
           });
           runData.set(node.id, passThrough);
-          const acc = accumulatedOutputs.get(node.id) || [];
-          acc.push(...passThrough);
-          accumulatedOutputs.set(node.id, acc);
-
-          if (terminalSet.has(node.id) && passThrough.length > 0) {
-            lastActiveTerminalNodeId = node.id;
+          if (terminalSet.has(node.id)) {
+            const acc = accumulatedOutputs.get(node.id) || [];
+            acc.push(...passThrough);
+            accumulatedOutputs.set(node.id, acc);
+            if (passThrough.length > 0) {
+              lastActiveTerminalNodeId = node.id;
+            }
           }
           if (!Object.prototype.hasOwnProperty.call(nodeSummaries, node.id)) {
             setOwnProp(nodeSummaries, node.id, {
@@ -704,10 +648,42 @@ export class FlowExecutor {
               finishedAt: null,
             });
           }
-          enqueueDownstream(node.id, runIndex, [passThrough], true);
+          enqueueDownstream(node.id, runIndex, [passThrough]);
           currentNodeId = null;
           currentNodeStartedAt = null;
           continue;
+        }
+
+        const executionMode = resolveNodeExecutionMode(nodeDef, node);
+
+        if (task.isRoot && inputItems.length === 0 && node.alwaysOutputData !== true) {
+          if (!Object.prototype.hasOwnProperty.call(nodeSummaries, node.id)) {
+            setOwnProp(nodeSummaries, node.id, {
+              status: "skipped",
+              cost: 0,
+              error: null,
+              startedAt: null,
+              finishedAt: null,
+            });
+          }
+          currentNodeId = null;
+          currentNodeStartedAt = null;
+          continue;
+        }
+
+        if (typeof this._onNodeStart === "function") {
+          try {
+            await this._onNodeStart(node.id);
+          } catch (hookErr) {
+            logger.warn({ runId, nodeId: node.id, err: hookErr }, "FLOW_ON_NODE_START_FAILED");
+          }
+          if (runController.signal.aborted || this._clock.now() >= effectiveDeadlineMs) {
+            const reason = runController.signal.reason;
+            if (reason instanceof FlowEngineError) {
+              throw reason.code === "FLOW_STOP_REQUESTED" ? reason : attachNodeIdToError(reason, node.id);
+            }
+            throw createRunTimeoutError(node.id);
+          }
         }
 
         stepBudget.count += 1;
@@ -728,6 +704,7 @@ export class FlowExecutor {
         const stepOutcome = await runSingleNode({
           node,
           nodeDef,
+          executionMode,
           inputItems,
           inputPorts,
           inputOrigins,
@@ -744,7 +721,6 @@ export class FlowExecutor {
           effectiveDeadlineMs,
           currentRunDeadlineIsRunBudget,
           createRunTimeoutError,
-          isStopRequested: () => this._isStopRequested(),
           createSubflowPort: ({ callerNodeId, signal: childSig, nodeDeadlineMs, nodeDeadlineIsRunBudget }) =>
             this._createSubflowPort({
               runId,
@@ -762,7 +738,6 @@ export class FlowExecutor {
         const {
           cleanPorts,
           portLineage,
-          isBranch,
           standardPortEnd,
           hasAnyStandardOutput,
           providerDurationMs,
@@ -790,12 +765,15 @@ export class FlowExecutor {
           standardFlattened.length > 0 ? standardFlattened : standardPortEnd > 0 ? (cleanPorts[0] || []) : [];
         runData.set(node.id, runOutputItems);
 
-        const acc = accumulatedOutputs.get(node.id) || [];
-        acc.push(...runOutputItems);
-        accumulatedOutputs.set(node.id, acc);
+        if (terminalSet.has(node.id)) {
+          const acc = accumulatedOutputs.get(node.id) || [];
+          acc.push(...runOutputItems);
+          accumulatedOutputs.set(node.id, acc);
+        }
 
         if (
-          nodeDef.updatesTriggerPayload === true &&
+          nodeDef.isTrigger === true &&
+          !recoveredErrorSummary &&
           !routedToErrorPort &&
           !skippedDueToEmptyItems &&
           Array.isArray(cleanPorts[0]) &&
@@ -821,14 +799,24 @@ export class FlowExecutor {
         const existingSummary = Object.prototype.hasOwnProperty.call(nodeSummaries, node.id)
           ? nodeSummaries[node.id]
           : null;
-        const summary = {
-          status: "completed",
-          cost: (existingSummary?.cost || 0) + 0,
-          error: recoveredErrorSummary ?? existingSummary?.error ?? null,
-          startedAt: existingSummary?.startedAt ?? currentNodeStartedAt,
-          finishedAt: nodeFinishedAt,
-        };
-        setOwnProp(nodeSummaries, node.id, summary);
+        if (skippedDueToEmptyItems && node.alwaysOutputData !== true && !existingSummary) {
+          setOwnProp(nodeSummaries, node.id, {
+            status: "skipped",
+            cost: 0,
+            error: null,
+            startedAt: null,
+            finishedAt: null,
+          });
+        } else {
+          const summary = {
+            status: "completed",
+            cost: (existingSummary?.cost || 0) + 0,
+            error: recoveredErrorSummary ?? existingSummary?.error ?? null,
+            startedAt: existingSummary?.startedAt ?? currentNodeStartedAt,
+            finishedAt: nodeFinishedAt,
+          };
+          setOwnProp(nodeSummaries, node.id, summary);
+        }
 
         logger.info(
           {
@@ -844,7 +832,7 @@ export class FlowExecutor {
           "FLOW_NODE_COMPLETED"
         );
 
-        enqueueDownstream(node.id, runIndex, cleanPorts, isBranch);
+        enqueueDownstream(node.id, runIndex, cleanPorts);
         currentNodeId = null;
         currentNodeStartedAt = null;
       }

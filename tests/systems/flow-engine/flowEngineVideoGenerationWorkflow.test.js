@@ -7,7 +7,6 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { FlowForbiddenNodeError } from "#flow-engine/tools";
 import { getCatalog, getModelSchema, validateModelInputs } from "#models/tools";
 import { createTestFlowEngine } from "../../helpers/flowEngineFakes.js";
 import generateVideoFlow from "../../../scripts/flows/generate-video.flow.json" with { type: "json" };
@@ -116,19 +115,17 @@ function createVideoHarness({ runModelImpl, safetyImpl, workspaceOverrides = {} 
 }
 
 describe("Platform Workflow: platform_generate_video (100% Base Nodes)", () => {
-  it("saves cleanly with trust: platform, exposes 5-field inputContract, and rejects user trust", async () => {
+  it("saves cleanly with both platform and user trust and exposes 5-field inputContract", async () => {
     const { engine } = createVideoHarness();
 
-    await assert.rejects(
-      () =>
-        engine.saveFlow({
-          userId: "u-alice",
-          trust: "user",
-          name: "User Cannot Save System Video Flow",
-          flow: generateVideoFlow,
-        }),
-      (err) => err instanceof FlowForbiddenNodeError
-    );
+    const userSaved = await engine.saveFlow({
+      userId: "u-alice",
+      trust: "user",
+      name: "User Video Flow",
+      flow: generateVideoFlow,
+    });
+    assert.equal(userSaved.trust, "user");
+    assert.equal(userSaved.userId, "u-alice");
 
     const saved = await engine.saveFlow({
       trust: "platform",
@@ -651,7 +648,9 @@ describe("Platform Workflow: platform_generate_video (100% Base Nodes)", () => {
     });
     assert.equal(unsafe.status, "failed");
     assert.equal(unsafe.nodeSummaries.check_safety.status, "completed");
-    assert.equal(unsafe.nodeSummaries.parse_safety.status, "completed");
+    assert.equal("parse_safety" in unsafe.nodeSummaries, false);
+    assert.equal("rejoin_after_safety" in unsafe.nodeSummaries, false);
+    assert.equal("pack_config" in unsafe.nodeSummaries, false);
     assert.equal(unsafe.nodeSummaries.is_prompt_safe.status, "completed");
     assert.equal(unsafe.nodeSummaries.stop_unsafe_prompt.status, "failed");
     assert.equal(unsafe.nodeSummaries.resolve_refs.status, "skipped");
@@ -661,8 +660,8 @@ describe("Platform Workflow: platform_generate_video (100% Base Nodes)", () => {
     assert.equal(workspaceCalls.length, 0, "unsafe prompt must stop before Workspace DB lookups");
     assert.equal(modelCalls.length, 0, "unsafe prompt must never call video provider");
 
-    // 2. Markdown-fenced JSON from LLM parses cleanly and surfaces via core.execute_flow
-    nextSafetyReply = "```json\n{\"safe\": false, \"reason\": \"Fenced video safety rejection\"}\n```";
+    // 2. Preamble + markdown-fenced JSON from LLM parses cleanly and surfaces via core.execute_flow
+    nextSafetyReply = "Verdict:\n```json\n{\"safe\": false, \"reason\": \"Fenced video safety rejection\"}\n```";
     const subflowUnsafe = await engine.runFlow({
       userId: "u-alice",
       flow: {
@@ -687,13 +686,14 @@ describe("Platform Workflow: platform_generate_video (100% Base Nodes)", () => {
     assert.match(subflowUnsafe.errorSummary.message, /Fenced video safety rejection/);
     assert.equal(modelCalls.length, 0);
 
-    // 3. Promptless motion transfer skips check_safety completely (0 extra LLM calls)
+    // 3. Promptless motion transfer with explicit { config: {} } skips check_safety cleanly (0 LLM calls)
     const llmCountBeforePromptless = llmCalls.length;
     const promptless = await engine.runFlow({
       userId: "u-alice",
       flowId: saved.flowId,
       input: {
         model: "genjutsu_motion_transfer",
+        config: {},
         references: { assetIds: ["subject-img"] },
         slots: { input_video: { mediaId: "media-driver-vid" } },
       },
@@ -702,7 +702,60 @@ describe("Platform Workflow: platform_generate_video (100% Base Nodes)", () => {
     assert.equal(llmCalls.length, llmCountBeforePromptless, "promptless video run must skip safety LLM");
     assert.equal(promptless.nodeSummaries.check_safety.status, "skipped");
 
-    // 4. Technical LLM error fails check_safety directly with 0 retries
+    // 4. config.prompt resolves <character:id> tags & LLM preamble JSON parses cleanly
+    nextSafetyReply = 'Sure! {"safe": true, "reason": ""}';
+    const cfgPromptRun = await engine.runFlow({
+      userId: "u-alice",
+      flowId: saved.flowId,
+      input: {
+        model: "seedance_2",
+        config: { prompt: "<character:char-1> driving fast" },
+        references: { characterIds: ["char-1"] },
+      },
+    });
+    assert.equal(cfgPromptRun.status, "completed");
+    assert.match(modelCalls[modelCalls.length - 1].prompt, /@Aria/);
+    assert.match(modelCalls[modelCalls.length - 1].prompt, /\[Reference Guide\]/);
+
+    // 5. input_audio is forwarded to models declaring input_audio parameter
+    const audioModelCalls = [];
+    const customModels = {
+      getCatalog,
+      validateModelInputs: () => {},
+      getModelSchema(id) {
+        if (id === "mock_audio_video") {
+          return {
+            id: "mock_audio_video",
+            displayName: "Mock Audio Video",
+            domain: "video",
+            status: "active",
+            parameters: { prompt: { type: "string" }, input_audio: { type: "string" } },
+          };
+        }
+        return getModelSchema(id);
+      },
+      async runModel(req) {
+        if (req.modelId === "gemini_3_1_flash_lite") return { text: '{"safe": true, "reason": ""}' };
+        audioModelCalls.push(req);
+        return { videos: [{ url: "https://provider.cdn/video/mock-audio-out.mp4" }] };
+      },
+    };
+    const audioEngine = createTestFlowEngine({
+      models: customModels,
+      workspace: {
+        assertWorkspaceOwns: async (_k, id) => ({ ok: true, id }),
+        getMediaById: async (id) => ({ id, url: "https://cdn.example.com/audio/beat.mp3", status: "success", mediaType: "audio" }),
+      },
+    }).engine;
+    const audioRun = await audioEngine.runFlow({
+      userId: "u-alice",
+      flow: generateVideoFlow,
+      input: { model: "mock_audio_video", prompt: "Sync to music", references: { mediaIds: ["media-audio-1"] } },
+    });
+    assert.equal(audioRun.status, "completed");
+    assert.equal(audioModelCalls[0].params.input_audio, "https://cdn.example.com/audio/beat.mp3");
+
+    // 6. Transient LLM error retries once (maxTries: 2), permanent LLM error does 0 retries
     const llmCountBeforeTechFail = llmCalls.length;
     failSafetyTechnically = true;
     const techFail = await engine.runFlow({
@@ -712,6 +765,98 @@ describe("Platform Workflow: platform_generate_video (100% Base Nodes)", () => {
     });
     assert.equal(techFail.status, "failed");
     assert.equal(techFail.nodeSummaries.check_safety.status, "failed");
-    assert.equal(llmCalls.length, llmCountBeforeTechFail + 1, "check_safety must default to 0 retries");
+    assert.equal(llmCalls.length, llmCountBeforeTechFail + 2, "check_safety must retry once on transient error");
+
+    const permHarness = createVideoHarness({
+      safetyImpl: async () => {
+        const err = new Error("Bad API key");
+        err.code = "AUTH_REQUIRED";
+        throw err;
+      },
+    });
+    const permSaved = await permHarness.engine.saveFlow({ trust: "platform", name: "p_vid_perm", flow: generateVideoFlow });
+    const permFail = await permHarness.engine.runFlow({
+      userId: "u-alice",
+      flowId: permSaved.flowId,
+      input: { model: "veo_3_1", prompt: "Sunny beach" },
+    });
+    assert.equal(permFail.status, "failed");
+    assert.equal(permHarness.llmCalls.length, 1, "check_safety must NOT retry permanent error");
+  });
+
+  it("blocks content-safety bypasses via whitespace prompt + config.prompt and unresolved tag-only prompt + config.prompt", async () => {
+    const { engine, modelCalls, llmCalls } = createVideoHarness({
+      safetyImpl: async (req) => ({
+        text: JSON.stringify(
+          /unsafe/i.test(req.prompt || "")
+            ? { safe: false, reason: "Blocked unsafe video prompt" }
+            : { safe: true, reason: "" }
+        ),
+        durationMs: 20,
+      }),
+    });
+    const saved = await engine.saveFlow({
+      trust: "platform",
+      name: "platform_generate_video_safety_bypass",
+      flow: generateVideoFlow,
+    });
+
+    // 1. Whitespace-only prompt + unsafe config.prompt MUST run check_safety and fail
+    const wsUnsafe = await engine.runFlow({
+      userId: "u-alice",
+      flowId: saved.flowId,
+      input: { model: "veo_3_1", prompt: "   ", config: { prompt: "An UNSAFE video prompt" } },
+    });
+    assert.equal(wsUnsafe.status, "failed");
+    assert.equal(wsUnsafe.nodeSummaries.check_safety.status, "completed");
+    assert.equal(wsUnsafe.errorSummary.code, "FLOW_STOPPED_WITH_ERROR");
+    assert.equal(modelCalls.length, 0);
+
+    // 2. Whitespace-only prompt + safe config.prompt flows through check_safety -> prep_prompt -> models.run
+    const wsSafe = await engine.runFlow({
+      userId: "u-alice",
+      flowId: saved.flowId,
+      input: {
+        model: "veo_3_1",
+        prompt: "   ",
+        config: { prompt: "Ocean waves rolling at sunset", duration: 6 },
+      },
+    });
+    assert.equal(wsSafe.status, "completed");
+    assert.equal(modelCalls[0].prompt, "Ocean waves rolling at sunset");
+    assert.equal(modelCalls[0].params.duration, 6);
+
+    // 3. Unresolved tag-only prompt + unsafe config.prompt must NOT leak raw config.prompt to models.run
+    const callsBeforeTag = modelCalls.length;
+    const tagRequired = await engine.runFlow({
+      userId: "u-alice",
+      flowId: saved.flowId,
+      input: {
+        model: "veo_3_1",
+        prompt: "<character:nonexistent>",
+        config: { prompt: "An UNSAFE leaked video prompt" },
+      },
+    });
+    assert.equal(tagRequired.status, "failed");
+    assert.equal(tagRequired.errorSummary.code, "FLOW_MODEL_PARAMS_INVALID");
+    assert.equal(modelCalls.length, callsBeforeTag, "raw config.prompt must never reach required-prompt video model");
+
+    // 4. Same tag-only vector on promptless model omits prompt cleanly (never leaks config.prompt)
+    const tagPromptless = await engine.runFlow({
+      userId: "u-alice",
+      flowId: saved.flowId,
+      input: {
+        model: "runway_act_two",
+        prompt: "<character:nonexistent>",
+        config: { prompt: "An UNSAFE leaked video prompt" },
+        slots: {
+          input_image: { assetId: "portrait-char" },
+          reference_video: { mediaId: "media-driver-vid" },
+        },
+      },
+    });
+    assert.equal(tagPromptless.status, "completed");
+    assert.equal(modelCalls[modelCalls.length - 1].prompt, undefined);
+    assert.ok(llmCalls.length >= 4);
   });
 });

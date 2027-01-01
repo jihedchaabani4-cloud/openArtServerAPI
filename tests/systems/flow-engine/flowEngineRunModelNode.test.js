@@ -38,7 +38,6 @@ describe("System 7: Flow Engine — models.run@1 Universal Schema-Driven Model R
 
       assert.ok(runNode, "models.run must be registered in public node catalog");
       assert.equal(runNode.version, 1);
-      assert.equal(runNode.visibility, "public");
       assert.equal(runNode.layer, "base");
       assert.equal(runNode.displayName, "Run Model");
       assert.equal(runNode.category, "models");
@@ -848,7 +847,7 @@ describe("System 7: Flow Engine — models.run@1 Universal Schema-Driven Model R
         assert.equal(res.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
       }
 
-      for (const badUrlVal of [null, { url: "https://cdn.example.com/a.png" }, 123]) {
+      for (const badUrlVal of [{ url: "https://cdn.example.com/a.png" }, 123, "http://[2002:7f00:1::1]/a.png", "http://[2001::1]/a.png", "http://[2001:0:4136:e378::1]/a.png"]) {
         const res = await engine.runFlow({
           flow: {
             schemaVersion: 1,
@@ -867,6 +866,77 @@ describe("System 7: Flow Engine — models.run@1 Universal Schema-Driven Model R
         assert.equal(res.status, "failed");
         assert.equal(res.errorSummary.code, "FLOW_MODEL_PARAMS_INVALID");
       }
+
+      // H5: null optional URL slot succeeds (omitted cleanly), while null required URL slot fails FLOW_MODEL_PARAMS_INVALID
+      const optNullRes = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_opt_null",
+              type: "models.run",
+              typeVersion: 1,
+              params: { model: "seedance_2", config: { prompt: "hi", input_image: null } },
+            },
+          ],
+          connections: {},
+        },
+        input: {},
+      });
+      assert.equal(optNullRes.status, "completed");
+      assert.equal(calls.at(-1).params.input_image, undefined);
+
+      const reqNullRes = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_req_null",
+              type: "models.run",
+              typeVersion: 1,
+              params: { model: "magnific_precision_upscaler_v2", config: { input_image: null } },
+            },
+          ],
+          connections: {},
+        },
+        input: {},
+      });
+      assert.equal(reqNullRes.status, "failed");
+      assert.equal(reqNullRes.errorSummary.code, "FLOW_MODEL_PARAMS_INVALID");
+
+      // H5 end-to-end: workspace.resolve_media({ slots: { input_image: null } }) -> models.run(seedance_2)
+      const resolveNullRes = await engine.runFlow({
+        userId: "u-h5",
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_resolve",
+              type: "workspace.resolve_media",
+              typeVersion: 1,
+              params: { slots: { input_image: null } },
+            },
+            {
+              id: "n_run",
+              type: "models.run",
+              typeVersion: 1,
+              params: {
+                model: "seedance_2",
+                config: {
+                  prompt: "A futuristic train at sunrise",
+                  input_image: '{{ $node["n_resolve"].json.slots.input_image }}',
+                },
+              },
+            },
+          ],
+          connections: {
+            n_resolve: { main: [[{ node: "n_run", type: "main", index: 0 }]] },
+          },
+        },
+        input: {},
+      });
+      assert.equal(resolveNullRes.status, "completed");
+      assert.equal(calls.at(-1).params.input_image, undefined);
     });
   });
 
@@ -879,7 +949,6 @@ describe("System 7: Flow Engine — models.run@1 Universal Schema-Driven Model R
 
       const res = await engine.runFlow({
         userId: "u-e2e",
-        allowSystemNodes: true,
         flow: {
           schemaVersion: 1,
           nodes: [

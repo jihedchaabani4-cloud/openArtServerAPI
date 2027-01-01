@@ -59,7 +59,7 @@ async function main() {
     const fullPath = path.join(FLOWS_DIR, spec.file);
     const flow = JSON.parse(fs.readFileSync(fullPath, "utf8"));
 
-    await engine.validateFlow({ flow, allowSystemNodes: true });
+    await engine.validateFlow({ flow });
 
     const existing = await findPlatformFlowByName(engine, spec.name);
     let saved;

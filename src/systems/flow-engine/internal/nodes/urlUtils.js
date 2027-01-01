@@ -5,6 +5,65 @@
  */
 import { z } from "#shared";
 
+function parseIpv6Hextets(raw) {
+  if (!raw || raw.includes("%")) return null;
+  let addr = raw;
+  let v4Hextets = null;
+
+  const lastColon = addr.lastIndexOf(":");
+  if (lastColon !== -1 && addr.slice(lastColon + 1).includes(".")) {
+    const v4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(addr.slice(lastColon + 1));
+    if (!v4Match) return null;
+    const octets = v4Match.slice(1).map(Number);
+    if (octets.some((n) => n > 255)) return null;
+    v4Hextets = [(octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]];
+    addr = addr.slice(0, lastColon);
+    if (addr.endsWith(":")) addr = `${addr}:`;
+  }
+
+  const doubleSplit = addr.split("::");
+  if (doubleSplit.length > 2) return null;
+  const parseSide = (part) => {
+    if (!part) return [];
+    const out = [];
+    for (const g of part.split(":")) {
+      if (!/^[0-9a-f]{1,4}$/i.test(g)) return null;
+      out.push(parseInt(g, 16));
+    }
+    return out;
+  };
+
+  const left = parseSide(doubleSplit[0]);
+  const right = doubleSplit.length === 2 ? parseSide(doubleSplit[1]) : null;
+  if (!left || (doubleSplit.length === 2 && !right)) return null;
+
+  const targetLen = v4Hextets ? 6 : 8;
+  if (right !== null) {
+    const fill = targetLen - (left.length + right.length);
+    if (fill < 1) return null;
+    const expanded = [...left, ...Array(fill).fill(0), ...right];
+    return v4Hextets ? [...expanded, ...v4Hextets] : expanded;
+  }
+  if (left.length !== targetLen) return null;
+  return v4Hextets ? [...left, ...v4Hextets] : left;
+}
+
+function isAllowedPublicGlobalIpv6(raw) {
+  const h = parseIpv6Hextets(raw);
+  if (!h) return false;
+  const [h0, h1, h2] = h;
+  // Allow ONLY IANA Global Unicast 2000::/3, minus special-purpose sub-blocks.
+  if ((h0 & 0xe000) !== 0x2000) return false;
+  if (h0 === 0x2002) return false; // 6to4 (2002::/16)
+  if (h0 === 0x2001) {
+    if (h1 === 0x0000) return false; // Teredo (2001:0000::/32)
+    if (h1 === 0x0002 && h2 === 0x0000) return false; // Benchmarking (2001:0002::/48)
+    if ((h1 & 0xfff0) === 0x0010 || (h1 & 0xfff0) === 0x0020) return false; // ORCHID / ORCHIDv2
+    if (h1 === 0x0db8) return false; // Documentation (2001:0db8::/32)
+  }
+  return true;
+}
+
 export function isPrivateOrLocalHostname(rawHost) {
   if (!rawHost) return true;
   const host = rawHost.toLowerCase().replace(/\.+$/, "").replace(/^\[|\]$/g, "");
@@ -14,37 +73,14 @@ export function isPrivateOrLocalHostname(rawHost) {
     host === "localhost" ||
     host.endsWith(".localhost") ||
     host.endsWith(".local") ||
-    host.endsWith(".internal") ||
-    host === "::1" ||
-    host === "::" ||
-    host === "0:0:0:0:0:0:0:1" ||
-    host === "0:0:0:0:0:0:0:0"
+    host.endsWith(".internal")
   ) {
     return true;
   }
 
-  // IPv6 unique local (fc00::/7 -> fc/fd), link-local (fe80::/10 -> fe8..feb), multicast (ff00::/8),
-  // NAT64 (64:ff9b::/96, 64:ff9b:1::/48), IPv4-translated (::ffff:0:/96), IPv4-mapped (::ffff:),
-  // IPv4-compatible / unspecified-prefix (::/96 -> ::<hex> or ::<ipv4>), discard (100::/64)
+  // IPv6 literal: allowlist ONLY global unicast 2000::/3 minus special-purpose sub-blocks.
   if (host.includes(":")) {
-    if (/^(fc|fd|ff)/i.test(host) || /^fe[89ab]/i.test(host)) {
-      return true;
-    }
-    if (/^64:ff9b(?::1)?:/i.test(host) || /^100::/i.test(host)) {
-      return true;
-    }
-    const mappedV4 = /^::(?:ffff:(?:0:)?)?(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
-    if (mappedV4) {
-      return isPrivateOrLocalHostname(mappedV4[1]);
-    }
-    // IPv4-mapped (::ffff:xxxx:xxxx), IPv4-translated (::ffff:0:xxxx:xxxx), or IPv4-compatible (::xxxx:xxxx)
-    if (
-      /^::ffff:(?:0:)?[0-9a-f]{1,4}:[0-9a-f]{1,4}$/i.test(host) ||
-      /^::[0-9a-f]{1,4}(?::[0-9a-f]{1,4})?$/i.test(host)
-    ) {
-      return true;
-    }
-    return false;
+    return !isAllowedPublicGlobalIpv6(host);
   }
 
   // Pure integer / hex / octal IPv4 encodings (e.g., 2130706433, 0x7f000001) -> reject fail-closed

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { sanitizeErrorSummary, sanitizeNodeSummariesMap } from "./RunHistoryService.js";
 
 const DEFAULT_LIVE_TTL_SECONDS = 3600;
-const DEFAULT_CANCEL_TTL_SECONDS = 3600;
+const DEFAULT_CANCEL_TTL_SECONDS = 86_400;
 const DEFAULT_IDEMPOTENCY_TTL_SECONDS = 86_400;
 const UPDATE_LIVE_STATUS_LUA = `
 if redis.call('EXISTS', KEYS[1]) == 0 then
@@ -19,6 +19,13 @@ if ttl and ttl > 0 then
   redis.call('EXPIRE', KEYS[1], ttl)
 end
 return 1
+`.trim();
+
+const RELEASE_IDEMPOTENCY_IF_MATCH_LUA = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
 `.trim();
 
 function buildRunKey(runId) {
@@ -243,9 +250,14 @@ export class RedisActiveRunsAdapter {
     return { claimed: false, existingRunId: existingRunId || null };
   }
 
-  async releaseIdempotency(userId, key) {
+  async releaseIdempotency(userId, key, expectedRunId = null) {
     const redis = await this._getRedis();
-    await redis.del(buildIdempotencyKey(userId, key));
+    const redisKey = buildIdempotencyKey(userId, key);
+    if (typeof expectedRunId === "string" && expectedRunId.length > 0) {
+      await redis.eval(RELEASE_IDEMPOTENCY_IF_MATCH_LUA, 1, redisKey, expectedRunId);
+      return;
+    }
+    await redis.del(redisKey);
   }
 
   async requestCancel(runId, ttlSeconds = DEFAULT_CANCEL_TTL_SECONDS) {
@@ -258,6 +270,13 @@ export class RedisActiveRunsAdapter {
     const redis = await this._getRedis();
     const val = await redis.get(buildCancelKey(runId));
     return val === "1";
+  }
+
+  async getCancelledRunIds(runIds = []) {
+    if (!Array.isArray(runIds) || runIds.length === 0) return [];
+    const redis = await this._getRedis();
+    const values = await redis.mget(...runIds.map(buildCancelKey));
+    return runIds.filter((_, idx) => values[idx] === "1");
   }
 
   async clearCancel(runId) {

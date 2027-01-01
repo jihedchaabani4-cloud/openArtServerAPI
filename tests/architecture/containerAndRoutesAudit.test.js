@@ -570,7 +570,7 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     assert.ok(llmNode, "container.flowEngine must expose ai.llm via listNodeTypes()");
     assert.deepEqual(
       llmNode.properties.map((p) => p.key),
-      ["model", "systemPrompt", "prompt"]
+      ["model", "systemPrompt", "prompt", "jsonMode", "temperature"]
     );
     assert.ok(
       Array.isArray(llmNode.properties[0].options) && llmNode.properties[0].options.length >= 6,
@@ -579,7 +579,7 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
 
     const modelSchemaNode = nodeTypes.find((n) => n.name === "models.schema");
     assert.ok(modelSchemaNode, "container.flowEngine must expose models.schema via listNodeTypes()");
-    assert.equal(modelSchemaNode.visibility, "public");
+    assert.equal(modelSchemaNode.visibility, undefined);
     assert.equal(modelSchemaNode.layer, "base");
     assert.deepEqual(
       modelSchemaNode.properties.map((p) => p.key),
@@ -592,7 +592,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
 
     const preparePromptNode = nodeTypes.find((n) => n.name === "core.prepare_prompt");
     assert.ok(preparePromptNode, "container.flowEngine must expose core.prepare_prompt via listNodeTypes()");
-    assert.equal(preparePromptNode.visibility, "public");
     assert.equal(preparePromptNode.layer, "base");
     assert.deepEqual(
       preparePromptNode.properties.map((p) => p.key),
@@ -601,7 +600,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
 
     const ifNode = nodeTypes.find((n) => n.name === "core.if");
     assert.ok(ifNode, "container.flowEngine must expose core.if via listNodeTypes()");
-    assert.equal(ifNode.visibility, "public");
     assert.equal(ifNode.layer, "base");
     assert.deepEqual(
       ifNode.outputs.map((o) => o.key),
@@ -614,7 +612,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
 
     const switchNode = nodeTypes.find((n) => n.name === "core.switch");
     assert.ok(switchNode, "container.flowEngine must expose core.switch via listNodeTypes()");
-    assert.equal(switchNode.visibility, "public");
     assert.equal(switchNode.layer, "base");
     assert.equal(switchNode.dynamicOutputs, true);
     assert.deepEqual(
@@ -624,7 +621,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
 
     const setNode = nodeTypes.find((n) => n.name === "core.set");
     assert.ok(setNode, "container.flowEngine must expose core.set via listNodeTypes()");
-    assert.equal(setNode.visibility, "public");
     assert.equal(setNode.layer, "base");
     assert.deepEqual(
       setNode.properties.map((p) => p.key),
@@ -642,7 +638,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
 
     const mergeNode = nodeTypes.find((n) => n.name === "core.merge");
     assert.ok(mergeNode, "container.flowEngine must expose core.merge via listNodeTypes()");
-    assert.equal(mergeNode.visibility, "public");
     assert.equal(mergeNode.layer, "base");
     assert.equal(mergeNode.dynamicInputs, true);
     assert.deepEqual(
@@ -652,7 +647,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
 
     const stopAndErrorNode = nodeTypes.find((n) => n.name === "core.stop_and_error");
     assert.ok(stopAndErrorNode, "container.flowEngine must expose core.stop_and_error via listNodeTypes()");
-    assert.equal(stopAndErrorNode.visibility, "public");
     assert.equal(stopAndErrorNode.layer, "base");
     assert.deepEqual(stopAndErrorNode.outputs, []);
     assert.deepEqual(
@@ -662,7 +656,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
 
     const filterNode = nodeTypes.find((n) => n.name === "core.filter");
     assert.ok(filterNode, "container.flowEngine must expose core.filter via listNodeTypes()");
-    assert.equal(filterNode.visibility, "public");
     assert.equal(filterNode.layer, "base");
     assert.deepEqual(
       filterNode.outputs.map((o) => o.key),
@@ -675,7 +668,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
 
     const splitOutNode = nodeTypes.find((n) => n.name === "core.split_out");
     assert.ok(splitOutNode, "container.flowEngine must expose core.split_out via listNodeTypes()");
-    assert.equal(splitOutNode.visibility, "public");
     assert.equal(splitOutNode.layer, "base");
     assert.deepEqual(
       splitOutNode.outputs.map((o) => o.key),
@@ -688,7 +680,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
 
     const aggregateNode = nodeTypes.find((n) => n.name === "core.aggregate");
     assert.ok(aggregateNode, "container.flowEngine must expose core.aggregate via listNodeTypes()");
-    assert.equal(aggregateNode.visibility, "public");
     assert.equal(aggregateNode.layer, "base");
     assert.deepEqual(
       aggregateNode.outputs.map((o) => o.key),
@@ -709,7 +700,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
 
     const runModelNode = nodeTypes.find((n) => n.name === "models.run");
     assert.ok(runModelNode, "container.flowEngine must expose models.run via listNodeTypes()");
-    assert.equal(runModelNode.visibility, "public");
     assert.equal(runModelNode.layer, "base");
     assert.deepEqual(
       runModelNode.properties.map((p) => p.key),
@@ -723,7 +713,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     const executeFlowNode = nodeTypes.find((n) => n.name === "core.execute_flow");
     assert.ok(executeFlowNode, "container.flowEngine must expose core.execute_flow via listNodeTypes()");
     assert.equal(executeFlowNode.version, 1);
-    assert.equal(executeFlowNode.visibility, "public");
     assert.equal(executeFlowNode.layer, "base");
     assert.deepEqual(
       executeFlowNode.properties.map((p) => p.key),
@@ -733,7 +722,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     const loopNode = nodeTypes.find((n) => n.name === "core.loop");
     assert.ok(loopNode, "container.flowEngine must expose core.loop via listNodeTypes()");
     assert.equal(loopNode.version, 1);
-    assert.equal(loopNode.visibility, "public");
     assert.equal(loopNode.layer, "base");
     assert.deepEqual(
       loopNode.properties.map((p) => p.key),
@@ -756,14 +744,12 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     const sortNode = nodeTypes.find((n) => n.name === "core.sort");
     assert.ok(sortNode, "container.flowEngine must expose core.sort via listNodeTypes()");
     assert.equal(sortNode.version, 1);
-    assert.equal(sortNode.visibility, "public");
     assert.equal(sortNode.layer, "base");
     assert.deepEqual(sortNode.properties.map((p) => p.key), ["type", "sortFields", "options"]);
 
     const limitNode = nodeTypes.find((n) => n.name === "core.limit");
     assert.ok(limitNode, "container.flowEngine must expose core.limit via listNodeTypes()");
     assert.equal(limitNode.version, 1);
-    assert.equal(limitNode.visibility, "public");
     assert.equal(limitNode.layer, "base");
     assert.deepEqual(limitNode.properties.map((p) => p.key), ["maxItems", "keep"]);
 
@@ -773,7 +759,6 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       "container.flowEngine must expose core.remove_duplicates via listNodeTypes()"
     );
     assert.equal(removeDuplicatesNode.version, 1);
-    assert.equal(removeDuplicatesNode.visibility, "public");
     assert.equal(removeDuplicatesNode.layer, "base");
     assert.deepEqual(removeDuplicatesNode.properties.map((p) => p.key), [
       "compare",
@@ -782,28 +767,17 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       "options",
     ]);
 
-    assert.equal(
-      nodeTypes.some((n) => n.name === "workspace.save_media"),
-      false,
-      "workspace.save_media is a system node and must stay hidden from default public listNodeTypes()"
-    );
-    assert.equal(
-      nodeTypes.some((n) => n.name === "workspace.resolve_media"),
-      false,
-      "workspace.resolve_media is a system node and must stay hidden from default public listNodeTypes()"
-    );
-    const allNodeTypes = await container.flowEngine.listNodeTypes({ includeSystem: true });
-    const saveMediaNode = allNodeTypes.find((n) => n.name === "workspace.save_media");
-    assert.ok(saveMediaNode, "container.flowEngine must expose workspace.save_media when includeSystem is true");
-    assert.equal(saveMediaNode.visibility, "system");
+    const saveMediaNode = nodeTypes.find((n) => n.name === "workspace.save_media");
+    assert.ok(saveMediaNode, "container.flowEngine must expose workspace.save_media directly via listNodeTypes()");
+    assert.equal(saveMediaNode.visibility, undefined);
     assert.deepEqual(
       saveMediaNode.properties.map((p) => p.key),
       ["url", "projectId", "folderId", "mediaId", "displayName"]
     );
 
-    const resolveMediaNode = allNodeTypes.find((n) => n.name === "workspace.resolve_media");
-    assert.ok(resolveMediaNode, "container.flowEngine must expose workspace.resolve_media when includeSystem is true");
-    assert.equal(resolveMediaNode.visibility, "system");
+    const resolveMediaNode = nodeTypes.find((n) => n.name === "workspace.resolve_media");
+    assert.ok(resolveMediaNode, "container.flowEngine must expose workspace.resolve_media directly via listNodeTypes()");
+    assert.equal(resolveMediaNode.visibility, undefined);
     assert.deepEqual(
       resolveMediaNode.properties.map((p) => p.key),
       ["references", "slots"]

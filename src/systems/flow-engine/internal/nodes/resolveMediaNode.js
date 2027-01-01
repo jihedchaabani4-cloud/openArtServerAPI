@@ -1,5 +1,5 @@
 /**
- * Built-in Resolve Media System Base Node (`workspace.resolve_media@1`, visibility: "system").
+ * Built-in Resolve Media Base Node (`workspace.resolve_media@1`).
  *
  * Symmetric IDs -> Data fetcher under Rule R21 (zero static `#workspace/tools` import —
  * calls the separate injected `#workspace/tools` getters directly):
@@ -17,13 +17,17 @@ import {
   FlowNotFoundError,
   FlowValidationError,
 } from "../errors.js";
+import {
+  FORBIDDEN_PROTOTYPE_KEYS,
+  isPlainObject,
+  setOwnProp,
+} from "../schema/objectUtils.js";
+import { isSafePublicHttpUrl } from "./urlUtils.js";
 
 export const DEFAULT_RESOLVE_MEDIA_TIMEOUT_MS = 30_000;
 export const MAX_RESOLVE_IDS_PER_TYPE = 50;
 export const MAX_RESOLVE_SLOTS = 20;
 export const MAX_SLOT_LIST_ITEMS = 20;
-
-const FORBIDDEN_SLOT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 const NON_EMPTY_ID = z.string().trim().min(1, "ID must be a non-empty string");
 
@@ -76,34 +80,47 @@ const SLOT_VALUE_SCHEMA = z.union([
 ]);
 
 const SLOTS_INPUT_SCHEMA = z
-  .record(z.string().trim().min(1, "Slot name must be non-empty"), SLOT_VALUE_SCHEMA)
-  .nullish()
-  .superRefine((val, ctx) => {
-    if (!val) return;
-    const keys = Object.keys(val);
-    if (keys.length > MAX_RESOLVE_SLOTS) {
-      ctx.addIssue({
-        code: "custom",
-        message: `At most ${MAX_RESOLVE_SLOTS} slots are allowed`,
-      });
+  .unknown()
+  .optional()
+  .transform((val, ctx) => {
+    if (val === null || val === undefined) return {};
+    if (!isPlainObject(val)) {
+      ctx.addIssue({ code: "custom", message: "Expected a plain JSON object" });
+      return z.NEVER;
     }
-    for (const key of keys) {
-      if (FORBIDDEN_SLOT_KEYS.has(key)) {
-        ctx.addIssue({
-          code: "custom",
-          path: [key],
-          message: `Slot key "${key}" is forbidden`,
-        });
+    const ownKeys = Object.getOwnPropertyNames(val);
+    let hasError = false;
+    if (ownKeys.length > MAX_RESOLVE_SLOTS) {
+      ctx.addIssue({ code: "custom", message: `At most ${MAX_RESOLVE_SLOTS} slots are allowed` });
+      hasError = true;
+    }
+    const out = {};
+    for (const key of ownKeys) {
+      const trimmed = key.trim();
+      if (FORBIDDEN_PROTOTYPE_KEYS.has(key) || FORBIDDEN_PROTOTYPE_KEYS.has(trimmed)) {
+        ctx.addIssue({ code: "custom", path: [key], message: `Slot key "${key}" is forbidden` });
+        hasError = true;
+      } else if (trimmed.length === 0) {
+        ctx.addIssue({ code: "custom", path: [key], message: "Slot name must be non-empty" });
+        hasError = true;
+      } else {
+        const entryRes = SLOT_VALUE_SCHEMA.safeParse(val[key]);
+        if (!entryRes.success) {
+          hasError = true;
+          for (const issue of entryRes.error.issues) ctx.addIssue({ ...issue, path: [key, ...issue.path] });
+        } else {
+          setOwnProp(out, trimmed, entryRes.data);
+        }
       }
     }
-  })
-  .transform((val) => (val && typeof val === "object" ? val : {}));
+    return hasError ? z.NEVER : out;
+  });
 
 function isCompletedHttpMediaRecord(record) {
   if (!record || typeof record !== "object") return false;
   if (typeof record.url !== "string") return false;
   const trimmed = record.url.trim();
-  if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) return false;
+  if (!isSafePublicHttpUrl(trimmed)) return false;
   if (typeof record.status === "string" && record.status.trim().toLowerCase() !== "success") {
     return false;
   }
@@ -133,7 +150,7 @@ function dedupeHttpUrls(rawUrls) {
   for (const url of rawUrls) {
     if (typeof url !== "string") continue;
     const trimmed = url.trim();
-    if (!trimmed || (!trimmed.startsWith("http://") && !trimmed.startsWith("https://"))) continue;
+    if (!trimmed || !isSafePublicHttpUrl(trimmed)) continue;
     if (seen.has(trimmed)) continue;
     seen.add(trimmed);
     out.push(trimmed);
@@ -212,12 +229,9 @@ function maybeMapWorkspaceResolveError(err, nodeId) {
 }
 
 export const resolveMediaNode = {
-  defaultTimeoutMs: DEFAULT_RESOLVE_MEDIA_TIMEOUT_MS,
-
   description: {
     name: "workspace.resolve_media",
     version: 1,
-    visibility: "system",
     layer: "base",
     displayName: "Resolve Workspace Media",
     category: "workspace",
@@ -278,10 +292,9 @@ export const resolveMediaNode = {
     if (!hasAnyWork) {
       const emptySlots = {};
       for (const [key, spec] of slotEntries) {
-        emptySlots[key] = Array.isArray(spec) ? [] : null;
+        setOwnProp(emptySlots, key, Array.isArray(spec) ? [] : null);
       }
       return {
-        kind: "output",
         outputs: [
           [
             {
@@ -404,16 +417,10 @@ export const resolveMediaNode = {
 
       const resolvedSlots = {};
       for (const [key, value] of resolvedSlotPairs) {
-        Object.defineProperty(resolvedSlots, key, {
-          value,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        setOwnProp(resolvedSlots, key, value);
       }
 
       return {
-        kind: "output",
         outputs: [
           [
             {

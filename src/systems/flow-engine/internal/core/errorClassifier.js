@@ -1,13 +1,11 @@
 /**
  * Pure error classification, safety redaction, and timer helpers for FlowExecutor (Rule R21).
  *
- * Imports ONLY `../errors.js` and `../schema/flowSchema.js` — zero IO, zero DB/Redis.
+ * Imports ONLY `../errors.js` — zero IO, zero DB/Redis.
  */
-import { FORBIDDEN_PROTOTYPE_KEYS } from "../schema/flowSchema.js";
 import {
   FlowEngineError,
   FlowExecutionError,
-  FlowForbiddenNodeError,
   FlowTimeoutError,
   FlowValidationError,
 } from "../errors.js";
@@ -39,8 +37,15 @@ const TRANSIENT_ERROR_CODES = new Set([
   "ABORT_ERR",
 ]);
 
+const NON_RETRYABLE_UPSTREAM_CODES = new Set([
+  "BILLING_CONTEXT_MISSING",
+  "CONFIGURATION_ERROR",
+  "AUTH_REQUIRED",
+  "FORBIDDEN",
+  "UNAUTHENTICATED",
+]);
+
 const UNRECOVERABLE_ON_ERROR_CODES = new Set([
-  "FLOW_FORBIDDEN_NODE",
   "FLOW_STOP_REQUESTED",
   "FLOW_RUN_TIMEOUT",
   "FLOW_UNKNOWN_NODE_TYPE",
@@ -49,59 +54,6 @@ const UNRECOVERABLE_ON_ERROR_CODES = new Set([
 ]);
 
 export const MAX_SUBFLOW_ERROR_MESSAGE_LENGTH = 512;
-
-export function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-export function setOwnProp(target, key, value) {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
-
-export function deepFreeze(value) {
-  if (!value || typeof value !== "object") return value;
-  Object.freeze(value);
-  for (const child of Object.values(value)) {
-    deepFreeze(child);
-  }
-  return value;
-}
-
-export function assertNoForbiddenPrototypeKeys(value, callerNodeId, visited = new Set()) {
-  if (value === null || typeof value !== "object") return;
-  if (visited.has(value)) return;
-  visited.add(value);
-  for (const ownKey of Object.getOwnPropertyNames(value)) {
-    if (FORBIDDEN_PROTOTYPE_KEYS.has(ownKey)) {
-      throw new FlowValidationError(
-        `workflowJson contains forbidden prototype key "${ownKey}"`,
-        {
-          code: "FLOW_SUBFLOW_INVALID_TARGET",
-          nodeId: callerNodeId,
-          context: { key: ownKey },
-        }
-      );
-    }
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      assertNoForbiddenPrototypeKeys(item, callerNodeId, visited);
-    }
-  } else if (isPlainObject(value)) {
-    for (const child of Object.values(value)) {
-      assertNoForbiddenPrototypeKeys(child, callerNodeId, visited);
-    }
-  }
-}
 
 function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -129,7 +81,6 @@ export function capMessage(msg, maxLen = MAX_SUBFLOW_ERROR_MESSAGE_LENGTH) {
 
 export function isRecoverableNodeError(classifiedErr, runSignalAborted) {
   if (runSignalAborted) return false;
-  if (classifiedErr instanceof FlowForbiddenNodeError) return false;
   if (UNRECOVERABLE_ON_ERROR_CODES.has(classifiedErr?.code)) return false;
   return true;
 }
@@ -172,9 +123,6 @@ export function attachNodeIdToError(err, nodeId) {
   if (err instanceof FlowTimeoutError) {
     return new FlowTimeoutError(err.message, { code: err.code, nodeId, cause: err });
   }
-  if (err instanceof FlowForbiddenNodeError) {
-    return new FlowForbiddenNodeError(err.message, { code: err.code, nodeId, cause: err });
-  }
   if (err instanceof FlowValidationError) {
     return new FlowValidationError(err.message, { code: err.code, nodeId, cause: err });
   }
@@ -210,7 +158,13 @@ export function classifyNodeError(err, nodeId) {
   }
 
   let isTransient = false;
-  if (err?.retryable === false) {
+  if (
+    err?.retryable === false ||
+    NON_RETRYABLE_UPSTREAM_CODES.has(rawCode) ||
+    err?.name === "BillingContextMissingError" ||
+    err?.name === "ModelsConfigurationError" ||
+    err?.category === "CONFIGURATION"
+  ) {
     isTransient = false;
   } else if (err?.retryable === true) {
     isTransient = true;

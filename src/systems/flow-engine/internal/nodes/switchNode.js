@@ -1,5 +1,5 @@
 /**
- * Built-in Multi-Output Conditional Routing Public Base Node (`core.switch@1`, visibility: "public").
+ * Built-in Multi-Output Conditional Routing Base Node (`core.switch@1`).
  *
  * Pure n8n v3-style Switch node under Rule R21 (imports ONLY `#shared` and `./conditionUtils.js`):
  *   - Evaluates 1..20 ordered `rules`, each containing 1..50 `conditions` combined via `combinator` (`"and"` | `"or"`).
@@ -50,14 +50,11 @@ const SwitchOptionsSchema = z
   });
 
 export const switchNode = {
-  defaultTimeoutMs: DEFAULT_SWITCH_TIMEOUT_MS,
   allowMissingExpressionValues: true,
-  runPerItem: true,
 
   description: {
     name: "core.switch",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "Switch",
     category: "core",
@@ -107,10 +104,7 @@ export const switchNode = {
     const outputs = Array.from({ length: totalPorts }, () => []);
 
     if (incoming.length === 0) {
-      return {
-        kind: "branch",
-        outputs,
-      };
+      return { outputs };
     }
 
     const passItems = [...incoming];
@@ -142,10 +136,7 @@ export const switchNode = {
       outputs[rules.length] = [...passItems];
     }
 
-    return {
-      kind: "branch",
-      outputs,
-    };
+    return { outputs };
   },
 };
 

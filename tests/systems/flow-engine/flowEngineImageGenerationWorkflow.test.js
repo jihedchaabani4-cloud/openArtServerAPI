@@ -7,7 +7,6 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { FlowForbiddenNodeError } from "#flow-engine/tools";
 import { getCatalog, getModelSchema, validateModelInputs } from "#models/tools";
 import { createTestFlowEngine } from "../../helpers/flowEngineFakes.js";
 import generateImageFlow from "../../../scripts/flows/generate-image.flow.json" with { type: "json" };
@@ -116,19 +115,17 @@ function createImageHarness({ runModelImpl, safetyImpl, workspaceOverrides = {} 
 }
 
 describe("Platform Workflow: platform_generate_image (100% Base Nodes)", () => {
-  it("saves cleanly with trust: platform, exposes symmetric 5-field inputContract, and rejects user trust", async () => {
+  it("saves cleanly with both platform and user trust and exposes symmetric 5-field inputContract", async () => {
     const { engine } = createImageHarness();
 
-    await assert.rejects(
-      () =>
-        engine.saveFlow({
-          userId: "u-alice",
-          trust: "user",
-          name: "User Cannot Save System Image Flow",
-          flow: generateImageFlow,
-        }),
-      (err) => err instanceof FlowForbiddenNodeError
-    );
+    const userSaved = await engine.saveFlow({
+      userId: "u-alice",
+      trust: "user",
+      name: "User Image Flow",
+      flow: generateImageFlow,
+    });
+    assert.equal(userSaved.trust, "user");
+    assert.equal(userSaved.userId, "u-alice");
 
     const saved = await engine.saveFlow({
       trust: "platform",
@@ -465,7 +462,9 @@ describe("Platform Workflow: platform_generate_image (100% Base Nodes)", () => {
     });
     assert.equal(unsafe.status, "failed");
     assert.equal(unsafe.nodeSummaries.check_safety.status, "completed");
-    assert.equal(unsafe.nodeSummaries.parse_safety.status, "completed");
+    assert.equal("parse_safety" in unsafe.nodeSummaries, false);
+    assert.equal("rejoin_after_safety" in unsafe.nodeSummaries, false);
+    assert.equal("pack_config" in unsafe.nodeSummaries, false);
     assert.equal(unsafe.nodeSummaries.is_prompt_safe.status, "completed");
     assert.equal(unsafe.nodeSummaries.stop_unsafe_prompt.status, "failed");
     assert.equal(unsafe.nodeSummaries.resolve_refs.status, "skipped");
@@ -501,13 +500,14 @@ describe("Platform Workflow: platform_generate_image (100% Base Nodes)", () => {
     assert.match(subflowUnsafe.errorSummary.message, /Prompt rejected by safety check/);
     assert.equal(modelCalls.length, 0);
 
-    // 3. Promptless seedream_5_5_layers skips check_safety completely (0 extra LLM calls)
+    // 3. Promptless seedream_5_5_layers with explicit { config: {} } skips check_safety cleanly (0 LLM calls)
     const llmCountBeforePromptless = llmCalls.length;
     const promptless = await engine.runFlow({
       userId: "u-alice",
       flowId: saved.flowId,
       input: {
         model: "seedream_5_5_layers",
+        config: {},
         slots: { input_image: { assetId: "scene-flat" } },
       },
     });
@@ -515,7 +515,22 @@ describe("Platform Workflow: platform_generate_image (100% Base Nodes)", () => {
     assert.equal(llmCalls.length, llmCountBeforePromptless, "promptless image run must skip safety LLM");
     assert.equal(promptless.nodeSummaries.check_safety.status, "skipped");
 
-    // 4. Technical LLM error fails check_safety directly with 0 retries
+    // 4. config.prompt resolves <character:id> tags via prep_prompt & parses LLM preamble JSON cleanly
+    nextSafetyReply = 'Sure! Here is my verdict: {"safe": true, "reason": ""}';
+    const cfgPromptRun = await engine.runFlow({
+      userId: "u-alice",
+      flowId: saved.flowId,
+      input: {
+        model: "nano_banana_2_1",
+        config: { prompt: "<character:char-1> in neon Tokyo" },
+        references: { characterIds: ["char-1"] },
+      },
+    });
+    assert.equal(cfgPromptRun.status, "completed");
+    assert.match(modelCalls[modelCalls.length - 1].prompt, /@Aria/);
+    assert.match(modelCalls[modelCalls.length - 1].prompt, /\[Reference Guide\]/);
+
+    // 5. Transient LLM error retries once (maxTries: 2), permanent LLM error does 0 retries
     const llmCountBeforeTechFail = llmCalls.length;
     failSafetyTechnically = true;
     const techFail = await engine.runFlow({
@@ -525,6 +540,95 @@ describe("Platform Workflow: platform_generate_image (100% Base Nodes)", () => {
     });
     assert.equal(techFail.status, "failed");
     assert.equal(techFail.nodeSummaries.check_safety.status, "failed");
-    assert.equal(llmCalls.length, llmCountBeforeTechFail + 1, "check_safety must default to 0 retries");
+    assert.equal(llmCalls.length, llmCountBeforeTechFail + 2, "check_safety must retry once on transient error");
+
+    const permHarness = createImageHarness({
+      safetyImpl: async () => {
+        const err = new Error("Bad API key");
+        err.code = "AUTH_REQUIRED";
+        throw err;
+      },
+    });
+    const permSaved = await permHarness.engine.saveFlow({ trust: "platform", name: "p_img_perm", flow: generateImageFlow });
+    const permFail = await permHarness.engine.runFlow({
+      userId: "u-alice",
+      flowId: permSaved.flowId,
+      input: { model: "z_image_turbo", prompt: "Calm ocean" },
+    });
+    assert.equal(permFail.status, "failed");
+    assert.equal(permHarness.llmCalls.length, 1, "check_safety must NOT retry permanent error");
+  });
+
+  it("blocks content-safety bypasses via whitespace prompt + config.prompt and unresolved tag-only prompt + config.prompt", async () => {
+    const { engine, modelCalls, llmCalls } = createImageHarness({
+      safetyImpl: async (req) => ({
+        text: JSON.stringify(
+          /unsafe/i.test(req.prompt || "")
+            ? { safe: false, reason: "Blocked unsafe prompt" }
+            : { safe: true, reason: "" }
+        ),
+        durationMs: 20,
+      }),
+    });
+    const saved = await engine.saveFlow({
+      trust: "platform",
+      name: "platform_generate_image_safety_bypass",
+      flow: generateImageFlow,
+    });
+
+    // 1. Whitespace-only prompt + unsafe config.prompt MUST run check_safety and fail
+    const wsUnsafe = await engine.runFlow({
+      userId: "u-alice",
+      flowId: saved.flowId,
+      input: { model: "nano_banana_2_1", prompt: "   ", config: { prompt: "An UNSAFE image prompt" } },
+    });
+    assert.equal(wsUnsafe.status, "failed");
+    assert.equal(wsUnsafe.nodeSummaries.check_safety.status, "completed");
+    assert.equal(wsUnsafe.errorSummary.code, "FLOW_STOPPED_WITH_ERROR");
+    assert.equal(modelCalls.length, 0);
+
+    // 2. Whitespace-only prompt + safe config.prompt flows through check_safety -> prep_prompt -> models.run
+    const wsSafe = await engine.runFlow({
+      userId: "u-alice",
+      flowId: saved.flowId,
+      input: {
+        model: "z_image_turbo",
+        prompt: "   ",
+        config: { prompt: "Serene pine forest at dawn", aspect_ratio: "16:9" },
+      },
+    });
+    assert.equal(wsSafe.status, "completed");
+    assert.equal(modelCalls[0].prompt, "Serene pine forest at dawn");
+    assert.equal(modelCalls[0].params.aspect_ratio, "16:9");
+
+    // 3. Unresolved tag-only prompt + unsafe config.prompt must NOT leak raw config.prompt to models.run
+    const callsBeforeTag = modelCalls.length;
+    const tagRequired = await engine.runFlow({
+      userId: "u-alice",
+      flowId: saved.flowId,
+      input: {
+        model: "nano_banana_2_1",
+        prompt: "<character:nonexistent>",
+        config: { prompt: "An UNSAFE leaked prompt" },
+      },
+    });
+    assert.equal(tagRequired.status, "failed");
+    assert.equal(tagRequired.errorSummary.code, "FLOW_MODEL_PARAMS_INVALID");
+    assert.equal(modelCalls.length, callsBeforeTag, "raw config.prompt must never reach required-prompt model");
+
+    // 4. Same tag-only vector on promptless model must omit prompt completely (never leak config.prompt)
+    const tagPromptless = await engine.runFlow({
+      userId: "u-alice",
+      flowId: saved.flowId,
+      input: {
+        model: "seedream_5_5_layers",
+        prompt: "<character:nonexistent>",
+        config: { prompt: "An UNSAFE leaked prompt" },
+        slots: { input_image: { assetId: "scene-flat" } },
+      },
+    });
+    assert.equal(tagPromptless.status, "completed");
+    assert.equal(modelCalls[modelCalls.length - 1].prompt, undefined);
+    assert.ok(llmCalls.length >= 4);
   });
 });

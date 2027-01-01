@@ -16,8 +16,10 @@ export function createNodeExecutionContext({
   params = {},
   inputItems = [],
   inputPorts = null,
+  evaluateParam = null,
   signal,
   timeoutMs,
+  now = () => Date.now(),
   models = null,
   workspace = null,
   subflow = null,
@@ -30,6 +32,7 @@ export function createNodeExecutionContext({
   );
   const safeParams = Object.freeze({ ...(params && typeof params === "object" ? params : {}) });
   const nodeLogger = baseLogger.child({ runId, userId, nodeId });
+  const clockNow = typeof now === "function" ? now : () => Date.now();
 
   return Object.freeze({
     runId,
@@ -38,10 +41,17 @@ export function createNodeExecutionContext({
     params: safeParams,
     signal,
     timeoutMs,
+    now: clockNow,
     logger: nodeLogger,
     models: models ?? null,
     workspace: workspace ?? null,
     ...(subflow ? { subflow } : {}),
+    evaluateParam(paramKey, itemIndex) {
+      if (typeof evaluateParam !== "function") {
+        throw new Error(`evaluateParam is not available on node "${nodeId}"`);
+      }
+      return evaluateParam(paramKey, itemIndex);
+    },
     getInputItems(inputIndex) {
       if (inputIndex === undefined) {
         return safeItems;

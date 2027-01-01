@@ -16,14 +16,17 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { FlowValidationError, FlowForbiddenNodeError } from "#flow-engine/tools";
+import {
+  createFlowEngineSystem,
+  FlowInfrastructureError,
+  FlowValidationError,
+} from "#flow-engine/tools";
 import { createTestFlowEngine, createFakeClock } from "../../helpers/flowEngineFakes.js";
 
 const emitListNode = {
   description: {
     name: "test.emit_list",
     version: 1,
-    visibility: "public",
     displayName: "Emit List",
   },
   paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
@@ -36,10 +39,10 @@ const emitListNode = {
 };
 
 const collectAllNode = {
+  executionMode: "batch",
   description: {
     name: "test.collect_all",
     version: 1,
-    visibility: "public",
     displayName: "Collect All",
   },
   paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
@@ -55,7 +58,6 @@ const emptyOutputNode = {
   description: {
     name: "test.empty_out",
     version: 1,
-    visibility: "public",
     displayName: "Empty Output",
   },
   paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
@@ -282,15 +284,61 @@ describe("System 7: Flow Engine — P0 n8n-Aligned Execution & Expression Upgrad
         },
       ]);
 
-      // Reject invalid/bare $input & function call forms
+      // Bare $input.*.json expressions resolve full item objects, fail on out-of-bounds root, and support ?? fallback
+      const bareInputRes = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "src", type: "test.emit_list", typeVersion: 1, params: { items: [{ id: "a" }, { id: "b" }] } },
+            {
+              id: "bare",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                assignments: [
+                  { name: "item", value: "{{ $input.item.json }}" },
+                  { name: "first", value: "{{ $input.first.json }}" },
+                  { name: "last", value: "{{ $input.last.json }}" },
+                  { name: "idx1", value: "{{ $input.all[1].json }}" },
+                  { name: "oobFallback", value: "{{ $input.all[99].json ?? $input.first.json }}" },
+                ],
+              },
+            },
+          ],
+          connections: { src: { main: [[{ node: "bare", type: "main", index: 0 }]] } },
+        },
+        input: {},
+      });
+      assert.equal(bareInputRes.status, "completed");
+      assert.deepEqual(bareInputRes.finalOutput.bare[0], {
+        item: { id: "a" },
+        first: { id: "a" },
+        last: { id: "b" },
+        idx1: { id: "b" },
+        oobFallback: { id: "a" },
+      });
+
+      const oobMissing = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "src", type: "test.emit_list", typeVersion: 1, params: { items: [{ id: "a" }] } },
+            { id: "bare", type: "core.set", typeVersion: 1, params: { mode: "raw", jsonOutput: "{{ $input.all[5].json }}" } },
+          ],
+          connections: { src: { main: [[{ node: "bare", type: "main", index: 0 }]] } },
+        },
+        input: {},
+      });
+      assert.equal(oobMissing.status, "failed");
+      assert.equal(oobMissing.errorSummary.code, "EXPRESSION_VALUE_MISSING");
+
+      // Reject truly invalid bare $input & function call forms
       for (const badExpr of [
         "{{ $input }}",
         "{{ $input.item }}",
-        "{{ $input.item.json }}",
         "{{ $input.first() }}",
-        "{{ $input.last.json }}",
         "{{ $input.all[0] }}",
-        "{{ $input.all[0].json }}",
         "{{ $itemIndex.foo }}",
         "{{ $now.foo }}",
       ]) {
@@ -477,7 +525,6 @@ describe("System 7: Flow Engine — P0 n8n-Aligned Execution & Expression Upgrad
         description: {
           name: "test.boom_if_run",
           version: 1,
-          visibility: "public",
           displayName: "Boom If Run",
           outputs: [{ key: "main", type: "main", displayName: "Out" }],
         },
@@ -615,7 +662,6 @@ describe("System 7: Flow Engine — P0 n8n-Aligned Execution & Expression Upgrad
         description: {
           name: "test.slow",
           version: 1,
-          visibility: "public",
           displayName: "Slow Node",
           outputs: [{ key: "main", type: "main", displayName: "Out" }],
         },
@@ -746,30 +792,7 @@ describe("System 7: Flow Engine — P0 n8n-Aligned Execution & Expression Upgrad
       assert.equal(splitErrRes.finalOutput.n_err_col.items.length, 1);
       assert.equal(splitErrRes.finalOutput.n_err_col.items[0].error.code, "FLOW_SET_TYPE_CONVERSION_FAILED");
 
-      // 4. Security invariant: FLOW_FORBIDDEN_NODE is NEVER bypassed by onError
-      await assert.rejects(
-        () =>
-          engine.runFlow({
-            allowSystemNodes: false,
-            flow: {
-              schemaVersion: 1,
-              nodes: [
-                {
-                  id: "n_sys",
-                  type: "workspace.save_media",
-                  typeVersion: 1,
-                  onError: "continueRegularOutput",
-                  params: { url: "https://example.com/a.png", projectId: "p1" },
-                },
-              ],
-              connections: {},
-            },
-            input: {},
-          }),
-        (err) => err instanceof FlowForbiddenNodeError && err.code === "FLOW_FORBIDDEN_NODE"
-      );
-
-      // 5. Run budget invariant: FLOW_RUN_TIMEOUT (via external AbortSignal) is NEVER swallowed by onError
+      // 4. Run budget invariant: FLOW_RUN_TIMEOUT (via external AbortSignal) is NEVER swallowed by onError
       const ac = new AbortController();
       setTimeout(() => ac.abort(), 30);
       const runTimeoutRes = await engine.runFlow({
@@ -890,17 +913,16 @@ describe("System 7: Flow Engine — P0 n8n-Aligned Execution & Expression Upgrad
       assert.equal(ifFalseAlways.nodeSummaries.n_false.status, "completed");
       assert.deepEqual(ifFalseAlways.finalOutput, { n_false: { text: "branch-false" } });
 
-      // alwaysOutputData: true on core.if receiving 0 items (ALL standard ports empty) injects {} on port 0
+      // alwaysOutputData: true on a 0-producing node (or subflow root receiving 0 items) injects {} on port 0
       const ifZeroAlways = await engine.runFlow({
         flow: {
           schemaVersion: 1,
           nodes: [
-            { id: "n_empty", type: "test.empty_out", typeVersion: 1, params: {} },
+            { id: "n_empty", type: "test.empty_out", typeVersion: 1, alwaysOutputData: true, params: {} },
             {
               id: "n_if",
               type: "core.if",
               typeVersion: 1,
-              alwaysOutputData: true,
               params: { conditions: [{ leftValue: 1, operator: "equals", rightValue: 1 }] },
             },
             { id: "n_true", type: "core.text", typeVersion: 1, params: { text: "always-emitted" } },
@@ -1177,7 +1199,6 @@ describe("System 7: Flow Engine — P0 n8n-Aligned Execution & Expression Upgrad
         description: {
           name: "test.flaky_transient",
           version: 1,
-          visibility: "public",
           displayName: "Flaky Transient Node",
         },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
@@ -1198,7 +1219,6 @@ describe("System 7: Flow Engine — P0 n8n-Aligned Execution & Expression Upgrad
         description: {
           name: "test.desc_retry",
           version: 1,
-          visibility: "public",
           displayName: "Node With Description Retry",
           retry: { retryOnFail: true, maxTries: 3, waitBetweenTries: 5 },
         },
@@ -1342,7 +1362,6 @@ describe("System 7: Flow Engine — P0 n8n-Aligned Execution & Expression Upgrad
         description: {
           name: "test.perm_fail",
           version: 1,
-          visibility: "public",
           displayName: "Permanent Fail",
         },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
@@ -1354,11 +1373,9 @@ describe("System 7: Flow Engine — P0 n8n-Aligned Execution & Expression Upgrad
 
       const itemAttempts = new Map();
       const flakyPerItemNode = {
-        runPerItem: true,
         description: {
           name: "test.flaky_item",
           version: 1,
-          visibility: "public",
           displayName: "Flaky Per Item",
         },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
@@ -1722,6 +1739,561 @@ describe("System 7: Flow Engine — P0 n8n-Aligned Execution & Expression Upgrad
         { name: "Nadia", total: 42, fromUsers: "u-secret-1", fromOrders: "o-secret-1" },
         { name: "Omar", total: 99, fromUsers: "u-secret-2", fromOrders: "o-secret-2" },
       ]);
+    });
+  });
+
+  describe("8. Batch 5 n8n perItem semantics, H8 timeout recovery, M4 multi-port BFS, and M5 empty-port skip", () => {
+    it("runs core.text, ai.llm, and models.run per item after core.split_out on 3 items (H3)", async () => {
+      const llmPrompts = [];
+      const runModelPrompts = [];
+      const fakeModels = {
+        getModelSchema(modelId) {
+          if (modelId === "mock-img") {
+            return {
+              id: "mock-img",
+              displayName: "Mock Image",
+              domain: "image",
+              status: "active",
+              parameters: { prompt: { type: "string", required: true } },
+            };
+          }
+          return null;
+        },
+        async runModel({ modelId, prompt }) {
+          if (modelId === "mock-img") {
+            runModelPrompts.push(prompt);
+            return { images: [`https://cdn.example.com/${encodeURIComponent(prompt)}.png`] };
+          }
+          llmPrompts.push(prompt);
+          return { text: `llm:${prompt}` };
+        },
+      };
+
+      const { engine } = createTestFlowEngine({ models: fakeModels });
+      const res = await engine.runFlow({
+        userId: "u-h3",
+        input: {
+          prompts: [{ p: "cat" }, { p: "dog" }, { p: "fox" }],
+        },
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "split", type: "core.split_out", typeVersion: 1, params: { fieldToSplitOut: "prompts" } },
+            { id: "txt", type: "core.text", typeVersion: 1, params: { text: "txt:{{ $json.p }}" } },
+            { id: "llm", type: "ai.llm", typeVersion: 1, params: { prompt: "{{ $json.text }}" } },
+            {
+              id: "img",
+              type: "models.run",
+              typeVersion: 1,
+              params: { model: "mock-img", config: { prompt: "{{ $json.text }}" } },
+            },
+            {
+              id: "final",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                assignments: [
+                  { name: "orig", value: '{{ $node["split"].json.p }}' },
+                  { name: "url", value: "{{ $json.result }}" },
+                ],
+              },
+            },
+          ],
+          connections: {
+            split: { main: [[{ node: "txt", type: "main", index: 0 }]] },
+            txt: { main: [[{ node: "llm", type: "main", index: 0 }]] },
+            llm: { main: [[{ node: "img", type: "main", index: 0 }]] },
+            img: { main: [[{ node: "final", type: "main", index: 0 }]] },
+          },
+        },
+      });
+
+      assert.equal(res.status, "completed");
+      assert.deepEqual(llmPrompts, ["txt:cat", "txt:dog", "txt:fox"]);
+      assert.deepEqual(runModelPrompts, ["llm:txt:cat", "llm:txt:dog", "llm:txt:fox"]);
+      assert.deepEqual(res.finalOutput.final, [
+        { orig: "cat", url: "https://cdn.example.com/llm%3Atxt%3Acat.png" },
+        { orig: "dog", url: "https://cdn.example.com/llm%3Atxt%3Adog.png" },
+        { orig: "fox", url: "https://cdn.example.com/llm%3Atxt%3Afox.png" },
+      ]);
+    });
+
+    it("emits FLOW_NODE_TIMEOUT error items for all remaining items on perItem timeout under continueErrorOutput & continueRegularOutput (H8)", async () => {
+      const slowItemNode = {
+        description: {
+          name: "test.slow_item",
+          version: 1,
+          displayName: "Slow On Item 1",
+          outputs: [{ key: "main", type: "main", displayName: "Out" }],
+        },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute(ctx) {
+          const item = ctx.getInputItems()[0]?.json;
+          if (item?.hang) {
+            await new Promise((resolve, reject) => {
+              const t = setTimeout(resolve, 5_000);
+              t.unref?.();
+              ctx.signal.addEventListener("abort", () => {
+                clearTimeout(t);
+                reject(ctx.signal.reason || new Error("aborted"));
+              });
+            });
+          }
+          return { outputs: [[{ json: { okId: item?.id } }]] };
+        },
+      };
+
+      const { engine } = createTestFlowEngine({ extraNodes: [emitListNode, slowItemNode] });
+      const items = [
+        { id: "i0", hang: false },
+        { id: "i1", hang: true },
+        { id: "i2", hang: false },
+        { id: "i3", hang: false },
+      ];
+
+      // 1. continueErrorOutput: item 0 succeeds on port 0; items 1, 2, 3 emit FLOW_NODE_TIMEOUT on port 1 with exact pairedItem
+      const errPortRes = await engine.runFlow({
+        userId: "u-h8",
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "src", type: "test.emit_list", typeVersion: 1, params: { items } },
+            {
+              id: "work",
+              type: "test.slow_item",
+              typeVersion: 1,
+              onError: "continueErrorOutput",
+              params: { timeoutMs: 35 },
+            },
+            {
+              id: "ok_tag",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                assignments: [
+                  { name: "okId", value: "{{ $json.okId }}" },
+                  { name: "srcId", value: '{{ $node["src"].json.id }}' },
+                ],
+              },
+            },
+            {
+              id: "err_tag",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                assignments: [
+                  { name: "code", value: "{{ $json.error.code }}" },
+                  { name: "srcId", value: '{{ $node["src"].json.id }}' },
+                ],
+              },
+            },
+          ],
+          connections: {
+            src: { main: [[{ node: "work", type: "main", index: 0 }]] },
+            work: {
+              main: [
+                [{ node: "ok_tag", type: "main", index: 0 }],
+                [{ node: "err_tag", type: "main", index: 0 }],
+              ],
+            },
+          },
+        },
+      });
+      assert.equal(errPortRes.status, "completed");
+      assert.deepEqual(errPortRes.finalOutput.ok_tag, { okId: "i0", srcId: "i0" });
+      assert.deepEqual(errPortRes.finalOutput.err_tag, [
+        { code: "FLOW_NODE_TIMEOUT", srcId: "i1" },
+        { code: "FLOW_NODE_TIMEOUT", srcId: "i2" },
+        { code: "FLOW_NODE_TIMEOUT", srcId: "i3" },
+      ]);
+
+      // 2. continueRegularOutput: all 4 items present in port 0 (1 success + 3 timeout errors)
+      const regPortRes = await engine.runFlow({
+        userId: "u-h8",
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "src", type: "test.emit_list", typeVersion: 1, params: { items } },
+            {
+              id: "work",
+              type: "test.slow_item",
+              typeVersion: 1,
+              onError: "continueRegularOutput",
+              params: { timeoutMs: 35 },
+            },
+            {
+              id: "tag",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                assignments: [
+                  { name: "srcId", value: '{{ $node["src"].json.id }}' },
+                  { name: "status", value: "{{ $ifEmpty($json.error.code, 'OK') }}" },
+                ],
+              },
+            },
+          ],
+          connections: {
+            src: { main: [[{ node: "work", type: "main", index: 0 }]] },
+            work: { main: [[{ node: "tag", type: "main", index: 0 }]] },
+          },
+        },
+      });
+      assert.equal(regPortRes.status, "completed");
+      assert.deepEqual(regPortRes.finalOutput.tag, [
+        { srcId: "i0", status: "OK" },
+        { srcId: "i1", status: "FLOW_NODE_TIMEOUT" },
+        { srcId: "i2", status: "FLOW_NODE_TIMEOUT" },
+        { srcId: "i3", status: "FLOW_NODE_TIMEOUT" },
+      ]);
+    });
+
+    it("resolves secondary wired input-port $node pairedItem lineage via BFS and preserves ports under executeOnce: true (M4)", async () => {
+      const twoPortReader = {
+        executionMode: "batch",
+        description: {
+          name: "test.two_port_reader",
+          version: 1,
+          displayName: "Two Port Reader",
+          inputs: [
+            { key: "in0", type: "main", displayName: "In 0" },
+            { key: "in1", type: "main", displayName: "In 1" },
+          ],
+          outputs: [{ key: "main", type: "main", displayName: "Out" }],
+        },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute(ctx) {
+          const ports = ctx.getInputPorts();
+          return {
+            outputs: [
+              [
+                {
+                  json: {
+                    resolvedFromPort1: ctx.params.fromPort1,
+                    port0Count: Array.isArray(ports[0]) ? ports[0].length : -1,
+                    port1Count: Array.isArray(ports[1]) ? ports[1].length : -1,
+                  },
+                },
+              ],
+            ],
+          };
+        },
+      };
+
+      const { engine } = createTestFlowEngine({ extraNodes: [emitListNode, twoPortReader] });
+
+      // Port 1 carries items filtered down to item 1 ("secret-B") while branch_p1 runData[0] is "secret-A".
+      // BFS across secondary input port 1 must find "secret-B" via pairedItem lineage instead of runData[0].
+      const res = await engine.runFlow({
+        userId: "u-m4",
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "branch_p0",
+              type: "test.emit_list",
+              typeVersion: 1,
+              params: { items: [{ k: "p0-0" }, { k: "p0-1" }] },
+            },
+            {
+              id: "branch_p1",
+              type: "test.emit_list",
+              typeVersion: 1,
+              params: {
+                items: [
+                  { keep: false, secret: "secret-A" },
+                  { keep: true, secret: "secret-B" },
+                ],
+              },
+            },
+            {
+              id: "filt_p1",
+              type: "core.filter",
+              typeVersion: 1,
+              params: { conditions: [{ leftValue: "{{ $json.keep }}", operator: "equals", rightValue: true }] },
+            },
+            {
+              id: "reader",
+              type: "test.two_port_reader",
+              typeVersion: 1,
+              executeOnce: true,
+              params: { fromPort1: '{{ $node["branch_p1"].json.secret }}' },
+            },
+          ],
+          connections: {
+            branch_p0: { main: [[{ node: "reader", type: "main", index: 0 }]] },
+            branch_p1: { main: [[{ node: "filt_p1", type: "main", index: 0 }]] },
+            filt_p1: { main: [[{ node: "reader", type: "main", index: 1 }]] },
+          },
+        },
+      });
+
+      assert.equal(res.status, "completed");
+      assert.deepEqual(res.finalOutput.reader, {
+        resolvedFromPort1: "secret-B",
+        port0Count: 1,
+        port1Count: 1,
+      });
+    });
+
+    it("skips downstream core.set unconditionally when a non-branch upstream emits 0 items (M5)", async () => {
+      const { engine } = createTestFlowEngine({ extraNodes: [emptyOutputNode] });
+      const res = await engine.runFlow({
+        userId: "u-m5",
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n_empty", type: "test.empty_out", typeVersion: 1, params: {} },
+            {
+              id: "n_set",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                assignments: [{ name: "phantom", value: "should-never-run" }],
+              },
+            },
+          ],
+          connections: {
+            n_empty: { main: [[{ node: "n_set", type: "main", index: 0 }]] },
+          },
+        },
+      });
+
+      assert.equal(res.status, "completed");
+      assert.equal(res.nodeSummaries.n_set.status, "skipped");
+      assert.deepEqual(res.finalOutput, {});
+    });
+  });
+
+  describe("6. Batch 5 & final review regression guards", () => {
+    it("prevents onError continue* from swallowing FLOW_RUN_TIMEOUT on perItem nodes without defaultTimeoutMs", async () => {
+      const clock = createFakeClock();
+      const advanceNode = {
+        description: { name: "test.adv_clock", version: 1, displayName: "Advance Clock" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute() {
+          clock.advanceBy(990);
+          return { outputs: [[{ json: { id: 1 } }, { json: { id: 2 } }]] };
+        },
+      };
+      const slowPerItem = {
+        description: { name: "test.slow_per_item_no_default", version: 1, displayName: "Slow PerItem" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute(ctx) {
+          await new Promise((resolve) => {
+            const t = setTimeout(resolve, 200);
+            ctx.signal.addEventListener("abort", () => { clearTimeout(t); resolve(); }, { once: true });
+          });
+          return { outputs: [[{ json: { ok: true } }]] };
+        },
+      };
+
+      const { engine } = createTestFlowEngine({ clock, extraNodes: [advanceNode, slowPerItem] });
+      for (const onError of ["continueRegularOutput", "continueErrorOutput"]) {
+        const res = await engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            settings: { timeoutSeconds: 1 },
+            nodes: [
+              { id: "n_adv", type: "test.adv_clock", typeVersion: 1, params: {} },
+              {
+                id: "n_slow",
+                type: "test.slow_per_item_no_default",
+                typeVersion: 1,
+                onError,
+                params: { timeoutMs: 5_000 },
+              },
+            ],
+            connections: { n_adv: { main: [[{ node: "n_slow", type: "main", index: 0 }]] } },
+          },
+        });
+        assert.equal(res.status, "failed", `onError=${onError} must not swallow FLOW_RUN_TIMEOUT`);
+        assert.equal(res.errorSummary.code, "FLOW_RUN_TIMEOUT");
+      }
+    });
+
+    it("guards ctx.evaluateParam against prototype keys, invalid/out-of-bounds itemIndex, and defaults to enclosing perItem itemIndex", async () => {
+      const seenDefault = [];
+      const evalNode = {
+        description: { name: "test.eval_param_probe", version: 1, displayName: "EvalParam Probe" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute(ctx) {
+          if (ctx.params.probeKey !== undefined) {
+            ctx.evaluateParam(ctx.params.probeKey, ctx.params.probeIndex);
+          } else {
+            seenDefault.push(ctx.evaluateParam("label"));
+          }
+          return { outputs: [[{ json: { label: ctx.params.label } }]] };
+        },
+      };
+      const { engine } = createTestFlowEngine({ extraNodes: [emitListNode, evalNode] });
+
+      // Default itemIndex matches enclosing perItem index across items 0 and 1
+      const okRes = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "src", type: "test.emit_list", typeVersion: 1, params: { items: [{ v: "a" }, { v: "b" }] } },
+            { id: "p", type: "test.eval_param_probe", typeVersion: 1, params: { label: "v={{ $json.v }}" } },
+          ],
+          connections: { src: { main: [[{ node: "p", type: "main", index: 0 }]] } },
+        },
+      });
+      assert.equal(okRes.status, "completed");
+      assert.deepEqual(seenDefault, ["v=a", "v=b"]);
+
+      // Rejects prototype keys and invalid/out-of-bounds itemIndex
+      const badCases = [
+        { probeKey: "__proto__" },
+        { probeKey: "constructor" },
+        { probeKey: "prototype" },
+        { probeKey: "label", probeIndex: -1 },
+        { probeKey: "label", probeIndex: 1.5 },
+        { probeKey: "label", probeIndex: Number.NaN },
+        { probeKey: "label", probeIndex: 5 },
+      ];
+      for (const bad of badCases) {
+        const failRes = await engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              { id: "src", type: "test.emit_list", typeVersion: 1, params: { items: [{ v: "a" }] } },
+              { id: "p", type: "test.eval_param_probe", typeVersion: 1, params: { label: "ok", ...bad } },
+            ],
+            connections: { src: { main: [[{ node: "p", type: "main", index: 0 }]] } },
+          },
+        });
+        assert.equal(failRes.status, "failed");
+        assert.equal(failRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+      }
+    });
+
+    it("maps perItem local pairedItem { item: 0 } to the enclosing itemIndex lineage for itemIndex >= 1", async () => {
+      const localPairedNode = {
+        description: { name: "test.local_paired", version: 1, displayName: "Local Paired" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute(ctx) {
+          const item = ctx.getInputItems()[0].json;
+          return { outputs: [[{ json: { seen: item.v }, pairedItem: { item: 0 } }]] };
+        },
+      };
+      const { engine } = createTestFlowEngine({ extraNodes: [emitListNode, localPairedNode, collectAllNode] });
+
+      const res = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "src", type: "test.emit_list", typeVersion: 1, params: { items: [{ v: "first" }, { v: "second" }] } },
+            { id: "mid", type: "test.local_paired", typeVersion: 1, params: {} },
+            {
+              id: "tag",
+              type: "core.set",
+              typeVersion: 1,
+              params: { mode: "manual", assignments: [{ name: "fromSrc", value: '{{ $node["src"].json.v }}' }] },
+            },
+            { id: "col", type: "test.collect_all", typeVersion: 1, params: {} },
+          ],
+          connections: {
+            src: { main: [[{ node: "mid", type: "main", index: 0 }]] },
+            mid: { main: [[{ node: "tag", type: "main", index: 0 }]] },
+            tag: { main: [[{ node: "col", type: "main", index: 0 }]] },
+          },
+        },
+      });
+      assert.equal(res.status, "completed");
+      assert.deepEqual(res.finalOutput.col.items, [{ fromSrc: "first" }, { fromSrc: "second" }]);
+    });
+
+    it("rejects non-plain/non-enumerable node definitions and invalid dynamic executionMode values with FLOW_INVALID_NODE_DEFINITION", async () => {
+      class CustomNodeDef {
+        constructor() {
+          this.description = { name: "test.class_node", version: 1, displayName: "Class" };
+          this.paramsSchema = { safeParse: (v) => ({ success: true, data: v ?? {} }) };
+          this.execute = async () => ({ outputs: [[{ json: {} }]] });
+        }
+      }
+      assert.throws(
+        () => createFlowEngineSystem({ extraNodes: [new CustomNodeDef()] }),
+        (err) => err instanceof FlowInfrastructureError && err.code === "FLOW_INVALID_NODE_DEFINITION"
+      );
+
+      const nonEnumDef = {
+        description: { name: "test.non_enum", version: 1, displayName: "NonEnum" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+      };
+      Object.defineProperty(nonEnumDef, "execute", {
+        value: async () => ({ outputs: [[{ json: {} }]] }),
+        enumerable: false,
+      });
+      assert.throws(
+        () => createFlowEngineSystem({ extraNodes: [nonEnumDef] }),
+        (err) => err instanceof FlowInfrastructureError && err.code === "FLOW_INVALID_NODE_DEFINITION"
+      );
+
+      const badDynMode = {
+        description: { name: "test.bad_dyn_mode", version: 1, displayName: "BadDynMode" },
+        executionMode: () => "streaming",
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute() { return { outputs: [[{ json: {} }]] }; },
+      };
+      const { engine } = createTestFlowEngine({ extraNodes: [badDynMode] });
+      const res = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [{ id: "bad", type: "test.bad_dyn_mode", typeVersion: 1, onError: "continueRegularOutput", params: {} }],
+          connections: {},
+        },
+      });
+      assert.equal(res.status, "failed");
+      assert.equal(res.errorSummary.code, "FLOW_INVALID_NODE_DEFINITION");
+    });
+
+    it("handles non-configurable properties (arr.length, RegExp.lastIndex, Uint8Array, frozen props) in core.remove_duplicates allFieldsExcept without throwing TypeError", async () => {
+      const emitSpecialNode = {
+        description: { name: "test.emit_special", version: 1, displayName: "Emit Special" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute() {
+          const frozenBox = Object.freeze({ locked: 1 });
+          return {
+            outputs: [[
+              { json: { id: 1, arr: [1, 2], re: /abc/g, bytes: new Uint8Array([9, 8]), box: frozenBox } },
+              { json: { id: 1, arr: [1, 2], re: /abc/g, bytes: new Uint8Array([9, 8]), box: frozenBox } },
+            ]],
+          };
+        },
+      };
+      const { engine } = createTestFlowEngine({ extraNodes: [emitSpecialNode, collectAllNode] });
+
+      const res = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "src", type: "test.emit_special", typeVersion: 1, params: {} },
+            {
+              id: "dedup",
+              type: "core.remove_duplicates",
+              typeVersion: 1,
+              params: {
+                compare: "allFieldsExcept",
+                fieldsToExclude: ["arr.length", "re.lastIndex", "bytes.0", "box.locked"],
+              },
+            },
+            { id: "col", type: "test.collect_all", typeVersion: 1, params: {} },
+          ],
+          connections: {
+            src: { main: [[{ node: "dedup", type: "main", index: 0 }]] },
+            dedup: { main: [[{ node: "col", type: "main", index: 0 }]] },
+          },
+        },
+      });
+      assert.equal(res.status, "completed");
+      assert.equal(res.finalOutput.col.items.length, 1);
+      assert.equal(res.finalOutput.col.items[0].id, 1);
     });
   });
 });

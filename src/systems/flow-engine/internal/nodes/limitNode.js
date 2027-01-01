@@ -1,8 +1,8 @@
 /**
- * Built-in Limit Public Base Node (`core.limit@1`, visibility: "public").
+ * Built-in Limit Base Node (`core.limit@1`).
  *
  * Pure 100% n8n-aligned Limit node under Rule R21 (imports ONLY `#shared`):
- *   - Runs once across the full incoming item batch (NOT `runPerItem`).
+ *   - Runs once across the full incoming item batch (`executionMode: "batch"`).
  *   - Keeps at most `maxItems` (`1..10_000`, default `1`) from either the start
  *     (`keep: "firstItems"`, default) or end (`keep: "lastItems"`) of incoming items.
  *   - Never mutates incoming items; emits empty branch on zero incoming items.
@@ -26,11 +26,10 @@ const LimitParamsSchema = z
   .strict();
 
 export const limitNode = Object.freeze({
-  defaultTimeoutMs: DEFAULT_LIMIT_TIMEOUT_MS,
+  executionMode: "batch",
   description: {
     name: "core.limit",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "Limit",
     category: "core",
@@ -67,7 +66,7 @@ export const limitNode = Object.freeze({
   async execute(ctx) {
     const incoming = ctx.getInputItems();
     if (incoming.length === 0) {
-      return { kind: "branch", outputs: [[]] };
+      return { outputs: [[]] };
     }
 
     const { maxItems, keep } = ctx.params;
@@ -89,6 +88,6 @@ export const limitNode = Object.freeze({
       pairedItem: { item: startOffset + idx },
     }));
 
-    return { kind: "output", outputs: [out] };
+    return { outputs: [out] };
   },
 });

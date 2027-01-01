@@ -1,5 +1,5 @@
 /**
- * Built-in Model Schema Inspector Public Base Node (`models.schema@1`, visibility: "public").
+ * Built-in Model Schema Inspector Base Node (`models.schema@1`).
  *
  * Pure under Rule R21 (imports ONLY `#shared`, `../errors.js`, and `./modelNodeUtils.js`;
  * zero static `#models/tools` import):
@@ -14,7 +14,7 @@
 import { z } from "#shared";
 import { FlowInfrastructureError, FlowValidationError } from "../errors.js";
 import { assertModelActive, resolveModelSchema } from "./modelNodeUtils.js";
-import { FORBIDDEN_KEYS, setOwnProp } from "./objectUtils.js";
+import { FORBIDDEN_PROTOTYPE_KEYS, setOwnProp } from "../schema/objectUtils.js";
 
 export const DEFAULT_MODEL_SCHEMA_TIMEOUT_MS = 5_000;
 
@@ -26,7 +26,7 @@ function cloneSafeParameters(rawParams) {
   }
   const out = {};
   for (const [key, def] of Object.entries(rawParams)) {
-    if (FORBIDDEN_KEYS.has(key)) continue;
+    if (FORBIDDEN_PROTOTYPE_KEYS.has(key)) continue;
     setOwnProp(out, key, structuredClone(def));
   }
   return out;
@@ -46,7 +46,7 @@ function buildSupportsMap(parameters) {
   const hasParam = (key) => Object.prototype.hasOwnProperty.call(parameters, key);
 
   for (const key of Object.keys(parameters)) {
-    if (FORBIDDEN_KEYS.has(key)) continue;
+    if (FORBIDDEN_PROTOTYPE_KEYS.has(key)) continue;
     setOwnProp(supports, key, true);
   }
 
@@ -62,12 +62,9 @@ function buildSupportsMap(parameters) {
 }
 
 export const modelSchemaNode = {
-  defaultTimeoutMs: DEFAULT_MODEL_SCHEMA_TIMEOUT_MS,
-
   description: {
     name: "models.schema",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "Get Model Schema",
     category: "models",
@@ -171,7 +168,6 @@ export const modelSchemaNode = {
     const id = modelSchema.id || modelSchema.modelId || modelId;
 
     return {
-      kind: "output",
       outputs: [
         [
           {

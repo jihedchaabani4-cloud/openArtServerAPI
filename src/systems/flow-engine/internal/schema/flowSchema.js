@@ -3,6 +3,7 @@
  */
 import { z } from "#shared";
 import { FlowValidationError } from "../errors.js";
+import { FORBIDDEN_PROTOTYPE_KEYS } from "./objectUtils.js";
 
 export const MAX_FLOW_NODES = 50;
 export const MAX_TIMEOUT_SECONDS = 1800;
@@ -12,17 +13,6 @@ export const MAX_BUNDLE_NODES = 200;
 export const MAX_RUN_NODE_EXECUTIONS = 200;
 export const MAX_FLOW_ID_LENGTH = 128;
 export const MAX_SUBFLOW_OUTPUT_ITEMS = 1_000;
-export const FORBIDDEN_PROTOTYPE_KEYS = Object.freeze(
-  new Set([
-    "__proto__",
-    "constructor",
-    "prototype",
-    "__defineGetter__",
-    "__lookupGetter__",
-    "__defineSetter__",
-    "__lookupSetter__",
-  ])
-);
 
 export const MAX_NODE_INPUT_INDEX = 31;
 export const DEFAULT_RETRY_MAX_TRIES = 3;

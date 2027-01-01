@@ -11,10 +11,10 @@ import { FlowValidationError } from "#flow-engine/tools";
 import { createTestFlowEngine } from "../../helpers/flowEngineFakes.js";
 
 const emitListNode = {
+  executionMode: "batch",
   description: {
     name: "test.emit_list",
     version: 1,
-    visibility: "public",
     displayName: "Emit List",
   },
   paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
@@ -30,7 +30,6 @@ const emptyOutputNode = {
   description: {
     name: "test.empty_out",
     version: 1,
-    visibility: "public",
     displayName: "Empty Output",
   },
   paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
@@ -48,7 +47,6 @@ describe("System 7: Flow Engine — core.filter@1 Filter Base Node", () => {
 
       assert.ok(filterNode, "core.filter must be registered in public node catalog");
       assert.equal(filterNode.version, 1);
-      assert.equal(filterNode.visibility, "public");
       assert.equal(filterNode.layer, "base");
       assert.equal(filterNode.displayName, "Filter");
       assert.equal(filterNode.category, "core");

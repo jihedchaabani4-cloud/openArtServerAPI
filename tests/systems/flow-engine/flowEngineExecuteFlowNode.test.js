@@ -7,7 +7,6 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   FlowExecutionError,
-  FlowForbiddenNodeError,
   FlowValidationError,
 } from "#flow-engine/tools";
 import { z } from "#shared";
@@ -22,7 +21,6 @@ function createEmitCountNode() {
     description: {
       name: "test.emit_count",
       version: 1,
-      visibility: "public",
       layer: "base",
       displayName: "Emit Count",
       category: "core",
@@ -48,7 +46,6 @@ function createClockStepNode(clock) {
     description: {
       name: "test.clock_step",
       version: 1,
-      visibility: "public",
       layer: "base",
       displayName: "Clock Step",
       category: "core",
@@ -84,7 +81,6 @@ describe("System 7: Flow Engine — core.execute_flow@1 Public Base Node (ADR-00
 
     assert.ok(execNode, "core.execute_flow must be exposed in public listNodeTypes()");
     assert.equal(execNode.version, 1);
-    assert.equal(execNode.visibility, "public");
     assert.equal(execNode.layer, "base");
     assert.equal(execNode.category, "core");
     assert.equal(execNode.displayName, "Execute Sub-workflow");
@@ -396,7 +392,7 @@ describe("System 7: Flow Engine — core.execute_flow@1 Public Base Node (ADR-00
     assert.deepEqual(alwaysRes.finalOutput, { exec_zero: {} });
   });
 
-  it('supports source: "parameter" (inline object and JSON string), scopes child expressions cleanly, and blocks System Nodes even when parent has allowSystemNodes: true', async () => {
+  it('supports source: "parameter" (inline object and JSON string), scopes child expressions cleanly, and allows workspace nodes directly', async () => {
     const { engine } = createTestFlowEngine();
 
     const inlineChildObj = {
@@ -468,8 +464,8 @@ describe("System 7: Flow Engine — core.execute_flow@1 Public Base Node (ADR-00
     assert.equal(strRun.status, "completed");
     assert.deepEqual(strRun.finalOutput, { exec_str: { text: "out:inner-string-mode" } });
 
-    // 3. Inline sub-flow containing System Node (workspace.save_media) rejected EVEN when parent has allowSystemNodes: true
-    const inlineWithSystemNode = {
+    // 3. Inline sub-flow containing workspace.save_media validates cleanly directly (all nodes are open)
+    const inlineWithWorkspaceNode = {
       schemaVersion: 1,
       nodes: [
         {
@@ -481,25 +477,21 @@ describe("System 7: Flow Engine — core.execute_flow@1 Public Base Node (ADR-00
       ],
       connections: {},
     };
-    await assert.rejects(
-      () =>
-        engine.validateFlow({
-          allowSystemNodes: true,
-          flow: {
-            schemaVersion: 1,
-            nodes: [
-              {
-                id: "exec_sys",
-                type: "core.execute_flow",
-                typeVersion: 1,
-                params: { source: "parameter", workflowJson: inlineWithSystemNode },
-              },
-            ],
-            connections: {},
+    const inlineWorkspaceValidation = await engine.validateFlow({
+      flow: {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: "exec_sys",
+            type: "core.execute_flow",
+            typeVersion: 1,
+            params: { source: "parameter", workflowJson: inlineWithWorkspaceNode },
           },
-        }),
-      (err) => err instanceof FlowForbiddenNodeError && err.code === "FLOW_FORBIDDEN_NODE"
-    );
+        ],
+        connections: {},
+      },
+    });
+    assert.equal(inlineWorkspaceValidation.valid, true);
 
     // 4. Circular inline JS object rejected with FLOW_SUBFLOW_CYCLE
     const circularInline = {
@@ -1024,7 +1016,6 @@ describe("System 7: Flow Engine — core.execute_flow@1 Public Base Node (ADR-00
       description: {
         name: "test.count_child",
         version: 1,
-        visibility: "public",
         layer: "base",
         displayName: "Count Child",
         category: "core",
@@ -1086,7 +1077,7 @@ describe("System 7: Flow Engine — core.execute_flow@1 Public Base Node (ADR-00
       assert.equal(childCalls, 0);
       assert.equal(filtRes.nodeSummaries.after.status, "skipped");
 
-      // Upstream non-branch emitting 0 items -> skipOnEmptyItems skips child & expressions, downstream skipped
+      // Upstream non-branch emitting 0 items -> universal 0-item guard skips child & expressions, downstream skipped
       const directZeroFlow = {
         schemaVersion: 1,
         nodes: [
@@ -1109,22 +1100,24 @@ describe("System 7: Flow Engine — core.execute_flow@1 Public Base Node (ADR-00
       assert.equal(childCalls, 0);
       assert.equal(zeroRes.nodeSummaries.after.status, "skipped");
 
-      // Same with alwaysOutputData: true emits {}
+      // When core.execute_flow actually runs and its child returns 0 items, alwaysOutputData: true emits {}
+      const emptyChildFlow = {
+        schemaVersion: 1,
+        nodes: [{ id: "cz", type: "test.emit_count", typeVersion: 1, params: { count: 0 } }],
+        connections: {},
+      };
       const alwaysFlow = {
         schemaVersion: 1,
         nodes: [
-          { id: "zero", type: "test.emit_count", typeVersion: 1, params: { count: 0 } },
           {
             id: "call",
             type: "core.execute_flow",
             typeVersion: 1,
             alwaysOutputData: true,
-            params: { workflowId: "counted_child", mode, workflowInputs: { x: "{{ $json.missing_key }}" } },
+            params: { source: "parameter", workflowJson: emptyChildFlow, mode },
           },
         ],
-        connections: {
-          zero: { main: [[{ node: "call", type: "main", index: 0 }]] },
-        },
+        connections: {},
       };
       const alwaysRes = await engine.runFlow({ userId: "u-zero", flow: alwaysFlow });
       assert.equal(alwaysRes.status, "completed");
@@ -1331,10 +1324,9 @@ describe("System 7: Flow Engine — core.execute_flow@1 Public Base Node (ADR-00
       connections: {},
     };
 
-    // Enqueue with allowSystemNodes: false (untrusted parent calling user mid -> platform leaf with workspace.save_media!)
+    // Enqueue user parent calling user mid -> platform leaf with workspace.save_media!
     const jobRes = await engine.addJob({
       userId: "u-nest",
-      allowSystemNodes: false,
       input: { img: "https://cdn.example.com/render.png", proj: "proj-42" },
       flow: parentFlow,
     });
@@ -1392,5 +1384,110 @@ describe("System 7: Flow Engine — core.execute_flow@1 Public Base Node (ADR-00
     } finally {
       await worker.stop();
     }
+  });
+
+  it("handles 20-level shared-reference DAGs in O(V+E), reports depth-boundary cycles accurately, and checks non-enumerable preloadedSubflows keys", async () => {
+    const child = makeTextSubflow("ok");
+    const { engine } = createTestFlowEngine({
+      flowLoader: createInMemoryFlowLoader({ child_dag: { flow: child } }),
+    });
+
+    // 1. 20-level shared-reference DAG (3^19 paths) finishes in milliseconds without hanging
+    let dag20 = { x: 1 };
+    for (let i = 0; i < 19; i += 1) {
+      dag20 = { a: dag20, b: dag20, c: dag20 };
+    }
+    const startMs = Date.now();
+    const validRes = await engine.validateFlow({
+      userId: "u-dag",
+      flow: {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: "exec_dag",
+            type: "core.execute_flow",
+            typeVersion: 1,
+            params: { source: "database", workflowId: "child_dag", workflowInputs: dag20 },
+          },
+        ],
+        connections: {},
+      },
+    });
+    assert.equal(validRes.valid, true);
+    assert.ok(Date.now() - startMs < 2_000, "20-level shared-reference DAG should validate in O(V+E)");
+
+    // 2. One level deeper (depth 21 > MAX_WORKFLOW_INPUTS_DEPTH=20) is rejected cleanly in O(V+E)
+    const dag21 = { a: dag20, b: dag20, c: dag20 };
+    await assert.rejects(
+      () =>
+        engine.validateFlow({
+          userId: "u-dag",
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "exec_dag21",
+                type: "core.execute_flow",
+                typeVersion: 1,
+                params: { source: "database", workflowId: "child_dag", workflowInputs: dag21 },
+              },
+            ],
+            connections: {},
+          },
+        }),
+      (err) => err?.code === "FLOW_NODE_PARAMS_INVALID" && /maximum nesting depth/i.test(err.message)
+    );
+
+    // 3. Cycle at depth === maxDepth + 1 (MAX_SUBFLOW_CONTRACT_DEPTH=6 -> depth 7) with plainOnly: true reports circular reference (not depth)
+    const cyclicRoot = {};
+    let cursor = cyclicRoot;
+    for (let i = 0; i < 6; i += 1) {
+      cursor.next = {};
+      cursor = cursor.next;
+    }
+    cursor.back = cyclicRoot;
+    await assert.rejects(
+      () =>
+        engine.validateFlow({
+          userId: "u-dag",
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "trig",
+                type: "core.subflow_trigger",
+                typeVersion: 1,
+                params: {
+                  inputSource: "workflowInputs",
+                  workflowInputs: [{ name: "payload", type: "object", required: false, default: cyclicRoot }],
+                },
+              },
+            ],
+            connections: {},
+          },
+        }),
+      (err) => err?.code === "FLOW_NODE_PARAMS_INVALID" && /circular reference/i.test(err.message)
+    );
+
+    // 4. Non-enumerable own entry on preloadedSubflows.byId cannot bypass shape validation
+    const trickyById = {};
+    Object.defineProperty(trickyById, "hidden_bad", {
+      value: { flow: "not-a-flow" },
+      enumerable: false,
+      configurable: true,
+    });
+    await assert.rejects(
+      () =>
+        engine.runFlow({
+          userId: "u-dag",
+          flow: {
+            schemaVersion: 1,
+            nodes: [{ id: "t", type: "core.text", typeVersion: 1, params: { text: "hi" } }],
+            connections: {},
+          },
+          preloadedSubflows: { byId: trickyById },
+        }),
+      (err) => err?.code === "FLOW_SCHEMA_INVALID" && err?.context?.workflowId === "hidden_bad"
+    );
   });
 });

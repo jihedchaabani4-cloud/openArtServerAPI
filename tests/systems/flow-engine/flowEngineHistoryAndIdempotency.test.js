@@ -493,15 +493,14 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
       }
     });
 
-    it("strips all disallowed prompt/input keys from persisted final_output and never persists intermediate payloads", async () => {
+    it("preserves legitimate terminal domain keys (prompt, input, params) while stripping internal $trigger/$json/$node/$input, prototype keys, and intermediate payloads (H6)", async () => {
       const { engine, queue, history } = createTestFlowEngine({
         extraNodes: [
           {
             description: {
-              name: "test.leaky",
+              name: "test.terminal_dto",
               version: 1,
-              visibility: "public",
-              displayName: "Leaky Payload Node",
+              displayName: "Terminal DTO Node",
             },
             paramsSchema: {
               safeParse(v) {
@@ -509,31 +508,24 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
               },
             },
             async execute() {
-              return {
-                kind: "output",
-                outputs: [
-                  [
-                    {
-                      json: {
-                        text: "safe-terminal-text",
-                        $trigger: { leaked: true },
-                        prompt: "SECRET_PROMPT_TEXT",
-                        systemPrompt: "SECRET_SYSTEM_PROMPT",
-                        systemInstruction: "SECRET_SYSTEM_INSTRUCTION",
-                        input: "SECRET_INPUT",
-                        inputs: { a: "SECRET_INPUTS" },
-                        params: { p: "SECRET_PARAMS" },
-                        rawPayload: { raw: "SECRET_RAW" },
-                        nested: {
-                          ok: true,
-                          prompt: "NESTED_SECRET_PROMPT",
-                          rawPayload: "NESTED_RAW",
-                        },
-                      },
-                    },
-                  ],
-                ],
+              const out = JSON.parse(
+                '{"__proto__":{"polluted":true},"constructor":"bad","prototype":"bad","__defineGetter__":"bad","__lookupGetter__":"bad","__defineSetter__":"bad","__lookupSetter__":"bad"}'
+              );
+              out.text = "safe-terminal-text";
+              out.$trigger = { leaked: "INTERNAL_TRIGGER_LEAK" };
+              out.$json = { leaked: "INTERNAL_JSON_LEAK" };
+              out.$node = { leaked: "INTERNAL_NODE_LEAK" };
+              out.$input = { leaked: "INTERNAL_INPUT_LEAK" };
+              out.prompt = "A serene sunset over mountains";
+              out.systemPrompt = "You are helpful";
+              out.input = { aspect_ratio: "16:9" };
+              out.params = { steps: 20 };
+              out.nested = {
+                ok: true,
+                prompt: "nested-prompt-ok",
+                $trigger: "NESTED_TRIGGER_LEAK",
               };
+              return { kind: "output", outputs: [[{ json: out }]] };
             },
           },
         ],
@@ -546,7 +538,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
           settings: { timeoutSeconds: 60 },
           nodes: [
             { id: "n_mid", type: "core.text", typeVersion: 1, params: { text: "MID_ONLY_{{ $trigger.k }}" } },
-            { id: "n_end", type: "test.leaky", typeVersion: 1, params: {} },
+            { id: "n_end", type: "test.terminal_dto", typeVersion: 1, params: {} },
           ],
           connections: {
             n_mid: { main: [[{ node: "n_end", type: "main", index: 0 }]] },
@@ -565,25 +557,57 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         for (const forbidden of [
           "TRIGGER_SECRET_K",
           "MID_ONLY_",
-          "SECRET_PROMPT_TEXT",
-          "SECRET_SYSTEM_PROMPT",
-          "SECRET_SYSTEM_INSTRUCTION",
-          "SECRET_INPUT",
-          "SECRET_INPUTS",
-          "SECRET_PARAMS",
-          "SECRET_RAW",
-          "NESTED_SECRET_PROMPT",
-          "NESTED_RAW",
+          "INTERNAL_TRIGGER_LEAK",
+          "INTERNAL_JSON_LEAK",
+          "INTERNAL_NODE_LEAK",
+          "INTERNAL_INPUT_LEAK",
+          "NESTED_TRIGGER_LEAK",
         ]) {
           assert.equal(serializedRow.includes(forbidden), false, `Persisted row must not contain "${forbidden}"`);
+        }
+
+        for (const protoKey of [
+          "__proto__",
+          "constructor",
+          "prototype",
+          "__defineGetter__",
+          "__lookupGetter__",
+          "__defineSetter__",
+          "__lookupSetter__",
+        ]) {
+          assert.equal(Object.prototype.hasOwnProperty.call(rawRow.final_output.n_end, protoKey), false);
         }
 
         assert.deepEqual(rawRow.final_output, {
           n_end: {
             text: "safe-terminal-text",
-            nested: { ok: true },
+            prompt: "A serene sunset over mountains",
+            systemPrompt: "You are helpful",
+            input: { aspect_ratio: "16:9" },
+            params: { steps: 20 },
+            nested: { ok: true, prompt: "nested-prompt-ok" },
           },
         });
+
+        // Also verify core.prepare_prompt@1 terminal prompt survives 1:1 in getRun()
+        const prepAccepted = await engine.addJob({
+          userId: "u-strip",
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_prep",
+                type: "core.prepare_prompt",
+                typeVersion: 1,
+                params: { prompt: "Cinematic portrait in rain" },
+              },
+            ],
+            connections: {},
+          },
+        });
+        await queue.drain();
+        const prepRun = await engine.getRun({ userId: "u-strip", runId: prepAccepted.runId });
+        assert.equal(prepRun.finalOutput.n_prep.prompt, "Cinematic portrait in rain");
       } finally {
         await worker.stop();
       }
@@ -596,12 +620,11 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
             description: {
               name: "test.shared_ref",
               version: 1,
-              visibility: "public",
               displayName: "Shared Ref Node",
             },
             paramsSchema: { safeParse: (v) => ({ success: true, data: v || {} }) },
             async execute() {
-              const meta = { tag: "shared-v1", prompt: "STRIP_ME" };
+              const meta = { tag: "shared-v1", $trigger: "STRIP_ME" };
               const cyclic = { label: "cycle-root" };
               cyclic.self = cyclic;
               const payload = JSON.parse('{"__proto__":{"polluted":true},"safe":"ok"}');
@@ -644,13 +667,46 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
       }
     });
 
-    it("swallows finalizeRun DB failures, keeps short-TTL zero-output Redis fallback, and degrades getStatus cleanly even when DB row stays stale-running", async () => {
-      const { engine, queue, activeRuns, history } = createTestFlowEngine();
-      const worker = await engine.consumeJobs();
+    it("retries transient finalizeRun failures 3 times, reconciles 3600s terminal fallback via sweepNow, and never retries permanent DB errors (H7)", async () => {
+      const { engine, clock, queue, activeRuns, history } = createTestFlowEngine();
+      const worker = await engine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: false });
 
       try {
-        // Inject failure ONLY on finalizeRun so insertRun, markRunning, and updateNodeSummary succeed!
-        history.setFailOnOperation("finalizeRun", new Error("Simulated Postgres connection reset on finalizeRun"));
+        // 1. One-shot transient DB blip recovers automatically on attempt 2 with full finalOutput persisted
+        history.resetOpCounts();
+        history.setFailOnOperation("finalizeRun", new Error("One-shot Postgres connection reset"));
+        const blipRun = await engine.addJob({
+          userId: "u-blip",
+          flow: makeTextFlow("RECOVERED_FULL_OUTPUT", "n_blip"),
+        });
+        await queue.drain();
+
+        assert.equal(history.getOpCounts().finalizeRun, 2, "Transient 1-shot blip must succeed on retry attempt 2");
+        const blipView = await engine.getRun({ userId: "u-blip", runId: blipRun.runId });
+        assert.equal(blipView.status, "completed");
+        assert.deepEqual(blipView.finalOutput, { n_blip: { text: "RECOVERED_FULL_OUTPUT" } });
+        assert.equal(activeRuns.hasLiveStatus(blipRun.runId), false);
+
+        // 2. Permanent Postgres constraint/syntax error (22P02) is NOT retried (1 attempt only)
+        history.resetOpCounts();
+        history.setFailOnOperation("finalizeRun", () =>
+          Object.assign(new Error("invalid input syntax for type uuid"), { code: "22P02" })
+        );
+        const permFail = await engine.addJob({
+          userId: "u-perm-db",
+          flow: makeTextFlow("perm-fail"),
+        });
+        await queue.drain();
+        assert.equal(history.getOpCounts().finalizeRun, 1, "Permanent 22P02 DB error must not retry");
+        history.setFailOnOperation("finalizeRun", null);
+
+        // 3. Persistent finalizeRun failure across all 3 tries keeps 3600s zero-output Redis fallback
+        //    and reconciles cleanly to completed (never FLOW_RUN_STUCK_TIMEOUT) once DB recovers!
+        history.resetOpCounts();
+        history.setFailOnOperation(
+          "finalizeRun",
+          () => new Error("Simulated Postgres connection reset on finalizeRun")
+        );
 
         const accepted = await engine.addJob({
           userId: "u-res",
@@ -659,10 +715,55 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         });
         await queue.drain();
 
-        // DB row is stuck in stale "running" because finalizeRun threw, while Redis has short-TTL terminal fallback
+        assert.equal(history.getOpCounts().finalizeRun, 3, "Must attempt 1 initial + 2 transient retries");
         assert.equal(history.getRawRow(accepted.runId).status, "running");
         assert.equal(activeRuns.hasLiveStatus(accepted.runId), true);
-        assert.ok(activeRuns.getLiveTtlMs(accepted.runId) <= 300_000, "Terminal fallback TTL must be short (<= 300s)");
+        assert.ok(
+          activeRuns.getLiveTtlMs(accepted.runId) <= 7_200_000 &&
+          activeRuns.getLiveTtlMs(accepted.runId) > 3_600_000,
+          "Terminal fallback TTL must be 7200s (longer than 60m pending threshold)"
+        );
+
+        // Redis terminal record must contain ZERO prompts, inputs, or outputs
+        const rawRedis = activeRuns.getLiveRaw(accepted.runId);
+        const serializedRedis = JSON.stringify(rawRedis);
+        assert.equal(serializedRedis.includes("SENSITIVE_OUTPUT_SHOULD_NOT_BE_IN_REDIS"), false);
+        assert.equal(serializedRedis.includes("TRIGGER_PAYLOAD_SHOULD_NOT_BE_IN_REDIS"), false);
+
+        // Restore Postgres, advance past 30m stuck-running threshold (< 60m fallback TTL), and run sweepNow()
+        history.setFailOnOperation("finalizeRun", null);
+        clock.advanceBy(31 * 60 * 1000);
+        const swept = await worker.sweepNow();
+        assert.equal(swept.runIds.includes(accepted.runId), false, "Reconciled run must NOT be marked stuck");
+        const reconciledDb = await engine.getRun({ userId: "u-res", runId: accepted.runId });
+        assert.equal(reconciledDb.status, "completed", "Stuck-running sweep must reconcile live completed state");
+        assert.equal(reconciledDb.errorSummary, null);
+        assert.equal(activeRuns.hasLiveStatus(accepted.runId), false);
+      } finally {
+        await worker.stop();
+      }
+    });
+
+    it("swallows finalizeRun DB failures, keeps zero-output Redis fallback, and degrades getStatus cleanly while DB row stays stale-running", async () => {
+      const { engine, queue, activeRuns, history } = createTestFlowEngine();
+      const worker = await engine.consumeJobs();
+
+      try {
+        history.setFailOnOperation(
+          "finalizeRun",
+          () => new Error("Simulated Postgres connection reset on finalizeRun")
+        );
+
+        const accepted = await engine.addJob({
+          userId: "u-res",
+          flow: makeTextFlow("SENSITIVE_OUTPUT_SHOULD_NOT_BE_IN_REDIS"),
+          input: { triggerTag: "TRIGGER_PAYLOAD_SHOULD_NOT_BE_IN_REDIS" },
+        });
+        await queue.drain();
+
+        assert.equal(history.getRawRow(accepted.runId).status, "running");
+        assert.equal(activeRuns.hasLiveStatus(accepted.runId), true);
+        assert.ok(activeRuns.getLiveTtlMs(accepted.runId) <= 7_200_000, "Terminal fallback TTL must be <= 7200s");
 
         // Redis terminal record must contain ZERO prompts, inputs, or outputs
         const rawRedis = activeRuns.getLiveRaw(accepted.runId);
@@ -713,7 +814,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
           true,
           "Redis terminal fallback must be preserved when finalizeRun updates 0 rows"
         );
-        assert.ok(activeRuns.getLiveTtlMs(accepted.runId) <= 300_000, "Terminal fallback TTL must be <= 300s");
+        assert.ok(activeRuns.getLiveTtlMs(accepted.runId) <= 7_200_000, "Terminal fallback TTL must be <= 7200s");
 
         const statusView = await engine.getStatus({ userId: "u-zero-row", runId: accepted.runId });
         assert.equal(statusView.status, "completed");
@@ -740,7 +841,6 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
             description: {
               name: "test.late",
               version: 1,
-              visibility: "public",
               displayName: "Late Node",
             },
             paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
@@ -1057,9 +1157,9 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
             return h2.activeRuns.setIdempotency(userId, key, runId, ttl);
           }
         },
-        async releaseIdempotency(userId, key) {
+        async releaseIdempotency(userId, key, expectedRunId) {
           releaseIdemCalls += 1;
-          return h2.activeRuns.releaseIdempotency(userId, key);
+          return h2.activeRuns.releaseIdempotency(userId, key, expectedRunId);
         },
       };
       const engineWithHistory = createFlowEngineSystem({
@@ -1183,7 +1283,6 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
             description: {
               name: "test.hold",
               version: 1,
-              visibility: "public",
               displayName: "Hold Node",
             },
             paramsSchema: {
@@ -1354,7 +1453,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
       });
 
       const holdNode = {
-        description: { name: "test.ttl_hold", version: 1, visibility: "public", displayName: "TTL Hold" },
+        description: { name: "test.ttl_hold", version: 1, displayName: "TTL Hold" },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
         async execute() {
           markEntered();
@@ -1496,7 +1595,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
           history: history2,
           extraNodes: [
             {
-              description: { name: "test.lua_hold", version: 1, visibility: "public", displayName: "Lua Hold" },
+              description: { name: "test.lua_hold", version: 1, displayName: "Lua Hold" },
               paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
               async execute() {
                 markEntered2();
@@ -1566,7 +1665,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
   });
 
   describe("Slice 6 — Single-flush DB persistence & cooperative cancelRun (ADR-0024)", () => {
-    it("flushes all nodeSummaries in ONE atomic finalizeRun DB write (zero per-node updateNodeSummary round-trips) for both completed and failed runs", async () => {
+    it("flushes all nodeSummaries in ONE atomic finalizeRun DB write for both completed and failed runs", async () => {
       const { engine, queue, history } = createTestFlowEngine();
       const worker = await engine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: false });
 
@@ -1606,7 +1705,6 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         const okOps = history.getOpCounts();
         assert.equal(okOps.insertRun, 1);
         assert.equal(okOps.markRunning, 1);
-        assert.equal(okOps.updateNodeSummary, 0, "Zero per-node DB writes during execution");
         assert.equal(okOps.finalizeRun, 1, "Single atomic finalizeRun write flushes all nodeSummaries");
 
         const okRun = await engine.getRun({ userId: "u-flush", runId: okAccepted.runId });
@@ -1635,8 +1733,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         await queue.drain();
 
         const failOps = history.getOpCounts();
-        assert.equal(failOps.updateNodeSummary, 0, "Zero per-node DB writes on failed/skipped nodes");
-        assert.equal(failOps.finalizeRun, 1);
+        assert.equal(failOps.finalizeRun, 1, "Single atomic finalizeRun write on failed/skipped nodes");
         const failRun = await engine.getRun({ userId: "u-flush", runId: failAccepted.runId });
         assert.equal(failRun.status, "failed");
         assert.equal(failRun.nodeSummaries.n1.status, "failed");
@@ -1662,7 +1759,6 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
             description: {
               name: "test.cancellable_wait",
               version: 1,
-              visibility: "public",
               layer: "base",
               displayName: "Cancellable Wait",
               category: "core",
@@ -1723,7 +1819,8 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         const pendingView = await engine.getRun({ userId: "u-cancel", runId: pendingJob.runId });
         assert.equal(pendingView.status, "failed");
         assert.equal(pendingView.errorSummary.code, "FLOW_STOP_REQUESTED");
-        assert.equal(pendingView.nodeSummaries.n_pending.status, "failed");
+        assert.equal(pendingView.errorSummary.nodeId, null);
+        assert.equal(pendingView.nodeSummaries.n_pending.status, "skipped");
 
         // Re-cancelling a terminal run is idempotent
         const repeatCancel = await engine.cancelRun({ userId: "u-cancel", runId: pendingJob.runId });
@@ -1769,6 +1866,696 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
       } finally {
         await worker.stop();
       }
+    });
+
+    it("propagates cross-process cancelRun via MGET poll across long node, retryOnFail backoff, and core.loop", async () => {
+      const clock = createFakeClock();
+      const queue = createInMemoryFlowQueue();
+      const activeRuns = createInMemoryActiveRunsStore({ clock });
+      const history = createInMemoryFlowRunRepository({ clock });
+
+      let markNodeEntered;
+      let nodeEntered;
+      let lastSignalAborted = false;
+      let retryAttempts = 0;
+      let loopIterations = 0;
+      let markRetrySleeping;
+      let retrySleeping;
+
+      const waitNode = {
+        description: {
+          name: "test.xproc_wait",
+          version: 1,
+          layer: "base",
+          displayName: "Cross-Process Wait",
+          category: "core",
+          summary: "Waits for external abort.",
+          capabilities: [],
+          inputs: [{ key: "main", type: "main", displayName: "In", required: false }],
+          outputs: [{ key: "main", type: "main", displayName: "Out" }],
+          properties: [],
+        },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v || {} }) },
+        async execute(ctx) {
+          if (ctx.params?.trackLoop) loopIterations += 1;
+          markNodeEntered();
+          return new Promise((_, reject) => {
+            const onAbort = () => {
+              lastSignalAborted = true;
+              reject(ctx.signal.reason);
+            };
+            if (ctx.signal?.aborted) {
+              onAbort();
+              return;
+            }
+            ctx.signal?.addEventListener("abort", onAbort, { once: true });
+          });
+        },
+      };
+
+      const retryFailNode = {
+        description: {
+          name: "test.xproc_retry_fail",
+          version: 1,
+          layer: "base",
+          displayName: "Retry Fail",
+          category: "core",
+          summary: "Fails transiently to enter retryOnFail backoff.",
+          capabilities: [],
+          inputs: [],
+          outputs: [{ key: "main", type: "main", displayName: "Out" }],
+          properties: [],
+        },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v || {} }) },
+        async execute() {
+          retryAttempts += 1;
+          markRetrySleeping();
+          throw Object.assign(new Error("Transient upstream 503"), { statusCode: 503 });
+        },
+      };
+
+      // Simulate Process 0 (API) and Process 1 (Worker) as completely separate system instances
+      const apiEngine = createFlowEngineSystem({
+        queue,
+        activeRuns,
+        history,
+        clock,
+        extraNodes: [waitNode, retryFailNode],
+      });
+      const workerEngine = createFlowEngineSystem({
+        queue,
+        activeRuns,
+        history,
+        clock,
+        extraNodes: [waitNode, retryFailNode],
+      });
+
+      const worker = await workerEngine.consumeJobs({
+        sweepIntervalMs: 0,
+        runInitialSweep: false,
+        cancelPollIntervalMs: 25,
+      });
+
+      try {
+        // 1. Mid-long-node cross-process cancel + 24h cancel key TTL check
+        lastSignalAborted = false;
+        nodeEntered = new Promise((r) => {
+          markNodeEntered = r;
+        });
+        const longJob = await apiEngine.addJob({
+          userId: "u-xproc",
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              { id: "n_wait", type: "test.xproc_wait", typeVersion: 1, params: {} },
+              { id: "n_after", type: "core.text", typeVersion: 1, params: { text: "never" } },
+            ],
+            connections: { n_wait: { main: [[{ node: "n_after", type: "main", index: 0 }]] } },
+          },
+        });
+        const longDrain = queue.drain();
+        await nodeEntered;
+
+        const cancelStartedMs = performance.now();
+        await apiEngine.cancelRun({ userId: "u-xproc", runId: longJob.runId });
+        assert.ok(activeRuns.getCancelTtlMs(longJob.runId) >= 86_000_000, "Cancel key TTL must be 24h (86400s)");
+
+        await longDrain;
+        assert.ok(performance.now() - cancelStartedMs < 500, "Cross-process cancel must abort promptly via MGET poll");
+        assert.equal(lastSignalAborted, true);
+        const longView = await apiEngine.getRun({ userId: "u-xproc", runId: longJob.runId });
+        assert.equal(longView.status, "failed");
+        assert.equal(longView.errorSummary.code, "FLOW_STOP_REQUESTED");
+        assert.equal(longView.nodeSummaries.n_wait.status, "failed");
+        assert.equal(longView.nodeSummaries.n_after.status, "skipped");
+
+        // 2. Mid-retryOnFail backoff cross-process cancel (aborts 4s sleep immediately, 0 extra retries)
+        retryAttempts = 0;
+        retrySleeping = new Promise((r) => {
+          markRetrySleeping = r;
+        });
+        const retryJob = await apiEngine.addJob({
+          userId: "u-xproc",
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_retry",
+                type: "test.xproc_retry_fail",
+                typeVersion: 1,
+                retryOnFail: true,
+                maxTries: 3,
+                waitBetweenTries: 4_000,
+                params: {},
+              },
+            ],
+            connections: {},
+          },
+        });
+        const retryDrain = queue.drain();
+        await retrySleeping;
+        const retryCancelStart = performance.now();
+        await apiEngine.cancelRun({ userId: "u-xproc", runId: retryJob.runId });
+        await retryDrain;
+
+        assert.ok(performance.now() - retryCancelStart < 1_000, "Retry backoff sleep must abort immediately");
+        assert.equal(retryAttempts, 1, "Must not execute retry attempt 2 after cross-process cancel");
+        const retryView = await apiEngine.getRun({ userId: "u-xproc", runId: retryJob.runId });
+        assert.equal(retryView.status, "failed");
+        assert.equal(retryView.errorSummary.code, "FLOW_STOP_REQUESTED");
+
+        // 3. Mid-core.loop cross-process cancel (aborts iteration 1 immediately, never reaches iteration 2)
+        loopIterations = 0;
+        lastSignalAborted = false;
+        nodeEntered = new Promise((r) => {
+          markNodeEntered = r;
+        });
+        const loopJob = await apiEngine.addJob({
+          userId: "u-xproc",
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_loop",
+                type: "core.loop",
+                typeVersion: 1,
+                params: {
+                  source: "parameter",
+                  mode: "count",
+                  count: 5,
+                  workflowJson: {
+                    schemaVersion: 1,
+                    nodes: [{ id: "body_wait", type: "test.xproc_wait", typeVersion: 1, params: { trackLoop: true } }],
+                    connections: {},
+                  },
+                },
+              },
+            ],
+            connections: {},
+          },
+        });
+        const loopDrain = queue.drain();
+        await nodeEntered;
+        const loopCancelStart = performance.now();
+        await apiEngine.cancelRun({ userId: "u-xproc", runId: loopJob.runId });
+        await loopDrain;
+
+        assert.ok(performance.now() - loopCancelStart < 500, "core.loop must abort promptly via MGET poll");
+        assert.equal(loopIterations, 1);
+        assert.equal(lastSignalAborted, true);
+        const loopView = await apiEngine.getRun({ userId: "u-xproc", runId: loopJob.runId });
+        assert.equal(loopView.status, "failed");
+        assert.equal(loopView.errorSummary.code, "FLOW_STOP_REQUESTED");
+      } finally {
+        await worker.stop();
+      }
+    });
+
+    it("finalizes pending cancel cleanly with all nodes skipped both when removePendingJob succeeds and when worker wins the lock race", async () => {
+      const executedNodes = [];
+      const spyNode = {
+        description: {
+          name: "test.spy_skip",
+          version: 1,
+          layer: "base",
+          displayName: "Spy",
+          category: "core",
+          summary: "Tracks executions.",
+          capabilities: [],
+          inputs: [{ key: "main", type: "main", displayName: "In", required: false }],
+          outputs: [{ key: "main", type: "main", displayName: "Out" }],
+          properties: [],
+        },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v || {} }) },
+        async execute(ctx) {
+          executedNodes.push(ctx.nodeId);
+          return { kind: "output", outputs: [[{ json: { ok: true } }]] };
+        },
+      };
+
+      const twoNodeFlow = {
+        schemaVersion: 1,
+        nodes: [
+          { id: "n1", type: "test.spy_skip", typeVersion: 1, params: {} },
+          { id: "n2", type: "test.spy_skip", typeVersion: 1, params: {} },
+        ],
+        connections: { n1: { main: [[{ node: "n2", type: "main", index: 0 }]] } },
+      };
+
+      // Case A: removePendingJob succeeds -> finalized immediately without needing worker drain
+      const { engine, queue, activeRuns, history } = createTestFlowEngine({ extraNodes: [spyNode] });
+      const jobA = await engine.addJob({ userId: "u-pend", flow: twoNodeFlow });
+      assert.equal(queue.pendingCount(), 1);
+
+      const cancelA = await engine.cancelRun({ userId: "u-pend", runId: jobA.runId });
+      assert.deepEqual(cancelA, {
+        runId: jobA.runId,
+        status: "pending",
+        cancelled: true,
+        alreadyTerminal: false,
+      });
+      assert.equal(queue.pendingCount(), 0, "removePendingJob must evict queued pending job");
+      assert.equal(activeRuns.hasLiveStatus(jobA.runId), false, "Live status must be deleted after DB persist");
+
+      const viewA = await engine.getStatus({ userId: "u-pend", runId: jobA.runId });
+      assert.equal(viewA.status, "failed");
+      assert.equal(viewA.isTerminal, true);
+      assert.equal(viewA.errorSummary.code, "FLOW_STOP_REQUESTED");
+      assert.equal(viewA.errorSummary.nodeId, null);
+      assert.equal(viewA.nodeSummaries.n1.status, "skipped");
+      assert.equal(viewA.nodeSummaries.n2.status, "skipped");
+      assert.equal(executedNodes.length, 0);
+
+      // Case B: removePendingJob returns false (simulating worker already locked job) -> worker catches cancel pre-markRunning
+      queue.setDisableRemovePending(true);
+      const worker = await engine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: false });
+      try {
+        const jobB = await engine.addJob({ userId: "u-pend", flow: twoNodeFlow });
+        const cancelB = await engine.cancelRun({ userId: "u-pend", runId: jobB.runId });
+        assert.equal(cancelB.cancelled, true);
+        assert.equal(queue.pendingCount(), 1);
+
+        history.resetOpCounts();
+        await queue.drain();
+
+        assert.equal(executedNodes.length, 0, "Worker must catch pre-start cancel before executing any node");
+        assert.equal(history.getOpCounts().markRunning, 0, "Pre-start cancelled job must never call markRunning");
+        const viewB = await engine.getRun({ userId: "u-pend", runId: jobB.runId });
+        assert.equal(viewB.status, "failed");
+        assert.equal(viewB.errorSummary.code, "FLOW_STOP_REQUESTED");
+        assert.equal(viewB.errorSummary.nodeId, null);
+        assert.equal(viewB.nodeSummaries.n1.status, "skipped");
+        assert.equal(viewB.nodeSummaries.n2.status, "skipped");
+        assert.equal(viewB.startedAt, null);
+      } finally {
+        await worker.stop();
+      }
+    });
+
+    it("uniformly trims userId and runId across addJob, idempotency, getStatus, cancelRun, getRun, and listRuns", async () => {
+      const { engine, queue, activeRuns, history } = createTestFlowEngine();
+
+      const first = await engine.addJob({
+        userId: "  u-trim  ",
+        flow: makeTextFlow("trimmed"),
+        idempotencyKey: "idem-trim-key",
+      });
+      assert.equal(first.queued, true);
+      assert.equal(activeRuns.getLiveRaw(first.runId).userId, "u-trim");
+      assert.equal(history.getRawRow(first.runId).user_id, "u-trim");
+
+      // Replay with already-trimmed userId must deduplicate against the same Redis/DB key
+      const dup = await engine.addJob({
+        userId: "u-trim",
+        flow: makeTextFlow("trimmed"),
+        idempotencyKey: "idem-trim-key",
+      });
+      assert.equal(dup.deduplicated, true);
+      assert.equal(dup.runId, first.runId);
+
+      // getStatus, cancelRun, getRun, listRuns all accept untrimmed userId / runId seamlessly
+      const statusPending = await engine.getStatus({ userId: " u-trim ", runId: `  ${first.runId}  ` });
+      assert.equal(statusPending.status, "pending");
+      assert.equal(statusPending.userId, "u-trim");
+
+      const cancelRes = await engine.cancelRun({ userId: "  u-trim ", runId: ` ${first.runId} ` });
+      assert.equal(cancelRes.cancelled, true);
+      assert.equal(cancelRes.runId, first.runId);
+
+      const histRun = await engine.getRun({ userId: " u-trim ", runId: ` ${first.runId} ` });
+      assert.equal(histRun.status, "failed");
+      assert.equal(histRun.errorSummary.code, "FLOW_STOP_REQUESTED");
+
+      const listed = await engine.listRuns({ userId: "  u-trim  " });
+      assert.equal(listed.items.length, 1);
+      assert.equal(listed.items[0].runId, first.runId);
+      assert.equal(queue.pendingCount(), 0);
+    });
+
+    it("delivers live.signal and abort lifecycle to custom consumeJobs(handler) callbacks and stop({ abortActive: true })", async () => {
+      const { engine, queue } = createTestFlowEngine();
+
+      let entered;
+      let markEntered;
+      let observedReasonCode = null;
+      const worker = await engine.consumeJobs(
+        async (job, live) => {
+          assert.ok(live.signal instanceof AbortSignal, "live.signal must be exposed to custom handlers");
+          assert.equal(typeof live.checkCancel, "function");
+          await live.markRunning();
+          markEntered();
+          await new Promise((resolve) => {
+            if (live.signal.aborted) {
+              observedReasonCode = live.signal.reason?.code ?? null;
+              resolve();
+              return;
+            }
+            live.signal.addEventListener(
+              "abort",
+              () => {
+                observedReasonCode = live.signal.reason?.code ?? null;
+                resolve();
+              },
+              { once: true }
+            );
+          });
+          await live.complete({
+            status: "failed",
+            historyPersisted: false,
+            errorSummary: {
+              code: observedReasonCode || "FLOW_STOP_REQUESTED",
+              kind: "permanent",
+              message: "Flow run stop requested",
+              nodeId: null,
+            },
+          });
+        },
+        { sweepIntervalMs: 0, runInitialSweep: false, cancelPollIntervalMs: 0 }
+      );
+
+      try {
+        // 1. Custom handler receives live.signal abort on cancelRun
+        entered = new Promise((r) => {
+          markEntered = r;
+        });
+        const job1 = await engine.addJob({ userId: "u-custom", flow: makeTextFlow("a") });
+        const drain1 = queue.drain();
+        await entered;
+        await engine.cancelRun({ userId: "u-custom", runId: job1.runId });
+        await drain1;
+        assert.equal(observedReasonCode, "FLOW_STOP_REQUESTED");
+
+        // 2. worker.stop({ abortActive: true }) aborts active custom handler cleanly
+        observedReasonCode = null;
+        entered = new Promise((r) => {
+          markEntered = r;
+        });
+        await engine.addJob({ userId: "u-custom", flow: makeTextFlow("b") });
+        const drain2 = queue.drain();
+        await entered;
+        await worker.stop({ abortActive: true });
+        await drain2;
+        assert.equal(observedReasonCode, "FLOW_STOP_REQUESTED");
+      } finally {
+        await worker.stop();
+      }
+    });
+
+    it("keeps cancel poller alive during worker.stop() drain and recovers from transient getCancelledRunIds failures", async () => {
+      const clock = createFakeClock();
+      const baseQueue = createInMemoryFlowQueue();
+      const activeRuns = createInMemoryActiveRunsStore({ clock });
+      const history = createInMemoryFlowRunRepository({ clock });
+
+      // Simulate BullMQ worker.close() waiting for in-flight jobs to drain during stopConsumer().
+      let inFlightDrain = null;
+      const drainingQueue = {
+        ...baseQueue,
+        async stopConsumer() {
+          if (inFlightDrain) {
+            await inFlightDrain;
+          }
+          await baseQueue.stopConsumer();
+        },
+      };
+
+      // Fail the first getCancelledRunIds call transiently, then succeed on subsequent ticks.
+      let pollAttempts = 0;
+      const origGetCancelled = activeRuns.getCancelledRunIds.bind(activeRuns);
+      const flakyActiveRuns = {
+        ...activeRuns,
+        async getCancelledRunIds(ids) {
+          pollAttempts += 1;
+          if (pollAttempts === 1) {
+            throw new Error("Transient Redis MGET hiccup");
+          }
+          return origGetCancelled(ids);
+        },
+      };
+
+      let markEntered;
+      const entered = new Promise((r) => {
+        markEntered = r;
+      });
+      const waitNode = {
+        description: {
+          name: "test.drain_wait",
+          version: 1,
+          layer: "base",
+          displayName: "Drain Wait",
+          category: "core",
+          summary: "Waits for abort.",
+          capabilities: [],
+          inputs: [],
+          outputs: [{ key: "main", type: "main", displayName: "Out" }],
+          properties: [],
+        },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v || {} }) },
+        async execute(ctx) {
+          markEntered();
+          return new Promise((_, reject) => {
+            const onAbort = () => reject(ctx.signal.reason);
+            if (ctx.signal?.aborted) {
+              onAbort();
+              return;
+            }
+            ctx.signal?.addEventListener("abort", onAbort, { once: true });
+          });
+        },
+      };
+
+      const apiEngine = createFlowEngineSystem({
+        queue: drainingQueue,
+        activeRuns: flakyActiveRuns,
+        history,
+        clock,
+        extraNodes: [waitNode],
+      });
+      const workerEngine = createFlowEngineSystem({
+        queue: drainingQueue,
+        activeRuns: flakyActiveRuns,
+        history,
+        clock,
+        extraNodes: [waitNode],
+      });
+
+      const worker = await workerEngine.consumeJobs({
+        sweepIntervalMs: 0,
+        runInitialSweep: false,
+        cancelPollIntervalMs: 20,
+      });
+
+      const job = await apiEngine.addJob({
+        userId: "u-drain",
+        flow: {
+          schemaVersion: 1,
+          nodes: [{ id: "n_wait", type: "test.drain_wait", typeVersion: 1, params: {} }],
+          connections: {},
+        },
+      });
+
+      inFlightDrain = baseQueue.drain();
+      await entered;
+
+      // Begin graceful worker.stop() drain FIRST, then issue cross-process cancel mid-drain.
+      const stopPromise = worker.stop();
+      await apiEngine.cancelRun({ userId: "u-drain", runId: job.runId });
+      await stopPromise;
+
+      assert.ok(pollAttempts >= 2, "Poller must survive transient MGET error and abort on next tick during drain");
+      const view = await apiEngine.getRun({ userId: "u-drain", runId: job.runId });
+      assert.equal(view.status, "failed");
+      assert.equal(view.errorSummary.code, "FLOW_STOP_REQUESTED");
+    });
+
+    it("returns alreadyTerminal without writing a bogus failed Redis fallback when removePendingJob races with a completed DB row", async () => {
+      const { engine, activeRuns, history, clock } = createTestFlowEngine();
+      const job = await engine.addJob({
+        userId: "u-race",
+        flow: makeTextFlow("raced", "n_race"),
+      });
+
+      // Simulate concurrent completion in Postgres while live Redis still says pending and job remained in queue.
+      await history.finalizeRun({
+        runId: job.runId,
+        status: "completed",
+        finalOutput: { n_race: { text: "raced" } },
+        nodeSummaries: {
+          n_race: { status: "completed", cost: 0, error: null, startedAt: null, finishedAt: null },
+        },
+        totalCostCredits: 0,
+        errorSummary: null,
+        finishedAt: new Date(clock.now()).toISOString(),
+      });
+
+      const cancelRes = await engine.cancelRun({ userId: "u-race", runId: job.runId });
+      assert.deepEqual(cancelRes, {
+        runId: job.runId,
+        status: "completed",
+        cancelled: false,
+        alreadyTerminal: true,
+      });
+      assert.equal(activeRuns.hasLiveStatus(job.runId), false, "Must NOT write a fake failed Redis fallback");
+      assert.equal(await activeRuns.isCancelRequested(job.runId), false);
+    });
+
+    it("trims flowId in runFlow, rejects blank userId in validateFlow, and classifies plain external ac.abort() as FLOW_RUN_TIMEOUT", async () => {
+      const syncRejectOnAbortNode = {
+        description: {
+          name: "test.sync_abort_throw",
+          version: 1,
+          layer: "base",
+          displayName: "Sync Abort Throw",
+          category: "core",
+          summary: "Throws a plain Error synchronously on signal abort.",
+          capabilities: [],
+          inputs: [],
+          outputs: [{ key: "main", type: "main", displayName: "Out" }],
+          properties: [],
+        },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v || {} }) },
+        async execute(ctx) {
+          return new Promise((_, reject) => {
+            ctx.signal.addEventListener(
+              "abort",
+              () => {
+                reject(new Error("raw node abort error"));
+              },
+              { once: true }
+            );
+          });
+        },
+      };
+
+      const { engine, history } = createTestFlowEngine({ extraNodes: [syncRejectOnAbortNode] });
+
+      // 1. validateFlow rejects blank/non-string userId consistently with runFlow
+      for (const badUserId of ["", "   ", 123]) {
+        await assert.rejects(
+          () => engine.validateFlow({ flow: makeTextFlow("ok"), userId: badUserId }),
+          (err) => err instanceof FlowValidationError && err.code === "FLOW_INVALID_USER_ID"
+        );
+      }
+
+      // 2. runFlow trims flowId in both returned view and persisted DB row
+      const trimmedRun = await engine.runFlow({
+        userId: "u-trim-flow",
+        flowId: "  flow-id-42  ",
+        flow: makeTextFlow("hello"),
+        recordHistory: true,
+      });
+      assert.equal(trimmedRun.status, "completed");
+      assert.equal(trimmedRun.flowId, "flow-id-42");
+      assert.equal(history.getRawRow(trimmedRun.runId).flow_id, "flow-id-42");
+
+      // 3. Plain external ac.abort() (non-FlowEngineError DOMException) classifies as FLOW_RUN_TIMEOUT
+      const ac = new AbortController();
+      const abortRunPromise = engine.runFlow({
+        userId: "u-abort",
+        signal: ac.signal,
+        flow: {
+          schemaVersion: 1,
+          nodes: [{ id: "n_sync", type: "test.sync_abort_throw", typeVersion: 1, params: {} }],
+          connections: {},
+        },
+      });
+      setTimeout(() => ac.abort(), 15);
+      const abortRes = await abortRunPromise;
+      assert.equal(abortRes.status, "failed");
+      assert.equal(abortRes.errorSummary.code, "FLOW_RUN_TIMEOUT");
+      assert.equal(abortRes.errorSummary.nodeId, "n_sync");
+    });
+
+    it("reconciles completed live pending runs, preserves newer idempotency locks on zombie sweep, and bounds DAG final_output sanitization", async () => {
+      const { engine, clock, activeRuns, history } = createTestFlowEngine();
+      const worker = await engine.consumeJobs({ runInitialSweep: false });
+      try {
+        // 1. Pending row past 60m with completed Redis live fallback reconciles to completed & keeps idempotency key
+        const t0 = new Date(clock.now()).toISOString();
+        await history.insertRun({ id: "run-pend-done", userId: "u-b4", status: "pending", clientIdempotencyKey: "k-done", createdAt: t0 });
+        await activeRuns.setLiveStatus("run-pend-done", { runId: "run-pend-done", userId: "u-b4", status: "completed", finishedAt: t0 }, 7200);
+
+        // 2. Old zombie pending row must NOT delete a newer run's live Redis idempotency lock
+        await history.insertRun({ id: "run-old-zombie", userId: "u-b4", status: "pending", clientIdempotencyKey: "k-shared", createdAt: t0 });
+        await activeRuns.setIdempotency("u-b4", "k-shared", "run-newer-active", 86_400);
+
+        clock.advanceBy(61 * 60 * 1000);
+        const swept = await worker.sweepNow();
+        assert.equal(swept.runIds.includes("run-pend-done"), false);
+        assert.equal(history.getRawRow("run-pend-done").status, "completed");
+        assert.equal(history.getRawRow("run-pend-done").client_idempotency_key, "k-done");
+        assert.equal(swept.runIds.includes("run-old-zombie"), true);
+        assert.equal(await activeRuns.getIdempotency("u-b4", "k-shared"), "run-newer-active");
+      } finally {
+        await worker.stop();
+      }
+
+      // 3. 20-level shared-reference DAG in final_output short-circuits fast to _truncated: true
+      const emitDagNode = {
+        description: { name: "test.emit_dag", version: 1, displayName: "Emit DAG" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute() {
+          let dag = { v: 1 };
+          for (let i = 0; i < 20; i += 1) dag = { a: dag, b: dag, c: dag };
+          return { outputs: [[{ json: dag }]] };
+        },
+      };
+      const hDag = createTestFlowEngine({ extraNodes: [emitDagNode] });
+      const startMs = Date.now();
+      const dagRun = await hDag.engine.runFlow({
+        userId: "u-b4-dag",
+        recordHistory: true,
+        flow: { schemaVersion: 1, nodes: [{ id: "d", type: "test.emit_dag", typeVersion: 1, params: {} }], connections: {} },
+      });
+      assert.equal(dagRun.status, "completed");
+      assert.ok(Date.now() - startMs < 2_000, "DAG final_output sanitization must short-circuit quickly");
+      assert.deepEqual(hDag.history.getRawRow(dagRun.runId).final_output, {
+        _truncated: true,
+        maxBytes: 65_536,
+        originalBytes: 65_537,
+      });
+    });
+
+    it("serializes Date (ISO / null for invalid Date) and BigInt cleanly in terminal final_output persistence", async () => {
+      const emitDateBigIntNode = {
+        description: { name: "test.emit_date_bigint", version: 1, displayName: "Emit Date BigInt" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute() {
+          return {
+            outputs: [[
+              {
+                json: {
+                  validDate: new Date("2027-01-01T00:00:00.000Z"),
+                  invalidDate: new Date("not-a-date"),
+                  bigId: 9007199254740993n,
+                  nested: [new Date("2027-06-15T12:30:00.000Z"), 42n],
+                },
+              },
+            ]],
+          };
+        },
+      };
+
+      const { engine, history } = createTestFlowEngine({ extraNodes: [emitDateBigIntNode] });
+      const res = await engine.runFlow({
+        userId: "u-date-bigint",
+        recordHistory: true,
+        flow: {
+          schemaVersion: 1,
+          nodes: [{ id: "n_db", type: "test.emit_date_bigint", typeVersion: 1, params: {} }],
+          connections: {},
+        },
+      });
+      assert.equal(res.status, "completed");
+      assert.equal(res.historyPersisted, true);
+      assert.deepEqual(history.getRawRow(res.runId).final_output, {
+        n_db: {
+          validDate: "2027-01-01T00:00:00.000Z",
+          invalidDate: null,
+          bigId: "9007199254740993",
+          nested: ["2027-06-15T12:30:00.000Z", "42"],
+        },
+      });
     });
   });
 });

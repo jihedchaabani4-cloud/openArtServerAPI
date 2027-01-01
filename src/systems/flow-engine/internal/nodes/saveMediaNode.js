@@ -1,5 +1,5 @@
 /**
- * Built-in Save Media System Base Node (`workspace.save_media@1`, visibility: "system").
+ * Built-in Save Media Base Node (`workspace.save_media@1`).
  *
  * Pure under Rule R21 (zero static `#workspace/tools` import — delegates strictly to
  * the injected `ctx.workspace.saveMedia` port):
@@ -88,12 +88,9 @@ function maybeMapWorkspaceError(err, nodeId) {
 }
 
 export const saveMediaNode = {
-  defaultTimeoutMs: DEFAULT_SAVE_MEDIA_TIMEOUT_MS,
-
   description: {
     name: "workspace.save_media",
     version: 1,
-    visibility: "system",
     layer: "base",
     displayName: "Save Media",
     category: "workspace",
@@ -220,7 +217,6 @@ export const saveMediaNode = {
     }
 
     return {
-      kind: "output",
       outputs: [
         [
           {

@@ -59,15 +59,6 @@ export class FlowValidationError extends FlowEngineError {
   }
 }
 
-export class FlowForbiddenNodeError extends FlowEngineError {
-  constructor(
-    message = "System node execution is forbidden",
-    { code = "FLOW_FORBIDDEN_NODE", nodeId = null, context = {}, cause } = {}
-  ) {
-    super(code, message, { kind: "permanent", statusCode: 403, nodeId, context, cause });
-  }
-}
-
 export class FlowNotFoundError extends FlowEngineError {
   constructor(
     message = "Flow run not found",

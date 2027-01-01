@@ -6,7 +6,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
-  FlowForbiddenNodeError,
   FlowInfrastructureError,
   FlowNotFoundError,
   FlowValidationError,
@@ -109,21 +108,19 @@ describe("System 7: Flow Engine — FlowStoreService CRUD, Tenant Isolation & Au
     );
   });
 
-  it("enforces strict tenant isolation and per-trust System Node validation", async () => {
+  it("enforces strict tenant isolation and allows workspace nodes in both user and platform flows", async () => {
     const { engine } = createTestFlowEngine();
 
-    // User flow with System Node is rejected on saveFlow
-    await assert.rejects(
-      () =>
-        engine.saveFlow({
-          userId: "u-alice",
-          name: "Illegal Sys Flow",
-          flow: makePlatformSaveFlow(),
-        }),
-      (err) => err instanceof FlowForbiddenNodeError
-    );
+    // User flow can include workspace.save_media directly (no system-node gate)
+    const userSaveFlow = await engine.saveFlow({
+      userId: "u-alice",
+      name: "User Media Saver",
+      flow: makePlatformSaveFlow(),
+    });
+    assert.equal(userSaveFlow.trust, "user");
+    assert.equal(userSaveFlow.userId, "u-alice");
 
-    // Platform flow MUST have userId: null and CAN include System Nodes
+    // Platform flow MUST still have userId: null
     await assert.rejects(
       () =>
         engine.saveFlow({

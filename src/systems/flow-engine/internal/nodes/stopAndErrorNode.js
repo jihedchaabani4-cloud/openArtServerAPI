@@ -1,5 +1,5 @@
 /**
- * Built-in Stop and Error Public Base Node (`core.stop_and_error@1`, visibility: "public").
+ * Built-in Stop and Error Base Node (`core.stop_and_error@1`).
  *
  * Pure n8n-style Stop and Error terminal node under Rule R21 (imports ONLY `#shared` and `../errors.js`):
  *   - Supports `errorType: "errorMessage"` (default) and `errorType: "errorObject"`.
@@ -15,83 +15,19 @@
  */
 import { z } from "#shared";
 import { FlowExecutionError, FlowValidationError } from "../errors.js";
+import {
+  MAX_OBJECT_DEPTH,
+  PlainObjectSchema,
+  isPlainObject,
+  sanitizeValueRecursive,
+} from "../schema/objectUtils.js";
 
 export const DEFAULT_STOP_AND_ERROR_TIMEOUT_MS = 5_000;
 export const MAX_STOP_ERROR_MESSAGE_LENGTH = 2_048;
 export const MAX_STOP_ERROR_OBJECT_BYTES = 4_096;
-export const MAX_STOP_ERROR_OBJECT_DEPTH = 20;
+export const MAX_STOP_ERROR_OBJECT_DEPTH = MAX_OBJECT_DEPTH;
 
-const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const MESSAGE_PRECEDENCE_KEYS = ["message", "description", "error"];
-
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function setOwnProp(target, key, value) {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
-
-function assertSafeKey(key, nodeId) {
-  if (FORBIDDEN_KEYS.has(key)) {
-    throw new FlowValidationError(`Forbidden key "${key}" in core.stop_and_error errorObject`, {
-      code: "FLOW_NODE_PARAMS_INVALID",
-      nodeId,
-    });
-  }
-}
-
-function sanitizeJsonValue(value, nodeId, depth = 0) {
-  if (depth > MAX_STOP_ERROR_OBJECT_DEPTH) {
-    throw new FlowValidationError(
-      `errorObject exceeds maximum nesting depth (${MAX_STOP_ERROR_OBJECT_DEPTH})`,
-      {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      }
-    );
-  }
-
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeJsonValue(item, nodeId, depth + 1));
-  }
-
-  if (value !== null && typeof value === "object") {
-    if (!isPlainObject(value)) {
-      throw new FlowValidationError("errorObject must contain only plain JSON values", {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-    for (const ownKey of Object.getOwnPropertyNames(value)) {
-      assertSafeKey(ownKey, nodeId);
-    }
-    const out = {};
-    for (const [k, v] of Object.entries(value)) {
-      assertSafeKey(k, nodeId);
-      setOwnProp(out, k, sanitizeJsonValue(v, nodeId, depth + 1));
-    }
-    return out;
-  }
-
-  if (typeof value === "function" || typeof value === "symbol" || typeof value === "bigint") {
-    throw new FlowValidationError("errorObject must contain only JSON-serializable values", {
-      code: "FLOW_NODE_PARAMS_INVALID",
-      nodeId,
-    });
-  }
-
-  return value;
-}
 
 function validateAndSanitizeErrorObject(rawValue, nodeId = null) {
   let candidate = rawValue;
@@ -129,7 +65,12 @@ function validateAndSanitizeErrorObject(rawValue, nodeId = null) {
   }
 
   // Strictly outside JSON.parse try/catch so prototype-key and depth errors are never masked
-  const sanitized = sanitizeJsonValue(candidate, nodeId, 0);
+  const sanitized = sanitizeValueRecursive(candidate, {
+    nodeId,
+    label: "core.stop_and_error errorObject",
+    maxDepth: MAX_STOP_ERROR_OBJECT_DEPTH,
+    plainJsonOnly: true,
+  });
 
   let serialized;
   try {
@@ -191,18 +132,10 @@ function extractErrorObjectMessage(sanitizedObj, serializedObj) {
   return truncateMessage(serializedObj, MAX_STOP_ERROR_MESSAGE_LENGTH);
 }
 
-// Preserve raw plain objects (including own `__proto__` keys) rather than letting `z.record` strip them silently
-const PlainObjectSchema = z.custom((value) => isPlainObject(value), {
-  message: "errorObject must be a plain JSON object or JSON string",
-});
-
 export const stopAndErrorNode = {
-  defaultTimeoutMs: DEFAULT_STOP_AND_ERROR_TIMEOUT_MS,
-
   description: {
     name: "core.stop_and_error",
     version: 1,
-    visibility: "public",
     layer: "base",
     displayName: "Stop and Error",
     category: "core",

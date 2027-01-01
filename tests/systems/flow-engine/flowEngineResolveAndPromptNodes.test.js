@@ -10,7 +10,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { FlowForbiddenNodeError } from "#flow-engine/tools";
 import {
   createWorkspaceSystem,
   assertWorkspaceOwns,
@@ -53,38 +52,32 @@ function makePrepareFlow(params, nodeId = "n_prep") {
 }
 
 describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_prompt@1", () => {
-  describe("1. Node catalog & visibility boundaries", () => {
-    it("hides workspace.resolve_media from public listNodeTypes() and exposes core.prepare_prompt publicly", async () => {
+  describe("1. Node catalog & open access", () => {
+    it("exposes both workspace.resolve_media and core.prepare_prompt directly in listNodeTypes() and validateFlow() without any gating flag", async () => {
       const { engine } = createTestFlowEngine();
 
-      const publicNodes = await engine.listNodeTypes();
-      assert.equal(publicNodes.some((n) => n.name === "workspace.resolve_media"), false);
+      const allNodes = await engine.listNodeTypes();
 
-      const prepNode = publicNodes.find((n) => n.name === "core.prepare_prompt");
-      assert.ok(prepNode, "core.prepare_prompt must be exposed publicly");
-      assert.equal(prepNode.visibility, "public");
+      const prepNode = allNodes.find((n) => n.name === "core.prepare_prompt");
+      assert.ok(prepNode, "core.prepare_prompt must be exposed directly");
+      assert.equal(prepNode.visibility, undefined);
       assert.equal(prepNode.layer, "base");
       assert.deepEqual(
         prepNode.properties.map((p) => p.key),
         ["prompt", "characters", "elements", "media", "maxMedia"]
       );
 
-      const allNodes = await engine.listNodeTypes({ includeSystem: true });
       const resNode = allNodes.find((n) => n.name === "workspace.resolve_media");
-      assert.ok(resNode, "workspace.resolve_media must be exposed when includeSystem is true");
-      assert.equal(resNode.visibility, "system");
+      assert.ok(resNode, "workspace.resolve_media must be exposed directly");
+      assert.equal(resNode.visibility, undefined);
       assert.equal(resNode.layer, "base");
       assert.deepEqual(
         resNode.properties.map((p) => p.key),
         ["references", "slots"]
       );
 
-      await assert.rejects(
-        () => engine.validateFlow({ flow: makeResolveFlow({ references: { mediaIds: ["m1"] } }) }),
-        (err) => err instanceof FlowForbiddenNodeError && err.statusCode === 403
-      );
       assert.equal(
-        (await engine.validateFlow({ flow: makeResolveFlow({ references: { mediaIds: ["m1"] } }), allowSystemNodes: true })).valid,
+        (await engine.validateFlow({ flow: makeResolveFlow({ references: { mediaIds: ["m1"] } }) })).valid,
         true
       );
     });
@@ -97,7 +90,6 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
 
       const res = await engine.runFlow({
         userId: "u-res",
-        allowSystemNodes: true,
         flow: makeResolveFlow({
           references: {
             characterIds: ["c1", "c2", "c1"],
@@ -149,10 +141,49 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
       ]) {
         const badRes = await engine.runFlow({
           userId: "u-res",
-          allowSystemNodes: true,
           flow: makeResolveFlow(badParams),
         });
         assert.equal(badRes.status, "failed");
+        assert.equal(badRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+      }
+    });
+
+    it("rejects all 7 forbidden prototype keys (including __defineGetter__ / __lookupGetter__ / __defineSetter__ / __lookupSetter__) as slot names", async () => {
+      const workspace = createFakeWorkspacePort();
+      const { engine } = createTestFlowEngine({ workspace });
+
+      for (const badKey of [
+        "__proto__",
+        "constructor",
+        "prototype",
+        "__defineGetter__",
+        "__lookupGetter__",
+        "__defineSetter__",
+        "__lookupSetter__",
+        " __proto__ ",
+        " __defineGetter__ ",
+      ]) {
+        const slots = {};
+        Object.defineProperty(slots, badKey, {
+          value: { mediaId: "m1" },
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+        const badRes = await engine.runFlow({
+          userId: "u-res",
+          flow: makeResolveFlow({ slots }),
+        });
+        assert.equal(badRes.status, "failed", `slot key "${badKey}" must be rejected`);
+        assert.equal(badRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+      }
+
+      for (const nonPlainSlots of [[], "str", 123]) {
+        const badRes = await engine.runFlow({
+          userId: "u-res",
+          flow: makeResolveFlow({ slots: nonPlainSlots }),
+        });
+        assert.equal(badRes.status, "failed", `non-plain slots ${JSON.stringify(nonPlainSlots)} must be rejected`);
         assert.equal(badRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
       }
     });
@@ -161,7 +192,6 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
       const { engine: noPortEngine } = createTestFlowEngine({ workspace: null });
 
       const emptyRes = await noPortEngine.runFlow({
-        allowSystemNodes: true,
         flow: makeResolveFlow({ slots: { input_image: null, audio_urls: [] } }),
       });
       assert.equal(emptyRes.status, "completed");
@@ -173,7 +203,6 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
 
       const noPortRes = await noPortEngine.runFlow({
         userId: "u-1",
-        allowSystemNodes: true,
         flow: makeResolveFlow({ slots: { last_frame: { assetId: "a1" } } }),
       });
       assert.equal(noPortRes.status, "failed");
@@ -181,7 +210,6 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
 
       const { engine } = createTestFlowEngine();
       const noUserRes = await engine.runFlow({
-        allowSystemNodes: true,
         flow: makeResolveFlow({ references: { mediaIds: ["m1"] } }),
       });
       assert.equal(noUserRes.status, "failed");
@@ -554,7 +582,6 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
 
       const res = await engine.runFlow({
         userId: ids.aliceId,
-        allowSystemNodes: true,
         input: {
           prompt: rawPrompt,
           characterIds: [ids.charAliceId],
@@ -593,7 +620,6 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
       // Strict separation: passing an assetId inside references.mediaIds fails closed (404)
       const assetInMediaIds = await engine.runFlow({
         userId: ids.aliceId,
-        allowSystemNodes: true,
         flow: makeResolveFlow({ references: { mediaIds: [ids.assetBgId] } }),
       });
       assert.equal(assetInMediaIds.status, "failed");
@@ -602,7 +628,6 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
       // Foreign media in references
       const foreignMedia = await engine.runFlow({
         userId: ids.aliceId,
-        allowSystemNodes: true,
         flow: makeResolveFlow({ references: { mediaIds: [ids.bobMediaId] } }),
       });
       assert.equal(foreignMedia.status, "failed");
@@ -611,7 +636,6 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
       // Foreign asset in slots
       const foreignAsset = await engine.runFlow({
         userId: ids.aliceId,
-        allowSystemNodes: true,
         flow: makeResolveFlow({ slots: { last_frame: { assetId: ids.bobAssetId } } }),
       });
       assert.equal(foreignAsset.status, "failed");
@@ -620,11 +644,56 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
       // Non-ready processing media in slots
       const notReady = await engine.runFlow({
         userId: ids.aliceId,
-        allowSystemNodes: true,
         flow: makeResolveFlow({ slots: { input_image: { mediaId: ids.pendingMediaId } } }),
       });
       assert.equal(notReady.status, "failed");
       assert.equal(notReady.errorSummary.code, "FLOW_RESOLVE_MEDIA_INVALID");
+    });
+
+    it("rejects private, loopback, and special IPv6 SSRF URLs returned by workspace media/character getters (M8)", async () => {
+      const ssrfUrls = [
+        "http://127.0.0.1/secret.png",
+        "http://169.254.169.254/latest/meta-data",
+        "http://[2002:7f00:1::1]/a.png",
+        "http://[2001::1]/a.png",
+        "http://[2001:0:4136:e378::1]/a.png",
+      ];
+
+      for (const badUrl of ssrfUrls) {
+        const workspace = createFakeWorkspacePort({
+          async getMediaById(id) {
+            return { id, url: badUrl, status: "success", mediaType: "image" };
+          },
+          async getCharacterPromptContext({ characterId }) {
+            return {
+              id: characterId,
+              name: "BadChar",
+              description: "",
+              traits: [],
+              referenceMediaUrls: [badUrl, "https://cdn.example.com/public.png"],
+            };
+          },
+        });
+        const { engine } = createTestFlowEngine({ workspace });
+
+        // Unsafe URL in slot media fails closed with FLOW_RESOLVE_MEDIA_INVALID
+        const slotRes = await engine.runFlow({
+          userId: "u-ssrf",
+          flow: makeResolveFlow({ slots: { input_image: { mediaId: "m-bad" } } }),
+        });
+        assert.equal(slotRes.status, "failed", `Expected SSRF block for slot URL ${badUrl}`);
+        assert.equal(slotRes.errorSummary.code, "FLOW_RESOLVE_MEDIA_INVALID");
+
+        // Unsafe URL inside character referenceMediaUrls is filtered out while public URL survives
+        const charRes = await engine.runFlow({
+          userId: "u-ssrf",
+          flow: makeResolveFlow({ references: { characterIds: ["c-1"] } }),
+        });
+        assert.equal(charRes.status, "completed");
+        assert.deepEqual(charRes.finalOutput.n_resolve.references.characters[0].media, [
+          "https://cdn.example.com/public.png",
+        ]);
+      }
     });
   });
 });

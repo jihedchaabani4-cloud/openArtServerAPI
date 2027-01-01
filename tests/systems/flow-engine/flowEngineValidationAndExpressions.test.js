@@ -2,7 +2,6 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   FlowValidationError,
-  FlowForbiddenNodeError,
   FlowInfrastructureError,
   isFlowEngineError,
   isTransientFlowError,
@@ -20,7 +19,6 @@ function makeOrderTrackingNode(log) {
     description: {
       name: "test.record",
       version: 1,
-      visibility: "public",
       displayName: "Order Tracker",
     },
     paramsSchema: {
@@ -352,17 +350,16 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
     });
   });
 
-  describe("Fail-closed System Node gate & NodeRegistry boot meta-schema", () => {
+  describe("NodeRegistry boot meta-schema & open custom node execution", () => {
     it("validates extraNodes through NodeRegistry boot meta-schema and rejects malformed or duplicate definitions", () => {
       const invalidBootCases = [
         { name: "non-array extraNodes", extraNodes: { bad: true } },
-        { name: "invalid visibility", extraNodes: [{ description: { name: "sys.bad", version: 1, visibility: "internal", displayName: "Bad" }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) }, execute: async () => ({ outputs: [[]] }) }] },
-        { name: "non-canonical name", extraNodes: [{ description: { name: "BadName", version: 1, visibility: "system", displayName: "Bad" }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) }, execute: async () => ({ outputs: [[]] }) }] },
-        { name: "non-integer version", extraNodes: [{ description: { name: "sys.v", version: 1.5, visibility: "system", displayName: "Bad" }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) }, execute: async () => ({ outputs: [[]] }) }] },
-        { name: "function in description", extraNodes: [{ description: { name: "sys.fn", version: 1, visibility: "system", displayName: "Bad", helper: () => {} }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) }, execute: async () => ({ outputs: [[]] }) }] },
-        { name: "missing paramsSchema", extraNodes: [{ description: { name: "sys.noparams", version: 1, visibility: "system", displayName: "Bad" }, execute: async () => ({ outputs: [[]] }) }] },
-        { name: "missing execute", extraNodes: [{ description: { name: "sys.noexec", version: 1, visibility: "system", displayName: "Bad" }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) } }] },
-        { name: "duplicate built-in core.text@1", extraNodes: [{ description: { name: "core.text", version: 1, visibility: "public", displayName: "Dup" }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) }, execute: async () => ({ outputs: [[]] }) }] },
+        { name: "non-canonical name", extraNodes: [{ description: { name: "BadName", version: 1, displayName: "Bad" }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) }, execute: async () => ({ outputs: [[]] }) }] },
+        { name: "non-integer version", extraNodes: [{ description: { name: "sys.v", version: 1.5, displayName: "Bad" }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) }, execute: async () => ({ outputs: [[]] }) }] },
+        { name: "function in description", extraNodes: [{ description: { name: "sys.fn", version: 1, displayName: "Bad", helper: () => {} }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) }, execute: async () => ({ outputs: [[]] }) }] },
+        { name: "missing paramsSchema", extraNodes: [{ description: { name: "sys.noparams", version: 1, displayName: "Bad" }, execute: async () => ({ outputs: [[]] }) }] },
+        { name: "missing execute", extraNodes: [{ description: { name: "sys.noexec", version: 1, displayName: "Bad" }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) } }] },
+        { name: "duplicate built-in core.text@1", extraNodes: [{ description: { name: "core.text", version: 1, displayName: "Dup" }, paramsSchema: { safeParse: (v) => ({ success: true, data: v }) }, execute: async () => ({ outputs: [[]] }) }] },
       ];
 
       for (const tc of invalidBootCases) {
@@ -374,13 +371,12 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
       }
     });
 
-    it("rejects visibility: system nodes fail-closed unless allowSystemNodes === true and runs cleanly when explicitly trusted", async () => {
-      const systemNode = {
+    it("executes registered custom nodes directly without system-node gating", async () => {
+      const customNode = {
         description: {
           name: "sys.audit",
           version: 1,
-          visibility: "system",
-          displayName: "System Audit",
+          displayName: "Custom Audit",
         },
         paramsSchema: {
           safeParse(v) {
@@ -395,7 +391,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         },
       };
 
-      const flowWithSystemNode = {
+      const flowWithCustomNode = {
         schemaVersion: 1,
         settings: { timeoutSeconds: 60 },
         nodes: [
@@ -407,37 +403,15 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         },
       };
 
-      // Omitted, false, and truthy non-boolean values must ALL fail closed with 403 permanent FlowForbiddenNodeError
-      for (const allowValue of [undefined, false, "true", 1, {}]) {
-        const harness = createTestFlowEngine({ extraNodes: [systemNode] });
-        const args = allowValue === undefined
-          ? { userId: "u-sys", flow: flowWithSystemNode }
-          : { userId: "u-sys", flow: flowWithSystemNode, allowSystemNodes: allowValue };
-        await assert.rejects(
-          () => harness.engine.addJob(args),
-          (err) =>
-            err instanceof FlowForbiddenNodeError &&
-            err.statusCode === 403 &&
-            err.kind === "permanent" &&
-            err.nodeId === "n_sys" &&
-            isFlowEngineError(err) &&
-            !isTransientFlowError(err),
-          `Expected 403 FlowForbiddenNodeError for allowSystemNodes=${String(allowValue)}`
-        );
-        assertPortsUntouched(harness);
-      }
-
-      // Strictly allowSystemNodes: true executes cleanly
-      const trusted = createTestFlowEngine({ extraNodes: [systemNode] });
-      const worker = await trusted.engine.consumeJobs();
+      const harness = createTestFlowEngine({ extraNodes: [customNode] });
+      const worker = await harness.engine.consumeJobs();
       try {
-        const accepted = await trusted.engine.addJob({
+        const accepted = await harness.engine.addJob({
           userId: "u-sys",
-          flow: flowWithSystemNode,
-          allowSystemNodes: true,
+          flow: flowWithCustomNode,
         });
-        await trusted.queue.drain();
-        const view = await trusted.engine.getStatus({ userId: "u-sys", runId: accepted.runId });
+        await harness.queue.drain();
+        const view = await harness.engine.getStatus({ userId: "u-sys", runId: accepted.runId });
         assert.equal(view.status, "completed");
         assert.deepEqual(view.finalOutput, { n_sys: { audited: true, upstream: "public-step" } });
       } finally {
@@ -452,7 +426,6 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         description: {
           name: "test.produce",
           version: 1,
-          visibility: "public",
           displayName: "Produce Nested",
         },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
@@ -544,7 +517,6 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         description: {
           name: "test.capture",
           version: 1,
-          visibility: "public",
           displayName: "Capture Params",
         },
         paramsSchema: {
@@ -627,7 +599,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
       const executed = [];
       const tracker = makeOrderTrackingNode(executed);
       const emptyProducer = {
-        description: { name: "test.empty", version: 1, visibility: "public", displayName: "Empty" },
+        description: { name: "test.empty", version: 1, displayName: "Empty" },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
         async execute() {
           return { kind: "output", outputs: [[]] };
@@ -688,14 +660,31 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         }
       }
 
-      // Missing $json when direct upstream emits empty items
+      // Missing $json.text when upstream emits {} (alwaysOutputData: true on 0-item emitter);
+      // without alwaysOutputData, 0-item upstream cleanly skips downstream per n8n semantics.
       const harness = createTestFlowEngine({ extraNodes: [emptyProducer] });
       const worker = await harness.engine.consumeJobs();
       try {
-        const flow = {
+        const skippedFlow = {
           schemaVersion: 1,
           nodes: [
             { id: "n_empty", type: "test.empty", typeVersion: 1, params: {} },
+            { id: "n_read", type: "core.text", typeVersion: 1, params: { text: "{{ $json.text }}" } },
+          ],
+          connections: {
+            n_empty: { main: [[{ node: "n_read", type: "main", index: 0 }]] },
+          },
+        };
+        const { runId: skipRunId } = await harness.engine.addJob({ userId: "u-miss", flow: skippedFlow });
+        await harness.queue.drain();
+        const skipView = await harness.engine.getStatus({ userId: "u-miss", runId: skipRunId });
+        assert.equal(skipView.status, "completed");
+        assert.equal(skipView.nodeSummaries.n_read.status, "skipped");
+
+        const flow = {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n_empty", type: "test.empty", typeVersion: 1, alwaysOutputData: true, params: {} },
             { id: "n_read", type: "core.text", typeVersion: 1, params: { text: "{{ $json.text }}" } },
           ],
           connections: {
@@ -806,10 +795,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         { name: "stray }}", expr: "hello }} world", code: "EXPRESSION_SYNTAX_ERROR" },
         { name: "nested {{", expr: "{{ {{ $trigger.a }} }}", code: "EXPRESSION_SYNTAX_ERROR" },
         { name: "empty {{ }}", expr: "{{   }}", code: "EXPRESSION_SYNTAX_ERROR" },
-        { name: "bare $trigger", expr: "{{ $trigger }}", code: "EXPRESSION_SYNTAX_ERROR" },
-        { name: "bare $json", expr: "{{ $json }}", code: "EXPRESSION_SYNTAX_ERROR" },
         { name: "$node missing .json", expr: '{{ $node["n0"].text }}', code: "EXPRESSION_SYNTAX_ERROR" },
-        { name: "$node.json missing field", expr: '{{ $node["n0"].json }}', code: "EXPRESSION_SYNTAX_ERROR" },
         { name: "unquoted $node[n0]", expr: "{{ $node[n0].json.text }}", code: "EXPRESSION_SYNTAX_ERROR" },
         { name: "empty $node id", expr: '{{ $node[""].json.text }}', code: "EXPRESSION_SYNTAX_ERROR" },
         { name: "assignment operator", expr: "{{ $trigger.a = 1 }}", code: "EXPRESSION_SYNTAX_ERROR" },
@@ -860,6 +846,59 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         assertPortsUntouched(harness);
       }
 
+      // Bare roots ($json, $trigger, $node["id"].json) resolve objects, fail on missing root, and support ?? fallback
+      const bareHarness = createTestFlowEngine();
+      const bareRes = await bareHarness.engine.runFlow({
+        userId: "u-bare",
+        input: { a: 1 },
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n0", type: "core.set", typeVersion: 1, params: { mode: "raw", jsonOutput: { b: 2 } } },
+            { id: "opt", type: "core.filter", typeVersion: 1, params: { conditions: [{ leftValue: 1, operator: "equals", rightValue: 2 }] } },
+            {
+              id: "out",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                assignments: [
+                  { name: "fromJson", value: "{{ $json }}" },
+                  { name: "fromTrig", value: "{{ $trigger }}" },
+                  { name: "fromNode", value: '{{ $node["n0"].json }}' },
+                  { name: "fallback", value: '{{ $node["opt"].json ?? $json }}' },
+                ],
+              },
+            },
+          ],
+          connections: {
+            n0: { main: [[{ node: "opt", type: "main", index: 0 }, { node: "out", type: "main", index: 0 }]] },
+          },
+        },
+      });
+      assert.equal(bareRes.status, "completed");
+      assert.deepEqual(bareRes.finalOutput.out, {
+        fromJson: { b: 2 },
+        fromTrig: { a: 1 },
+        fromNode: { b: 2 },
+        fallback: { b: 2 },
+      });
+
+      const missingRoot = await bareHarness.engine.runFlow({
+        userId: "u-bare",
+        input: {},
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "opt", type: "core.filter", typeVersion: 1, params: { conditions: [{ leftValue: 1, operator: "equals", rightValue: 2 }] } },
+            { id: "n1", type: "core.set", typeVersion: 1, params: { mode: "raw", jsonOutput: '{{ $node["opt"].json }}' } },
+          ],
+          connections: {},
+        },
+      });
+      assert.equal(missingRoot.status, "failed");
+      assert.equal(missingRoot.errorSummary.code, "EXPRESSION_VALUE_MISSING");
+
       // Verify exact 2048-byte expression and large literal template with short expression are accepted
       const exactFieldLen = 2048 - "{{ $trigger. }}".length;
       const exactField = "x".repeat(exactFieldLen);
@@ -896,7 +935,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
       const executed = [];
       const tracker = makeOrderTrackingNode(executed);
       const byteCounterNode = {
-        description: { name: "test.bytes", version: 1, visibility: "public", displayName: "Byte Counter" },
+        description: { name: "test.bytes", version: 1, displayName: "Byte Counter" },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
         async execute(ctx) {
           const text = ctx.params.text;
@@ -931,7 +970,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         assert.equal(okView.status, "completed");
         assert.deepEqual(okView.finalOutput, { n_count: { bytes: 65_536, chars: 32_768 } });
 
-        // 2. 65,540 UTF-8 bytes via multi-byte emoji mixed template (JS string .length is only 32,770 < 65,536!) -> fails
+        // 2. 65,540 UTF-8 bytes via multi-byte emoji mixed template fails fail-fast in expressionResolver (H9)
         executed.length = 0;
         const halfEmoji = "😀".repeat(8_192); // 32,768 bytes each
         const overEmojiRun = await harness.engine.addJob({
@@ -951,12 +990,28 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         await harness.queue.drain();
         const overEmojiView = await harness.engine.getStatus({ userId: "u-utf8", runId: overEmojiRun.runId });
         assert.equal(overEmojiView.status, "failed");
-        assert.equal(overEmojiView.errorSummary.code, "FLOW_TEXT_LIMIT_EXCEEDED");
+        assert.equal(overEmojiView.errorSummary.code, "EXPRESSION_LIMIT_EXCEEDED");
         assert.equal(overEmojiView.errorSummary.kind, "permanent");
         assert.equal(overEmojiView.errorSummary.nodeId, "n_over");
-        assert.deepEqual(executed, [], "Downstream node must not execute after core.text 64 KB overflow");
+        assert.deepEqual(executed, [], "Downstream node must not execute after mixed-template 64 KB overflow");
 
-        // 3. 65,537 ASCII bytes via standalone expression -> fails
+        // 3. 65,540 multi-byte UTF-8 bytes via standalone expression hits core.text's 64 KB byte cap
+        const overStandaloneEmoji = await harness.engine.addJob({
+          userId: "u-utf8",
+          input: { payload: "😀".repeat(16_385) },
+          flow: {
+            schemaVersion: 1,
+            nodes: [{ id: "n_emoji_standalone", type: "core.text", typeVersion: 1, params: { text: "{{ $trigger.payload }}" } }],
+            connections: {},
+          },
+        });
+        await harness.queue.drain();
+        const overStandaloneView = await harness.engine.getStatus({ userId: "u-utf8", runId: overStandaloneEmoji.runId });
+        assert.equal(overStandaloneView.status, "failed");
+        assert.equal(overStandaloneView.errorSummary.code, "FLOW_TEXT_LIMIT_EXCEEDED");
+        assert.equal(overStandaloneView.errorSummary.nodeId, "n_emoji_standalone");
+
+        // 4. 65,537 ASCII bytes via standalone expression -> fails
         const overAsciiRun = await harness.engine.addJob({
           userId: "u-utf8",
           input: { payload: "a".repeat(65_537) },
@@ -971,6 +1026,40 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         assert.equal(overAsciiView.status, "failed");
         assert.equal(overAsciiView.errorSummary.code, "FLOW_TEXT_LIMIT_EXCEEDED");
         assert.equal(overAsciiView.errorSummary.nodeId, "n_ascii");
+
+        // 5. H9: Repeated interpolation (5x 40 KB) and >128 template segments both fail EXPRESSION_LIMIT_EXCEEDED
+        const ampRes = await harness.engine.runFlow({
+          userId: "u-utf8",
+          input: { s: "x".repeat(40_000) },
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_amp",
+                type: "core.text",
+                typeVersion: 1,
+                params: { text: "{{ $trigger.s }}{{ $trigger.s }}{{ $trigger.s }}{{ $trigger.s }}{{ $trigger.s }}" },
+              },
+            ],
+            connections: {},
+          },
+        });
+        assert.equal(ampRes.status, "failed");
+        assert.equal(ampRes.errorSummary.code, "EXPRESSION_LIMIT_EXCEEDED");
+        assert.equal(ampRes.errorSummary.nodeId, "n_amp");
+
+        const tooManySegmentsTemplate = "{{ $trigger.a }} ".repeat(70); // 140 segments > MAX_TEMPLATE_SEGMENTS (128)
+        await assert.rejects(
+          () =>
+            harness.engine.validateFlow({
+              flow: {
+                schemaVersion: 1,
+                nodes: [{ id: "n_segs", type: "core.text", typeVersion: 1, params: { text: tooManySegmentsTemplate } }],
+                connections: {},
+              },
+            }),
+          (err) => err instanceof FlowValidationError && err.code === "EXPRESSION_LIMIT_EXCEEDED"
+        );
       } finally {
         await worker.stop();
       }

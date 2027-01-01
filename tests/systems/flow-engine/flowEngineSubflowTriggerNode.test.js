@@ -29,7 +29,6 @@ describe("System 7: Flow Engine — core.subflow_trigger@1 (n8n Execute Sub-work
 
     assert.ok(trigger, "core.subflow_trigger must be exposed in public listNodeTypes()");
     assert.equal(trigger.version, 1);
-    assert.equal(trigger.visibility, "public");
     assert.equal(trigger.layer, "base");
     assert.equal(trigger.displayName, "When Executed by Another Workflow");
     assert.deepEqual(trigger.inputs, []);
@@ -628,14 +627,12 @@ describe("System 7: Flow Engine — core.subflow_trigger@1 (n8n Execute Sub-work
 
     const validation = await engine.validateFlow({
       flow: flowWithLateTrigger,
-      allowSystemNodes: true,
     });
     assert.equal(validation.nodeOrder[0], "in_trigger", "Trigger must execute first regardless of declaration order");
 
     // Invalid input aborts at in_trigger BEFORE early_declared_saver can run!
     const failed = await engine.runFlow({
       userId: "u-alice",
-      allowSystemNodes: true,
       flow: flowWithLateTrigger,
       input: { projectId: "proj-1" }, // missing required url
     });
@@ -646,7 +643,6 @@ describe("System 7: Flow Engine — core.subflow_trigger@1 (n8n Execute Sub-work
     // Valid input populates defaults in $trigger and strips undeclaredExtra from $trigger
     const ok = await engine.runFlow({
       userId: "u-alice",
-      allowSystemNodes: true,
       flow: flowWithLateTrigger,
       input: {
         projectId: "proj-1",
@@ -778,5 +774,49 @@ describe("System 7: Flow Engine — core.subflow_trigger@1 (n8n Execute Sub-work
     assert.equal(badProtoRun.status, "failed");
     assert.equal(badProtoRun.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
     assert.equal(({}).polluted, undefined);
+  });
+
+  it("preserves original $trigger when core.subflow_trigger@1 recovers under onError: continueRegularOutput (M2)", async () => {
+    const { engine } = createTestFlowEngine();
+    const res = await engine.runFlow({
+      userId: "u-m2",
+      input: { originTag: "kept-trigger-value" },
+      flow: {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: "in_trigger",
+            type: "core.subflow_trigger",
+            typeVersion: 1,
+            onError: "continueRegularOutput",
+            params: {
+              inputSource: "workflowInputs",
+              workflowInputs: [{ name: "requiredField", type: "string", required: true }],
+            },
+          },
+          {
+            id: "inspect",
+            type: "core.set",
+            typeVersion: 1,
+            params: {
+              mode: "manual",
+              assignments: [
+                { name: "errCode", value: "{{ $json.error.code }}" },
+                { name: "triggerStillIntact", value: "{{ $trigger.originTag }}" },
+              ],
+            },
+          },
+        ],
+        connections: {
+          in_trigger: { main: [[{ node: "inspect", type: "main", index: 0 }]] },
+        },
+      },
+    });
+
+    assert.equal(res.status, "completed");
+    assert.deepEqual(res.finalOutput.inspect, {
+      errCode: "FLOW_SUBFLOW_INPUT_INVALID",
+      triggerStillIntact: "kept-trigger-value",
+    });
   });
 });

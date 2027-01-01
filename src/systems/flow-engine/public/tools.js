@@ -10,7 +10,6 @@
 import {
   FlowEngineError,
   FlowValidationError,
-  FlowForbiddenNodeError,
   FlowNotFoundError,
   FlowExecutionError,
   FlowTimeoutError,
@@ -54,6 +53,7 @@ export function createFlowEngineSystem(config = {}) {
     flowLoader = undefined,
     clock = SYSTEM_CLOCK,
     extraNodes = [],
+    finishRetryDelaysMs = undefined,
     bindDefault = false,
   } = config || {};
 
@@ -79,7 +79,10 @@ export function createFlowEngineSystem(config = {}) {
   const resolvedActiveRuns = activeRuns === undefined ? new RedisActiveRunsAdapter() : activeRuns;
   const resolvedHistory = history === undefined ? new SupabaseFlowRunRepository() : history;
   const resolvedFlowStore = flowStore === undefined ? new SupabaseFlowStoreRepository() : flowStore;
-  const runHistoryService = new RunHistoryService({ repository: resolvedHistory });
+  const runHistoryService = new RunHistoryService({
+    repository: resolvedHistory,
+    ...(finishRetryDelaysMs !== undefined ? { finishRetryDelaysMs } : {}),
+  });
   const flowStoreService = new FlowStoreService({
     repository: resolvedFlowStore,
     registry,
@@ -91,7 +94,7 @@ export function createFlowEngineSystem(config = {}) {
       : resolvedFlowStore
         ? (args) => flowStoreService.loadFlowForExecution(args)
         : null;
-  let worker = null;
+  const activeRunControllers = new Map();
   const manager = new FlowManagerService({
     registry,
     queue: resolvedQueue,
@@ -100,20 +103,22 @@ export function createFlowEngineSystem(config = {}) {
     models,
     workspace,
     flowLoader: resolvedFlowLoader,
-    onCancelRun: (runId) => worker?.abortRun?.(runId),
+    activeRunControllers,
     clock,
   });
   const sweeper = new StuckRunSweeperService({
     runHistoryService,
     activeRuns: resolvedActiveRuns,
+    queue: resolvedQueue,
     clock,
   });
-  worker = createFlowWorkerController({
+  const worker = createFlowWorkerController({
     queue: resolvedQueue,
     activeRuns: resolvedActiveRuns,
     runHistoryService,
     sweeper,
     executeFlow: (args) => manager.runFlow(args),
+    activeRunControllers,
     clock,
   });
 
@@ -205,7 +210,6 @@ export async function deleteFlow(args) {
 export {
   FlowEngineError,
   FlowValidationError,
-  FlowForbiddenNodeError,
   FlowNotFoundError,
   FlowExecutionError,
   FlowTimeoutError,

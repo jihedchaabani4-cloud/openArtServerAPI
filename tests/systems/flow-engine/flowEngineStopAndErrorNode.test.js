@@ -19,7 +19,6 @@ describe("System 7: Flow Engine — core.stop_and_error@1 Stop and Error Base No
 
       assert.ok(stopNode, "core.stop_and_error must be registered in public node catalog");
       assert.equal(stopNode.version, 1);
-      assert.equal(stopNode.visibility, "public");
       assert.equal(stopNode.layer, "base");
       assert.equal(stopNode.displayName, "Stop and Error");
       assert.equal(stopNode.category, "core");

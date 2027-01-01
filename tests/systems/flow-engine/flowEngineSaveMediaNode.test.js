@@ -9,7 +9,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { FlowForbiddenNodeError } from "#flow-engine/tools";
 import { createWorkspaceSystem, saveMedia } from "#workspace/tools";
 import { getCatalog, getModelSchema, validateModelInputs } from "#models/tools";
 import { createTestFlowEngine, createFakeWorkspacePort } from "../../helpers/flowEngineFakes.js";
@@ -30,19 +29,16 @@ function makeSaveFlow(params, nodeId = "n_save") {
   };
 }
 
-describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", () => {
-  describe("1. Node catalog & system visibility gate", () => {
-    it("hides workspace.save_media from default listNodeTypes() and exposes it with includeSystem: true", async () => {
+describe("System 7: Flow Engine — workspace.save_media@1 Base Node", () => {
+  describe("1. Node catalog & direct open access", () => {
+    it("exposes workspace.save_media directly in listNodeTypes() without any gating flag", async () => {
       const { engine } = createTestFlowEngine();
 
-      const publicNodes = await engine.listNodeTypes();
-      assert.equal(publicNodes.some((n) => n.name === "workspace.save_media"), false);
-
-      const allNodes = await engine.listNodeTypes({ includeSystem: true });
+      const allNodes = await engine.listNodeTypes();
       const saveNode = allNodes.find((n) => n.name === "workspace.save_media");
-      assert.ok(saveNode, "workspace.save_media must be registered when includeSystem is true");
+      assert.ok(saveNode, "workspace.save_media must be registered directly in listNodeTypes()");
       assert.equal(saveNode.version, 1);
-      assert.equal(saveNode.visibility, "system");
+      assert.equal(saveNode.visibility, undefined);
       assert.equal(saveNode.layer, "base");
       assert.equal(saveNode.category, "workspace");
       assert.deepEqual(
@@ -55,25 +51,20 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
       assert.equal(saveNode.properties[3].required, false);
     });
 
-    it("rejects workspace.save_media unless allowSystemNodes is true", async () => {
-      const { engine } = createTestFlowEngine();
+    it("validates and executes workspace.save_media directly without allowSystemNodes", async () => {
+      const workspace = createFakeWorkspacePort();
+      const { engine } = createTestFlowEngine({ workspace });
       const flow = makeSaveFlow({
         url: "https://provider.cdn/img.png",
         projectId: "proj-1",
       });
 
-      await assert.rejects(
-        () => engine.validateFlow({ flow }),
-        (err) => err instanceof FlowForbiddenNodeError && err.statusCode === 403
-      );
-
-      await assert.rejects(
-        () => engine.runFlow({ userId: "u-1", flow }),
-        (err) => err instanceof FlowForbiddenNodeError && err.statusCode === 403
-      );
-
-      const validated = await engine.validateFlow({ flow, allowSystemNodes: true });
+      const validated = await engine.validateFlow({ flow });
       assert.equal(validated.valid, true);
+
+      const res = await engine.runFlow({ userId: "u-1", flow });
+      assert.equal(res.status, "completed");
+      assert.equal(workspace.calls.length, 1);
     });
   });
 
@@ -84,7 +75,6 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
 
       const res = await engine.runFlow({
         userId: "u-create",
-        allowSystemNodes: true,
         flow: makeSaveFlow({
           url: "https://provider.cdn/generated/cat.png",
           projectId: "proj-42",
@@ -120,7 +110,6 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
       ]) {
         const res = await engine.runFlow({
           userId: "u-no-proj",
-          allowSystemNodes: true,
           flow: makeSaveFlow(badParams),
         });
         assert.equal(res.status, "failed");
@@ -138,7 +127,6 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
 
       const resMinimal = await engine.runFlow({
         userId: "u-upd",
-        allowSystemNodes: true,
         flow: makeSaveFlow({
           url: "https://provider.cdn/v2.png",
           mediaId: "media-existing-1",
@@ -153,7 +141,6 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
 
       const resWithIgnored = await engine.runFlow({
         userId: "u-upd",
-        allowSystemNodes: true,
         flow: makeSaveFlow({
           url: "https://provider.cdn/v3.png",
           mediaId: "media-existing-2",
@@ -187,7 +174,6 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
       ]) {
         const res = await engine.runFlow({
           userId: "u-ssrf",
-          allowSystemNodes: true,
           flow: makeSaveFlow({ url: badUrl, projectId: "proj-1" }),
         });
         assert.equal(res.status, "failed", `URL "${badUrl}" must be rejected`);
@@ -196,7 +182,6 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
 
       // Missing userId fails closed
       const noUser = await engine.runFlow({
-        allowSystemNodes: true,
         flow: makeSaveFlow({ url: "https://cdn.example.com/ok.png", projectId: "proj-1" }),
       });
       assert.equal(noUser.status, "failed");
@@ -208,7 +193,6 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
       const { engine: noPortEngine } = createTestFlowEngine({ workspace: null });
       const noPort = await noPortEngine.runFlow({
         userId: "u-1",
-        allowSystemNodes: true,
         flow: makeSaveFlow({ url: "https://cdn.example.com/ok.png", projectId: "proj-1" }),
       });
       assert.equal(noPort.status, "failed");
@@ -260,7 +244,6 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
 
       const res = await engine.runFlow({
         userId: "u-pipe",
-        allowSystemNodes: true,
         input: { projectId: "proj-9", folderId: "folder-3" },
         flow: pipeline,
       });
@@ -287,7 +270,6 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
 
       const foreignRes = await errEngine.runFlow({
         userId: "u-1",
-        allowSystemNodes: true,
         flow: makeSaveFlow({ url: "https://cdn.example.com/a.png", projectId: "foreign-proj" }),
       });
       assert.equal(foreignRes.status, "failed");
@@ -296,7 +278,6 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
 
       const transientRes = await errEngine.runFlow({
         userId: "u-1",
-        allowSystemNodes: true,
         flow: makeSaveFlow({ url: "https://cdn.example.com/a.png", projectId: "proj-ok" }),
       });
       assert.equal(transientRes.status, "failed");
@@ -394,7 +375,6 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
 
       const res = await engine.runFlow({
         userId: ids.aliceId,
-        allowSystemNodes: true,
         flow: makeSaveFlow({
           url: "https://provider.cdn/fresh-render.png",
           projectId: ids.aliceProjectId,
@@ -429,7 +409,6 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
       // Foreign project must fail closed (404)
       const foreignProj = await engine.runFlow({
         userId: ids.aliceId,
-        allowSystemNodes: true,
         flow: makeSaveFlow({
           url: "https://provider.cdn/a.png",
           projectId: ids.bobProjectId,
@@ -441,7 +420,6 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
       // Folder from another project must fail closed
       const wrongFolder = await engine.runFlow({
         userId: ids.aliceId,
-        allowSystemNodes: true,
         flow: makeSaveFlow({
           url: "https://provider.cdn/a.png",
           projectId: ids.aliceProjectId,
@@ -500,7 +478,6 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
 
         const res = await engine.runFlow({
           userId: ids.aliceId,
-          allowSystemNodes: true,
           flow: makeSaveFlow({
             url: `https://provider.cdn/replacement-${initialStatus}.png`,
             mediaId,
@@ -541,7 +518,6 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
 
       const foreignUpdate = await engine.runFlow({
         userId: ids.aliceId,
-        allowSystemNodes: true,
         flow: makeSaveFlow({
           url: "https://provider.cdn/hijack.png",
           mediaId: bobMediaId,
@@ -554,7 +530,6 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
       // Security: passing an assetId as mediaId must fail closed (404)
       const assetIdAsMedia = await engine.runFlow({
         userId: ids.aliceId,
-        allowSystemNodes: true,
         flow: makeSaveFlow({
           url: "https://provider.cdn/wrong-id.png",
           mediaId: assetId,
@@ -569,7 +544,6 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
 
       const res = await engine.runFlow({
         userId: ids.aliceId,
-        allowSystemNodes: true,
         flow: makeSaveFlow({
           url: "https://provider.cdn/will-fail-upload.png",
           projectId: ids.aliceProjectId,
@@ -582,6 +556,44 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
       const [createdRow] = fake.tables.media.values();
       assert.equal(createdRow.status, "failed");
       assert.match(createdRow.error_message, /Upstream storage timeout/i);
+    });
+
+    it("blocks IPv6 6to4, Teredo, documentation, site-local, discard, and zero-prefix SSRF URLs while allowing public IPv6 (M8)", async () => {
+      const workspace = createFakeWorkspacePort();
+      const { engine } = createTestFlowEngine({ workspace });
+
+      const blockedUrls = [
+        "http://[2002:7f00:1::1]/a.png",
+        "http://[2001::1]/a.png",
+        "http://[2001:0:4136:e378::1]/a.png",
+        "http://[2001:2::1]/a.png",
+        "http://[2001:10::1]/a.png",
+        "http://[2001:db8::1]/a.png",
+        "http://[fec0::1]/a.png",
+        "http://[fe00::1]/a.png",
+        "http://[100:0:0:1::1]/a.png",
+        "http://[0:0:0:0:0:ffff:7f00:1]/a.png",
+        "http://[::ffff:0:0:127.0.0.1]/a.png",
+        "http://[::1:2:3]/a.png",
+      ];
+
+      for (const badUrl of blockedUrls) {
+        const res = await engine.runFlow({
+          userId: "u-ipv6",
+          flow: makeSaveFlow({ url: badUrl, projectId: "proj-1" }),
+        });
+        assert.equal(res.status, "failed", `Expected SSRF block for ${badUrl}`);
+        assert.equal(res.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+      }
+      assert.equal(workspace.calls.length, 0);
+
+      // Real public IPv6 address remains allowed
+      const publicIpv6Res = await engine.runFlow({
+        userId: "u-ipv6",
+        flow: makeSaveFlow({ url: "https://[2001:4860:4860::8888]/img.png", projectId: "proj-1" }),
+      });
+      assert.equal(publicIpv6Res.status, "completed");
+      assert.equal(workspace.calls.length, 1);
     });
   });
 });

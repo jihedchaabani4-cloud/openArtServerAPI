@@ -7,7 +7,12 @@
  *   - `inputSource: "jsonExample"` ("Define using JSON example": infers top-level field names & types)
  */
 import { z } from "#shared";
-import { FORBIDDEN_PROTOTYPE_KEYS } from "./flowSchema.js";
+import {
+  FORBIDDEN_PROTOTYPE_KEYS,
+  findForbiddenKeyOrDepth,
+  isPlainObject,
+  setOwnProp,
+} from "./objectUtils.js";
 import { FlowValidationError } from "../errors.js";
 
 export const SUBFLOW_TRIGGER_NODE_TYPE = "core.subflow_trigger";
@@ -29,58 +34,6 @@ export const MAX_FIELD_NAME_LENGTH = 64;
 export const MAX_FIELD_DESCRIPTION_LENGTH = 300;
 export const MAX_JSON_EXAMPLE_BYTES = 32 * 1024;
 export const MAX_SUBFLOW_CONTRACT_DEPTH = 6;
-
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function setOwnProp(target, key, value) {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
-
-function checkForbiddenKeysOrDepth(value, depth = 0, seen = new Set()) {
-  if (depth > MAX_SUBFLOW_CONTRACT_DEPTH) {
-    return `exceeds maximum nesting depth of ${MAX_SUBFLOW_CONTRACT_DEPTH}`;
-  }
-  if (value === null || typeof value !== "object") {
-    return null;
-  }
-  if (seen.has(value)) {
-    return "contains a circular reference";
-  }
-  seen.add(value);
-  try {
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        const err = checkForbiddenKeysOrDepth(item, depth + 1, seen);
-        if (err) return err;
-      }
-      return null;
-    }
-    if (!isPlainObject(value)) {
-      return "must contain only plain JSON objects and primitives";
-    }
-    for (const key of Object.getOwnPropertyNames(value)) {
-      if (FORBIDDEN_PROTOTYPE_KEYS.has(key)) {
-        return `contains forbidden prototype key "${key}"`;
-      }
-      const err = checkForbiddenKeysOrDepth(value[key], depth + 1, seen);
-      if (err) return err;
-    }
-    return null;
-  } finally {
-    seen.delete(value);
-  }
-}
 
 export function matchesSubflowFieldType(value, type) {
   switch (type) {
@@ -144,7 +97,10 @@ function parseJsonExampleObject(raw) {
     return { ok: false, message: "jsonExample must be a plain JSON object" };
   }
 
-  const safetyErr = checkForbiddenKeysOrDepth(candidate);
+  const safetyErr = findForbiddenKeyOrDepth(candidate, {
+    maxDepth: MAX_SUBFLOW_CONTRACT_DEPTH,
+    plainOnly: true,
+  });
   if (safetyErr) {
     return { ok: false, message: `jsonExample ${safetyErr}` };
   }
@@ -189,7 +145,10 @@ const SubflowInputFieldSchema = z
   .strict()
   .superRefine((field, ctx) => {
     if (field.default !== undefined) {
-      const safetyErr = checkForbiddenKeysOrDepth(field.default);
+      const safetyErr = findForbiddenKeyOrDepth(field.default, {
+        maxDepth: MAX_SUBFLOW_CONTRACT_DEPTH,
+        plainOnly: true,
+      });
       if (safetyErr) {
         ctx.addIssue({
           code: "custom",

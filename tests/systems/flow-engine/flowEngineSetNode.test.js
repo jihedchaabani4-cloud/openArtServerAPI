@@ -18,7 +18,6 @@ describe("System 7: Flow Engine — core.set@1 Edit Fields (Set) Base Node", () 
 
       assert.ok(setNode, "core.set must be registered in public node catalog");
       assert.equal(setNode.version, 1);
-      assert.equal(setNode.visibility, "public");
       assert.equal(setNode.layer, "base");
       assert.equal(setNode.category, "core");
       assert.deepEqual(
@@ -400,14 +399,15 @@ describe("System 7: Flow Engine — core.set@1 Edit Fields (Set) Base Node", () 
   describe("5. Multi-item transformation, raw JSON strings, Date preservation, and top-level __proto__ security", () => {
     it("transforms every item in a multi-item input list instead of dropping items 1..N-1", async () => {
       const emitListNode = {
-        description: { name: "test.emit_list", version: 1, visibility: "public", displayName: "Emit List" },
+        description: { name: "test.emit_list", version: 1, displayName: "Emit List" },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v }) },
         async execute(ctx) {
           return { kind: "output", outputs: [(ctx.params.items || []).map((json) => ({ json }))] };
         },
       };
       const collectAllNode = {
-        description: { name: "test.collect_all", version: 1, visibility: "public", displayName: "Collect All" },
+        executionMode: "batch",
+        description: { name: "test.collect_all", version: 1, displayName: "Collect All" },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v }) },
         async execute(ctx) {
           return { kind: "output", outputs: [[{ json: { items: ctx.getInputItems().map((it) => it.json) } }]] };
@@ -636,6 +636,145 @@ describe("System 7: Flow Engine — core.set@1 Edit Fields (Set) Base Node", () 
       });
       assert.equal(hugeAssignRes.status, "failed");
       assert.equal(hugeAssignRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+    });
+
+    it("rejects expanded 7-key prototype blocklist (__defineGetter__, __lookupGetter__, __defineSetter__, __lookupSetter__) in manual paths, raw JSON, and values", async () => {
+      const { engine } = createTestFlowEngine();
+      const getterSetterKeys = [
+        "__defineGetter__",
+        "__lookupGetter__",
+        "__defineSetter__",
+        "__lookupSetter__",
+      ];
+
+      for (const badKey of getterSetterKeys) {
+        // 1. Manual dot-notation path
+        const dotRes = await engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_set",
+                type: "core.set",
+                typeVersion: 1,
+                params: {
+                  mode: "manual",
+                  assignments: [{ name: `safe.${badKey}`, value: 1 }],
+                },
+              },
+            ],
+            connections: {},
+          },
+          input: {},
+        });
+        assert.equal(dotRes.status, "failed", `manual dot path ${badKey} must fail`);
+        assert.equal(dotRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+
+        // 2. Manual with dotNotation disabled
+        const literalRes = await engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_set",
+                type: "core.set",
+                typeVersion: 1,
+                params: {
+                  mode: "manual",
+                  options: { dotNotation: false },
+                  assignments: [{ name: badKey, value: 1 }],
+                },
+              },
+            ],
+            connections: {},
+          },
+          input: {},
+        });
+        assert.equal(literalRes.status, "failed", `manual literal ${badKey} must fail`);
+        assert.equal(literalRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+
+        // 3. Raw mode JSON string
+        const rawRes = await engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_set",
+                type: "core.set",
+                typeVersion: 1,
+                params: {
+                  mode: "raw",
+                  jsonOutput: "{{ $trigger.raw }}",
+                },
+              },
+            ],
+            connections: {},
+          },
+          input: { raw: JSON.stringify({ [badKey]: { bad: true } }) },
+        });
+        assert.equal(rawRes.status, "failed", `raw JSON ${badKey} must fail`);
+        assert.equal(rawRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+
+        // 4. Manual assignment value containing forbidden prototype key
+        const valObj = {};
+        Object.defineProperty(valObj, badKey, {
+          value: 1,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+        const assignValRes = await engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_set",
+                type: "core.set",
+                typeVersion: 1,
+                params: {
+                  mode: "manual",
+                  assignments: [{ name: "ok", value: valObj }],
+                },
+              },
+            ],
+            connections: {},
+          },
+          input: {},
+        });
+        assert.equal(assignValRes.status, "failed", `manual assignment value ${badKey} must fail`);
+        assert.equal(assignValRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+
+        // 5. includeOtherFields: true strips forbidden incoming top-level keys without copying them
+        const incomingWithBadKey = { keep: "yes" };
+        Object.defineProperty(incomingWithBadKey, badKey, {
+          value: "evil",
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+        const incOtherRes = await engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_set",
+                type: "core.set",
+                typeVersion: 1,
+                params: {
+                  mode: "manual",
+                  includeOtherFields: true,
+                  assignments: [{ name: "added", value: 1 }],
+                },
+              },
+            ],
+            connections: {},
+          },
+          input: incomingWithBadKey,
+        });
+        assert.equal(incOtherRes.status, "completed");
+        assert.deepEqual(incOtherRes.finalOutput.n_set, { keep: "yes", added: 1 });
+        assert.equal(Object.prototype.hasOwnProperty.call(incOtherRes.finalOutput.n_set, badKey), false);
+      }
     });
   });
 });

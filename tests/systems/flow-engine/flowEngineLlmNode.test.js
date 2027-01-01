@@ -320,7 +320,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       };
 
       const downstreamProbe = {
-        description: { name: "test.probe", version: 1, visibility: "public", displayName: "Probe" },
+        description: { name: "test.probe", version: 1, displayName: "Probe" },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
         async execute() {
           downstreamExecuted += 1;
@@ -407,7 +407,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         models,
         extraNodes: [
           {
-            description: { name: "test.advance", version: 1, visibility: "public", displayName: "Advance Clock" },
+            description: { name: "test.advance", version: 1, displayName: "Advance Clock" },
             paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
             async execute() {
               if (advanceMs > 0) clock.advanceBy(advanceMs);
@@ -545,7 +545,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
           },
         };
         const probe = {
-          description: { name: "test.after", version: 1, visibility: "public", displayName: "After" },
+          description: { name: "test.after", version: 1, displayName: "After" },
           paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
           async execute() {
             downstreamCalls += 1;
@@ -602,18 +602,22 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         {
           name: "HTTP 400 bad request",
           makeError: () => Object.assign(new Error("Invalid argument"), { statusCode: 400 }),
+          expectedCode: "FLOW_MODEL_PARAMS_INVALID",
         },
         {
           name: "HTTP 401 unauthorized",
           makeError: () => Object.assign(new Error("Invalid API key"), { statusCode: 401 }),
+          expectedCode: "FLOW_EXECUTION_ERROR",
         },
         {
           name: "HTTP 403 forbidden",
           makeError: () => Object.assign(new Error("Model access denied"), { statusCode: 403 }),
+          expectedCode: "FLOW_EXECUTION_ERROR",
         },
         {
           name: "HTTP 404 model not found",
           makeError: () => Object.assign(new Error("Model not found"), { statusCode: 404 }),
+          expectedCode: "FLOW_MODEL_NOT_FOUND",
         },
         {
           name: "HTTP 422 provider safety refusal",
@@ -623,10 +627,12 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
               statusCode: 422,
               retryable: false,
             }),
+          expectedCode: "FLOW_EXECUTION_ERROR",
         },
         {
           name: "plain safety refusal without statusCode",
           makeError: () => new Error("Safety refusal: response blocked"),
+          expectedCode: "FLOW_EXECUTION_ERROR",
         },
         {
           name: "explicit retryable: false on 503 quota exhaustion",
@@ -636,6 +642,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
               statusCode: 503,
               retryable: false,
             }),
+          expectedCode: "FLOW_EXECUTION_ERROR",
         },
       ];
 
@@ -649,7 +656,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
           },
         };
         const probe = {
-          description: { name: "test.after", version: 1, visibility: "public", displayName: "After" },
+          description: { name: "test.after", version: 1, displayName: "After" },
           paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
           async execute() {
             downstreamCalls += 1;
@@ -682,7 +689,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
           assert.equal(view.status, "failed", `Expected failed run for ${tc.name}`);
           assert.equal(view.finalOutput, null);
           assert.equal(view.errorSummary.kind, "permanent", `Expected permanent kind for ${tc.name}`);
-          assert.equal(view.errorSummary.code, "FLOW_EXECUTION_ERROR");
+          assert.equal(view.errorSummary.code, tc.expectedCode);
           assert.equal(view.errorSummary.nodeId, "n_llm");
           assert.equal(view.nodeSummaries.n_llm.status, "failed");
           assert.equal(view.nodeSummaries.n_down.status, "skipped");
@@ -814,9 +821,9 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
   });
 
   describe("5. Node Catalog (listNodeTypes) & Dynamic LLM Model Selection via #models/tools", () => {
-    it("listNodeTypes exposes ai.llm with exactly 3 params (model, systemPrompt, prompt) and populates model.options dynamically from #models/tools getCatalog", async () => {
-      const secretSystemNode = {
-        description: { name: "sys.internal", version: 1, visibility: "system", displayName: "Internal" },
+    it("listNodeTypes exposes all registered nodes including ai.llm with 3 params and populates model.options dynamically from #models/tools getCatalog", async () => {
+      const extraNode = {
+        description: { name: "custom.helper", version: 1, displayName: "Custom Helper" },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
         async execute() {
           return { kind: "output", outputs: [[{ json: { ok: true } }]] };
@@ -825,18 +832,20 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
 
       const { engine } = createTestFlowEngine({
         models: { getCatalog, validateModelInputs, runModel },
-        extraNodes: [secretSystemNode],
+        extraNodes: [extraNode],
       });
 
-      const publicNodes = await engine.listNodeTypes();
-      assert.equal(publicNodes.some((n) => n.name === "sys.internal"), false, "System nodes must stay hidden by default");
+      const allNodes = await engine.listNodeTypes();
+      assert.equal(allNodes.some((n) => n.name === "custom.helper"), true, "All registered nodes must be exposed directly");
+      assert.equal(allNodes.some((n) => n.name === "workspace.resolve_media"), true);
+      assert.equal(allNodes.some((n) => n.name === "workspace.save_media"), true);
 
-      const llmDesc = publicNodes.find((n) => n.name === "ai.llm");
-      assert.ok(llmDesc, "ai.llm must be listed in public node catalog");
+      const llmDesc = allNodes.find((n) => n.name === "ai.llm");
+      assert.ok(llmDesc, "ai.llm must be listed in node catalog");
       assert.deepEqual(
         llmDesc.properties.map((p) => p.key),
-        ["model", "systemPrompt", "prompt"],
-        "ai.llm must expose exactly the 3 focused params: model, systemPrompt, prompt"
+        ["model", "systemPrompt", "prompt", "jsonMode", "temperature"],
+        "ai.llm must expose model, systemPrompt, prompt, jsonMode, temperature"
       );
 
       const modelProp = llmDesc.properties[0];
@@ -850,10 +859,6 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       assert.ok(modelProp.options.some((o) => o.value === "gemini_2_0_flash"));
       // Must NOT leak non-LLM models into ai.llm options
       assert.equal(modelProp.options.some((o) => o.value === "kling_3_0_pro"), false);
-
-      // includeSystem: true reveals system nodes
-      const allNodes = await engine.listNodeTypes({ includeSystem: true });
-      assert.equal(allNodes.some((n) => n.name === "sys.internal"), true);
     });
 
     it("executes any model chosen from listNodeTypes() options via #models/tools runModel (static or expression)", async () => {
@@ -976,6 +981,246 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       } finally {
         await worker.stop();
       }
+    });
+
+    it("classifies BillingContextMissingError and configuration errors as permanent with 0 retries under retryOnFail (M1)", async () => {
+      let calls = 0;
+      const errors = [
+        Object.assign(new Error("userId is required for charged operations"), {
+          name: "BillingContextMissingError",
+          code: "BILLING_CONTEXT_MISSING",
+          statusCode: 500,
+        }),
+        Object.assign(new Error("Provider API key missing"), {
+          name: "ModelsConfigurationError",
+          code: "CONFIGURATION_ERROR",
+          category: "CONFIGURATION",
+          statusCode: 500,
+        }),
+      ];
+
+      for (const upstreamErr of errors) {
+        calls = 0;
+        const { engine } = createTestFlowEngine({
+          models: {
+            getCatalog,
+            validateModelInputs,
+            async runModel() {
+              calls += 1;
+              throw upstreamErr;
+            },
+          },
+        });
+
+        // ai.llm@1 with retryOnFail: true -> 0 retries
+        const llmRes = await engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_llm",
+                type: "ai.llm",
+                typeVersion: 1,
+                retryOnFail: true,
+                maxTries: 3,
+                waitBetweenTries: 0,
+                params: { prompt: "hello" },
+              },
+            ],
+            connections: {},
+          },
+        });
+        assert.equal(llmRes.status, "failed");
+        assert.equal(llmRes.errorSummary.kind, "permanent");
+        assert.equal(calls, 1, `ai.llm must NOT retry ${upstreamErr.code}`);
+
+        // models.run@1 with retryOnFail: true -> 0 retries
+        calls = 0;
+        const runRes = await engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_run",
+                type: "models.run",
+                typeVersion: 1,
+                retryOnFail: true,
+                maxTries: 3,
+                waitBetweenTries: 0,
+                params: { model: "gemini_3_1_flash_lite", config: { prompt: "hello" } },
+              },
+            ],
+            connections: {},
+          },
+        });
+        assert.equal(runRes.status, "failed");
+        assert.equal(runRes.errorSummary.kind, "permanent");
+        assert.equal(calls, 1, `models.run must NOT retry ${upstreamErr.code}`);
+      }
+    });
+
+    it("supports jsonMode + temperature (forwards args, parses preamble/fenced/res.json, retries transient FLOW_LLM_INVALID_JSON, blocks prototype keys)", async () => {
+      const captured = [];
+      let replyQueue = [
+        { text: "not json at all" },
+        { text: 'Sure! Here is JSON: {"safe": true, "tags": ["ok"]}' },
+        { text: '{"ignored": true}', json: { fromResJson: 42 } },
+        { text: '{"__proto__": {"polluted": true}}' },
+      ];
+      const { engine } = createTestFlowEngine({
+        models: {
+          async runModel(req) {
+            captured.push(req);
+            return replyQueue.shift();
+          },
+        },
+      });
+
+      // 1. Invalid JSON throws transient FLOW_LLM_INVALID_JSON -> retryOnFail recovers on attempt 2 with preamble JSON
+      const retryRes = await engine.runFlow({
+        userId: "u-json",
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_llm",
+              type: "ai.llm",
+              typeVersion: 1,
+              retryOnFail: true,
+              maxTries: 2,
+              waitBetweenTries: 0,
+              params: { prompt: "classify", jsonMode: true, temperature: 0 },
+            },
+          ],
+          connections: {},
+        },
+      });
+      assert.equal(retryRes.status, "completed");
+      assert.equal(captured.length, 2);
+      assert.equal(captured[0].jsonMode, true);
+      assert.equal(captured[0].temperature, 0);
+      assert.deepEqual(retryRes.finalOutput.n_llm.json, { safe: true, tags: ["ok"] });
+
+      // 2. Prefers valid res.json when provider supplies it directly
+      const directRes = await engine.runFlow({
+        userId: "u-json",
+        flow: {
+          schemaVersion: 1,
+          nodes: [{ id: "n_llm", type: "ai.llm", typeVersion: 1, params: { prompt: "direct", jsonMode: true } }],
+          connections: {},
+        },
+      });
+      assert.equal(directRes.status, "completed");
+      assert.deepEqual(directRes.finalOutput.n_llm.json, { fromResJson: 42 });
+
+      // 3. Rejects prototype-polluting keys in JSON output fail-closed
+      const protoRes = await engine.runFlow({
+        userId: "u-json",
+        flow: {
+          schemaVersion: 1,
+          nodes: [{ id: "n_llm", type: "ai.llm", typeVersion: 1, params: { prompt: "proto", jsonMode: true } }],
+          connections: {},
+        },
+      });
+      assert.equal(protoRes.status, "failed");
+      assert.equal(protoRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+      assert.equal(({}).polluted, undefined);
+    });
+
+    it("fails fast in linear time on pathological unclosed JSON braces and rejects scalar JSON primitives in jsonMode", async () => {
+      // 1. Pathological unclosed braces fail fast (< 250ms) with transient FLOW_LLM_INVALID_JSON
+      const { engine: dosEngine } = createTestFlowEngine({
+        models: { async runModel() { return { text: "{".repeat(25_000) }; } },
+      });
+      const startMs = Date.now();
+      const dosRes = await dosEngine.runFlow({
+        userId: "u-dos",
+        flow: {
+          schemaVersion: 1,
+          nodes: [{ id: "n_llm", type: "ai.llm", typeVersion: 1, params: { prompt: "go", jsonMode: true } }],
+          connections: {},
+        },
+      });
+      assert.equal(dosRes.status, "failed");
+      assert.equal(dosRes.errorSummary.code, "FLOW_LLM_INVALID_JSON");
+      assert.equal(dosRes.errorSummary.kind, "transient");
+      assert.ok(Date.now() - startMs < 250, `Expected linear-time failure, took ${Date.now() - startMs}ms`);
+
+      // 2. Scalar JSON primitives ("null", "true", "123", '"sorry"') reject as transient FLOW_LLM_INVALID_JSON
+      for (const scalar of ["null", "true", "123", '"sorry"']) {
+        let attempts = 0;
+        const { engine: primEngine } = createTestFlowEngine({
+          models: {
+            async runModel() {
+              attempts += 1;
+              return attempts === 1 ? { text: scalar } : { text: '{"safe":true}' };
+            },
+          },
+        });
+        const retryScalar = await primEngine.runFlow({
+          userId: "u-prim",
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_llm",
+                type: "ai.llm",
+                typeVersion: 1,
+                retryOnFail: true,
+                maxTries: 2,
+                waitBetweenTries: 0,
+                params: { prompt: "classify", jsonMode: true },
+              },
+            ],
+            connections: {},
+          },
+        });
+        assert.equal(retryScalar.status, "completed", `Scalar ${scalar} should trigger retry and recover`);
+        assert.equal(attempts, 2);
+        assert.deepEqual(retryScalar.finalOutput.n_llm.json, { safe: true });
+      }
+    });
+
+    it("passes temperature into validateModelInputs and maps runModel validation errors via maybeMapModelValidationError", async () => {
+      const seenCandidateParams = [];
+      let runModelCalls = 0;
+      const { engine } = createTestFlowEngine({
+        models: {
+          validateModelInputs(_model, params) {
+            seenCandidateParams.push(params);
+          },
+          async runModel() {
+            runModelCalls += 1;
+            const err = new Error("Unsupported temperature parameter");
+            err.name = "UnknownParameterError";
+            throw err;
+          },
+        },
+      });
+
+      const res = await engine.runFlow({
+        userId: "u-temp",
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_llm",
+              type: "ai.llm",
+              typeVersion: 1,
+              retryOnFail: true,
+              maxTries: 3,
+              waitBetweenTries: 0,
+              params: { prompt: "hi", temperature: 0.7 },
+            },
+          ],
+          connections: {},
+        },
+      });
+      assert.equal(res.status, "failed");
+      assert.equal(res.errorSummary.code, "FLOW_MODEL_PARAMS_INVALID");
+      assert.equal(res.errorSummary.kind, "permanent");
+      assert.equal(runModelCalls, 1, "mapped validation error must not retry");
+      assert.equal(seenCandidateParams[0].temperature, 0.7);
     });
   });
 });

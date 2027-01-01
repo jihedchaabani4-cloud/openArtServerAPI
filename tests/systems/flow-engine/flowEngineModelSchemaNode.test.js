@@ -19,7 +19,6 @@ describe("Flow Engine Base Node: models.schema@1", () => {
     const schemaNode = nodes.find((n) => n.name === "models.schema");
     assert.ok(schemaNode, "models.schema must be exposed publicly in listNodeTypes()");
     assert.equal(schemaNode.version, 1);
-    assert.equal(schemaNode.visibility, "public");
     assert.equal(schemaNode.layer, "base");
     assert.equal(schemaNode.category, "models");
 

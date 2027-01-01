@@ -37,7 +37,6 @@ describe("System 7: Flow Engine — List Base Nodes (core.sort@1, core.limit@1, 
     const sortDef = types.find((n) => n.name === "core.sort");
     assert.ok(sortDef);
     assert.equal(sortDef.version, 1);
-    assert.equal(sortDef.visibility, "public");
     assert.equal(sortDef.layer, "base");
     assert.equal(sortDef.category, "core");
     assert.deepEqual(sortDef.properties.map((p) => p.key), ["type", "sortFields", "options"]);
@@ -45,7 +44,6 @@ describe("System 7: Flow Engine — List Base Nodes (core.sort@1, core.limit@1, 
     const limitDef = types.find((n) => n.name === "core.limit");
     assert.ok(limitDef);
     assert.equal(limitDef.version, 1);
-    assert.equal(limitDef.visibility, "public");
     assert.equal(limitDef.layer, "base");
     assert.equal(limitDef.category, "core");
     assert.deepEqual(limitDef.properties.map((p) => p.key), ["maxItems", "keep"]);
@@ -53,7 +51,6 @@ describe("System 7: Flow Engine — List Base Nodes (core.sort@1, core.limit@1, 
     const dedupDef = types.find((n) => n.name === "core.remove_duplicates");
     assert.ok(dedupDef);
     assert.equal(dedupDef.version, 1);
-    assert.equal(dedupDef.visibility, "public");
     assert.equal(dedupDef.layer, "base");
     assert.equal(dedupDef.category, "core");
     assert.deepEqual(dedupDef.properties.map((p) => p.key), [
@@ -354,6 +351,91 @@ describe("System 7: Flow Engine — List Base Nodes (core.sort@1, core.limit@1, 
       literalRun.finalOutput.agg.result.map((r) => r.v),
       [1, 3]
     );
+
+    // selectedFields supports array-indexed dot paths (e.g. "tags.0") without silently dropping distinct items
+    const arrayIndexRun = await engine.runFlow({
+      userId: "u-dedup",
+      input: {
+        items: [
+          { id: 1, tags: ["alpha", "x"] },
+          { id: 2, tags: ["alpha", "y"] },
+          { id: 3, tags: ["beta", "x"] },
+        ],
+      },
+      flow: makePipeline([
+        {
+          id: "d_arr",
+          type: "core.remove_duplicates",
+          typeVersion: 1,
+          params: {
+            compare: "selectedFields",
+            fieldsToCompare: ["tags.0"],
+          },
+        },
+      ]),
+    });
+    assert.equal(arrayIndexRun.status, "completed");
+    assert.deepEqual(
+      arrayIndexRun.finalOutput.agg.result.map((r) => r.id),
+      [1, 3]
+    );
+
+    // Sparse array holes and non-canonical array indices ("-0", "00", " 0 ") must resolve as notFound
+    const sparseTags = [];
+    sparseTags[1] = "tail";
+    const sparseRun = await engine.runFlow({
+      userId: "u-dedup",
+      input: {
+        items: [
+          { id: 1, tags: sparseTags }, // hole at index 0 -> notFound
+          { id: 2, tags: [undefined, "tail"] }, // explicit undefined own property at index 0 -> distinct from hole
+          { id: 3, tags: ["alpha"] }, // array index 0
+        ],
+      },
+      flow: makePipeline([
+        {
+          id: "d_sparse",
+          type: "core.remove_duplicates",
+          typeVersion: 1,
+          params: { compare: "selectedFields", fieldsToCompare: ["tags.0"] },
+        },
+      ]),
+    });
+    assert.equal(sparseRun.status, "completed");
+    assert.deepEqual(
+      sparseRun.finalOutput.agg.result.map((r) => r.id),
+      [1, 2, 3]
+    );
+
+    for (const [nonCanonicalPath, objKey] of [
+      ["tags.-0", "-0"],
+      ["tags.00", "00"],
+      ["tags. 0 .v", " 0 "],
+    ]) {
+      const isNested = nonCanonicalPath.endsWith(".v");
+      const ncRun = await engine.runFlow({
+        userId: "u-dedup",
+        input: {
+          items: [
+            { id: 1, tags: isNested ? [{ v: "alpha" }] : ["alpha"] }, // array: non-canonical index -> notFound
+            { id: 2, tags: { [objKey]: isNested ? { v: "alpha" } : "alpha" } }, // plain object: literal key matches
+          ],
+        },
+        flow: makePipeline([
+          {
+            id: "d_nc",
+            type: "core.remove_duplicates",
+            typeVersion: 1,
+            params: { compare: "selectedFields", fieldsToCompare: [nonCanonicalPath] },
+          },
+        ]),
+      });
+      assert.equal(ncRun.status, "completed");
+      assert.deepEqual(
+        ncRun.finalOutput.agg.result.map((r) => r.id),
+        [1, 2]
+      );
+    }
 
     // Validation & prototype-key rejections
     for (const badParams of [

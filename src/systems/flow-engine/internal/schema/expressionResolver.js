@@ -3,12 +3,12 @@
  *
  * Security invariants (ADR-0021 / ADR-0022 / Spec #68):
  * - Zero `eval`, zero `Function`, zero `vm`, zero `RegExp` (zero ReDoS), zero arbitrary calls.
- * - Allowed roots:
- *     {{ $trigger.<path> }}
- *     {{ $json.<path> }}
- *     {{ $node["<nodeId>"].json.<path> }}
- *     {{ $input.item.json.<path> }} / {{ $input.first.json.<path> }} / {{ $input.last.json.<path> }}
- *     {{ $input.all[<idx>].json.<path> }} / {{ $input.length }}
+ * - Allowed roots (bare or with optional `.<path>` postfix chain):
+ *     {{ $trigger }} / {{ $trigger.<path> }}
+ *     {{ $json }} / {{ $json.<path> }}
+ *     {{ $node["<nodeId>"].json }} / {{ $node["<nodeId>"].json.<path> }}
+ *     {{ $input.item.json }} / {{ $input.first.json }} / {{ $input.last.json }} (with optional `.<path>`)
+ *     {{ $input.all[<idx>].json }} (with optional `.<path>`) / {{ $input.length }}
  *     {{ $itemIndex }} / {{ $now }} / {{ $today }}
  * - Exact ECMAScript / n8n operator precedence:
  *     1. Ternary (`cond ? a : b`, right-associative, short-circuit)
@@ -31,28 +31,18 @@
  *   `allowMissingValues: true` or handled by a `??` / `$ifEmpty` fallback.
  */
 import { FlowValidationError } from "../errors.js";
+import { FORBIDDEN_PROTOTYPE_KEYS, isPlainObject, setOwnProp } from "./objectUtils.js";
 
 export const MAX_EXPRESSION_BYTES = 2048;
 export const MAX_AST_DEPTH = 12;
 export const MAX_AST_NODES = 128;
 export const MAX_METHOD_ARGS = 8;
 export const MAX_EXPR_STRING_BYTES = 65_536;
+export const MAX_TEMPLATE_SEGMENTS = 128;
 export const MAX_SPLIT_PARTS = 1_000;
 
 const MAX_COALESCE_OPERANDS = 16;
 const MAX_PARAMS_NESTING_DEPTH = 32;
-
-const FORBIDDEN_KEYS = Object.freeze(
-  new Set([
-    "__proto__",
-    "constructor",
-    "prototype",
-    "__defineGetter__",
-    "__lookupGetter__",
-    "__defineSetter__",
-    "__lookupSetter__",
-  ])
-);
 
 const ALLOWED_METHODS = Object.freeze(
   Object.assign(Object.create(null), {
@@ -92,14 +82,6 @@ const ALLOWED_MATH_METHODS = Object.freeze(
 );
 
 const HAS_OWN = Object.prototype.hasOwnProperty;
-
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
 
 function isEmptyHelperValue(val) {
   if (val === undefined || val === null || val === "") return true;
@@ -407,7 +389,7 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
     return args;
   };
 
-  const parsePostfixChain = (baseAst, { requireAccess = false, knownType = null } = {}) => {
+  const parsePostfixChain = (baseAst, { knownType = null } = {}) => {
     let curr = baseAst;
     let chainDepth = 0;
     let currentKnownType = knownType;
@@ -451,7 +433,7 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
               expression: rawToken,
             });
           }
-          if (FORBIDDEN_KEYS.has(field)) {
+          if (FORBIDDEN_PROTOTYPE_KEYS.has(field)) {
             throw new FlowValidationError(
               `Forbidden property "${field}" in expression ${rawToken}`,
               {
@@ -463,12 +445,6 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
           }
 
           if (pos < len && inner[pos] === "(") {
-            if (requireAccess && chainDepth === 0) {
-              throw syntaxError(
-                `Expression ${rawToken} must reference at least one field before calling ".${field}()"`,
-                { nodeId, expression: rawToken }
-              );
-            }
             if (!HAS_OWN.call(ALLOWED_METHODS, field)) {
               throw syntaxError(`Method ".${field}()" is not allowed in expression ${rawToken}`, {
                 nodeId,
@@ -529,13 +505,6 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
       chainDepth = nextChainDepth;
     }
 
-    if (requireAccess && chainDepth === 0) {
-      throw syntaxError(`Expression ${rawToken} must reference at least one field (.<field>)`, {
-        nodeId,
-        expression: rawToken,
-      });
-    }
-
     return curr;
   };
 
@@ -550,7 +519,6 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
     const selector = readIdent();
     if (selector === "length") {
       return parsePostfixChain(makeNode({ type: "InputLengthRoot" }), {
-        requireAccess: false,
         knownType: "number",
       });
     }
@@ -575,7 +543,7 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
           : selector === "first"
             ? "InputFirstJsonRoot"
             : "InputLastJsonRoot";
-      return parsePostfixChain(makeNode({ type: rootType }), { requireAccess: true });
+      return parsePostfixChain(makeNode({ type: rootType }));
     }
     if (selector === "all") {
       if (inner[pos] !== "[") {
@@ -609,7 +577,7 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
           { nodeId, expression: rawToken }
         );
       }
-      return parsePostfixChain(makeNode({ type: "InputAllItemJsonRoot", index: idx }), { requireAccess: true });
+      return parsePostfixChain(makeNode({ type: "InputAllItemJsonRoot", index: idx }));
     }
     throw syntaxError(
       `Unsupported $input selector ".${selector || ""}" in expression ${rawToken}; allowed: item, first, last, all[<idx>], length`,
@@ -632,7 +600,7 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
         expression: rawToken,
       });
     }
-    if (FORBIDDEN_KEYS.has(methodName)) {
+    if (FORBIDDEN_PROTOTYPE_KEYS.has(methodName)) {
       throw new FlowValidationError(`Forbidden property "${methodName}" on Math in expression ${rawToken}`, {
         code: "EXPRESSION_FORBIDDEN_KEY",
         nodeId,
@@ -648,7 +616,6 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
     const [minArgs, maxArgs] = ALLOWED_MATH_METHODS[methodName];
     const args = parseArgList(`Math.${methodName}()`, minArgs, maxArgs);
     return parsePostfixChain(makeNode({ type: "MathCall", method: methodName, args }), {
-      requireAccess: false,
       knownType: "number",
     });
   };
@@ -674,7 +641,7 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
         });
       }
       pos += 1;
-      return parsePostfixChain(grouped, { requireAccess: false });
+      return parsePostfixChain(grouped);
     }
 
     if (ch === '"' || ch === "'") {
@@ -684,14 +651,13 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
         label: "string literal",
       });
       return parsePostfixChain(makeNode({ type: "Literal", value }), {
-        requireAccess: false,
         knownType: "string",
       });
     }
 
     if (isDigit(ch)) {
       const numNode = readUnsignedNumberLiteral();
-      return parsePostfixChain(numNode, { requireAccess: false, knownType: "number" });
+      return parsePostfixChain(numNode, { knownType: "number" });
     }
 
     const rootIdent = readIdent();
@@ -708,19 +674,16 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
 
     if (rootIdent === "$itemIndex") {
       return parsePostfixChain(makeNode({ type: "ItemIndexRoot" }), {
-        requireAccess: false,
         knownType: "number",
       });
     }
     if (rootIdent === "$now") {
       return parsePostfixChain(makeNode({ type: "NowRoot" }), {
-        requireAccess: false,
         knownType: "string",
       });
     }
     if (rootIdent === "$today") {
       return parsePostfixChain(makeNode({ type: "TodayRoot" }), {
-        requireAccess: false,
         knownType: "string",
       });
     }
@@ -728,8 +691,7 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
     if (rootIdent === "$ifEmpty") {
       const args = parseArgList("$ifEmpty()", 2, 2);
       return parsePostfixChain(
-        makeNode({ type: "IfEmptyCall", value: args[0], fallback: args[1] }),
-        { requireAccess: false }
+        makeNode({ type: "IfEmptyCall", value: args[0], fallback: args[1] })
       );
     }
 
@@ -738,10 +700,10 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
     }
 
     if (rootIdent === "$trigger") {
-      return parsePostfixChain(makeNode({ type: "TriggerRoot" }), { requireAccess: true });
+      return parsePostfixChain(makeNode({ type: "TriggerRoot" }));
     }
     if (rootIdent === "$json") {
-      return parsePostfixChain(makeNode({ type: "JsonRoot" }), { requireAccess: true });
+      return parsePostfixChain(makeNode({ type: "JsonRoot" }));
     }
     if (rootIdent === "$input") {
       return parseInputRoot();
@@ -780,7 +742,7 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
           { nodeId, expression: rawToken }
         );
       }
-      return parsePostfixChain(makeNode({ type: "NodeJsonRoot", nodeId: targetNodeId }), { requireAccess: true });
+      return parsePostfixChain(makeNode({ type: "NodeJsonRoot", nodeId: targetNodeId }));
     }
 
     throw new FlowValidationError(
@@ -1020,6 +982,19 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
 
 export function tokenizeTemplate(str, nodeId = null) {
   const segments = [];
+  const pushSegment = (segment) => {
+    segments.push(segment);
+    if (segments.length > MAX_TEMPLATE_SEGMENTS) {
+      throw new FlowValidationError(
+        `Template exceeds maximum allowed segment count of ${MAX_TEMPLATE_SEGMENTS}`,
+        {
+          code: "EXPRESSION_LIMIT_EXCEEDED",
+          nodeId,
+          context: { maxSegments: MAX_TEMPLATE_SEGMENTS },
+        }
+      );
+    }
+  };
   let cursor = 0;
   let literalStart = 0;
   const len = str.length;
@@ -1031,7 +1006,7 @@ export function tokenizeTemplate(str, nodeId = null) {
 
     if (str[cursor] === "{" && str[cursor + 1] === "{") {
       if (cursor > literalStart) {
-        segments.push({ kind: "literal", value: str.slice(literalStart, cursor) });
+        pushSegment({ kind: "literal", value: str.slice(literalStart, cursor) });
       }
 
       const openIdx = cursor;
@@ -1087,7 +1062,7 @@ export function tokenizeTemplate(str, nodeId = null) {
 
       const inner = str.slice(openIdx + 2, closeIdx);
       const ast = parseExpressionAst(inner, rawToken, nodeId);
-      segments.push({ kind: "expr", raw: rawToken, ast });
+      pushSegment({ kind: "expr", raw: rawToken, ast });
 
       cursor = closeIdx + 2;
       literalStart = cursor;
@@ -1098,7 +1073,7 @@ export function tokenizeTemplate(str, nodeId = null) {
   }
 
   if (literalStart < len) {
-    segments.push({ kind: "literal", value: str.slice(literalStart) });
+    pushSegment({ kind: "literal", value: str.slice(literalStart) });
   }
 
   const isStandalone = segments.length === 1 && segments[0].kind === "expr";
@@ -1163,7 +1138,7 @@ export function getReferencedNodeId(ast) {
   return ids.length > 0 ? ids[0] : null;
 }
 
-export function collectParamExpressions(value, { nodeId = null, depth = 0, out = [] } = {}) {
+function walkCollectParamExpressions(value, { nodeId, depth, out, stack, completed }) {
   if (depth > MAX_PARAMS_NESTING_DEPTH) {
     throw new FlowValidationError(`Node parameters exceed maximum nesting depth of ${MAX_PARAMS_NESTING_DEPTH}`, {
       code: "EXPRESSION_DEPTH_EXCEEDED",
@@ -1173,7 +1148,7 @@ export function collectParamExpressions(value, { nodeId = null, depth = 0, out =
 
   if (typeof value === "string") {
     if (!value.includes("{{") && !value.includes("}}")) {
-      return out;
+      return { height: 0, sawCycle: false };
     }
     const { segments } = tokenizeTemplate(value, nodeId);
     for (const seg of segments) {
@@ -1196,22 +1171,64 @@ export function collectParamExpressions(value, { nodeId = null, depth = 0, out =
         }
       }
     }
-    return out;
+    return { height: 0, sawCycle: false };
   }
 
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      collectParamExpressions(item, { nodeId, depth: depth + 1, out });
+  if (value === null || typeof value !== "object") {
+    return { height: 0, sawCycle: false };
+  }
+
+  if (stack.has(value)) {
+    return { height: 0, sawCycle: true };
+  }
+
+  if (completed.has(value)) {
+    const cachedHeight = completed.get(value);
+    if (depth + cachedHeight > MAX_PARAMS_NESTING_DEPTH) {
+      throw new FlowValidationError(`Node parameters exceed maximum nesting depth of ${MAX_PARAMS_NESTING_DEPTH}`, {
+        code: "EXPRESSION_DEPTH_EXCEEDED",
+        nodeId,
+      });
     }
-    return out;
+    return { height: cachedHeight, sawCycle: false };
   }
 
-  if (isPlainObject(value)) {
-    for (const child of Object.values(value)) {
-      collectParamExpressions(child, { nodeId, depth: depth + 1, out });
+  stack.add(value);
+  try {
+    let maxHeight = 0;
+    let sawCycle = false;
+
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const res = walkCollectParamExpressions(item, { nodeId, depth: depth + 1, out, stack, completed });
+        if (res.sawCycle) sawCycle = true;
+        if (1 + res.height > maxHeight) maxHeight = 1 + res.height;
+      }
+    } else if (isPlainObject(value)) {
+      for (const child of Object.values(value)) {
+        const res = walkCollectParamExpressions(child, { nodeId, depth: depth + 1, out, stack, completed });
+        if (res.sawCycle) sawCycle = true;
+        if (1 + res.height > maxHeight) maxHeight = 1 + res.height;
+      }
     }
-  }
 
+    if (!sawCycle) {
+      completed.set(value, maxHeight);
+    }
+    return { height: maxHeight, sawCycle };
+  } finally {
+    stack.delete(value);
+  }
+}
+
+export function collectParamExpressions(value, { nodeId = null, depth = 0, out = [] } = {}) {
+  walkCollectParamExpressions(value, {
+    nodeId,
+    depth,
+    out,
+    stack: new Set(),
+    completed: new Map(),
+  });
   return out;
 }
 
@@ -1450,6 +1467,20 @@ function evaluateMethodCall(receiver, method, args, evalCtx) {
   );
 }
 
+function requireDefinedRoot(val, evalCtx) {
+  if (val === undefined && evalCtx.allowMissingValues !== true) {
+    throw new FlowValidationError(
+      `Unresolved expression ${evalCtx.rawToken}: root value is undefined`,
+      {
+        code: "EXPRESSION_VALUE_MISSING",
+        nodeId: evalCtx.nodeId,
+        context: { expression: evalCtx.rawToken },
+      }
+    );
+  }
+  return val;
+}
+
 function evaluateAst(ast, evalCtx) {
   if (ast.type === "Literal") {
     return ast.value;
@@ -1624,36 +1655,40 @@ function evaluateAst(ast, evalCtx) {
     return getAllInputItems(evalCtx).length;
   }
   if (ast.type === "InputItemJsonRoot") {
-    return evalCtx.json;
+    return requireDefinedRoot(evalCtx.json, evalCtx);
   }
   if (ast.type === "InputFirstJsonRoot") {
     const all = getAllInputItems(evalCtx);
-    return all.length > 0 ? all[0]?.json : undefined;
+    return requireDefinedRoot(all.length > 0 ? all[0]?.json : undefined, evalCtx);
   }
   if (ast.type === "InputLastJsonRoot") {
     const all = getAllInputItems(evalCtx);
-    return all.length > 0 ? all[all.length - 1]?.json : undefined;
+    return requireDefinedRoot(all.length > 0 ? all[all.length - 1]?.json : undefined, evalCtx);
   }
   if (ast.type === "InputAllItemJsonRoot") {
     const all = getAllInputItems(evalCtx);
-    return ast.index < all.length ? all[ast.index]?.json : undefined;
+    return requireDefinedRoot(ast.index < all.length ? all[ast.index]?.json : undefined, evalCtx);
   }
   if (ast.type === "TriggerRoot") {
-    return evalCtx.trigger;
+    return requireDefinedRoot(evalCtx.trigger, evalCtx);
   }
   if (ast.type === "JsonRoot") {
-    return evalCtx.json;
+    return requireDefinedRoot(evalCtx.json, evalCtx);
   }
   if (ast.type === "NodeJsonRoot") {
+    let resolved;
     if (typeof evalCtx.resolveNodeItemJson === "function") {
-      return evalCtx.resolveNodeItemJson(ast.nodeId);
+      resolved = evalCtx.resolveNodeItemJson(ast.nodeId);
+    } else {
+      const items = evalCtx.runData?.get(ast.nodeId);
+      if (!Array.isArray(items) || items.length === 0) {
+        resolved = undefined;
+      } else {
+        const idx = Number.isInteger(evalCtx.itemIndex) && evalCtx.itemIndex >= 0 ? evalCtx.itemIndex : 0;
+        resolved = idx < items.length ? items[idx]?.json : items[0]?.json;
+      }
     }
-    const items = evalCtx.runData?.get(ast.nodeId);
-    if (!Array.isArray(items) || items.length === 0) {
-      return undefined;
-    }
-    const idx = Number.isInteger(evalCtx.itemIndex) && evalCtx.itemIndex >= 0 ? evalCtx.itemIndex : 0;
-    return idx < items.length ? items[idx]?.json : items[0]?.json;
+    return requireDefinedRoot(resolved, evalCtx);
   }
   if (ast.type === "IndexAccess") {
     const parent = evaluateAst(ast.object, evalCtx);
@@ -1695,7 +1730,7 @@ function evaluateAst(ast, evalCtx) {
     );
   }
   if (ast.type === "MemberAccess") {
-    if (FORBIDDEN_KEYS.has(ast.property)) {
+    if (FORBIDDEN_PROTOTYPE_KEYS.has(ast.property)) {
       throw new FlowValidationError(
         `Forbidden property "${ast.property}" in expression ${evalCtx.rawToken}`,
         {
@@ -1803,27 +1838,40 @@ export function resolveTemplateString(
     return resolved !== null && typeof resolved === "object" ? structuredClone(resolved) : resolved;
   }
 
-  let output = "";
+  const parts = [];
+  let totalBytes = 0;
   for (const seg of segments) {
-    if (seg.kind === "literal") {
-      output += seg.value;
-    } else {
-      const val = evaluateAst(seg.ast, {
-        trigger,
-        json,
-        allInputItems,
-        itemIndex,
-        nowMs,
-        runData,
-        rawToken: seg.raw,
-        nodeId,
-        allowMissingValues,
-        resolveNodeItemJson,
-      });
-      output += interpolateValue(val);
+    const piece =
+      seg.kind === "literal"
+        ? seg.value
+        : interpolateValue(
+            evaluateAst(seg.ast, {
+              trigger,
+              json,
+              allInputItems,
+              itemIndex,
+              nowMs,
+              runData,
+              rawToken: seg.raw,
+              nodeId,
+              allowMissingValues,
+              resolveNodeItemJson,
+            })
+          );
+    totalBytes += Buffer.byteLength(piece, "utf8");
+    if (totalBytes > MAX_EXPR_STRING_BYTES) {
+      throw new FlowValidationError(
+        `Interpolated template exceeds maximum allowed length of ${MAX_EXPR_STRING_BYTES} UTF-8 bytes`,
+        {
+          code: "EXPRESSION_LIMIT_EXCEEDED",
+          nodeId,
+          context: { maxBytes: MAX_EXPR_STRING_BYTES, actualBytes: totalBytes },
+        }
+      );
     }
+    parts.push(piece);
   }
-  return output;
+  return parts.join("");
 }
 
 export function resolveNodeParams(value, evalCtx, depth = 0) {
@@ -1845,12 +1893,7 @@ export function resolveNodeParams(value, evalCtx, depth = 0) {
   if (isPlainObject(value)) {
     const resolved = {};
     for (const [k, v] of Object.entries(value)) {
-      Object.defineProperty(resolved, k, {
-        value: resolveNodeParams(v, evalCtx, depth + 1),
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      setOwnProp(resolved, k, resolveNodeParams(v, evalCtx, depth + 1));
     }
     return resolved;
   }

@@ -146,14 +146,13 @@ export class FlowStoreService {
     }
   }
 
-  async _validateDefinition(flow, { userId, trust, rootFlowId = null }) {
+  async _validateDefinition(flow, { userId, rootFlowId = null }) {
     const bundle = await preloadSubflows(flow, {
       registry: this._registry,
       flowLoader: ({ flowId, userId: childUserId }) =>
         this.loadFlowForExecution({ flowId, userId: childUserId }),
       userId,
       rootFlowId,
-      allowSystemNodes: trust === "platform",
     });
     assertDefinitionByteSize(bundle.rootFlow);
     return structuredClone(bundle.rootFlow);
@@ -167,7 +166,6 @@ export class FlowStoreService {
     const normalizedDescription = normalizeDescription(description);
     const validatedFlow = await this._validateDefinition(flow, {
       userId: normalizedUserId,
-      trust: normalizedTrust,
     });
 
     const id = randomUUID();
@@ -210,7 +208,6 @@ export class FlowStoreService {
     if (flow !== undefined) {
       patch.definition = await this._validateDefinition(flow, {
         userId: normalizedUserId,
-        trust: normalizedTrust,
         rootFlowId: normalizedFlowId,
       });
     }
@@ -362,7 +359,7 @@ export class FlowStoreService {
 
   /**
    * ADR-0023 `flowLoader` contract for `FlowManagerService` start-time RAM preloading.
-   * Returns `{ flow, trust }` if accessible (`platform` or owned by `userId`), or `null`.
+   * Returns `{ flow }` if accessible (shared platform flow or owned by `userId`), or `null`.
    */
   async loadFlowForExecution({ flowId, userId = null } = {}) {
     this.assertConfigured();
@@ -380,12 +377,9 @@ export class FlowStoreService {
       return null;
     }
     const rowTrust = row.trust === "platform" ? "platform" : "user";
-    if (rowTrust === "platform") {
-      return { flow: structuredClone(row.definition), trust: "platform" };
-    }
-    if (!normalizedUserId || row.user_id !== normalizedUserId) {
+    if (rowTrust !== "platform" && (!normalizedUserId || row.user_id !== normalizedUserId)) {
       return null;
     }
-    return { flow: structuredClone(row.definition), trust: "user" };
+    return { flow: structuredClone(row.definition) };
   }
 }

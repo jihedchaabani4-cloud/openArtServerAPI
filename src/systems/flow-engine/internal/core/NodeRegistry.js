@@ -4,21 +4,13 @@
 import { z } from "#shared";
 import { FlowInfrastructureError } from "../errors.js";
 import {
-  FORBIDDEN_PROTOTYPE_KEYS,
   MAX_RETRY_MAX_TRIES,
   MAX_RETRY_WAIT_MS,
   MIN_RETRY_MAX_TRIES,
 } from "../schema/flowSchema.js";
+import { FORBIDDEN_PROTOTYPE_KEYS, isPlainObject } from "../schema/objectUtils.js";
 
 const CANONICAL_NODE_NAME_RE = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/;
-
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
 
 const NodeRetryPolicySchema = z
   .object({
@@ -31,10 +23,27 @@ const NodeRetryPolicySchema = z
 const NodeDescriptionMetaSchema = z.object({
   name: z.string().regex(CANONICAL_NODE_NAME_RE, "Node name must match <namespace>.<action>"),
   version: z.number().int().min(1),
-  visibility: z.enum(["public", "system"]),
   displayName: z.string().min(1),
+  defaultTimeoutMs: z.number().finite().positive().optional(),
   retry: NodeRetryPolicySchema.optional(),
 });
+
+const ALLOWED_NODE_DEF_KEYS = Object.freeze(
+  new Set([
+    "description",
+    "paramsSchema",
+    "execute",
+    "executionMode",
+    "isTrigger",
+    "allowMissingExpressionValues",
+    "rawParamKeys",
+    "literalEnumParams",
+    "maxOutputItems",
+    "subflowRefExtractor",
+  ])
+);
+
+const VALID_EXECUTION_MODES = Object.freeze(new Set(["perItem", "batch"]));
 
 function hasFunctionValues(value) {
   if (typeof value === "function") return true;
@@ -46,8 +55,8 @@ function hasFunctionValues(value) {
 }
 
 function validateNodeDefinition(def) {
-  if (!def || typeof def !== "object") {
-    throw new FlowInfrastructureError("Node definition must be an object", {
+  if (!isPlainObject(def)) {
+    throw new FlowInfrastructureError("Node definition must be a plain object", {
       code: "FLOW_INVALID_NODE_DEFINITION",
       kind: "permanent",
       statusCode: 500,
@@ -64,6 +73,21 @@ function validateNodeDefinition(def) {
   }
 
   const nodeKey = `${parsed.data.name}@${parsed.data.version}`;
+
+  for (const key of Object.getOwnPropertyNames(def)) {
+    if (!ALLOWED_NODE_DEF_KEYS.has(key)) {
+      throw new FlowInfrastructureError(
+        `Node "${nodeKey}" contains unsupported nodeDef property "${key}"`,
+        { code: "FLOW_INVALID_NODE_DEFINITION", kind: "permanent", statusCode: 500 }
+      );
+    }
+    if (!Object.prototype.propertyIsEnumerable.call(def, key)) {
+      throw new FlowInfrastructureError(
+        `Node "${nodeKey}" property "${key}" must be enumerable`,
+        { code: "FLOW_INVALID_NODE_DEFINITION", kind: "permanent", statusCode: 500 }
+      );
+    }
+  }
 
   if (hasFunctionValues(def.description)) {
     throw new FlowInfrastructureError(
@@ -86,9 +110,30 @@ function validateNodeDefinition(def) {
     );
   }
 
-  if (def.usesSubflow !== undefined && typeof def.usesSubflow !== "boolean") {
+  if (
+    def.executionMode !== undefined &&
+    typeof def.executionMode !== "function" &&
+    (typeof def.executionMode !== "string" || !VALID_EXECUTION_MODES.has(def.executionMode))
+  ) {
     throw new FlowInfrastructureError(
-      `Node "${nodeKey}" usesSubflow must be a boolean`,
+      `Node "${nodeKey}" executionMode must be "perItem", "batch", or a function`,
+      { code: "FLOW_INVALID_NODE_DEFINITION", kind: "permanent", statusCode: 500 }
+    );
+  }
+
+  if (def.isTrigger !== undefined && typeof def.isTrigger !== "boolean") {
+    throw new FlowInfrastructureError(
+      `Node "${nodeKey}" isTrigger must be a boolean`,
+      { code: "FLOW_INVALID_NODE_DEFINITION", kind: "permanent", statusCode: 500 }
+    );
+  }
+
+  if (
+    def.allowMissingExpressionValues !== undefined &&
+    typeof def.allowMissingExpressionValues !== "boolean"
+  ) {
+    throw new FlowInfrastructureError(
+      `Node "${nodeKey}" allowMissingExpressionValues must be a boolean`,
       { code: "FLOW_INVALID_NODE_DEFINITION", kind: "permanent", statusCode: 500 }
     );
   }
@@ -138,20 +183,6 @@ function validateNodeDefinition(def) {
         );
       }
     }
-  }
-
-  if (def.isPerItem !== undefined && typeof def.isPerItem !== "function") {
-    throw new FlowInfrastructureError(
-      `Node "${nodeKey}" isPerItem must be a function`,
-      { code: "FLOW_INVALID_NODE_DEFINITION", kind: "permanent", statusCode: 500 }
-    );
-  }
-
-  if (def.skipOnEmptyItems !== undefined && typeof def.skipOnEmptyItems !== "boolean") {
-    throw new FlowInfrastructureError(
-      `Node "${nodeKey}" skipOnEmptyItems must be a boolean`,
-      { code: "FLOW_INVALID_NODE_DEFINITION", kind: "permanent", statusCode: 500 }
-    );
   }
 
   if (
@@ -209,9 +240,5 @@ export class NodeRegistry {
 
   list() {
     return [...this._map.values()];
-  }
-
-  listPublic() {
-    return [...this._map.values()].filter((d) => d.description.visibility === "public");
   }
 }

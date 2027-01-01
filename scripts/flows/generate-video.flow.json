@@ -61,7 +61,7 @@
       "params": {
         "conditions": [
           {
-            "leftValue": "{{ $ifEmpty($trigger.prompt, $trigger.config.prompt) }}",
+            "leftValue": "{{ $ifEmpty(($trigger.prompt ?? \"\").trim(), $ifEmpty($trigger.config.prompt, \"\")) }}",
             "operator": "notEmpty"
           }
         ]
@@ -71,19 +71,15 @@
       "id": "check_safety",
       "type": "ai.llm",
       "typeVersion": 1,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1000,
       "params": {
         "model": "gemini_3_1_flash_lite",
+        "jsonMode": true,
+        "temperature": 0,
         "systemPrompt": "You are a strict content safety classifier. Evaluate whether the user prompt is safe to generate. Placeholder tags like <character:...>, <element:...>, <media:...>, and <asset:...> are harmless entity references. Return ONLY a valid raw JSON object with no markdown or extra text: {\"safe\": true, \"reason\": \"\"} when safe, or {\"safe\": false, \"reason\": \"<short clear reason>\"} when unsafe.",
-        "prompt": "{{ $ifEmpty($trigger.prompt, $trigger.config.prompt) }}"
-      }
-    },
-    {
-      "id": "parse_safety",
-      "type": "core.set",
-      "typeVersion": 1,
-      "params": {
-        "mode": "raw",
-        "jsonOutput": "{{ $json.text.replaceAll(\"```json\", \"\").replaceAll(\"```JSON\", \"\").replaceAll(\"```\", \"\").trim() }}"
+        "prompt": "{{ $ifEmpty(($trigger.prompt ?? \"\").trim(), $ifEmpty($trigger.config.prompt, \"\")) }}"
       }
     },
     {
@@ -93,7 +89,7 @@
       "params": {
         "conditions": [
           {
-            "leftValue": "{{ $json.safe }}",
+            "leftValue": "{{ $json.json.safe }}",
             "operator": "equals",
             "rightValue": true
           }
@@ -106,16 +102,7 @@
       "typeVersion": 1,
       "params": {
         "errorType": "errorMessage",
-        "errorMessage": "{{ $ifEmpty($json.reason, \"Prompt rejected by safety check\") }}"
-      }
-    },
-    {
-      "id": "rejoin_after_safety",
-      "type": "core.merge",
-      "typeVersion": 1,
-      "params": {
-        "mode": "append",
-        "numberInputs": 2
+        "errorMessage": "{{ $ifEmpty($json.json.reason, \"Prompt rejected by safety check\") }}"
       }
     },
     {
@@ -132,10 +119,19 @@
       "type": "core.prepare_prompt",
       "typeVersion": 1,
       "params": {
-        "prompt": "{{ $trigger.prompt }}",
+        "prompt": "{{ $ifEmpty(($trigger.prompt ?? \"\").trim(), $ifEmpty($trigger.config.prompt, \"\")) }}",
         "characters": "{{ $json.references.characters }}",
         "elements": "{{ $json.references.elements }}",
         "media": "{{ $json.references.media }}"
+      }
+    },
+    {
+      "id": "cfg_user_raw",
+      "type": "core.set",
+      "typeVersion": 1,
+      "params": {
+        "mode": "raw",
+        "jsonOutput": "{{ $trigger.config }}"
       }
     },
     {
@@ -144,7 +140,10 @@
       "typeVersion": 1,
       "params": {
         "mode": "raw",
-        "jsonOutput": "{{ $trigger.config }}"
+        "jsonOutput": {},
+        "includeOtherFields": true,
+        "include": "except",
+        "excludeFields": ["prompt"]
       }
     },
     {
@@ -155,7 +154,7 @@
         "combinator": "and",
         "conditions": [
           {
-            "leftValue": "{{ $trigger.prompt }}",
+            "leftValue": "{{ $ifEmpty(($trigger.prompt ?? \"\").trim(), $ifEmpty($trigger.config.prompt, \"\")) }}",
             "operator": "notEmpty"
           },
           {
@@ -271,6 +270,10 @@
           {
             "name": "audio_url",
             "value": "{{ $json.audio.first() }}"
+          },
+          {
+            "name": "input_audio",
+            "value": "{{ $json.audio.first() }}"
           }
         ]
       }
@@ -356,7 +359,7 @@
             "outputKey": "ref_audio_unsupported",
             "combinator": "and",
             "conditions": [
-              { "leftValue": "{{ $ifEmpty($json.audio_urls, $json.audio_url) }}", "operator": "notEmpty" },
+              { "leftValue": "{{ $ifEmpty($json.audio_urls, $ifEmpty($json.audio_url, $json.input_audio)) }}", "operator": "notEmpty" },
               { "leftValue": "{{ $node[\"model_schema\"].json.supports.referenceAudio }}", "operator": "notEquals", "rightValue": true }
             ]
           },
@@ -436,7 +439,7 @@
       "typeVersion": 1,
       "params": {
         "errorType": "errorMessage",
-        "errorMessage": "Model \"{{ $trigger.model }}\" does not support reference audio (audio_urls / audio_url)."
+        "errorMessage": "Model \"{{ $trigger.model }}\" does not support reference audio (audio_urls / audio_url / input_audio)."
       }
     },
     {
@@ -449,15 +452,6 @@
       }
     },
     {
-      "id": "pack_config",
-      "type": "core.aggregate",
-      "typeVersion": 1,
-      "params": {
-        "aggregate": "aggregateAllItemData",
-        "destinationFieldName": "configs"
-      }
-    },
-    {
       "id": "run_video",
       "type": "models.run",
       "typeVersion": 1,
@@ -466,7 +460,7 @@
       "waitBetweenTries": 1500,
       "params": {
         "model": "{{ $trigger.model }}",
-        "config": "{{ $json.configs[0] }}"
+        "config": "{{ $json }}"
       }
     },
     {
@@ -509,18 +503,11 @@
           { "node": "check_safety", "type": "main", "index": 0 }
         ],
         [
-          { "node": "rejoin_after_safety", "type": "main", "index": 1 }
+          { "node": "resolve_refs", "type": "main", "index": 0 }
         ]
       ]
     },
     "check_safety": {
-      "main": [
-        [
-          { "node": "parse_safety", "type": "main", "index": 0 }
-        ]
-      ]
-    },
-    "parse_safety": {
       "main": [
         [
           { "node": "is_prompt_safe", "type": "main", "index": 0 }
@@ -530,17 +517,10 @@
     "is_prompt_safe": {
       "main": [
         [
-          { "node": "rejoin_after_safety", "type": "main", "index": 0 }
+          { "node": "resolve_refs", "type": "main", "index": 0 }
         ],
         [
           { "node": "stop_unsafe_prompt", "type": "main", "index": 0 }
-        ]
-      ]
-    },
-    "rejoin_after_safety": {
-      "main": [
-        [
-          { "node": "resolve_refs", "type": "main", "index": 0 }
         ]
       ]
     },
@@ -554,12 +534,19 @@
     "prep_prompt": {
       "main": [
         [
-          { "node": "cfg_user", "type": "main", "index": 0 },
+          { "node": "cfg_user_raw", "type": "main", "index": 0 },
           { "node": "check_prompt", "type": "main", "index": 0 },
           { "node": "check_images", "type": "main", "index": 0 },
           { "node": "check_videos", "type": "main", "index": 0 },
           { "node": "check_audio", "type": "main", "index": 0 },
           { "node": "cfg_slots", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "cfg_user_raw": {
+      "main": [
+        [
+          { "node": "cfg_user", "type": "main", "index": 0 }
         ]
       ]
     },
@@ -670,13 +657,6 @@
         [
           { "node": "err_frames_conflict_refs", "type": "main", "index": 0 }
         ],
-        [
-          { "node": "pack_config", "type": "main", "index": 0 }
-        ]
-      ]
-    },
-    "pack_config": {
-      "main": [
         [
           { "node": "run_video", "type": "main", "index": 0 }
         ]

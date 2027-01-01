@@ -6,7 +6,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
-  FlowForbiddenNodeError,
   FlowValidationError,
 } from "#flow-engine/tools";
 import { z } from "#shared";
@@ -21,7 +20,6 @@ function createEmitCountNode() {
     description: {
       name: "test.emit_count",
       version: 1,
-      visibility: "public",
       layer: "base",
       displayName: "Emit Count",
       category: "core",
@@ -47,7 +45,6 @@ function createClockStepNode(clock) {
     description: {
       name: "test.clock_step",
       version: 1,
-      visibility: "public",
       layer: "base",
       displayName: "Clock Step",
       category: "core",
@@ -96,7 +93,6 @@ describe("System 7: Flow Engine — core.loop@1 Bounded DAG-Safe Sub-Flow Loop (
 
     assert.ok(loopDef, "core.loop must be exposed in public listNodeTypes()");
     assert.equal(loopDef.version, 1);
-    assert.equal(loopDef.visibility, "public");
     assert.equal(loopDef.layer, "base");
     assert.equal(loopDef.category, "core");
     assert.equal(loopDef.displayName, "Loop");
@@ -1081,7 +1077,7 @@ describe("System 7: Flow Engine — core.loop@1 Bounded DAG-Safe Sub-Flow Loop (
       await worker.stop();
     }
 
-    // 2. Inline source: "parameter" (object & JSON string) works cleanly, and rejects System Node even under allowSystemNodes: true
+    // 2. Inline source: "parameter" (object & JSON string) works cleanly, including workspace.save_media directly
     for (const wfParam of [makeStepCarryFlow(), JSON.stringify(makeStepCarryFlow())]) {
       const inlineRes = await engine.runFlow({
         userId: "u-inline",
@@ -1103,30 +1099,25 @@ describe("System 7: Flow Engine — core.loop@1 Bounded DAG-Safe Sub-Flow Loop (
       assert.deepEqual(inlineRes.finalOutput, { lp_inline: { step: 3, total: 6 } });
     }
 
-    await assert.rejects(
-      () =>
-        engine.validateFlow({
-          allowSystemNodes: true,
-          flow: {
-            schemaVersion: 1,
-            nodes: [
-              {
-                id: "lp_inline_sys",
-                type: "core.loop",
-                typeVersion: 1,
-                params: { source: "parameter", workflowJson: platformSaveStep, mode: "count", count: 1 },
-              },
-            ],
-            connections: {},
+    const inlineWorkspaceValid = await engine.validateFlow({
+      flow: {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: "lp_inline_ws",
+            type: "core.loop",
+            typeVersion: 1,
+            params: { source: "parameter", workflowJson: platformSaveStep, mode: "count", count: 1 },
           },
-        }),
-      (err) => err instanceof FlowForbiddenNodeError && err.code === "FLOW_FORBIDDEN_NODE"
-    );
+        ],
+        connections: {},
+      },
+    });
+    assert.equal(inlineWorkspaceValid.valid, true);
 
-    // 3. Platform-trusted saved Sub-Flow with workspace.save_media succeeds for untrusted parent (allowSystemNodes: false)
+    // 3. Saved Sub-Flow with workspace.save_media succeeds directly without allowSystemNodes
     const platRes = await engine.runFlow({
       userId: "u-plat",
-      allowSystemNodes: false,
       input: { url: "https://cdn.example.com/frame.png", projectId: "proj-9", savedCount: 0 },
       flow: {
         schemaVersion: 1,
@@ -1145,5 +1136,80 @@ describe("System 7: Flow Engine — core.loop@1 Bounded DAG-Safe Sub-Flow Loop (
     assert.equal(workspace.calls.length, 2);
     assert.equal(platRes.finalOutput.lp_plat.savedCount, 2);
     assert.equal(platRes.finalOutput.lp_plat.lastMediaId, "saved-media-2");
+  });
+
+  it("evaluates {{ $now }} inside core.loop while conditions using the injected clock across iterations (M8)", async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const fakeClock = createFakeClock(startMs);
+
+    const stepClockBody = {
+      schemaVersion: 1,
+      nodes: [
+        {
+          id: "tick",
+          type: "test.clock_step",
+          typeVersion: 1,
+          params: { advanceMs: 1_000 },
+        },
+        {
+          id: "record",
+          type: "core.set",
+          typeVersion: 1,
+          params: {
+            mode: "manual",
+            assignments: [
+              { name: "step", value: "{{ $trigger.step + 1 }}" },
+              { name: "seenNow", value: "{{ $now }}" },
+            ],
+          },
+        },
+      ],
+      connections: {
+        tick: { main: [[{ node: "record", type: "main", index: 0 }]] },
+      },
+    };
+
+    const { engine } = createTestFlowEngine({
+      clock: fakeClock,
+      extraNodes: [createClockStepNode(fakeClock)],
+    });
+
+    const res = await engine.runFlow({
+      userId: "u-clock",
+      input: { step: 0 },
+      flow: {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: "lp_clock",
+            type: "core.loop",
+            typeVersion: 1,
+            params: {
+              source: "parameter",
+              workflowJson: stepClockBody,
+              mode: "while",
+              conditions: [
+                {
+                  leftValue: "{{ $now }}",
+                  operator: "notEquals",
+                  rightValue: "2026-01-01T00:00:03.000Z",
+                },
+              ],
+              maxIterations: 10,
+              outputMode: "all",
+              onMaxIterations: "error",
+            },
+          },
+        ],
+        connections: {},
+      },
+    });
+
+    assert.equal(res.status, "completed");
+    assert.deepEqual(res.finalOutput.lp_clock, [
+      { step: 1, seenNow: "2026-01-01T00:00:01.000Z" },
+      { step: 2, seenNow: "2026-01-01T00:00:02.000Z" },
+      { step: 3, seenNow: "2026-01-01T00:00:03.000Z" },
+    ]);
   });
 });

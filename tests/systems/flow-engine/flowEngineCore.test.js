@@ -21,7 +21,6 @@ import {
   deleteFlow,
   FlowEngineError,
   FlowValidationError,
-  FlowForbiddenNodeError,
   FlowNotFoundError,
   FlowExecutionError,
   FlowTimeoutError,
@@ -34,7 +33,6 @@ import { createTestFlowEngine } from "../../helpers/flowEngineFakes.js";
 const EXPECTED_EXPORTS = [
   "FlowEngineError",
   "FlowExecutionError",
-  "FlowForbiddenNodeError",
   "FlowInfrastructureError",
   "FlowNotFoundError",
   "FlowTimeoutError",
@@ -233,7 +231,6 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
           userId: job.userId,
           flow: job.snapshot,
           input: job.input,
-          allowSystemNodes: job.allowSystemNodes,
           recordHistory: true,
           onNodeStart: (nodeId) => live.markNode(nodeId),
         });
@@ -278,7 +275,6 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
           description: {
             name: "test.gate",
             version: 1,
-            visibility: "public",
             displayName: "Test Gate",
           },
           paramsSchema: {
@@ -302,7 +298,6 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
         userId: job.userId,
         flow: job.snapshot,
         input: job.input,
-        allowSystemNodes: job.allowSystemNodes,
         recordHistory: true,
         onNodeStart: (nodeId) => live.markNode(nodeId),
       });
@@ -479,7 +474,6 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
           description: {
             name: "sys.secret",
             version: 1,
-            visibility: "system",
             displayName: "Internal Secret Node",
           },
           paramsSchema: {
@@ -496,7 +490,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
 
     const worker = await engine.consumeJobs();
     try {
-      // System Node rejected fail-closed by default
+      // Custom / workspace nodes execute directly without any system-node gating
       const sysFlow = {
         schemaVersion: 1,
         settings: { timeoutSeconds: 60 },
@@ -504,15 +498,9 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
         connections: {},
       };
 
-      await assert.rejects(
-        () => engine.addJob({ userId: "user-a", flow: sysFlow }),
-        (err) => err instanceof FlowForbiddenNodeError && err.statusCode === 403 && err.kind === "permanent"
-      );
-
-      // Explicitly trusted caller can invoke System Node
-      const trusted = await engine.addJob({ userId: "user-a", flow: sysFlow, allowSystemNodes: true });
+      const accepted = await engine.addJob({ userId: "user-a", flow: sysFlow });
       await queue.drain();
-      const trustedView = await engine.getStatus({ userId: "user-a", runId: trusted.runId });
+      const trustedView = await engine.getStatus({ userId: "user-a", runId: accepted.runId });
       assert.equal(trustedView.status, "completed");
       assert.deepEqual(trustedView.finalOutput, { n_sys: { ok: true } });
 
@@ -582,7 +570,6 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
     const instances = [
       new FlowEngineError("E_BASE", "base", { kind: "permanent" }),
       new FlowValidationError("invalid"),
-      new FlowForbiddenNodeError("forbidden"),
       new FlowNotFoundError("missing"),
       new FlowExecutionError("transient upstream", { kind: "transient", nodeId: "n1" }),
       new FlowTimeoutError("timed out", { nodeId: "n2" }),
@@ -598,9 +585,9 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
     }
 
     assert.equal(isTransientFlowError(instances[1]), false);
+    assert.equal(isTransientFlowError(instances[3]), true);
     assert.equal(isTransientFlowError(instances[4]), true);
     assert.equal(isTransientFlowError(instances[5]), true);
-    assert.equal(isTransientFlowError(instances[6]), true);
     assert.equal(isFlowEngineError(new Error("plain")), false);
     assert.equal(isTransientFlowError(new Error("plain")), false);
   });
@@ -615,7 +602,6 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
           description: {
             name: "test.inspect",
             version: 1,
-            visibility: "public",
             displayName: "Inspect Context",
           },
           paramsSchema: {
@@ -648,12 +634,14 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       await queue.drain();
       assert.equal(ctxFrozen, true);
       assert.deepEqual(observedCtxKeys, [
+        "evaluateParam",
         "getInputItem",
         "getInputItems",
         "getInputPorts",
         "logger",
         "models",
         "nodeId",
+        "now",
         "params",
         "runId",
         "signal",
@@ -689,7 +677,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
     }
   });
 
-  it("validateFlow validates linear and fan-out flows with zero queue/Redis/DB ports and enforces allowSystemNodes", async () => {
+  it("validateFlow validates linear, fan-out, and all registered nodes with zero queue/Redis/DB ports", async () => {
     const pureEngine = createFlowEngineSystem({
       queue: null,
       activeRuns: null,
@@ -700,11 +688,10 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
           description: {
             name: "sys.secret",
             version: 1,
-            visibility: "system",
             layer: "base",
             displayName: "System Secret",
             category: "system",
-            summary: "Fixture system node for allowSystemNodes validation.",
+            summary: "Fixture custom node for validation.",
             capabilities: [],
             inputs: [],
             outputs: [{ key: "main", type: "main", displayName: "Out" }],
@@ -758,11 +745,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       nodes: [{ id: "n_sys", type: "sys.secret", typeVersion: 1, params: {} }],
       connections: {},
     };
-    await assert.rejects(
-      () => pureEngine.validateFlow({ flow: sysFlow }),
-      (err) => err instanceof FlowForbiddenNodeError && err.statusCode === 403
-    );
-    assert.equal((await pureEngine.validateFlow({ flow: sysFlow, allowSystemNodes: true })).valid, true);
+    assert.equal((await pureEngine.validateFlow({ flow: sysFlow })).valid, true);
   });
 
   it("runFlow executes single flows directly without Redis, DB, or userId by default, and optionally records history", async () => {
@@ -892,7 +875,6 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
           userId: job.userId,
           flow: job.snapshot,
           input: job.input,
-          allowSystemNodes: job.allowSystemNodes,
           recordHistory: true,
           onNodeStart: (nodeId) => live.markNode(nodeId),
         });

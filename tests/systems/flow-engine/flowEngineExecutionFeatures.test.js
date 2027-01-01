@@ -282,15 +282,61 @@ describe("System 7: Flow Engine — P0 n8n-Aligned Execution & Expression Upgrad
         },
       ]);
 
-      // Reject invalid/bare $input & function call forms
+      // Bare $input.*.json expressions resolve full item objects, fail on out-of-bounds root, and support ?? fallback
+      const bareInputRes = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "src", type: "test.emit_list", typeVersion: 1, params: { items: [{ id: "a" }, { id: "b" }] } },
+            {
+              id: "bare",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                assignments: [
+                  { name: "item", value: "{{ $input.item.json }}" },
+                  { name: "first", value: "{{ $input.first.json }}" },
+                  { name: "last", value: "{{ $input.last.json }}" },
+                  { name: "idx1", value: "{{ $input.all[1].json }}" },
+                  { name: "oobFallback", value: "{{ $input.all[99].json ?? $input.first.json }}" },
+                ],
+              },
+            },
+          ],
+          connections: { src: { main: [[{ node: "bare", type: "main", index: 0 }]] } },
+        },
+        input: {},
+      });
+      assert.equal(bareInputRes.status, "completed");
+      assert.deepEqual(bareInputRes.finalOutput.bare[0], {
+        item: { id: "a" },
+        first: { id: "a" },
+        last: { id: "b" },
+        idx1: { id: "b" },
+        oobFallback: { id: "a" },
+      });
+
+      const oobMissing = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "src", type: "test.emit_list", typeVersion: 1, params: { items: [{ id: "a" }] } },
+            { id: "bare", type: "core.set", typeVersion: 1, params: { mode: "raw", jsonOutput: "{{ $input.all[5].json }}" } },
+          ],
+          connections: { src: { main: [[{ node: "bare", type: "main", index: 0 }]] } },
+        },
+        input: {},
+      });
+      assert.equal(oobMissing.status, "failed");
+      assert.equal(oobMissing.errorSummary.code, "EXPRESSION_VALUE_MISSING");
+
+      // Reject truly invalid bare $input & function call forms
       for (const badExpr of [
         "{{ $input }}",
         "{{ $input.item }}",
-        "{{ $input.item.json }}",
         "{{ $input.first() }}",
-        "{{ $input.last.json }}",
         "{{ $input.all[0] }}",
-        "{{ $input.all[0].json }}",
         "{{ $itemIndex.foo }}",
         "{{ $now.foo }}",
       ]) {

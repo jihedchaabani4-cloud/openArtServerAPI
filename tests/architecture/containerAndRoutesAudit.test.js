@@ -570,7 +570,7 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     assert.ok(llmNode, "container.flowEngine must expose ai.llm via listNodeTypes()");
     assert.deepEqual(
       llmNode.properties.map((p) => p.key),
-      ["model", "systemPrompt", "prompt"]
+      ["model", "systemPrompt", "prompt", "jsonMode", "temperature"]
     );
     assert.ok(
       Array.isArray(llmNode.properties[0].options) && llmNode.properties[0].options.length >= 6,

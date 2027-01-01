@@ -798,10 +798,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         { name: "stray }}", expr: "hello }} world", code: "EXPRESSION_SYNTAX_ERROR" },
         { name: "nested {{", expr: "{{ {{ $trigger.a }} }}", code: "EXPRESSION_SYNTAX_ERROR" },
         { name: "empty {{ }}", expr: "{{   }}", code: "EXPRESSION_SYNTAX_ERROR" },
-        { name: "bare $trigger", expr: "{{ $trigger }}", code: "EXPRESSION_SYNTAX_ERROR" },
-        { name: "bare $json", expr: "{{ $json }}", code: "EXPRESSION_SYNTAX_ERROR" },
         { name: "$node missing .json", expr: '{{ $node["n0"].text }}', code: "EXPRESSION_SYNTAX_ERROR" },
-        { name: "$node.json missing field", expr: '{{ $node["n0"].json }}', code: "EXPRESSION_SYNTAX_ERROR" },
         { name: "unquoted $node[n0]", expr: "{{ $node[n0].json.text }}", code: "EXPRESSION_SYNTAX_ERROR" },
         { name: "empty $node id", expr: '{{ $node[""].json.text }}', code: "EXPRESSION_SYNTAX_ERROR" },
         { name: "assignment operator", expr: "{{ $trigger.a = 1 }}", code: "EXPRESSION_SYNTAX_ERROR" },
@@ -851,6 +848,59 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         );
         assertPortsUntouched(harness);
       }
+
+      // Bare roots ($json, $trigger, $node["id"].json) resolve objects, fail on missing root, and support ?? fallback
+      const bareHarness = createTestFlowEngine();
+      const bareRes = await bareHarness.engine.runFlow({
+        userId: "u-bare",
+        input: { a: 1 },
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n0", type: "core.set", typeVersion: 1, params: { mode: "raw", jsonOutput: { b: 2 } } },
+            { id: "opt", type: "core.filter", typeVersion: 1, params: { conditions: [{ leftValue: 1, operator: "equals", rightValue: 2 }] } },
+            {
+              id: "out",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                assignments: [
+                  { name: "fromJson", value: "{{ $json }}" },
+                  { name: "fromTrig", value: "{{ $trigger }}" },
+                  { name: "fromNode", value: '{{ $node["n0"].json }}' },
+                  { name: "fallback", value: '{{ $node["opt"].json ?? $json }}' },
+                ],
+              },
+            },
+          ],
+          connections: {
+            n0: { main: [[{ node: "opt", type: "main", index: 0 }, { node: "out", type: "main", index: 0 }]] },
+          },
+        },
+      });
+      assert.equal(bareRes.status, "completed");
+      assert.deepEqual(bareRes.finalOutput.out, {
+        fromJson: { b: 2 },
+        fromTrig: { a: 1 },
+        fromNode: { b: 2 },
+        fallback: { b: 2 },
+      });
+
+      const missingRoot = await bareHarness.engine.runFlow({
+        userId: "u-bare",
+        input: {},
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "opt", type: "core.filter", typeVersion: 1, params: { conditions: [{ leftValue: 1, operator: "equals", rightValue: 2 }] } },
+            { id: "n1", type: "core.set", typeVersion: 1, params: { mode: "raw", jsonOutput: '{{ $node["opt"].json }}' } },
+          ],
+          connections: {},
+        },
+      });
+      assert.equal(missingRoot.status, "failed");
+      assert.equal(missingRoot.errorSummary.code, "EXPRESSION_VALUE_MISSING");
 
       // Verify exact 2048-byte expression and large literal template with short expression are accepted
       const exactFieldLen = 2048 - "{{ $trigger. }}".length;

@@ -837,8 +837,8 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       assert.ok(llmDesc, "ai.llm must be listed in node catalog");
       assert.deepEqual(
         llmDesc.properties.map((p) => p.key),
-        ["model", "systemPrompt", "prompt"],
-        "ai.llm must expose exactly the 3 focused params: model, systemPrompt, prompt"
+        ["model", "systemPrompt", "prompt", "jsonMode", "temperature"],
+        "ai.llm must expose model, systemPrompt, prompt, jsonMode, temperature"
       );
 
       const modelProp = llmDesc.properties[0];
@@ -1050,6 +1050,74 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         assert.equal(runRes.errorSummary.kind, "permanent");
         assert.equal(calls, 1, `models.run must NOT retry ${upstreamErr.code}`);
       }
+    });
+
+    it("supports jsonMode + temperature (forwards args, parses preamble/fenced/res.json, retries transient FLOW_LLM_INVALID_JSON, blocks prototype keys)", async () => {
+      const captured = [];
+      let replyQueue = [
+        { text: "not json at all" },
+        { text: 'Sure! Here is JSON: {"safe": true, "tags": ["ok"]}' },
+        { text: '{"ignored": true}', json: { fromResJson: 42 } },
+        { text: '{"__proto__": {"polluted": true}}' },
+      ];
+      const { engine } = createTestFlowEngine({
+        models: {
+          async runModel(req) {
+            captured.push(req);
+            return replyQueue.shift();
+          },
+        },
+      });
+
+      // 1. Invalid JSON throws transient FLOW_LLM_INVALID_JSON -> retryOnFail recovers on attempt 2 with preamble JSON
+      const retryRes = await engine.runFlow({
+        userId: "u-json",
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_llm",
+              type: "ai.llm",
+              typeVersion: 1,
+              retryOnFail: true,
+              maxTries: 2,
+              waitBetweenTries: 0,
+              params: { prompt: "classify", jsonMode: true, temperature: 0 },
+            },
+          ],
+          connections: {},
+        },
+      });
+      assert.equal(retryRes.status, "completed");
+      assert.equal(captured.length, 2);
+      assert.equal(captured[0].jsonMode, true);
+      assert.equal(captured[0].temperature, 0);
+      assert.deepEqual(retryRes.finalOutput.n_llm.json, { safe: true, tags: ["ok"] });
+
+      // 2. Prefers valid res.json when provider supplies it directly
+      const directRes = await engine.runFlow({
+        userId: "u-json",
+        flow: {
+          schemaVersion: 1,
+          nodes: [{ id: "n_llm", type: "ai.llm", typeVersion: 1, params: { prompt: "direct", jsonMode: true } }],
+          connections: {},
+        },
+      });
+      assert.equal(directRes.status, "completed");
+      assert.deepEqual(directRes.finalOutput.n_llm.json, { fromResJson: 42 });
+
+      // 3. Rejects prototype-polluting keys in JSON output fail-closed
+      const protoRes = await engine.runFlow({
+        userId: "u-json",
+        flow: {
+          schemaVersion: 1,
+          nodes: [{ id: "n_llm", type: "ai.llm", typeVersion: 1, params: { prompt: "proto", jsonMode: true } }],
+          connections: {},
+        },
+      });
+      assert.equal(protoRes.status, "failed");
+      assert.equal(protoRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+      assert.equal(({}).polluted, undefined);
     });
   });
 });

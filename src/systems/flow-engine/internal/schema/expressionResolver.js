@@ -557,7 +557,7 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
           : selector === "first"
             ? "InputFirstJsonRoot"
             : "InputLastJsonRoot";
-      return parsePostfixChain(makeNode({ type: rootType }), { requireAccess: true });
+      return parsePostfixChain(makeNode({ type: rootType }), { requireAccess: false });
     }
     if (selector === "all") {
       if (inner[pos] !== "[") {
@@ -591,7 +591,7 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
           { nodeId, expression: rawToken }
         );
       }
-      return parsePostfixChain(makeNode({ type: "InputAllItemJsonRoot", index: idx }), { requireAccess: true });
+      return parsePostfixChain(makeNode({ type: "InputAllItemJsonRoot", index: idx }), { requireAccess: false });
     }
     throw syntaxError(
       `Unsupported $input selector ".${selector || ""}" in expression ${rawToken}; allowed: item, first, last, all[<idx>], length`,
@@ -720,10 +720,10 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
     }
 
     if (rootIdent === "$trigger") {
-      return parsePostfixChain(makeNode({ type: "TriggerRoot" }), { requireAccess: true });
+      return parsePostfixChain(makeNode({ type: "TriggerRoot" }), { requireAccess: false });
     }
     if (rootIdent === "$json") {
-      return parsePostfixChain(makeNode({ type: "JsonRoot" }), { requireAccess: true });
+      return parsePostfixChain(makeNode({ type: "JsonRoot" }), { requireAccess: false });
     }
     if (rootIdent === "$input") {
       return parseInputRoot();
@@ -762,7 +762,7 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
           { nodeId, expression: rawToken }
         );
       }
-      return parsePostfixChain(makeNode({ type: "NodeJsonRoot", nodeId: targetNodeId }), { requireAccess: true });
+      return parsePostfixChain(makeNode({ type: "NodeJsonRoot", nodeId: targetNodeId }), { requireAccess: false });
     }
 
     throw new FlowValidationError(
@@ -1487,6 +1487,20 @@ function evaluateMethodCall(receiver, method, args, evalCtx) {
   );
 }
 
+function requireDefinedRoot(val, evalCtx) {
+  if (val === undefined && evalCtx.allowMissingValues !== true) {
+    throw new FlowValidationError(
+      `Unresolved expression ${evalCtx.rawToken}: root value is undefined`,
+      {
+        code: "EXPRESSION_VALUE_MISSING",
+        nodeId: evalCtx.nodeId,
+        context: { expression: evalCtx.rawToken },
+      }
+    );
+  }
+  return val;
+}
+
 function evaluateAst(ast, evalCtx) {
   if (ast.type === "Literal") {
     return ast.value;
@@ -1661,36 +1675,40 @@ function evaluateAst(ast, evalCtx) {
     return getAllInputItems(evalCtx).length;
   }
   if (ast.type === "InputItemJsonRoot") {
-    return evalCtx.json;
+    return requireDefinedRoot(evalCtx.json, evalCtx);
   }
   if (ast.type === "InputFirstJsonRoot") {
     const all = getAllInputItems(evalCtx);
-    return all.length > 0 ? all[0]?.json : undefined;
+    return requireDefinedRoot(all.length > 0 ? all[0]?.json : undefined, evalCtx);
   }
   if (ast.type === "InputLastJsonRoot") {
     const all = getAllInputItems(evalCtx);
-    return all.length > 0 ? all[all.length - 1]?.json : undefined;
+    return requireDefinedRoot(all.length > 0 ? all[all.length - 1]?.json : undefined, evalCtx);
   }
   if (ast.type === "InputAllItemJsonRoot") {
     const all = getAllInputItems(evalCtx);
-    return ast.index < all.length ? all[ast.index]?.json : undefined;
+    return requireDefinedRoot(ast.index < all.length ? all[ast.index]?.json : undefined, evalCtx);
   }
   if (ast.type === "TriggerRoot") {
-    return evalCtx.trigger;
+    return requireDefinedRoot(evalCtx.trigger, evalCtx);
   }
   if (ast.type === "JsonRoot") {
-    return evalCtx.json;
+    return requireDefinedRoot(evalCtx.json, evalCtx);
   }
   if (ast.type === "NodeJsonRoot") {
+    let resolved;
     if (typeof evalCtx.resolveNodeItemJson === "function") {
-      return evalCtx.resolveNodeItemJson(ast.nodeId);
+      resolved = evalCtx.resolveNodeItemJson(ast.nodeId);
+    } else {
+      const items = evalCtx.runData?.get(ast.nodeId);
+      if (!Array.isArray(items) || items.length === 0) {
+        resolved = undefined;
+      } else {
+        const idx = Number.isInteger(evalCtx.itemIndex) && evalCtx.itemIndex >= 0 ? evalCtx.itemIndex : 0;
+        resolved = idx < items.length ? items[idx]?.json : items[0]?.json;
+      }
     }
-    const items = evalCtx.runData?.get(ast.nodeId);
-    if (!Array.isArray(items) || items.length === 0) {
-      return undefined;
-    }
-    const idx = Number.isInteger(evalCtx.itemIndex) && evalCtx.itemIndex >= 0 ? evalCtx.itemIndex : 0;
-    return idx < items.length ? items[idx]?.json : items[0]?.json;
+    return requireDefinedRoot(resolved, evalCtx);
   }
   if (ast.type === "IndexAccess") {
     const parent = evaluateAst(ast.object, evalCtx);

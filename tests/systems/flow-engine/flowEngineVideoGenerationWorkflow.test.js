@@ -648,7 +648,9 @@ describe("Platform Workflow: platform_generate_video (100% Base Nodes)", () => {
     });
     assert.equal(unsafe.status, "failed");
     assert.equal(unsafe.nodeSummaries.check_safety.status, "completed");
-    assert.equal(unsafe.nodeSummaries.parse_safety.status, "completed");
+    assert.equal("parse_safety" in unsafe.nodeSummaries, false);
+    assert.equal("rejoin_after_safety" in unsafe.nodeSummaries, false);
+    assert.equal("pack_config" in unsafe.nodeSummaries, false);
     assert.equal(unsafe.nodeSummaries.is_prompt_safe.status, "completed");
     assert.equal(unsafe.nodeSummaries.stop_unsafe_prompt.status, "failed");
     assert.equal(unsafe.nodeSummaries.resolve_refs.status, "skipped");
@@ -658,8 +660,8 @@ describe("Platform Workflow: platform_generate_video (100% Base Nodes)", () => {
     assert.equal(workspaceCalls.length, 0, "unsafe prompt must stop before Workspace DB lookups");
     assert.equal(modelCalls.length, 0, "unsafe prompt must never call video provider");
 
-    // 2. Markdown-fenced JSON from LLM parses cleanly and surfaces via core.execute_flow
-    nextSafetyReply = "```json\n{\"safe\": false, \"reason\": \"Fenced video safety rejection\"}\n```";
+    // 2. Preamble + markdown-fenced JSON from LLM parses cleanly and surfaces via core.execute_flow
+    nextSafetyReply = "Verdict:\n```json\n{\"safe\": false, \"reason\": \"Fenced video safety rejection\"}\n```";
     const subflowUnsafe = await engine.runFlow({
       userId: "u-alice",
       flow: {
@@ -684,13 +686,14 @@ describe("Platform Workflow: platform_generate_video (100% Base Nodes)", () => {
     assert.match(subflowUnsafe.errorSummary.message, /Fenced video safety rejection/);
     assert.equal(modelCalls.length, 0);
 
-    // 3. Promptless motion transfer skips check_safety completely (0 extra LLM calls)
+    // 3. Promptless motion transfer with explicit { config: {} } skips check_safety cleanly (0 LLM calls)
     const llmCountBeforePromptless = llmCalls.length;
     const promptless = await engine.runFlow({
       userId: "u-alice",
       flowId: saved.flowId,
       input: {
         model: "genjutsu_motion_transfer",
+        config: {},
         references: { assetIds: ["subject-img"] },
         slots: { input_video: { mediaId: "media-driver-vid" } },
       },
@@ -699,7 +702,60 @@ describe("Platform Workflow: platform_generate_video (100% Base Nodes)", () => {
     assert.equal(llmCalls.length, llmCountBeforePromptless, "promptless video run must skip safety LLM");
     assert.equal(promptless.nodeSummaries.check_safety.status, "skipped");
 
-    // 4. Technical LLM error fails check_safety directly with 0 retries
+    // 4. config.prompt resolves <character:id> tags & LLM preamble JSON parses cleanly
+    nextSafetyReply = 'Sure! {"safe": true, "reason": ""}';
+    const cfgPromptRun = await engine.runFlow({
+      userId: "u-alice",
+      flowId: saved.flowId,
+      input: {
+        model: "seedance_2",
+        config: { prompt: "<character:char-1> driving fast" },
+        references: { characterIds: ["char-1"] },
+      },
+    });
+    assert.equal(cfgPromptRun.status, "completed");
+    assert.match(modelCalls[modelCalls.length - 1].prompt, /@Aria/);
+    assert.match(modelCalls[modelCalls.length - 1].prompt, /\[Reference Guide\]/);
+
+    // 5. input_audio is forwarded to models declaring input_audio parameter
+    const audioModelCalls = [];
+    const customModels = {
+      getCatalog,
+      validateModelInputs: () => {},
+      getModelSchema(id) {
+        if (id === "mock_audio_video") {
+          return {
+            id: "mock_audio_video",
+            displayName: "Mock Audio Video",
+            domain: "video",
+            status: "active",
+            parameters: { prompt: { type: "string" }, input_audio: { type: "string" } },
+          };
+        }
+        return getModelSchema(id);
+      },
+      async runModel(req) {
+        if (req.modelId === "gemini_3_1_flash_lite") return { text: '{"safe": true, "reason": ""}' };
+        audioModelCalls.push(req);
+        return { videos: [{ url: "https://provider.cdn/video/mock-audio-out.mp4" }] };
+      },
+    };
+    const audioEngine = createTestFlowEngine({
+      models: customModels,
+      workspace: {
+        assertWorkspaceOwns: async (_k, id) => ({ ok: true, id }),
+        getMediaById: async (id) => ({ id, url: "https://cdn.example.com/audio/beat.mp3", status: "success", mediaType: "audio" }),
+      },
+    }).engine;
+    const audioRun = await audioEngine.runFlow({
+      userId: "u-alice",
+      flow: generateVideoFlow,
+      input: { model: "mock_audio_video", prompt: "Sync to music", references: { mediaIds: ["media-audio-1"] } },
+    });
+    assert.equal(audioRun.status, "completed");
+    assert.equal(audioModelCalls[0].params.input_audio, "https://cdn.example.com/audio/beat.mp3");
+
+    // 6. Transient LLM error retries once (maxTries: 2), permanent LLM error does 0 retries
     const llmCountBeforeTechFail = llmCalls.length;
     failSafetyTechnically = true;
     const techFail = await engine.runFlow({
@@ -709,6 +765,22 @@ describe("Platform Workflow: platform_generate_video (100% Base Nodes)", () => {
     });
     assert.equal(techFail.status, "failed");
     assert.equal(techFail.nodeSummaries.check_safety.status, "failed");
-    assert.equal(llmCalls.length, llmCountBeforeTechFail + 1, "check_safety must default to 0 retries");
+    assert.equal(llmCalls.length, llmCountBeforeTechFail + 2, "check_safety must retry once on transient error");
+
+    const permHarness = createVideoHarness({
+      safetyImpl: async () => {
+        const err = new Error("Bad API key");
+        err.code = "AUTH_REQUIRED";
+        throw err;
+      },
+    });
+    const permSaved = await permHarness.engine.saveFlow({ trust: "platform", name: "p_vid_perm", flow: generateVideoFlow });
+    const permFail = await permHarness.engine.runFlow({
+      userId: "u-alice",
+      flowId: permSaved.flowId,
+      input: { model: "veo_3_1", prompt: "Sunny beach" },
+    });
+    assert.equal(permFail.status, "failed");
+    assert.equal(permHarness.llmCalls.length, 1, "check_safety must NOT retry permanent error");
   });
 });

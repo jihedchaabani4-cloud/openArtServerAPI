@@ -781,14 +781,24 @@ export class FlowExecutor {
         const existingSummary = Object.prototype.hasOwnProperty.call(nodeSummaries, node.id)
           ? nodeSummaries[node.id]
           : null;
-        const summary = {
-          status: "completed",
-          cost: (existingSummary?.cost || 0) + 0,
-          error: recoveredErrorSummary ?? existingSummary?.error ?? null,
-          startedAt: existingSummary?.startedAt ?? currentNodeStartedAt,
-          finishedAt: nodeFinishedAt,
-        };
-        setOwnProp(nodeSummaries, node.id, summary);
+        if (skippedDueToEmptyItems && node.alwaysOutputData !== true && !existingSummary) {
+          setOwnProp(nodeSummaries, node.id, {
+            status: "skipped",
+            cost: 0,
+            error: null,
+            startedAt: null,
+            finishedAt: null,
+          });
+        } else {
+          const summary = {
+            status: "completed",
+            cost: (existingSummary?.cost || 0) + 0,
+            error: recoveredErrorSummary ?? existingSummary?.error ?? null,
+            startedAt: existingSummary?.startedAt ?? currentNodeStartedAt,
+            finishedAt: nodeFinishedAt,
+          };
+          setOwnProp(nodeSummaries, node.id, summary);
+        }
 
         logger.info(
           {

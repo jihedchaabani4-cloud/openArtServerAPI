@@ -31,7 +31,10 @@ export function normalizePairedItemRefs(rawPairedItem, defaultInputPort = 0) {
  *   - `cleanPorts`: arrays of clean `{ json }` items (no internal `pairedItem` property leaked)
  *   - `portLineage`: parallel arrays of normalized `PairedItemRef[] | null`
  */
-export function extractPortsAndLineage(rawPorts, { defaultItemIndex = null, defaultInputPort = 0 } = {}) {
+export function extractPortsAndLineage(
+  rawPorts,
+  { defaultItemIndex = null, defaultInputPort = 0, forceDefaultLineage = false } = {}
+) {
   const safePorts = Array.isArray(rawPorts) ? rawPorts : [[]];
   const cleanPorts = [];
   const portLineage = [];
@@ -44,7 +47,7 @@ export function extractPortsAndLineage(rawPorts, { defaultItemIndex = null, defa
     for (let i = 0; i < portItems.length; i += 1) {
       const raw = portItems[i];
       cleanItems.push({ json: raw?.json });
-      const explicit = normalizePairedItemRefs(raw?.pairedItem, defaultInputPort);
+      const explicit = forceDefaultLineage ? null : normalizePairedItemRefs(raw?.pairedItem, defaultInputPort);
       if (explicit) {
         lineageItems.push(explicit);
       } else if (Number.isInteger(defaultItemIndex) && defaultItemIndex >= 0) {

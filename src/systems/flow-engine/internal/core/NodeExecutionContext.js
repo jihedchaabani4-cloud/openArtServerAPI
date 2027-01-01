@@ -46,7 +46,7 @@ export function createNodeExecutionContext({
     models: models ?? null,
     workspace: workspace ?? null,
     ...(subflow ? { subflow } : {}),
-    evaluateParam(paramKey, itemIndex = 0) {
+    evaluateParam(paramKey, itemIndex) {
       if (typeof evaluateParam !== "function") {
         throw new Error(`evaluateParam is not available on node "${nodeId}"`);
       }

@@ -234,11 +234,21 @@ export const mergeNode = {
     }),
 
   async execute(ctx) {
-    const { mode, combineBy, mergeByFields, joinMode, useDataOfInput, options } = ctx.params;
+    const { mode, combineBy, mergeByFields, joinMode, useDataOfInput, numberInputs, options } = ctx.params;
     const ports = ctx.getInputPorts();
     const wiredEntries = [];
     for (let portIdx = 0; portIdx < ports.length; portIdx += 1) {
       if (Array.isArray(ports[portIdx])) {
+        if (portIdx >= numberInputs) {
+          throw new FlowValidationError(
+            `Connection to "${ctx.nodeId}" uses invalid input port index ${portIdx} (node declares ${numberInputs} input port(s))`,
+            {
+              code: "FLOW_INVALID_INPUT_PORT",
+              nodeId: ctx.nodeId,
+              context: { inputPort: portIdx, numberInputs },
+            }
+          );
+        }
         wiredEntries.push({ portIdx, items: ports[portIdx] });
       }
     }

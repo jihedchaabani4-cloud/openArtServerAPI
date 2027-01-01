@@ -55,8 +55,8 @@ function hasFunctionValues(value) {
 }
 
 function validateNodeDefinition(def) {
-  if (!def || typeof def !== "object") {
-    throw new FlowInfrastructureError("Node definition must be an object", {
+  if (!isPlainObject(def)) {
+    throw new FlowInfrastructureError("Node definition must be a plain object", {
       code: "FLOW_INVALID_NODE_DEFINITION",
       kind: "permanent",
       statusCode: 500,
@@ -78,6 +78,12 @@ function validateNodeDefinition(def) {
     if (!ALLOWED_NODE_DEF_KEYS.has(key)) {
       throw new FlowInfrastructureError(
         `Node "${nodeKey}" contains unsupported nodeDef property "${key}"`,
+        { code: "FLOW_INVALID_NODE_DEFINITION", kind: "permanent", statusCode: 500 }
+      );
+    }
+    if (!Object.prototype.propertyIsEnumerable.call(def, key)) {
+      throw new FlowInfrastructureError(
+        `Node "${nodeKey}" property "${key}" must be enumerable`,
         { code: "FLOW_INVALID_NODE_DEFINITION", kind: "permanent", statusCode: 500 }
       );
     }

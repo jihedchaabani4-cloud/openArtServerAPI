@@ -20,11 +20,12 @@ import { resolveNodeParams } from "../schema/expressionResolver.js";
 import {
   FlowEngineError,
   FlowExecutionError,
+  FlowInfrastructureError,
   FlowTimeoutError,
   FlowValidationError,
   serializeFlowError,
 } from "../errors.js";
-import { setOwnProp } from "../schema/objectUtils.js";
+import { assertSafeKey, setOwnProp } from "../schema/objectUtils.js";
 import {
   attachNodeIdToError,
   classifyNodeError,
@@ -115,6 +116,17 @@ export async function runSingleNode({
     typeof nodeDef.executionMode === "function"
       ? nodeDef.executionMode(node)
       : (nodeDef.executionMode ?? "perItem");
+  if (rawExecutionMode !== "perItem" && rawExecutionMode !== "batch") {
+    throw new FlowInfrastructureError(
+      `Node "${node.id}" executionMode must resolve to "perItem" or "batch"`,
+      {
+        code: "FLOW_INVALID_NODE_DEFINITION",
+        kind: "permanent",
+        statusCode: 500,
+        nodeId: node.id,
+      }
+    );
+  }
   const isPerItemExecution = rawExecutionMode === "perItem";
 
   const hasStaticOutputBounds =
@@ -155,7 +167,7 @@ export async function runSingleNode({
   abortPromise.catch(() => {});
 
   const makeNodeTimeoutError = (cause = undefined) =>
-    clampedToRunBudget && currentRunDeadlineIsRunBudget
+    nodeDeadlineIsRunBudget
       ? new FlowTimeoutError("Flow run exceeded maximum timeout", {
           code: "FLOW_RUN_TIMEOUT",
           nodeId: node.id,
@@ -307,15 +319,31 @@ export async function runSingleNode({
       );
     }
 
-    const evaluateParam = (paramKey, evalItemIndex = 0) => {
+    const evaluateParam = (paramKey, evalItemIndex = itemIndex) => {
       if (typeof paramKey !== "string" || paramKey.length === 0) {
         throw new FlowValidationError("evaluateParam requires a non-empty parameter key", {
           code: "FLOW_NODE_PARAMS_INVALID",
           nodeId: node.id,
         });
       }
+      assertSafeKey(paramKey, {
+        nodeId: node.id,
+        label: "evaluateParam",
+        keyLabel: "parameter key",
+      });
       if (rawParamKeySet?.has(paramKey)) {
         throw new FlowValidationError(`Parameter "${paramKey}" is a raw parameter and cannot be evaluated`, {
+          code: "FLOW_NODE_PARAMS_INVALID",
+          nodeId: node.id,
+        });
+      }
+      const outOfBounds =
+        !Number.isInteger(evalItemIndex) ||
+        evalItemIndex < 0 ||
+        (allInputItems.length > 0 && evalItemIndex >= allInputItems.length) ||
+        (allInputItems.length === 0 && evalItemIndex !== 0);
+      if (outOfBounds) {
+        throw new FlowValidationError(`evaluateParam itemIndex ${String(evalItemIndex)} is out of bounds`, {
           code: "FLOW_NODE_PARAMS_INVALID",
           nodeId: node.id,
         });
@@ -324,14 +352,13 @@ export async function runSingleNode({
       if (!Object.prototype.hasOwnProperty.call(safeRaw, paramKey) || safeRaw[paramKey] === undefined) {
         return undefined;
       }
-      const safeIdx = Number.isInteger(evalItemIndex) && evalItemIndex >= 0 ? evalItemIndex : 0;
-      const targetItem = allInputItems[safeIdx];
+      const targetItem = allInputItems[evalItemIndex];
       const resolvedSlice = resolveNodeParams(
         { [paramKey]: safeRaw[paramKey] },
         makeEvalCtx({
           json: targetItem?.json,
           allInputItems,
-          itemIndex: safeIdx,
+          itemIndex: evalItemIndex,
           nowMs: clock.now(),
         })
       );
@@ -413,7 +440,8 @@ export async function runSingleNode({
       };
 
       for (let itemIndex = 0; itemIndex < effectiveInputItems.length; itemIndex += 1) {
-        if (runController.signal.aborted || clock.now() >= effectiveDeadlineMs) {
+        const nowBeforeItem = clock.now();
+        if (runController.signal.aborted || nowBeforeItem >= effectiveDeadlineMs) {
           const reason = runController.signal.reason;
           if (reason instanceof FlowEngineError) {
             throw attachNodeIdToError(reason, node.id);
@@ -425,7 +453,6 @@ export async function runSingleNode({
         let pendingResult = null;
 
         try {
-          const nowBeforeItem = clock.now();
           if (nodeTimedOut || nowBeforeItem >= nodeDeadlineMs) {
             nodeTimedOut = true;
             throw makeNodeTimeoutError();
@@ -447,6 +474,7 @@ export async function runSingleNode({
           pendingResult = extractPortsAndLineage(itemResult?.outputs, {
             defaultItemIndex: itemIndex,
             defaultInputPort: primaryInputPort,
+            forceDefaultLineage: true,
           });
         } catch (itemErr) {
           const normalizedErr = normalizeCaughtError(itemErr);

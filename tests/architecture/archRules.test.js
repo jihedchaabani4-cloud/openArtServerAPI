@@ -15,10 +15,11 @@ const {
   checkRuleR19,
   checkRuleR20,
   checkRuleR21,
+  checkRuleR22,
   findImportCycles,
 } = require("../../scripts/arch-check.cjs");
 
-describe("Architecture Rules R10-R21 and Cycle Detector", () => {
+describe("Architecture Rules R10-R22 and Cycle Detector", () => {
   function makeFile(relPath, content) {
     return {
       rel: relPath,
@@ -538,6 +539,34 @@ describe("Architecture Rules R10-R21 and Cycle Detector", () => {
         ].join("\n")
       );
       assert.equal(checkRuleR21(multilineBadServiceDb).length, 1);
+    });
+  });
+
+  describe("Rule R22: flow-engine anti-bloat canonical leaf guardrail", () => {
+    it("blocks duplicate object/path/prototype and cursor helpers outside canonical leaves while allowing canonical leaves", () => {
+      const badNode = makeFile(
+        "src/systems/flow-engine/internal/nodes/someNode.js",
+        `const BAD_KEYS = new Set([\n  "__proto__",\n  "constructor",\n]);\nfunction isPlainObject(v) { return Boolean(v); }\n`
+      );
+      assert.equal(checkRuleR22(badNode).length, 2);
+
+      const badRepo = makeFile(
+        "src/systems/flow-engine/internal/db/otherRepo.js",
+        `const STRICT_ISO_UTC_RE = /^\\d+$/;\nfunction normalizeCursorTimestamp(v) { return v; }\n`
+      );
+      assert.equal(checkRuleR22(badRepo).length, 2);
+
+      const okObjectUtils = makeFile(
+        "src/systems/flow-engine/internal/schema/objectUtils.js",
+        `export const FORBIDDEN_PROTOTYPE_KEYS = new Set(["__proto__"]);\nexport function isPlainObject(v) { return Boolean(v); }\n`
+      );
+      assert.equal(checkRuleR22(okObjectUtils).length, 0);
+
+      const okCursorUtils = makeFile(
+        "src/systems/flow-engine/internal/db/cursorUtils.js",
+        `const STRICT_ISO_UTC_RE = /^\\d+$/;\nexport function normalizeCursorTimestamp(v) { return v; }\n`
+      );
+      assert.equal(checkRuleR22(okCursorUtils).length, 0);
     });
   });
 });

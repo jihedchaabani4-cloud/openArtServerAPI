@@ -213,7 +213,6 @@ describe("System 7: Flow Engine — core.merge@1 Multi-Input Merge Base Node", (
         description: {
           name: "test.emit_list",
           version: 1,
-          visibility: "public",
           displayName: "Emit List",
         },
         paramsSchema: {
@@ -497,7 +496,7 @@ describe("System 7: Flow Engine — core.merge@1 Multi-Input Merge Base Node", (
 
   describe("5. Regression tests — keyless joins, keepNonMatches, 3-input combineAll, sparse ports, output caps, and deep security", () => {
     const emitListNode = {
-      description: { name: "test.emit_list", version: 1, visibility: "public", displayName: "Emit List" },
+      description: { name: "test.emit_list", version: 1, displayName: "Emit List" },
       paramsSchema: { safeParse: (v) => ({ success: true, data: v }) },
       async execute(ctx) {
         return { kind: "output", outputs: [(ctx.params.items || []).map((json) => ({ json }))] };

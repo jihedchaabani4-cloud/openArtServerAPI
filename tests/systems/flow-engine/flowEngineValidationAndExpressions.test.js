@@ -19,7 +19,6 @@ function makeOrderTrackingNode(log) {
     description: {
       name: "test.record",
       version: 1,
-      visibility: "public",
       displayName: "Order Tracker",
     },
     paramsSchema: {
@@ -427,7 +426,6 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         description: {
           name: "test.produce",
           version: 1,
-          visibility: "public",
           displayName: "Produce Nested",
         },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
@@ -519,7 +517,6 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
         description: {
           name: "test.capture",
           version: 1,
-          visibility: "public",
           displayName: "Capture Params",
         },
         paramsSchema: {
@@ -602,7 +599,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
       const executed = [];
       const tracker = makeOrderTrackingNode(executed);
       const emptyProducer = {
-        description: { name: "test.empty", version: 1, visibility: "public", displayName: "Empty" },
+        description: { name: "test.empty", version: 1, displayName: "Empty" },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
         async execute() {
           return { kind: "output", outputs: [[]] };
@@ -938,7 +935,7 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
       const executed = [];
       const tracker = makeOrderTrackingNode(executed);
       const byteCounterNode = {
-        description: { name: "test.bytes", version: 1, visibility: "public", displayName: "Byte Counter" },
+        description: { name: "test.bytes", version: 1, displayName: "Byte Counter" },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
         async execute(ctx) {
           const text = ctx.params.text;

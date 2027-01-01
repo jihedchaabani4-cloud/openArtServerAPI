@@ -570,6 +570,55 @@ function checkRuleR19(f) {
   return hits;
 }
 
+const R22_OBJECT_UTILS_FILE = 'src/systems/flow-engine/internal/schema/objectUtils.js';
+const R22_CURSOR_UTILS_FILE = 'src/systems/flow-engine/internal/db/cursorUtils.js';
+const R22_DUP_OBJECT_HELPER_RE =
+  /\bfunction\s+(isPlainObject|setOwnProp|assertSafeKey|deepFreeze|sanitizeValueRecursive|parseFieldPath|getByPath|setByPath|deleteByPath)\b/;
+const R22_DUP_PROTO_SET_RE = /new\s+Set\s*\(\s*\[\s*["']__proto__["']/g;
+const R22_DUP_CURSOR_HELPER_RE =
+  /\bfunction\s+(normalizeCursorTimestamp|assertValidTimestampCursor)\b|\bSTRICT_ISO_UTC_RE\b/;
+
+function checkRuleR22(f) {
+  // R22: flow-engine anti-bloat canonical leaf guardrail (zero duplicate object/path/prototype/cursor helpers).
+  if (!f.rel.startsWith('src/systems/flow-engine/internal/') || !f.rel.endsWith('.js')) return [];
+
+  const hits = [];
+  const checkObjectHelpers = f.rel !== R22_OBJECT_UTILS_FILE;
+  const checkCursorHelpers = f.rel !== R22_CURSOR_UTILS_FILE;
+
+  for (let i = 0; i < f.lines.length; i += 1) {
+    const line = f.lines[i];
+    if (isComment(line)) continue;
+    if (checkObjectHelpers && R22_DUP_OBJECT_HELPER_RE.test(line)) {
+      hits.push({
+        line: i + 1,
+        text: `duplicate object/path helper outside ${R22_OBJECT_UTILS_FILE}: ${line.trim()}`,
+      });
+    }
+    if (checkCursorHelpers && R22_DUP_CURSOR_HELPER_RE.test(line)) {
+      hits.push({
+        line: i + 1,
+        text: `duplicate cursor helper outside ${R22_CURSOR_UTILS_FILE}: ${line.trim()}`,
+      });
+    }
+  }
+
+  if (checkObjectHelpers && typeof f.text === 'string') {
+    R22_DUP_PROTO_SET_RE.lastIndex = 0;
+    let m;
+    while ((m = R22_DUP_PROTO_SET_RE.exec(f.text)) !== null) {
+      const lineNum = f.text.slice(0, m.index).split('\n').length;
+      if (isComment(f.lines[lineNum - 1] || '')) continue;
+      hits.push({
+        line: lineNum,
+        text: `duplicate prototype-key Set outside ${R22_OBJECT_UTILS_FILE}: ${(f.lines[lineNum - 1] || '').trim()}`,
+      });
+    }
+  }
+
+  return hits;
+}
+
 function checkRuleR21(f) {
   // R21: Isolated tools-only flow-engine purity & DB boundary (ADR-0021).
   // - Whole-system bans: zero public/<non-tools>, zero internal/controllers/**, zero internal/middleware/**,
@@ -1041,6 +1090,11 @@ const RULES = [
     desc: 'flow-engine isolated tools-only purity & DB boundary: zero public/api.js/controllers/express/peer systems, pure schema/core/nodes layers, DB confined to RunHistoryService & internal/db/**',
     run: (f) => checkRuleR21(f),
   },
+  {
+    id: 'R22',
+    desc: 'flow-engine anti-bloat canonical leaf guardrail: zero duplicate object/path/prototype/cursor helpers outside internal/schema/objectUtils.js & internal/db/cursorUtils.js',
+    run: (f) => checkRuleR22(f),
+  },
 ];
 
 function migrationViolations() {
@@ -1137,7 +1191,7 @@ function layerReport(files) {
 }
 
 function summary(violations, baseline, fresh) {
-  const allRuleIds = ['R1', 'R2', 'R3', 'R4', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14', 'R15', 'R16', 'R17', 'R18', 'R19', 'R20', 'R21'];
+  const allRuleIds = ['R1', 'R2', 'R3', 'R4', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14', 'R15', 'R16', 'R17', 'R18', 'R19', 'R20', 'R21', 'R22'];
   const ids = allRuleIds.sort((a, b) => {
     const numA = parseInt(a.replace(/\D/g, ''), 10);
     const numB = parseInt(b.replace(/\D/g, ''), 10);
@@ -1246,6 +1300,7 @@ if (require.main === module) {
     checkRuleR19,
     checkRuleR20,
     checkRuleR21,
+    checkRuleR22,
     R20_PENDING_SYSTEMS,
     findImportCycles,
     collect,

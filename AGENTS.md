@@ -19,7 +19,7 @@ apiOpenArt/
 ├── docs/
 │   ├── architecture/
 │   │   ├── SYSTEMS_ARCHITECTURE.md   # Deep guide to the 5 Business Systems & internal services
-│   │   └── ARCHITECTURE_RULES.md     # Complete specification of Rules R1–R21 & protocols
+│   │   └── ARCHITECTURE_RULES.md     # Complete specification of Rules R1–R22 & protocols
 │   └── agents/
 │       ├── GLOSSARY.md               # Canonical domain & architectural vocabulary
 │       └── service-catalog.md        # Auto-generated catalog of public tools & API routes
@@ -41,7 +41,7 @@ apiOpenArt/
         ├── billing/                  # Billing & Wallet (dormant/unwired per ADR-0018)
         ├── workspace/                # Standalone-Portable Workspace — Data, Media & Organization (Rule R19, ADR-0019)
         ├── identity/                 # Identity & Security
-        └── flow-engine/              # Full n8n-grade general workflow engine + AI generation extension layer (Rule R21, ADR-0021..0024)
+        └── flow-engine/              # Full n8n-grade general workflow engine + AI generation extension layer (Rules R21 & R22, ADR-0021..0024)
 ```
 
 ---
@@ -96,7 +96,14 @@ src/systems/<system>/
     `flow-engine` is a **full general-purpose `n8n`-grade workflow automation engine** at its foundation, with **AI generation & Workspace nodes/workflows layered cleanly on top** (not an AI-only pipeline runner). All built-in nodes inside `src/systems/flow-engine/internal/nodes/` are atomic Base Nodes (`layer: "base"`) organized into two clear layers:
     - **Layer 1 — General-Purpose `n8n`-Grade Automation Core (100% `n8n` Parity):** Preserve full `n8n` semantics in the runtime (per-item execution, paired-item expressions, sub-workflows via `core.subflow_trigger@1`/`core.execute_flow@1`, bounded loops via `core.loop@1`, node-level `onError`/`retryOnFail`/`alwaysOutputData`/`executeOnce`/`disabled`) and keep every core automation node (`core.if`, `core.switch`, `core.set`, `core.merge`, `core.filter`, `core.split_out`, `core.aggregate`, `core.sort`, `core.limit`, `core.remove_duplicates`, `core.stop_and_error`, `core.text`) faithful to `n8n`'s full modes and options. Extend general automation features toward `n8n` parity; never strip standard `n8n` capabilities to narrow the engine down to AI media only.
     - **Layer 2 — Composable AI Generation & Workspace Extension Layer (Workflow-First, Single Model Runner):** Keep model execution unified behind ONE universal schema-driven runner (`models.run@1`, paired with `models.schema@1` for dynamic capability inspection), minimal `ai.llm@1` (plain LLM call only; safety/domain checks live in workflow `core.if`/`core.switch` + `core.stop_and_error`), `core.prepare_prompt@1`, and Workspace I/O (`workspace.resolve_media@1`, `workspace.save_media@1` with open named `slots`). Build every AI/media feature — image, video, upscaling, frame workflows, editing, multi-step pipelines — as reusable declarative Platform Flows (`trust: "platform"`) composed from Layer 1 `n8n` nodes + `models.run@1`, never as per-feature wrapper Base Nodes.
-    - **Respect visibility & peer boundaries:** pure/model nodes use `visibility: "public"`; Workspace DB/Storage nodes use `visibility: "system"` (`allowSystemNodes: true`) and invoke existing separate `#workspace/tools` tools through injected `ctx.workspace` ports wired in `src/container.js` without bloating peer systems with node-specific wrappers.
+    - **Open node & model access + clean peer boundaries:** all built-in `flow-engine` nodes and models are directly usable like `n8n` (no `visibility: "system"`, `allowSystemNodes`, or `FlowForbiddenNodeError` runtime gating; DB `public.flows.trust` row-ownership isolation stays in `FlowStoreService`). Workspace nodes invoke existing separate `#workspace/tools` tools through injected `ctx.workspace` ports wired in `src/container.js` without bloating peer systems with node-specific wrappers.
+14. **Flow Engine Anti-Bloat Engineering Rules (`Rule R22`):**
+    1. Import object/path/prototype helpers exclusively from `internal/schema/objectUtils.js` and DB cursor helpers from `internal/db/cursorUtils.js` (enforced mechanically by `Rule R22`).
+    2. Never add ad-hoc top-level `nodeDef` flags (`NodeRegistry` enforces the closed 7-hook contract + `description.defaultTimeoutMs` at boot).
+    3. Use a single-schema factory for static and runtime node validation (never hand-write imperative Zod mirrors in `subflowRefExtractor`).
+    4. Never duplicate sync/async traversal walkers when callers are `async`.
+    5. Delete superseded internal paths, repository methods, test stubs, and workflow workarounds in the same PR.
+    6. Fix the engine primitive instead of adding workaround nodes to `scripts/flows/*.flow.json`; keep new node files under ~450 LOC, functions under ~120 LOC, and new tests concise and high-signal.
 
 ---
 
@@ -115,7 +122,7 @@ Tests mirror `src/` 1:1. Never create flat micro-ticket test files or `fs.readFi
 Every agent must run and pass the full quality gate before committing or completing a task:
 
 ```bash
-npm run arch              # Runs scripts/arch-check.cjs (Rules R1–R21 + Cycle Detector)
+npm run arch              # Runs scripts/arch-check.cjs (Rules R1–R22 + Cycle Detector)
 npm run catalog           # Regenerates and verifies docs/agents/service-catalog.md
 npm run openapi -- --check # Verifies OpenAPI 3.1 & Postman 100% route parity
 node scripts/check-doc-paths.cjs  # Verifies all file paths referenced in markdown docs

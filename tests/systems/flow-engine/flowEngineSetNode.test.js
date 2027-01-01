@@ -399,7 +399,7 @@ describe("System 7: Flow Engine — core.set@1 Edit Fields (Set) Base Node", () 
   describe("5. Multi-item transformation, raw JSON strings, Date preservation, and top-level __proto__ security", () => {
     it("transforms every item in a multi-item input list instead of dropping items 1..N-1", async () => {
       const emitListNode = {
-        description: { name: "test.emit_list", version: 1, visibility: "public", displayName: "Emit List" },
+        description: { name: "test.emit_list", version: 1, displayName: "Emit List" },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v }) },
         async execute(ctx) {
           return { kind: "output", outputs: [(ctx.params.items || []).map((json) => ({ json }))] };

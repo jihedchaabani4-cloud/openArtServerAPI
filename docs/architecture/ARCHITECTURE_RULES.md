@@ -1,4 +1,4 @@
-# apiOpenArt — Strict Architecture Rules (`R1`–`R21`) & Operational Protocols
+# apiOpenArt — Strict Architecture Rules (`R1`–`R22`) & Operational Protocols
 
 > **Canonical Location:** `docs/architecture/ARCHITECTURE_RULES.md`  
 > **Mechanical Enforcer:** `scripts/arch-check.cjs` + `scripts/gate.cjs`  
@@ -6,7 +6,7 @@
 
 ---
 
-## 1. Automated Rules Enforced by `scripts/arch-check.cjs` (`R1`–`R21`)
+## 1. Automated Rules Enforced by `scripts/arch-check.cjs` (`R1`–`R22`)
 
 | Rule ID | Rule Name | Exact Requirement & What Fails the Build |
 | :--- | :--- | :--- |
@@ -31,6 +31,7 @@
 | **R19** | **Standalone `workspace` Closed Allowlist (`ADR-0019`)** | Enforces a closed positive import allowlist inside `src/systems/workspace/**`: permits ONLY `node:*`, intra-system relative paths (governed by `R10`/`R11`/`R14`), `#shared`, `#shared/db/supabase.js` (strictly inside `internal/<mod>/db/**`), `express` (strictly inside `public/api.js`), `multer` (strictly inside `internal/media/middleware/**`), and `sharp` (strictly inside `internal/media/{ingestion,services}/**`). Zero `#identity/*`, `#models/*`, `#billing/*`, `#flow-engine/*`, `#shared/redis`, or AI/queue SDKs. |
 | **R20** | **Public-Seam-Only System Tests (`ADR-0020`)** | Active `tests/systems/<system>/**` suites must import only `#<system>/api`, `#<system>/tools`, `#shared`, and `tests/helpers/*` (zero `internal/**`, `src/container.js`, `fs.readFileSync`, or `process.exit`). |
 | **R21** | **Isolated Tools-Only `flow-engine` Purity & DB Boundary (`ADR-0021`)** | Forbids `public/api.js`, `internal/controllers/**`, `internal/middleware/**`, `express`, and static peer-system imports anywhere inside `src/systems/flow-engine/**`; keeps `internal/{schema,core,nodes}/**` 100% pure (zero Redis/BullMQ/Supabase); confines `internal/db/**` imports strictly to `RunHistoryService.js`, `FlowStoreService.js`, and `public/tools.js`. |
+| **R22** | **`flow-engine` Anti-Bloat Canonical Leaf Guardrail** | Forbids duplicating object/path/prototype helpers (`isPlainObject`, `setOwnProp`, `assertSafeKey`, `deepFreeze`, `sanitizeValueRecursive`, `parseFieldPath`, `getByPath`, `setByPath`, `deleteByPath`, or `new Set(["__proto__", ...])`) outside `src/systems/flow-engine/internal/schema/objectUtils.js`, and forbids duplicating DB cursor helpers (`normalizeCursorTimestamp`, `assertValidTimestampCursor`, `STRICT_ISO_UTC_RE`) outside `src/systems/flow-engine/internal/db/cursorUtils.js`. |
 
 ---
 
@@ -59,11 +60,11 @@
 
 Every Flow run executed by `src/systems/flow-engine/` obeys a strict separation between backend intake and dedicated worker execution:
 
-### Phase 1: Backend Intake & Queue Dispatch (`backendTools` -> `FlowManagerService.js`)
-1. **Validate & Snapshot:** `backendTools.validateFlow` / `backendTools.startRun` parses Flow Document v1 via Zod, rejects unknown or disallowed `system` nodes (`allowSystemNodes = false` default), rejects cycles/fan-in and forward expression references, and freezes a start-time `structuredClone` snapshot.
-2. **Dual-Layer Idempotency & Live Status:** Checks Redis (`ActiveRunsStore.js`) and `public.flow_runs` (`RunHistoryService.js`) for duplicate `(userId, idempotencyKey)`, writes a lightweight Redis Hash (`EXPIRE`), inserts a `pending` row, and enqueues `{ runId, userId, snapshot, input }` into BullMQ `flow-runs` (`attempts: 1`, `removeOnComplete: true`, `removeOnFail: true`).
-3. **Compensation on Enqueue Failure:** Releases the idempotency key, deletes the Redis live key, and marks the pending row `failed` cleanly.
+### Phase 1: Backend Intake & Queue Dispatch (`#flow-engine/tools` -> `FlowManagerService.js`)
+1. **Validate, Preload & Snapshot:** `validateFlow` / `addJob` parses Flow Document v1 via Zod, validates all node types against the strict 7-hook `NodeRegistry` (all nodes & models are open/directly usable like `n8n`), rejects cycles, duplicate edges, invalid port bounds, and forward expression references, recursively RAM-preloads saved subflows via `walkSubflowBundle`, and freezes a start-time `structuredClone` snapshot.
+2. **Dual-Layer Idempotency & Live Status:** Checks Redis (`ActiveRunsStore.js`) and `public.flow_runs` (`RunHistoryService.js`) for duplicate `(userId, idempotencyKey)`, writes a lightweight Redis Hash (`EXPIRE`), inserts a `pending` row, and enqueues `{ runId, userId, snapshot, preloadedSubflows, input }` into BullMQ `flow-runs` (`attempts: 1`, `removeOnComplete: true`, `removeOnFail: true`).
+3. **Compensation on Enqueue Failure:** Conditionally releases the idempotency key (`releaseIdempotency` compare-and-delete with `runId`), deletes the Redis live key, and marks the pending row `failed` cleanly.
 
-### Phase 2: Dedicated Worker Execution (`flow-worker.js` -> `workerTools.startFlowWorker()`)
-1. **Fresh Isolated Executor Per Run:** `flow-worker.js` consumes BullMQ `flow-runs` (`concurrency: 3–6`, `maxStalledCount: 0` — never replays crashed runs) and spawns a fresh `FlowExecutor` per run with intermediate `runData` held strictly in Worker RAM and cleared 100% in `finally`.
-2. **Write-Only History & Race-Free Cleanup:** `FlowExecutor` records compact `<= 64 KB` `final_output` and `node_summaries` (zero prompts/inputs/intermediates) through `RunHistoryService.asWriteOnlyPort()` before deleting the Redis live status key; `StuckRunSweeperService.js` marks runs stuck `running` beyond 30 minutes as `failed`.
+### Phase 2: Dedicated Worker Execution (`flow-worker.js` -> `consumeJobs()`)
+1. **Fresh Isolated Executor Per Run:** `flow-worker.js` consumes BullMQ `flow-runs` (`concurrency: 3–6`, `maxStalledCount: 0` — never replays crashed runs), polls cross-process cancel flags while active, and spawns a fresh `FlowExecutor` per run (default `perItem` execution, native fan-in, strict empty-port skipping) with intermediate `runData` held strictly in Worker RAM and cleared 100% in `finally`.
+2. **Single-Flush History & Stuck-Run Recovery:** `FlowExecutor` records compact `<= 64 KB` `final_output` and `node_summaries` (zero prompts/inputs/intermediates) in a single atomic `finishRun` call with 3 inline transient retries before deleting the Redis live status key (preserving a 7200s zero-output terminal fallback on DB outage); `StuckRunSweeperService.js` reconciles terminal live runs, sweeps stuck `running` runs past 30 minutes with `currentNode` forensics, and sweeps orphaned `pending` zombies past 60 minutes with BullMQ liveness checks.

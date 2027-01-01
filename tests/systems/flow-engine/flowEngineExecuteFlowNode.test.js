@@ -21,7 +21,6 @@ function createEmitCountNode() {
     description: {
       name: "test.emit_count",
       version: 1,
-      visibility: "public",
       layer: "base",
       displayName: "Emit Count",
       category: "core",
@@ -47,7 +46,6 @@ function createClockStepNode(clock) {
     description: {
       name: "test.clock_step",
       version: 1,
-      visibility: "public",
       layer: "base",
       displayName: "Clock Step",
       category: "core",
@@ -1018,7 +1016,6 @@ describe("System 7: Flow Engine — core.execute_flow@1 Public Base Node (ADR-00
       description: {
         name: "test.count_child",
         version: 1,
-        visibility: "public",
         layer: "base",
         displayName: "Count Child",
         category: "core",
@@ -1330,7 +1327,6 @@ describe("System 7: Flow Engine — core.execute_flow@1 Public Base Node (ADR-00
     // Enqueue with allowSystemNodes: false (untrusted parent calling user mid -> platform leaf with workspace.save_media!)
     const jobRes = await engine.addJob({
       userId: "u-nest",
-      allowSystemNodes: false,
       input: { img: "https://cdn.example.com/render.png", proj: "proj-42" },
       flow: parentFlow,
     });

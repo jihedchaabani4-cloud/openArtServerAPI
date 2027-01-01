@@ -692,7 +692,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       };
 
       const slowCustomNode = {
-        description: { name: "test.slow", version: 1, visibility: "public", displayName: "Slow Node" },
+        description: { name: "test.slow", version: 1, displayName: "Slow Node" },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
         execute(ctx) {
           slowNodeSignal = ctx.signal;
@@ -707,7 +707,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
       };
 
       const downstreamProbe = {
-        description: { name: "test.after", version: 1, visibility: "public", displayName: "After" },
+        description: { name: "test.after", version: 1, displayName: "After" },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
         async execute() {
           downstreamRan += 1;
@@ -721,7 +721,7 @@ describe("System 7: Flow Engine — Production Runtime, Sweeper, Timeouts & Conc
           slowCustomNode,
           downstreamProbe,
           {
-            description: { name: "test.step_clock", version: 1, visibility: "public", displayName: "Step Clock" },
+            description: { name: "test.step_clock", version: 1, displayName: "Step Clock" },
             paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
             async execute() {
               clock.advanceBy(920);

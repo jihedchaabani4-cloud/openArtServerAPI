@@ -13,7 +13,6 @@ const emitListNode = {
   description: {
     name: "test.emit_list",
     version: 1,
-    visibility: "public",
     displayName: "Emit List",
   },
   paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },

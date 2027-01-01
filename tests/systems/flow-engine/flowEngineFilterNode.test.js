@@ -30,7 +30,6 @@ const emptyOutputNode = {
   description: {
     name: "test.empty_out",
     version: 1,
-    visibility: "public",
     displayName: "Empty Output",
   },
   paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },

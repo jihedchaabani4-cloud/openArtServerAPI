@@ -627,14 +627,12 @@ describe("System 7: Flow Engine — core.subflow_trigger@1 (n8n Execute Sub-work
 
     const validation = await engine.validateFlow({
       flow: flowWithLateTrigger,
-      allowSystemNodes: true,
     });
     assert.equal(validation.nodeOrder[0], "in_trigger", "Trigger must execute first regardless of declaration order");
 
     // Invalid input aborts at in_trigger BEFORE early_declared_saver can run!
     const failed = await engine.runFlow({
       userId: "u-alice",
-      allowSystemNodes: true,
       flow: flowWithLateTrigger,
       input: { projectId: "proj-1" }, // missing required url
     });
@@ -645,7 +643,6 @@ describe("System 7: Flow Engine — core.subflow_trigger@1 (n8n Execute Sub-work
     // Valid input populates defaults in $trigger and strips undeclaredExtra from $trigger
     const ok = await engine.runFlow({
       userId: "u-alice",
-      allowSystemNodes: true,
       flow: flowWithLateTrigger,
       input: {
         projectId: "proj-1",

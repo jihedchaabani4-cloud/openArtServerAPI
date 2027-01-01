@@ -320,7 +320,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       };
 
       const downstreamProbe = {
-        description: { name: "test.probe", version: 1, visibility: "public", displayName: "Probe" },
+        description: { name: "test.probe", version: 1, displayName: "Probe" },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
         async execute() {
           downstreamExecuted += 1;
@@ -407,7 +407,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         models,
         extraNodes: [
           {
-            description: { name: "test.advance", version: 1, visibility: "public", displayName: "Advance Clock" },
+            description: { name: "test.advance", version: 1, displayName: "Advance Clock" },
             paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
             async execute() {
               if (advanceMs > 0) clock.advanceBy(advanceMs);
@@ -545,7 +545,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
           },
         };
         const probe = {
-          description: { name: "test.after", version: 1, visibility: "public", displayName: "After" },
+          description: { name: "test.after", version: 1, displayName: "After" },
           paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
           async execute() {
             downstreamCalls += 1;
@@ -649,7 +649,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
           },
         };
         const probe = {
-          description: { name: "test.after", version: 1, visibility: "public", displayName: "After" },
+          description: { name: "test.after", version: 1, displayName: "After" },
           paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
           async execute() {
             downstreamCalls += 1;

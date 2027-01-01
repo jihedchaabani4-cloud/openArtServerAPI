@@ -949,7 +949,6 @@ describe("System 7: Flow Engine — models.run@1 Universal Schema-Driven Model R
 
       const res = await engine.runFlow({
         userId: "u-e2e",
-        allowSystemNodes: true,
         flow: {
           schemaVersion: 1,
           nodes: [

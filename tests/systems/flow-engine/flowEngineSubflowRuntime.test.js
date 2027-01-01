@@ -107,11 +107,10 @@ function createSecretSystemNode() {
     description: {
       name: "sys.secret_op",
       version: 1,
-      visibility: "system",
       layer: "base",
       displayName: "System Secret Op",
       category: "system",
-      summary: "Test system node requiring allowSystemNodes: true.",
+      summary: "Test custom node for subflow execution.",
       capabilities: [],
       inputs: [{ key: "main", type: "main", displayName: "Input", required: false }],
       outputs: [{ key: "main", type: "main", displayName: "Output" }],
@@ -129,7 +128,6 @@ function createEmitManyNode() {
     description: {
       name: "test.emit_many",
       version: 1,
-      visibility: "public",
       layer: "base",
       displayName: "Emit Many Items",
       category: "core",
@@ -155,7 +153,6 @@ function createClockStepNode(clock) {
     description: {
       name: "test.clock_step",
       version: 1,
-      visibility: "public",
       layer: "base",
       displayName: "Clock Step",
       category: "core",
@@ -180,7 +177,6 @@ function createThrowingNode() {
     description: {
       name: "test.throw_err",
       version: 1,
-      visibility: "public",
       layer: "base",
       displayName: "Throw Error",
       category: "core",
@@ -244,7 +240,6 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
           description: {
             name: "test.regular_ctx",
             version: 1,
-            visibility: "public",
             layer: "base",
             displayName: "Regular Ctx Inspector",
             category: "core",

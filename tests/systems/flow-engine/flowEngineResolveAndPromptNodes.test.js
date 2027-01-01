@@ -141,7 +141,6 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
       ]) {
         const badRes = await engine.runFlow({
           userId: "u-res",
-          allowSystemNodes: true,
           flow: makeResolveFlow(badParams),
         });
         assert.equal(badRes.status, "failed");
@@ -173,7 +172,6 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
         });
         const badRes = await engine.runFlow({
           userId: "u-res",
-          allowSystemNodes: true,
           flow: makeResolveFlow({ slots }),
         });
         assert.equal(badRes.status, "failed", `slot key "${badKey}" must be rejected`);
@@ -183,7 +181,6 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
       for (const nonPlainSlots of [[], "str", 123]) {
         const badRes = await engine.runFlow({
           userId: "u-res",
-          allowSystemNodes: true,
           flow: makeResolveFlow({ slots: nonPlainSlots }),
         });
         assert.equal(badRes.status, "failed", `non-plain slots ${JSON.stringify(nonPlainSlots)} must be rejected`);
@@ -195,7 +192,6 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
       const { engine: noPortEngine } = createTestFlowEngine({ workspace: null });
 
       const emptyRes = await noPortEngine.runFlow({
-        allowSystemNodes: true,
         flow: makeResolveFlow({ slots: { input_image: null, audio_urls: [] } }),
       });
       assert.equal(emptyRes.status, "completed");
@@ -207,7 +203,6 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
 
       const noPortRes = await noPortEngine.runFlow({
         userId: "u-1",
-        allowSystemNodes: true,
         flow: makeResolveFlow({ slots: { last_frame: { assetId: "a1" } } }),
       });
       assert.equal(noPortRes.status, "failed");
@@ -215,7 +210,6 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
 
       const { engine } = createTestFlowEngine();
       const noUserRes = await engine.runFlow({
-        allowSystemNodes: true,
         flow: makeResolveFlow({ references: { mediaIds: ["m1"] } }),
       });
       assert.equal(noUserRes.status, "failed");
@@ -588,7 +582,6 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
 
       const res = await engine.runFlow({
         userId: ids.aliceId,
-        allowSystemNodes: true,
         input: {
           prompt: rawPrompt,
           characterIds: [ids.charAliceId],
@@ -627,7 +620,6 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
       // Strict separation: passing an assetId inside references.mediaIds fails closed (404)
       const assetInMediaIds = await engine.runFlow({
         userId: ids.aliceId,
-        allowSystemNodes: true,
         flow: makeResolveFlow({ references: { mediaIds: [ids.assetBgId] } }),
       });
       assert.equal(assetInMediaIds.status, "failed");
@@ -636,7 +628,6 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
       // Foreign media in references
       const foreignMedia = await engine.runFlow({
         userId: ids.aliceId,
-        allowSystemNodes: true,
         flow: makeResolveFlow({ references: { mediaIds: [ids.bobMediaId] } }),
       });
       assert.equal(foreignMedia.status, "failed");
@@ -645,7 +636,6 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
       // Foreign asset in slots
       const foreignAsset = await engine.runFlow({
         userId: ids.aliceId,
-        allowSystemNodes: true,
         flow: makeResolveFlow({ slots: { last_frame: { assetId: ids.bobAssetId } } }),
       });
       assert.equal(foreignAsset.status, "failed");
@@ -654,7 +644,6 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
       // Non-ready processing media in slots
       const notReady = await engine.runFlow({
         userId: ids.aliceId,
-        allowSystemNodes: true,
         flow: makeResolveFlow({ slots: { input_image: { mediaId: ids.pendingMediaId } } }),
       });
       assert.equal(notReady.status, "failed");

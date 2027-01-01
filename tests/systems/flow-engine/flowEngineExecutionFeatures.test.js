@@ -23,7 +23,6 @@ const emitListNode = {
   description: {
     name: "test.emit_list",
     version: 1,
-    visibility: "public",
     displayName: "Emit List",
   },
   paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
@@ -55,7 +54,6 @@ const emptyOutputNode = {
   description: {
     name: "test.empty_out",
     version: 1,
-    visibility: "public",
     displayName: "Empty Output",
   },
   paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
@@ -523,7 +521,6 @@ describe("System 7: Flow Engine — P0 n8n-Aligned Execution & Expression Upgrad
         description: {
           name: "test.boom_if_run",
           version: 1,
-          visibility: "public",
           displayName: "Boom If Run",
           outputs: [{ key: "main", type: "main", displayName: "Out" }],
         },
@@ -661,7 +658,6 @@ describe("System 7: Flow Engine — P0 n8n-Aligned Execution & Expression Upgrad
         description: {
           name: "test.slow",
           version: 1,
-          visibility: "public",
           displayName: "Slow Node",
           outputs: [{ key: "main", type: "main", displayName: "Out" }],
         },
@@ -1199,7 +1195,6 @@ describe("System 7: Flow Engine — P0 n8n-Aligned Execution & Expression Upgrad
         description: {
           name: "test.flaky_transient",
           version: 1,
-          visibility: "public",
           displayName: "Flaky Transient Node",
         },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
@@ -1220,7 +1215,6 @@ describe("System 7: Flow Engine — P0 n8n-Aligned Execution & Expression Upgrad
         description: {
           name: "test.desc_retry",
           version: 1,
-          visibility: "public",
           displayName: "Node With Description Retry",
           retry: { retryOnFail: true, maxTries: 3, waitBetweenTries: 5 },
         },
@@ -1364,7 +1358,6 @@ describe("System 7: Flow Engine — P0 n8n-Aligned Execution & Expression Upgrad
         description: {
           name: "test.perm_fail",
           version: 1,
-          visibility: "public",
           displayName: "Permanent Fail",
         },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },

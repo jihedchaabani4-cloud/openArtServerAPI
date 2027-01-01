@@ -20,7 +20,6 @@ function createEmitCountNode() {
     description: {
       name: "test.emit_count",
       version: 1,
-      visibility: "public",
       layer: "base",
       displayName: "Emit Count",
       category: "core",
@@ -46,7 +45,6 @@ function createClockStepNode(clock) {
     description: {
       name: "test.clock_step",
       version: 1,
-      visibility: "public",
       layer: "base",
       displayName: "Clock Step",
       category: "core",

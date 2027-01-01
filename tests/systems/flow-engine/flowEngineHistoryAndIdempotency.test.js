@@ -841,7 +841,6 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
             description: {
               name: "test.late",
               version: 1,
-              visibility: "public",
               displayName: "Late Node",
             },
             paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
@@ -1284,7 +1283,6 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
             description: {
               name: "test.hold",
               version: 1,
-              visibility: "public",
               displayName: "Hold Node",
             },
             paramsSchema: {
@@ -1455,7 +1453,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
       });
 
       const holdNode = {
-        description: { name: "test.ttl_hold", version: 1, visibility: "public", displayName: "TTL Hold" },
+        description: { name: "test.ttl_hold", version: 1, displayName: "TTL Hold" },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
         async execute() {
           markEntered();
@@ -1597,7 +1595,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
           history: history2,
           extraNodes: [
             {
-              description: { name: "test.lua_hold", version: 1, visibility: "public", displayName: "Lua Hold" },
+              description: { name: "test.lua_hold", version: 1, displayName: "Lua Hold" },
               paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
               async execute() {
                 markEntered2();
@@ -1761,7 +1759,6 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
             description: {
               name: "test.cancellable_wait",
               version: 1,
-              visibility: "public",
               layer: "base",
               displayName: "Cancellable Wait",
               category: "core",
@@ -1889,7 +1886,6 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         description: {
           name: "test.xproc_wait",
           version: 1,
-          visibility: "public",
           layer: "base",
           displayName: "Cross-Process Wait",
           category: "core",
@@ -1921,7 +1917,6 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         description: {
           name: "test.xproc_retry_fail",
           version: 1,
-          visibility: "public",
           layer: "base",
           displayName: "Retry Fail",
           category: "core",
@@ -2082,7 +2077,6 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         description: {
           name: "test.spy_skip",
           version: 1,
-          visibility: "public",
           layer: "base",
           displayName: "Spy",
           category: "core",

@@ -341,7 +341,7 @@ describe("System 7: Flow Engine — core.switch@1 Multi-Output Routing Base Node
   describe("4. Multi-item per-item routing and allMatchingOutputs branch isolation", () => {
     it("splits multi-item lists per item across matching rule ports and extra fallback port", async () => {
       const emitListNode = {
-        description: { name: "test.emit_list", version: 1, visibility: "public", displayName: "Emit List" },
+        description: { name: "test.emit_list", version: 1, displayName: "Emit List" },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v }) },
         async execute(ctx) {
           return { kind: "output", outputs: [(ctx.params.items || []).map((json) => ({ json }))] };
@@ -417,7 +417,7 @@ describe("System 7: Flow Engine — core.switch@1 Multi-Output Routing Base Node
 
     it("clones items per matching branch when allMatchingOutputs is true so parallel branches never share mutable refs", async () => {
       const mutateNode = {
-        description: { name: "test.mutate", version: 1, visibility: "public", displayName: "Mutate" },
+        description: { name: "test.mutate", version: 1, displayName: "Mutate" },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v }) },
         async execute(ctx) {
           const item = ctx.getInputItem(0);
@@ -426,7 +426,7 @@ describe("System 7: Flow Engine — core.switch@1 Multi-Output Routing Base Node
         },
       };
       const inspectNode = {
-        description: { name: "test.inspect_meta", version: 1, visibility: "public", displayName: "Inspect Meta" },
+        description: { name: "test.inspect_meta", version: 1, displayName: "Inspect Meta" },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v }) },
         async execute(ctx) {
           const item = ctx.getInputItem(0);

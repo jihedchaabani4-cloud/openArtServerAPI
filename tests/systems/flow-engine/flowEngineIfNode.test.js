@@ -143,7 +143,6 @@ describe("System 7: Flow Engine — core.if@1 Conditional Branching Base Node", 
       const hTrue = makeHarness();
       const resTrue = await hTrue.engine.runFlow({
         userId: "u-branch",
-        allowSystemNodes: true,
         input: { hdUpscale: true, projectId: "proj-1" },
         flow,
       });
@@ -161,7 +160,6 @@ describe("System 7: Flow Engine — core.if@1 Conditional Branching Base Node", 
       const hFalse = makeHarness();
       const resFalse = await hFalse.engine.runFlow({
         userId: "u-branch",
-        allowSystemNodes: true,
         input: { projectId: "proj-1" },
         flow,
       });
@@ -366,7 +364,7 @@ describe("System 7: Flow Engine — core.if@1 Conditional Branching Base Node", 
   describe("4. Multi-item per-item splitting and conditionUtils edge-case regressions", () => {
     it("splits multi-item lists item-by-item into true and false ports instead of routing the whole batch by item 0", async () => {
       const emitListNode = {
-        description: { name: "test.emit_list", version: 1, visibility: "public", displayName: "Emit List" },
+        description: { name: "test.emit_list", version: 1, displayName: "Emit List" },
         paramsSchema: { safeParse: (v) => ({ success: true, data: v }) },
         async execute(ctx) {
           return { kind: "output", outputs: [(ctx.params.items || []).map((json) => ({ json }))] };

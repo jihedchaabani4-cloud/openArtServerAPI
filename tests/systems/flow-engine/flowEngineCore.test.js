@@ -231,7 +231,6 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
           userId: job.userId,
           flow: job.snapshot,
           input: job.input,
-          allowSystemNodes: job.allowSystemNodes,
           recordHistory: true,
           onNodeStart: (nodeId) => live.markNode(nodeId),
         });
@@ -276,7 +275,6 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
           description: {
             name: "test.gate",
             version: 1,
-            visibility: "public",
             displayName: "Test Gate",
           },
           paramsSchema: {
@@ -300,7 +298,6 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
         userId: job.userId,
         flow: job.snapshot,
         input: job.input,
-        allowSystemNodes: job.allowSystemNodes,
         recordHistory: true,
         onNodeStart: (nodeId) => live.markNode(nodeId),
       });
@@ -477,7 +474,6 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
           description: {
             name: "sys.secret",
             version: 1,
-            visibility: "system",
             displayName: "Internal Secret Node",
           },
           paramsSchema: {
@@ -606,7 +602,6 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
           description: {
             name: "test.inspect",
             version: 1,
-            visibility: "public",
             displayName: "Inspect Context",
           },
           paramsSchema: {
@@ -880,7 +875,6 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
           userId: job.userId,
           flow: job.snapshot,
           input: job.input,
-          allowSystemNodes: job.allowSystemNodes,
           recordHistory: true,
           onNodeStart: (nodeId) => live.markNode(nodeId),
         });

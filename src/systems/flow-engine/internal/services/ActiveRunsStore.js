@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { sanitizeErrorSummary, sanitizeNodeSummariesMap } from "./RunHistoryService.js";
 
 const DEFAULT_LIVE_TTL_SECONDS = 3600;
-const DEFAULT_CANCEL_TTL_SECONDS = 3600;
+const DEFAULT_CANCEL_TTL_SECONDS = 86_400;
 const DEFAULT_IDEMPOTENCY_TTL_SECONDS = 86_400;
 const UPDATE_LIVE_STATUS_LUA = `
 if redis.call('EXISTS', KEYS[1]) == 0 then
@@ -258,6 +258,13 @@ export class RedisActiveRunsAdapter {
     const redis = await this._getRedis();
     const val = await redis.get(buildCancelKey(runId));
     return val === "1";
+  }
+
+  async getCancelledRunIds(runIds = []) {
+    if (!Array.isArray(runIds) || runIds.length === 0) return [];
+    const redis = await this._getRedis();
+    const values = await redis.mget(...runIds.map(buildCancelKey));
+    return runIds.filter((_, idx) => values[idx] === "1");
   }
 
   async clearCancel(runId) {

@@ -1,27 +1,33 @@
 import "dotenv/config";
 import "./src/container.js";
-import { consumeJobs, runFlow } from "#flow-engine/tools";
+import { consumeJobs } from "#flow-engine/tools";
 
-const worker = await consumeJobs(async (job, live) => {
-  await live.markRunning();
-  const result = await runFlow({
-    runId: job.runId,
-    userId: job.userId,
-    flowId: job.flowId,
-    flow: job.snapshot ?? job.flow,
-    preloadedSubflows: job.preloadedSubflows ?? null,
-    input: job.input,
-    allowSystemNodes: job.allowSystemNodes,
-    idempotencyKey: job.idempotencyKey,
-    recordHistory: true,
-    onNodeStart: (nodeId) => live.markNode(nodeId),
-  });
-  await live.complete(result);
-  return result;
-});
+const DRAIN_TIMEOUT_MS = 25_000;
+const worker = await consumeJobs();
 
+let shuttingDown = false;
 const shutdown = async () => {
-  await worker.stop();
+  if (shuttingDown) return;
+  shuttingDown = true;
+
+  let drainTimer = null;
+  try {
+    const drainPromise = worker.stop();
+    const timedOut = await Promise.race([
+      drainPromise.then(() => false),
+      new Promise((resolve) => {
+        drainTimer = setTimeout(() => resolve(true), DRAIN_TIMEOUT_MS);
+        drainTimer.unref?.();
+      }),
+    ]);
+
+    if (timedOut) {
+      await worker.stop({ abortActive: true });
+    }
+  } finally {
+    if (drainTimer) clearTimeout(drainTimer);
+  }
+
   process.exit(0);
 };
 

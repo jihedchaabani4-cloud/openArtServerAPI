@@ -91,7 +91,7 @@ export function createFlowEngineSystem(config = {}) {
       : resolvedFlowStore
         ? (args) => flowStoreService.loadFlowForExecution(args)
         : null;
-  let worker = null;
+  const activeRunControllers = new Map();
   const manager = new FlowManagerService({
     registry,
     queue: resolvedQueue,
@@ -100,7 +100,7 @@ export function createFlowEngineSystem(config = {}) {
     models,
     workspace,
     flowLoader: resolvedFlowLoader,
-    onCancelRun: (runId) => worker?.abortRun?.(runId),
+    activeRunControllers,
     clock,
   });
   const sweeper = new StuckRunSweeperService({
@@ -108,12 +108,13 @@ export function createFlowEngineSystem(config = {}) {
     activeRuns: resolvedActiveRuns,
     clock,
   });
-  worker = createFlowWorkerController({
+  const worker = createFlowWorkerController({
     queue: resolvedQueue,
     activeRuns: resolvedActiveRuns,
     runHistoryService,
     sweeper,
     executeFlow: (args) => manager.runFlow(args),
+    activeRunControllers,
     clock,
   });
 

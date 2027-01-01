@@ -13,8 +13,10 @@ import {
 } from "../schema/flowSchema.js";
 import { deepFreeze } from "../schema/objectUtils.js";
 import { FlowExecutor } from "../core/FlowExecutor.js";
+import { buildAllSkippedNodeSummaries } from "./RunHistoryService.js";
 import {
   FlowEngineError,
+  FlowExecutionError,
   FlowInfrastructureError,
   FlowNotFoundError,
   FlowValidationError,
@@ -23,8 +25,17 @@ import {
 
 const logger = createLogger("flow-engine");
 const LIVE_STATUS_TTL_SECONDS = 3600;
+const CANCEL_TTL_SECONDS = 86_400;
+const TERMINAL_FALLBACK_TTL_SECONDS = 300;
 const IDEMPOTENCY_TTL_SECONDS = 86_400;
 const MAX_IDEMPOTENCY_KEY_LENGTH = 255;
+
+function normalizeRequiredString(value, fieldName, code) {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new FlowValidationError(`${fieldName} must be a non-empty string`, { code });
+  }
+  return value.trim();
+}
 
 function normalizeIdempotencyKey(raw) {
   if (raw === undefined || raw === null) return null;
@@ -56,12 +67,6 @@ function normalizeLiveToView(live) {
   };
 }
 
-const NOOP_WRITE_ONLY_HISTORY = Object.freeze({
-  startRun: async () => ({ persisted: false }),
-  finishNode: async () => ({ persisted: false }),
-  finishRun: async () => ({ persisted: false }),
-});
-
 export class FlowManagerService {
   constructor({
     registry,
@@ -71,6 +76,7 @@ export class FlowManagerService {
     models = null,
     workspace = null,
     flowLoader = null,
+    activeRunControllers = null,
     onCancelRun = null,
     clock = { now: () => Date.now() },
   }) {
@@ -81,6 +87,7 @@ export class FlowManagerService {
     this._models = models;
     this._workspace = workspace;
     this._flowLoader = flowLoader ?? null;
+    this._activeRunControllers = activeRunControllers ?? null;
     this._onCancelRun = typeof onCancelRun === "function" ? onCancelRun : null;
     this._clock = clock;
   }
@@ -343,12 +350,14 @@ export class FlowManagerService {
     signal = null,
     preloadedSubflows = null,
   } = {}) {
-    if (userId !== null && userId !== undefined && (typeof userId !== "string" || !userId.trim())) {
-      throw new FlowValidationError("userId must be a non-empty string", { code: "FLOW_INVALID_USER_ID" });
-    }
-    if (runId !== null && runId !== undefined && (typeof runId !== "string" || !runId.trim())) {
-      throw new FlowValidationError("runId must be a non-empty string", { code: "FLOW_INVALID_RUN_ID" });
-    }
+    const resolvedUserId =
+      userId !== null && userId !== undefined
+        ? normalizeRequiredString(userId, "userId", "FLOW_INVALID_USER_ID")
+        : null;
+    const resolvedRunId =
+      runId !== null && runId !== undefined
+        ? normalizeRequiredString(runId, "runId", "FLOW_INVALID_RUN_ID")
+        : randomUUID();
     if (input !== null && (typeof input !== "object" || Array.isArray(input))) {
       throw new FlowValidationError("input must be a plain JSON object", { code: "FLOW_INVALID_INPUT" });
     }
@@ -358,7 +367,6 @@ export class FlowManagerService {
     if (onNodeStart !== null && onNodeStart !== undefined && typeof onNodeStart !== "function") {
       throw new FlowValidationError("onNodeStart must be a function", { code: "FLOW_INVALID_HOOK" });
     }
-    const resolvedUserId = typeof userId === "string" ? userId.trim() : null;
     if (recordHistory === true && !resolvedUserId) {
       throw new FlowValidationError("userId must be a non-empty string when recordHistory is true", {
         code: "FLOW_INVALID_USER_ID",
@@ -396,7 +404,6 @@ export class FlowManagerService {
       this._history.assertConfigured();
     }
 
-    const resolvedRunId = typeof runId === "string" ? runId.trim() : randomUUID();
     const createdAt = new Date(this._clock.now()).toISOString();
     const frozenSnapshot = deepFreeze(structuredClone(bundle.rootFlow));
     const frozenPreloadedSubflows = bundle.preloadedSubflows
@@ -404,14 +411,12 @@ export class FlowManagerService {
       : null;
     const frozenInput = deepFreeze(structuredClone(input ?? {}));
 
-    const historyPort = recordHistory === true ? this._history.asWriteOnlyPort() : NOOP_WRITE_ONLY_HISTORY;
-
     const executor = new FlowExecutor({
       registry: this._registry,
       models: this._models,
       workspace: this._workspace,
       clock: this._clock,
-      history: historyPort,
+      history: recordHistory === true ? this._history.asWriteOnlyPort() : undefined,
       onNodeStart: onNodeStart ?? null,
     });
 
@@ -526,9 +531,7 @@ export class FlowManagerService {
   }
 
   async addJob({ userId, flow, flowId = null, input = {}, idempotencyKey = null, allowSystemNodes = false } = {}) {
-    if (typeof userId !== "string" || !userId.trim()) {
-      throw new FlowValidationError("userId must be a non-empty string", { code: "FLOW_INVALID_USER_ID" });
-    }
+    const normalizedUserId = normalizeRequiredString(userId, "userId", "FLOW_INVALID_USER_ID");
     if (input !== null && (typeof input !== "object" || Array.isArray(input))) {
       throw new FlowValidationError("input must be a plain JSON object", { code: "FLOW_INVALID_INPUT" });
     }
@@ -540,14 +543,14 @@ export class FlowManagerService {
     const { resolvedFlow, effectiveAllowSystemNodes } = await this._resolveRootFlow({
       flow,
       flowId: normalizedFlowId,
-      userId: userId.trim(),
+      userId: normalizedUserId,
       allowSystemNodes,
     });
 
     const bundle = await preloadSubflows(resolvedFlow, {
       registry: this._registry,
       flowLoader: this._flowLoader,
-      userId: userId.trim(),
+      userId: normalizedUserId,
       rootFlowId: normalizedFlowId,
       allowSystemNodes: effectiveAllowSystemNodes,
     });
@@ -566,12 +569,12 @@ export class FlowManagerService {
       if (typeof this._activeRuns.getIdempotency === "function") {
         let existingRedisRunId = null;
         try {
-          existingRedisRunId = await this._activeRuns.getIdempotency(userId, normalizedIdempotencyKey);
+          existingRedisRunId = await this._activeRuns.getIdempotency(normalizedUserId, normalizedIdempotencyKey);
         } catch (err) {
-          logger.warn({ runId, userId, err }, "FLOW_IDEMPOTENCY_GET_FAILED");
+          logger.warn({ runId, userId: normalizedUserId, err }, "FLOW_IDEMPOTENCY_GET_FAILED");
         }
         if (existingRedisRunId) {
-          const existingStatus = await this._resolveExistingRunStatus(userId, existingRedisRunId);
+          const existingStatus = await this._resolveExistingRunStatus(normalizedUserId, existingRedisRunId);
           return { runId: existingRedisRunId, status: existingStatus, queued: false, deduplicated: true };
         }
       }
@@ -580,15 +583,15 @@ export class FlowManagerService {
       let existingHistory = null;
       try {
         existingHistory = await this._history.findByIdempotencyKey({
-          userId,
+          userId: normalizedUserId,
           idempotencyKey: normalizedIdempotencyKey,
         });
       } catch (err) {
-        logger.warn({ runId, userId, err }, "FLOW_HISTORY_IDEMPOTENCY_LOOKUP_FAILED");
+        logger.warn({ runId, userId: normalizedUserId, err }, "FLOW_HISTORY_IDEMPOTENCY_LOOKUP_FAILED");
       }
 
       if (existingHistory) {
-        await this._rebindIdempotencyBestEffort(userId, normalizedIdempotencyKey, existingHistory.runId);
+        await this._rebindIdempotencyBestEffort(normalizedUserId, normalizedIdempotencyKey, existingHistory.runId);
         return {
           runId: existingHistory.runId,
           status: existingHistory.status,
@@ -601,13 +604,13 @@ export class FlowManagerService {
       let claim;
       try {
         claim = await this._activeRuns.claimIdempotency(
-          userId,
+          normalizedUserId,
           normalizedIdempotencyKey,
           runId,
           IDEMPOTENCY_TTL_SECONDS
         );
       } catch (err) {
-        logger.error({ runId, userId, err }, "FLOW_IDEMPOTENCY_CLAIM_FAILED");
+        logger.error({ runId, userId: normalizedUserId, err }, "FLOW_IDEMPOTENCY_CLAIM_FAILED");
         throw new FlowInfrastructureError("Failed to claim flow run idempotency key", {
           code: "FLOW_IDEMPOTENCY_CLAIM_FAILED",
           kind: "transient",
@@ -622,15 +625,15 @@ export class FlowManagerService {
           let fallbackHistory = null;
           try {
             fallbackHistory = await this._history.findByIdempotencyKey({
-              userId,
+              userId: normalizedUserId,
               idempotencyKey: normalizedIdempotencyKey,
             });
           } catch (err) {
-            logger.warn({ runId, userId, err }, "FLOW_IDEMPOTENCY_FALLBACK_LOOKUP_FAILED");
+            logger.warn({ runId, userId: normalizedUserId, err }, "FLOW_IDEMPOTENCY_FALLBACK_LOOKUP_FAILED");
           }
 
           if (fallbackHistory) {
-            await this._rebindIdempotencyBestEffort(userId, normalizedIdempotencyKey, fallbackHistory.runId);
+            await this._rebindIdempotencyBestEffort(normalizedUserId, normalizedIdempotencyKey, fallbackHistory.runId);
             return {
               runId: fallbackHistory.runId,
               status: fallbackHistory.status,
@@ -646,7 +649,7 @@ export class FlowManagerService {
           });
         }
 
-        const existingStatus = await this._resolveExistingRunStatus(userId, existingRunId);
+        const existingStatus = await this._resolveExistingRunStatus(normalizedUserId, existingRunId);
         return { runId: existingRunId, status: existingStatus, queued: false, deduplicated: true };
       }
       claimedIdempotency = true;
@@ -657,7 +660,7 @@ export class FlowManagerService {
         runId,
         {
           runId,
-          userId,
+          userId: normalizedUserId,
           flowId: normalizedFlowId,
           status: "pending",
           currentNode: null,
@@ -670,9 +673,9 @@ export class FlowManagerService {
       );
     } catch (err) {
       if (claimedIdempotency) {
-        await this._releaseIdempotencyBestEffort(userId, normalizedIdempotencyKey);
+        await this._releaseIdempotencyBestEffort(normalizedUserId, normalizedIdempotencyKey);
       }
-      logger.error({ runId, userId, err }, "FLOW_LIVE_STATUS_WRITE_FAILED");
+      logger.error({ runId, userId: normalizedUserId, err }, "FLOW_LIVE_STATUS_WRITE_FAILED");
       throw new FlowInfrastructureError("Failed to write live flow run status", {
         code: "FLOW_LIVE_STATUS_WRITE_FAILED",
         kind: "transient",
@@ -683,7 +686,7 @@ export class FlowManagerService {
 
     const createRes = await this._history.startRun({
       runId,
-      userId,
+      userId: normalizedUserId,
       flowId: normalizedFlowId,
       idempotencyKey: normalizedIdempotencyKey,
       status: "pending",
@@ -691,14 +694,14 @@ export class FlowManagerService {
     });
 
     if (createRes?.duplicate === true && normalizedIdempotencyKey !== null) {
-      await this._deleteLiveStatusBestEffort(runId, userId);
+      await this._deleteLiveStatusBestEffort(runId, normalizedUserId);
 
       const existing = await this._history.findByIdempotencyKey({
-        userId,
+        userId: normalizedUserId,
         idempotencyKey: normalizedIdempotencyKey,
       });
       if (existing) {
-        await this._rebindIdempotencyBestEffort(userId, normalizedIdempotencyKey, existing.runId);
+        await this._rebindIdempotencyBestEffort(normalizedUserId, normalizedIdempotencyKey, existing.runId);
         return {
           runId: existing.runId,
           status: existing.status,
@@ -708,7 +711,7 @@ export class FlowManagerService {
       }
 
       if (claimedIdempotency) {
-        await this._releaseIdempotencyBestEffort(userId, normalizedIdempotencyKey);
+        await this._releaseIdempotencyBestEffort(normalizedUserId, normalizedIdempotencyKey);
       }
 
       throw new FlowInfrastructureError("Idempotency race conflict could not be resolved", {
@@ -721,7 +724,7 @@ export class FlowManagerService {
     try {
       await this._queue.enqueue({
         runId,
-        userId,
+        userId: normalizedUserId,
         flowId: normalizedFlowId,
         snapshot: frozenSnapshot,
         ...(frozenPreloadedSubflows ? { preloadedSubflows: frozenPreloadedSubflows } : {}),
@@ -734,9 +737,9 @@ export class FlowManagerService {
     } catch (err) {
       // Compensate immediately so retrying with the same idempotencyKey succeeds cleanly.
       if (claimedIdempotency) {
-        await this._releaseIdempotencyBestEffort(userId, normalizedIdempotencyKey);
+        await this._releaseIdempotencyBestEffort(normalizedUserId, normalizedIdempotencyKey);
       }
-      await this._deleteLiveStatusBestEffort(runId, userId);
+      await this._deleteLiveStatusBestEffort(runId, normalizedUserId);
 
       const enqueueErr = new FlowInfrastructureError("Failed to enqueue flow run", {
         code: "FLOW_ENQUEUE_FAILED",
@@ -752,21 +755,17 @@ export class FlowManagerService {
         clearIdempotencyKey: true,
       });
 
-      logger.error({ runId, userId, err }, "FLOW_RUN_ENQUEUE_FAILED");
+      logger.error({ runId, userId: normalizedUserId, err }, "FLOW_RUN_ENQUEUE_FAILED");
       throw enqueueErr;
     }
 
-    logger.info({ runId, userId }, "FLOW_RUN_ENQUEUED");
+    logger.info({ runId, userId: normalizedUserId }, "FLOW_RUN_ENQUEUED");
     return { runId, status: "pending", queued: true, deduplicated: false };
   }
 
   async getStatus({ userId, runId } = {}) {
-    if (typeof userId !== "string" || !userId.trim()) {
-      throw new FlowValidationError("userId must be a non-empty string", { code: "FLOW_INVALID_USER_ID" });
-    }
-    if (typeof runId !== "string" || !runId.trim()) {
-      throw new FlowValidationError("runId must be a non-empty string", { code: "FLOW_INVALID_RUN_ID" });
-    }
+    const normalizedUserId = normalizeRequiredString(userId, "userId", "FLOW_INVALID_USER_ID");
+    const normalizedRunId = normalizeRequiredString(runId, "runId", "FLOW_INVALID_RUN_ID");
     if (!this._activeRuns) {
       throw new FlowInfrastructureError("Flow activeRuns store port is not configured", {
         code: "FLOW_ACTIVE_RUNS_PORT_UNAVAILABLE",
@@ -777,19 +776,24 @@ export class FlowManagerService {
 
     let live = null;
     try {
-      live = await this._activeRuns.getLiveStatus(runId);
+      live = await this._activeRuns.getLiveStatus(normalizedRunId);
     } catch (err) {
-      logger.warn({ runId, userId, err }, "FLOW_ACTIVE_RUNS_READ_FAILED_FALLBACK_HISTORY");
+      logger.warn(
+        { runId: normalizedRunId, userId: normalizedUserId, err },
+        "FLOW_ACTIVE_RUNS_READ_FAILED_FALLBACK_HISTORY"
+      );
     }
 
     if (live) {
-      if (live.userId !== userId) {
-        throw new FlowNotFoundError(`Flow run "${runId}" not found`, { context: { runId } });
+      if (live.userId !== normalizedUserId) {
+        throw new FlowNotFoundError(`Flow run "${normalizedRunId}" not found`, {
+          context: { runId: normalizedRunId },
+        });
       }
       if (live.status === "completed" || live.status === "failed") {
         // Terminal Redis record exists only when DB finishRun failed transiently; prefer durable terminal history first.
         try {
-          const historical = await this._history.getRun({ userId, runId });
+          const historical = await this._history.getRun({ userId: normalizedUserId, runId: normalizedRunId });
           if (historical.isTerminal === true) {
             return historical;
           }
@@ -806,23 +810,22 @@ export class FlowManagerService {
           if (err instanceof FlowNotFoundError) {
             return normalizeLiveToView(live);
           }
-          logger.warn({ runId, userId, err }, "FLOW_HISTORY_FALLBACK_TO_LIVE_TERMINAL");
+          logger.warn(
+            { runId: normalizedRunId, userId: normalizedUserId, err },
+            "FLOW_HISTORY_FALLBACK_TO_LIVE_TERMINAL"
+          );
           return normalizeLiveToView(live);
         }
       }
       return normalizeLiveToView(live);
     }
 
-    return this._history.getRun({ userId, runId });
+    return this._history.getRun({ userId: normalizedUserId, runId: normalizedRunId });
   }
 
   async cancelRun({ userId, runId } = {}) {
-    if (typeof userId !== "string" || !userId.trim()) {
-      throw new FlowValidationError("userId must be a non-empty string", { code: "FLOW_INVALID_USER_ID" });
-    }
-    if (typeof runId !== "string" || !runId.trim()) {
-      throw new FlowValidationError("runId must be a non-empty string", { code: "FLOW_INVALID_RUN_ID" });
-    }
+    const normalizedUserId = normalizeRequiredString(userId, "userId", "FLOW_INVALID_USER_ID");
+    const normalizedRunId = normalizeRequiredString(runId, "runId", "FLOW_INVALID_RUN_ID");
     if (!this._activeRuns) {
       throw new FlowInfrastructureError("Flow activeRuns store port is not configured", {
         code: "FLOW_ACTIVE_RUNS_PORT_UNAVAILABLE",
@@ -831,10 +834,9 @@ export class FlowManagerService {
       });
     }
 
-    const normalizedUserId = userId.trim();
-    const normalizedRunId = runId.trim();
     let currentStatus = null;
     let live = null;
+    let historical = null;
 
     try {
       live = await this._activeRuns.getLiveStatus(normalizedRunId);
@@ -858,7 +860,7 @@ export class FlowManagerService {
       }
       currentStatus = live.status;
     } else {
-      const historical = await this._history.getRun({
+      historical = await this._history.getRun({
         userId: normalizedUserId,
         runId: normalizedRunId,
       });
@@ -873,9 +875,10 @@ export class FlowManagerService {
       currentStatus = historical.status;
     }
 
+    // 1. Always write durable cancel key FIRST before local abort or queue removal.
     if (typeof this._activeRuns.requestCancel === "function") {
       try {
-        await this._activeRuns.requestCancel(normalizedRunId, LIVE_STATUS_TTL_SECONDS);
+        await this._activeRuns.requestCancel(normalizedRunId, CANCEL_TTL_SECONDS);
       } catch (err) {
         logger.error({ runId: normalizedRunId, userId: normalizedUserId, err }, "FLOW_CANCEL_WRITE_FAILED");
         throw new FlowInfrastructureError("Failed to record flow run cancellation request", {
@@ -887,11 +890,102 @@ export class FlowManagerService {
       }
     }
 
+    // 2. Instant same-process abort via shared activeRunControllers map.
+    const localCtrl = this._activeRunControllers?.get(normalizedRunId);
+    if (localCtrl && !localCtrl.signal.aborted) {
+      localCtrl.abort(
+        new FlowExecutionError("Flow run stop requested", {
+          code: "FLOW_STOP_REQUESTED",
+          kind: "permanent",
+        })
+      );
+    }
     if (this._onCancelRun) {
       try {
         this._onCancelRun(normalizedRunId);
       } catch (err) {
         logger.warn({ runId: normalizedRunId, userId: normalizedUserId, err }, "FLOW_LOCAL_ABORT_FAILED");
+      }
+    }
+
+    // 3. Race-free pending cancel: atomically remove unstarted queue job & finalize all nodes as "skipped".
+    if (currentStatus === "pending" && typeof this._queue?.removePendingJob === "function") {
+      let removedPending = false;
+      let pendingSnapshot = null;
+      try {
+        const removeRes = await this._queue.removePendingJob(normalizedRunId);
+        removedPending = removeRes?.removed === true;
+        pendingSnapshot = removeRes?.snapshot ?? null;
+      } catch (err) {
+        logger.warn(
+          { runId: normalizedRunId, userId: normalizedUserId, err },
+          "FLOW_CANCEL_QUEUE_REMOVE_FAILED"
+        );
+      }
+
+      if (removedPending) {
+        const finishedAt = new Date(this._clock.now()).toISOString();
+        const nodeSummaries = buildAllSkippedNodeSummaries(pendingSnapshot?.nodes);
+        const errorSummary = {
+          code: "FLOW_STOP_REQUESTED",
+          kind: "permanent",
+          message: "Flow run stop requested",
+          nodeId: null,
+        };
+        let persisted = false;
+        try {
+          const finishRes = await this._history.finishRun({
+            runId: normalizedRunId,
+            status: "failed",
+            finalOutput: null,
+            nodeSummaries,
+            totalCostCredits: 0,
+            errorSummary,
+            finishedAt,
+          });
+          persisted = Boolean(finishRes?.persisted);
+        } catch (err) {
+          logger.error(
+            { runId: normalizedRunId, userId: normalizedUserId, err },
+            "FLOW_CANCEL_PENDING_FINISH_FAILED"
+          );
+        }
+
+        if (persisted) {
+          await this._deleteLiveStatusBestEffort(normalizedRunId, normalizedUserId);
+        } else {
+          try {
+            await this._activeRuns.setLiveStatus(
+              normalizedRunId,
+              {
+                runId: normalizedRunId,
+                userId: normalizedUserId,
+                flowId: live?.flowId ?? historical?.flowId ?? null,
+                status: "failed",
+                currentNode: null,
+                startedAt: null,
+                finishedAt,
+                createdAt: live?.createdAt ?? historical?.createdAt ?? finishedAt,
+                errorSummary,
+                nodeSummaries,
+              },
+              TERMINAL_FALLBACK_TTL_SECONDS
+            );
+          } catch (err) {
+            logger.warn(
+              { runId: normalizedRunId, userId: normalizedUserId, err },
+              "FLOW_CANCEL_PENDING_FALLBACK_WRITE_FAILED"
+            );
+          }
+        }
+
+        if (typeof this._activeRuns.clearCancel === "function") {
+          try {
+            await this._activeRuns.clearCancel(normalizedRunId);
+          } catch {
+            // Best-effort cancel flag cleanup after finalized pending removal.
+          }
+        }
       }
     }
 
@@ -904,12 +998,18 @@ export class FlowManagerService {
     };
   }
 
-  async getRun(args = {}) {
-    return this._history.getRun(args);
+  async getRun({ userId, runId } = {}) {
+    return this._history.getRun({
+      userId: normalizeRequiredString(userId, "userId", "FLOW_INVALID_USER_ID"),
+      runId: normalizeRequiredString(runId, "runId", "FLOW_INVALID_RUN_ID"),
+    });
   }
 
-  async listRuns(args = {}) {
-    return this._history.listRuns(args);
+  async listRuns({ userId, ...rest } = {}) {
+    return this._history.listRuns({
+      ...rest,
+      userId: normalizeRequiredString(userId, "userId", "FLOW_INVALID_USER_ID"),
+    });
   }
 
   async deleteOldRuns(args = {}) {

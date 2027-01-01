@@ -1723,7 +1723,8 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         const pendingView = await engine.getRun({ userId: "u-cancel", runId: pendingJob.runId });
         assert.equal(pendingView.status, "failed");
         assert.equal(pendingView.errorSummary.code, "FLOW_STOP_REQUESTED");
-        assert.equal(pendingView.nodeSummaries.n_pending.status, "failed");
+        assert.equal(pendingView.errorSummary.nodeId, null);
+        assert.equal(pendingView.nodeSummaries.n_pending.status, "skipped");
 
         // Re-cancelling a terminal run is idempotent
         const repeatCancel = await engine.cancelRun({ userId: "u-cancel", runId: pendingJob.runId });
@@ -1766,6 +1767,402 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         assert.equal(cancelledRun.nodeSummaries.n_wait.status, "failed");
         assert.equal(cancelledRun.nodeSummaries.n_after.status, "skipped");
         if (releaseBlocked) releaseBlocked();
+      } finally {
+        await worker.stop();
+      }
+    });
+
+    it("propagates cross-process cancelRun via MGET poll across long node, retryOnFail backoff, and core.loop", async () => {
+      const clock = createFakeClock();
+      const queue = createInMemoryFlowQueue();
+      const activeRuns = createInMemoryActiveRunsStore({ clock });
+      const history = createInMemoryFlowRunRepository({ clock });
+
+      let markNodeEntered;
+      let nodeEntered;
+      let lastSignalAborted = false;
+      let retryAttempts = 0;
+      let loopIterations = 0;
+      let markRetrySleeping;
+      let retrySleeping;
+
+      const waitNode = {
+        description: {
+          name: "test.xproc_wait",
+          version: 1,
+          visibility: "public",
+          layer: "base",
+          displayName: "Cross-Process Wait",
+          category: "core",
+          summary: "Waits for external abort.",
+          capabilities: [],
+          inputs: [{ key: "main", type: "main", displayName: "In", required: false }],
+          outputs: [{ key: "main", type: "main", displayName: "Out" }],
+          properties: [],
+        },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v || {} }) },
+        async execute(ctx) {
+          if (ctx.params?.trackLoop) loopIterations += 1;
+          markNodeEntered();
+          return new Promise((_, reject) => {
+            const onAbort = () => {
+              lastSignalAborted = true;
+              reject(ctx.signal.reason);
+            };
+            if (ctx.signal?.aborted) {
+              onAbort();
+              return;
+            }
+            ctx.signal?.addEventListener("abort", onAbort, { once: true });
+          });
+        },
+      };
+
+      const retryFailNode = {
+        description: {
+          name: "test.xproc_retry_fail",
+          version: 1,
+          visibility: "public",
+          layer: "base",
+          displayName: "Retry Fail",
+          category: "core",
+          summary: "Fails transiently to enter retryOnFail backoff.",
+          capabilities: [],
+          inputs: [],
+          outputs: [{ key: "main", type: "main", displayName: "Out" }],
+          properties: [],
+        },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v || {} }) },
+        async execute() {
+          retryAttempts += 1;
+          markRetrySleeping();
+          throw Object.assign(new Error("Transient upstream 503"), { statusCode: 503 });
+        },
+      };
+
+      // Simulate Process 0 (API) and Process 1 (Worker) as completely separate system instances
+      const apiEngine = createFlowEngineSystem({
+        queue,
+        activeRuns,
+        history,
+        clock,
+        extraNodes: [waitNode, retryFailNode],
+      });
+      const workerEngine = createFlowEngineSystem({
+        queue,
+        activeRuns,
+        history,
+        clock,
+        extraNodes: [waitNode, retryFailNode],
+      });
+
+      const worker = await workerEngine.consumeJobs({
+        sweepIntervalMs: 0,
+        runInitialSweep: false,
+        cancelPollIntervalMs: 25,
+      });
+
+      try {
+        // 1. Mid-long-node cross-process cancel + 24h cancel key TTL check
+        lastSignalAborted = false;
+        nodeEntered = new Promise((r) => {
+          markNodeEntered = r;
+        });
+        const longJob = await apiEngine.addJob({
+          userId: "u-xproc",
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              { id: "n_wait", type: "test.xproc_wait", typeVersion: 1, params: {} },
+              { id: "n_after", type: "core.text", typeVersion: 1, params: { text: "never" } },
+            ],
+            connections: { n_wait: { main: [[{ node: "n_after", type: "main", index: 0 }]] } },
+          },
+        });
+        const longDrain = queue.drain();
+        await nodeEntered;
+
+        const cancelStartedMs = performance.now();
+        await apiEngine.cancelRun({ userId: "u-xproc", runId: longJob.runId });
+        assert.ok(activeRuns.getCancelTtlMs(longJob.runId) >= 86_000_000, "Cancel key TTL must be 24h (86400s)");
+
+        await longDrain;
+        assert.ok(performance.now() - cancelStartedMs < 500, "Cross-process cancel must abort promptly via MGET poll");
+        assert.equal(lastSignalAborted, true);
+        const longView = await apiEngine.getRun({ userId: "u-xproc", runId: longJob.runId });
+        assert.equal(longView.status, "failed");
+        assert.equal(longView.errorSummary.code, "FLOW_STOP_REQUESTED");
+        assert.equal(longView.nodeSummaries.n_wait.status, "failed");
+        assert.equal(longView.nodeSummaries.n_after.status, "skipped");
+
+        // 2. Mid-retryOnFail backoff cross-process cancel (aborts 4s sleep immediately, 0 extra retries)
+        retryAttempts = 0;
+        retrySleeping = new Promise((r) => {
+          markRetrySleeping = r;
+        });
+        const retryJob = await apiEngine.addJob({
+          userId: "u-xproc",
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_retry",
+                type: "test.xproc_retry_fail",
+                typeVersion: 1,
+                retryOnFail: true,
+                maxTries: 3,
+                waitBetweenTries: 4_000,
+                params: {},
+              },
+            ],
+            connections: {},
+          },
+        });
+        const retryDrain = queue.drain();
+        await retrySleeping;
+        const retryCancelStart = performance.now();
+        await apiEngine.cancelRun({ userId: "u-xproc", runId: retryJob.runId });
+        await retryDrain;
+
+        assert.ok(performance.now() - retryCancelStart < 1_000, "Retry backoff sleep must abort immediately");
+        assert.equal(retryAttempts, 1, "Must not execute retry attempt 2 after cross-process cancel");
+        const retryView = await apiEngine.getRun({ userId: "u-xproc", runId: retryJob.runId });
+        assert.equal(retryView.status, "failed");
+        assert.equal(retryView.errorSummary.code, "FLOW_STOP_REQUESTED");
+
+        // 3. Mid-core.loop cross-process cancel (aborts iteration 1 immediately, never reaches iteration 2)
+        loopIterations = 0;
+        lastSignalAborted = false;
+        nodeEntered = new Promise((r) => {
+          markNodeEntered = r;
+        });
+        const loopJob = await apiEngine.addJob({
+          userId: "u-xproc",
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_loop",
+                type: "core.loop",
+                typeVersion: 1,
+                params: {
+                  source: "parameter",
+                  mode: "count",
+                  count: 5,
+                  workflowJson: {
+                    schemaVersion: 1,
+                    nodes: [{ id: "body_wait", type: "test.xproc_wait", typeVersion: 1, params: { trackLoop: true } }],
+                    connections: {},
+                  },
+                },
+              },
+            ],
+            connections: {},
+          },
+        });
+        const loopDrain = queue.drain();
+        await nodeEntered;
+        const loopCancelStart = performance.now();
+        await apiEngine.cancelRun({ userId: "u-xproc", runId: loopJob.runId });
+        await loopDrain;
+
+        assert.ok(performance.now() - loopCancelStart < 500, "core.loop must abort promptly via MGET poll");
+        assert.equal(loopIterations, 1);
+        assert.equal(lastSignalAborted, true);
+        const loopView = await apiEngine.getRun({ userId: "u-xproc", runId: loopJob.runId });
+        assert.equal(loopView.status, "failed");
+        assert.equal(loopView.errorSummary.code, "FLOW_STOP_REQUESTED");
+      } finally {
+        await worker.stop();
+      }
+    });
+
+    it("finalizes pending cancel cleanly with all nodes skipped both when removePendingJob succeeds and when worker wins the lock race", async () => {
+      const executedNodes = [];
+      const spyNode = {
+        description: {
+          name: "test.spy_skip",
+          version: 1,
+          visibility: "public",
+          layer: "base",
+          displayName: "Spy",
+          category: "core",
+          summary: "Tracks executions.",
+          capabilities: [],
+          inputs: [{ key: "main", type: "main", displayName: "In", required: false }],
+          outputs: [{ key: "main", type: "main", displayName: "Out" }],
+          properties: [],
+        },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v || {} }) },
+        async execute(ctx) {
+          executedNodes.push(ctx.nodeId);
+          return { kind: "output", outputs: [[{ json: { ok: true } }]] };
+        },
+      };
+
+      const twoNodeFlow = {
+        schemaVersion: 1,
+        nodes: [
+          { id: "n1", type: "test.spy_skip", typeVersion: 1, params: {} },
+          { id: "n2", type: "test.spy_skip", typeVersion: 1, params: {} },
+        ],
+        connections: { n1: { main: [[{ node: "n2", type: "main", index: 0 }]] } },
+      };
+
+      // Case A: removePendingJob succeeds -> finalized immediately without needing worker drain
+      const { engine, queue, activeRuns, history } = createTestFlowEngine({ extraNodes: [spyNode] });
+      const jobA = await engine.addJob({ userId: "u-pend", flow: twoNodeFlow });
+      assert.equal(queue.pendingCount(), 1);
+
+      const cancelA = await engine.cancelRun({ userId: "u-pend", runId: jobA.runId });
+      assert.deepEqual(cancelA, {
+        runId: jobA.runId,
+        status: "pending",
+        cancelled: true,
+        alreadyTerminal: false,
+      });
+      assert.equal(queue.pendingCount(), 0, "removePendingJob must evict queued pending job");
+      assert.equal(activeRuns.hasLiveStatus(jobA.runId), false, "Live status must be deleted after DB persist");
+
+      const viewA = await engine.getStatus({ userId: "u-pend", runId: jobA.runId });
+      assert.equal(viewA.status, "failed");
+      assert.equal(viewA.isTerminal, true);
+      assert.equal(viewA.errorSummary.code, "FLOW_STOP_REQUESTED");
+      assert.equal(viewA.errorSummary.nodeId, null);
+      assert.equal(viewA.nodeSummaries.n1.status, "skipped");
+      assert.equal(viewA.nodeSummaries.n2.status, "skipped");
+      assert.equal(executedNodes.length, 0);
+
+      // Case B: removePendingJob returns false (simulating worker already locked job) -> worker catches cancel pre-markRunning
+      queue.setDisableRemovePending(true);
+      const worker = await engine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: false });
+      try {
+        const jobB = await engine.addJob({ userId: "u-pend", flow: twoNodeFlow });
+        const cancelB = await engine.cancelRun({ userId: "u-pend", runId: jobB.runId });
+        assert.equal(cancelB.cancelled, true);
+        assert.equal(queue.pendingCount(), 1);
+
+        history.resetOpCounts();
+        await queue.drain();
+
+        assert.equal(executedNodes.length, 0, "Worker must catch pre-start cancel before executing any node");
+        assert.equal(history.getOpCounts().markRunning, 0, "Pre-start cancelled job must never call markRunning");
+        const viewB = await engine.getRun({ userId: "u-pend", runId: jobB.runId });
+        assert.equal(viewB.status, "failed");
+        assert.equal(viewB.errorSummary.code, "FLOW_STOP_REQUESTED");
+        assert.equal(viewB.errorSummary.nodeId, null);
+        assert.equal(viewB.nodeSummaries.n1.status, "skipped");
+        assert.equal(viewB.nodeSummaries.n2.status, "skipped");
+        assert.equal(viewB.startedAt, null);
+      } finally {
+        await worker.stop();
+      }
+    });
+
+    it("uniformly trims userId and runId across addJob, idempotency, getStatus, cancelRun, getRun, and listRuns", async () => {
+      const { engine, queue, activeRuns, history } = createTestFlowEngine();
+
+      const first = await engine.addJob({
+        userId: "  u-trim  ",
+        flow: makeTextFlow("trimmed"),
+        idempotencyKey: "idem-trim-key",
+      });
+      assert.equal(first.queued, true);
+      assert.equal(activeRuns.getLiveRaw(first.runId).userId, "u-trim");
+      assert.equal(history.getRawRow(first.runId).user_id, "u-trim");
+
+      // Replay with already-trimmed userId must deduplicate against the same Redis/DB key
+      const dup = await engine.addJob({
+        userId: "u-trim",
+        flow: makeTextFlow("trimmed"),
+        idempotencyKey: "idem-trim-key",
+      });
+      assert.equal(dup.deduplicated, true);
+      assert.equal(dup.runId, first.runId);
+
+      // getStatus, cancelRun, getRun, listRuns all accept untrimmed userId / runId seamlessly
+      const statusPending = await engine.getStatus({ userId: " u-trim ", runId: `  ${first.runId}  ` });
+      assert.equal(statusPending.status, "pending");
+      assert.equal(statusPending.userId, "u-trim");
+
+      const cancelRes = await engine.cancelRun({ userId: "  u-trim ", runId: ` ${first.runId} ` });
+      assert.equal(cancelRes.cancelled, true);
+      assert.equal(cancelRes.runId, first.runId);
+
+      const histRun = await engine.getRun({ userId: " u-trim ", runId: ` ${first.runId} ` });
+      assert.equal(histRun.status, "failed");
+      assert.equal(histRun.errorSummary.code, "FLOW_STOP_REQUESTED");
+
+      const listed = await engine.listRuns({ userId: "  u-trim  " });
+      assert.equal(listed.items.length, 1);
+      assert.equal(listed.items[0].runId, first.runId);
+      assert.equal(queue.pendingCount(), 0);
+    });
+
+    it("delivers live.signal and abort lifecycle to custom consumeJobs(handler) callbacks and stop({ abortActive: true })", async () => {
+      const { engine, queue } = createTestFlowEngine();
+
+      let entered;
+      let markEntered;
+      let observedReasonCode = null;
+      const worker = await engine.consumeJobs(
+        async (job, live) => {
+          assert.ok(live.signal instanceof AbortSignal, "live.signal must be exposed to custom handlers");
+          assert.equal(typeof live.checkCancel, "function");
+          await live.markRunning();
+          markEntered();
+          await new Promise((resolve) => {
+            if (live.signal.aborted) {
+              observedReasonCode = live.signal.reason?.code ?? null;
+              resolve();
+              return;
+            }
+            live.signal.addEventListener(
+              "abort",
+              () => {
+                observedReasonCode = live.signal.reason?.code ?? null;
+                resolve();
+              },
+              { once: true }
+            );
+          });
+          await live.complete({
+            status: "failed",
+            historyPersisted: false,
+            errorSummary: {
+              code: observedReasonCode || "FLOW_STOP_REQUESTED",
+              kind: "permanent",
+              message: "Flow run stop requested",
+              nodeId: null,
+            },
+          });
+        },
+        { sweepIntervalMs: 0, runInitialSweep: false, cancelPollIntervalMs: 0 }
+      );
+
+      try {
+        // 1. Custom handler receives live.signal abort on cancelRun
+        entered = new Promise((r) => {
+          markEntered = r;
+        });
+        const job1 = await engine.addJob({ userId: "u-custom", flow: makeTextFlow("a") });
+        const drain1 = queue.drain();
+        await entered;
+        await engine.cancelRun({ userId: "u-custom", runId: job1.runId });
+        await drain1;
+        assert.equal(observedReasonCode, "FLOW_STOP_REQUESTED");
+
+        // 2. worker.stop({ abortActive: true }) aborts active custom handler cleanly
+        observedReasonCode = null;
+        entered = new Promise((r) => {
+          markEntered = r;
+        });
+        await engine.addJob({ userId: "u-custom", flow: makeTextFlow("b") });
+        const drain2 = queue.drain();
+        await entered;
+        await worker.stop({ abortActive: true });
+        await drain2;
+        assert.equal(observedReasonCode, "FLOW_STOP_REQUESTED");
       } finally {
         await worker.stop();
       }

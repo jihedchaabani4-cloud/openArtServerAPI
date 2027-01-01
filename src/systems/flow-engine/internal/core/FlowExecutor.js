@@ -111,7 +111,6 @@ export class FlowExecutor {
     clock = { now: () => Date.now() },
     history = NOOP_WRITE_ONLY_HISTORY,
     onNodeStart = null,
-    shouldStop = null,
   }) {
     this._registry = registry;
     this._models = models;
@@ -119,16 +118,6 @@ export class FlowExecutor {
     this._clock = clock;
     this._history = history || NOOP_WRITE_ONLY_HISTORY;
     this._onNodeStart = onNodeStart;
-    this._shouldStop = shouldStop;
-    this._stopRequested = false;
-  }
-
-  requestStop() {
-    this._stopRequested = true;
-  }
-
-  _isStopRequested() {
-    return this._stopRequested || (typeof this._shouldStop === "function" && this._shouldStop() === true);
   }
 
   _createSubflowPort({
@@ -299,7 +288,6 @@ export class FlowExecutor {
           clock: self._clock,
           history: NOOP_WRITE_ONLY_HISTORY,
           onNodeStart: null,
-          shouldStop: () => self._isStopRequested(),
         });
 
         const childResult = await childExecutor.execute({
@@ -594,27 +582,43 @@ export class FlowExecutor {
         return null;
       };
 
+      if (runController.signal.aborted || this._clock.now() >= effectiveDeadlineMs) {
+        const reason = runController.signal.reason;
+        if (reason instanceof FlowEngineError) {
+          throw reason;
+        }
+        throw createRunTimeoutError(null);
+      }
+
       let task;
       while ((task = popNextTask()) !== null) {
         const node = nodeById.get(task.nodeId);
-        currentNodeId = node.id;
-        currentNodeStartedAt = new Date(this._clock.now()).toISOString();
-
-        if (this._isStopRequested()) {
-          throw new FlowExecutionError("Flow run stop requested", {
-            code: "FLOW_STOP_REQUESTED",
-            kind: "permanent",
-            nodeId: node.id,
-          });
-        }
 
         if (runController.signal.aborted || this._clock.now() >= effectiveDeadlineMs) {
           const reason = runController.signal.reason;
           if (reason instanceof FlowEngineError) {
-            throw attachNodeIdToError(reason, node.id);
+            throw reason.code === "FLOW_STOP_REQUESTED" ? reason : attachNodeIdToError(reason, node.id);
           }
           throw createRunTimeoutError(node.id);
         }
+
+        if (typeof this._onNodeStart === "function") {
+          try {
+            await this._onNodeStart(node.id);
+          } catch (hookErr) {
+            logger.warn({ runId, nodeId: node.id, err: hookErr }, "FLOW_ON_NODE_START_FAILED");
+          }
+          if (runController.signal.aborted || this._clock.now() >= effectiveDeadlineMs) {
+            const reason = runController.signal.reason;
+            if (reason instanceof FlowEngineError) {
+              throw reason.code === "FLOW_STOP_REQUESTED" ? reason : attachNodeIdToError(reason, node.id);
+            }
+            throw createRunTimeoutError(node.id);
+          }
+        }
+
+        currentNodeId = node.id;
+        currentNodeStartedAt = new Date(this._clock.now()).toISOString();
 
         let inputPorts;
         let inputOrigins;
@@ -642,21 +646,6 @@ export class FlowExecutor {
             const firstWiredIdx = inputPorts.findIndex((p) => Array.isArray(p));
             primaryInputPort = firstWiredIdx >= 0 ? firstWiredIdx : 0;
             inputItems = firstWiredIdx >= 0 ? inputPorts[firstWiredIdx] : [];
-          }
-        }
-
-        if (typeof this._onNodeStart === "function") {
-          try {
-            await this._onNodeStart(node.id);
-          } catch (hookErr) {
-            logger.warn({ runId, nodeId: node.id, err: hookErr }, "FLOW_ON_NODE_START_FAILED");
-          }
-          if (this._isStopRequested()) {
-            throw new FlowExecutionError("Flow run stop requested", {
-              code: "FLOW_STOP_REQUESTED",
-              kind: "permanent",
-              nodeId: node.id,
-            });
           }
         }
 
@@ -750,7 +739,6 @@ export class FlowExecutor {
           effectiveDeadlineMs,
           currentRunDeadlineIsRunBudget,
           createRunTimeoutError,
-          isStopRequested: () => this._isStopRequested(),
           createSubflowPort: ({ callerNodeId, signal: childSig, nodeDeadlineMs, nodeDeadlineIsRunBudget }) =>
             this._createSubflowPort({
               runId,

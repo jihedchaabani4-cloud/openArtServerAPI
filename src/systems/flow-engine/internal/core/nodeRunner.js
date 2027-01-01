@@ -97,7 +97,6 @@ export async function runSingleNode({
   effectiveDeadlineMs,
   currentRunDeadlineIsRunBudget,
   createRunTimeoutError,
-  isStopRequested,
   createSubflowPort,
 }) {
   const onErrorMode = node.onError || "stopWorkflow";
@@ -223,7 +222,6 @@ export async function runSingleNode({
         const canRetry =
           attempt < maxTries &&
           !nodeTimedOut &&
-          !isStopRequested() &&
           isRetryableNodeError(classified, runController.signal.aborted) &&
           clock.now() + waitBetweenTries < nodeDeadlineMs;
         if (!canRetry) {
@@ -352,13 +350,6 @@ export async function runSingleNode({
       let maxStandardPorts = 0;
 
       for (let itemIndex = 0; itemIndex < effectiveInputItems.length; itemIndex += 1) {
-        if (isStopRequested()) {
-          throw new FlowExecutionError("Flow run stop requested", {
-            code: "FLOW_STOP_REQUESTED",
-            kind: "permanent",
-            nodeId: node.id,
-          });
-        }
         if (runController.signal.aborted || clock.now() >= effectiveDeadlineMs) {
           const reason = runController.signal.reason;
           if (reason instanceof FlowEngineError) {

@@ -31,10 +31,11 @@ function wrapRepositoryError(err, message, code) {
   });
 }
 
-function assertNonEmptyString(value, fieldName, code) {
+function normalizeRequiredString(value, fieldName, code) {
   if (typeof value !== "string" || !value.trim()) {
     throw new FlowValidationError(`${fieldName} must be a non-empty string`, { code });
   }
+  return value.trim();
 }
 
 function normalizeOlderThanIso(olderThan) {
@@ -80,6 +81,23 @@ export function sanitizeNodeSummariesMap(rawSummaries) {
     setOwnProp(clean, nodeId, sanitizeNodeSummary(summary));
   }
   return clean;
+}
+
+export function buildAllSkippedNodeSummaries(nodes) {
+  const summaries = {};
+  if (!Array.isArray(nodes)) return summaries;
+  for (const node of nodes) {
+    const id = typeof node?.id === "string" ? node.id : "";
+    if (!id || FORBIDDEN_PROTOTYPE_KEYS.has(id)) continue;
+    setOwnProp(summaries, id, {
+      status: "skipped",
+      cost: 0,
+      error: null,
+      startedAt: null,
+      finishedAt: null,
+    });
+  }
+  return summaries;
 }
 
 function sanitizeNodeSummary(summary = {}) {
@@ -302,23 +320,23 @@ export class RunHistoryService {
   // --- Read ---
 
   async getRun({ userId, runId } = {}) {
-    assertNonEmptyString(userId, "userId", "FLOW_INVALID_USER_ID");
-    assertNonEmptyString(runId, "runId", "FLOW_INVALID_RUN_ID");
+    const normalizedUserId = normalizeRequiredString(userId, "userId", "FLOW_INVALID_USER_ID");
+    const normalizedRunId = normalizeRequiredString(runId, "runId", "FLOW_INVALID_RUN_ID");
     const repo = this._requireRepository();
     let row;
     try {
-      row = await repo.findById({ userId, runId });
+      row = await repo.findById({ userId: normalizedUserId, runId: normalizedRunId });
     } catch (err) {
       throw wrapRepositoryError(err, "Failed to read flow run history", "FLOW_HISTORY_READ_FAILED");
     }
     if (!row) {
-      throw new FlowNotFoundError(`Flow run "${runId}" not found`, { context: { runId } });
+      throw new FlowNotFoundError(`Flow run "${normalizedRunId}" not found`, { context: { runId: normalizedRunId } });
     }
     return normalizeRunRowToView(row);
   }
 
   async listRuns({ userId, cursor = null, limit = 20 } = {}) {
-    assertNonEmptyString(userId, "userId", "FLOW_INVALID_USER_ID");
+    const normalizedUserId = normalizeRequiredString(userId, "userId", "FLOW_INVALID_USER_ID");
     const repo = this._requireRepository();
 
     if (cursor !== null && cursor !== undefined && typeof cursor !== "string") {
@@ -358,7 +376,7 @@ export class RunHistoryService {
     let result;
     try {
       result = await repo.listByUser({
-        userId,
+        userId: normalizedUserId,
         cursor: parsed.decodedCursor,
         limit: parsed.limit,
       });
@@ -374,13 +392,13 @@ export class RunHistoryService {
   }
 
   async findByIdempotencyKey({ userId, idempotencyKey } = {}) {
-    assertNonEmptyString(userId, "userId", "FLOW_INVALID_USER_ID");
+    const normalizedUserId = normalizeRequiredString(userId, "userId", "FLOW_INVALID_USER_ID");
     if (idempotencyKey == null) return null;
     const repo = this._requireRepository();
     let row;
     try {
       row = await repo.findByIdempotencyKey({
-        userId,
+        userId: normalizedUserId,
         clientIdempotencyKey: idempotencyKey,
       });
     } catch (err) {

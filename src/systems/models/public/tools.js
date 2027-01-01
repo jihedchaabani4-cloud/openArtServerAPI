@@ -460,9 +460,9 @@ export async function runModel({
   if (abortController) {
     if (externalSignal) {
       if (externalSignal.aborted) {
-        abortController.abort();
+        abortController.abort(externalSignal.reason);
       } else {
-        onExternalAbort = () => abortController.abort();
+        onExternalAbort = () => abortController.abort(externalSignal.reason);
         externalSignal.addEventListener("abort", onExternalAbort, { once: true });
       }
     }

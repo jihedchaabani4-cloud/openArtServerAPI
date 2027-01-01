@@ -40,6 +40,8 @@ export function createInMemoryFlowQueue() {
   let running = false;
   let lastConcurrency = null;
   let failNextEnqueue = null;
+  let failNextRemovePending = null;
+  let disableRemovePending = false;
   let dropNext = false;
 
   return {
@@ -52,6 +54,24 @@ export function createInMemoryFlowQueue() {
       const envelope = clone(job);
       history.push(envelope);
       pending.push(envelope);
+    },
+
+    async removePendingJob(runId) {
+      if (failNextRemovePending) {
+        const err = failNextRemovePending;
+        failNextRemovePending = null;
+        throw err;
+      }
+      if (disableRemovePending) {
+        return { removed: false, snapshot: null };
+      }
+      const idx = pending.findIndex((j) => j?.runId === runId);
+      if (idx < 0) return { removed: false, snapshot: null };
+      const [removedJob] = pending.splice(idx, 1);
+      return {
+        removed: true,
+        snapshot: clone(removedJob?.snapshot ?? removedJob?.flow ?? null),
+      };
     },
 
     async startConsumer(processor, { concurrency = 4 } = {}) {
@@ -108,6 +128,14 @@ export function createInMemoryFlowQueue() {
 
     setFailNextEnqueue(err) {
       failNextEnqueue = err;
+    },
+
+    setFailNextRemovePending(err) {
+      failNextRemovePending = err;
+    },
+
+    setDisableRemovePending(flag) {
+      disableRemovePending = Boolean(flag);
     },
 
     dropNextJob() {
@@ -226,7 +254,7 @@ export function createInMemoryActiveRunsStore({ clock = createFakeClock() } = {}
       idem.delete(`${userId}:${key}`);
     },
 
-    async requestCancel(runId, ttlSeconds = 3600) {
+    async requestCancel(runId, ttlSeconds = 86_400) {
       if (failWrites) throw new Error("Simulated Redis cancel write failure");
       cancels.set(runId, {
         expiresAtMs: ttlSeconds > 0 ? clock.now() + ttlSeconds * 1000 : null,
@@ -238,9 +266,21 @@ export function createInMemoryActiveRunsStore({ clock = createFakeClock() } = {}
       return Boolean(pruneCancel(runId));
     },
 
+    async getCancelledRunIds(runIds = []) {
+      if (failReads) throw new Error("Simulated Redis cancel read failure");
+      if (!Array.isArray(runIds) || runIds.length === 0) return [];
+      return runIds.filter((id) => Boolean(pruneCancel(id)));
+    },
+
     async clearCancel(runId) {
       if (failWrites) throw new Error("Simulated Redis cancel delete failure");
       cancels.delete(runId);
+    },
+
+    getCancelTtlMs(runId) {
+      const entry = pruneCancel(runId);
+      if (!entry || entry.expiresAtMs == null) return null;
+      return Math.max(0, entry.expiresAtMs - clock.now());
     },
 
     hasLiveStatus(runId) {

@@ -118,6 +118,7 @@ export const mergeNode = {
     capabilities: ["core.merge"],
     defaultTimeoutMs: DEFAULT_MERGE_TIMEOUT_MS,
     dynamicInputs: true,
+    maxInputs: MAX_MERGE_INPUTS,
     inputs: [
       { key: "input_0", type: "main", displayName: "Input 1", required: false },
       { key: "input_1", type: "main", displayName: "Input 2", required: false },

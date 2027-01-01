@@ -572,48 +572,183 @@ function checkRuleR19(f) {
 
 const R22_OBJECT_UTILS_FILE = 'src/systems/flow-engine/internal/schema/objectUtils.js';
 const R22_CURSOR_UTILS_FILE = 'src/systems/flow-engine/internal/db/cursorUtils.js';
-const R22_DUP_OBJECT_HELPER_RE =
-  /\bfunction\s+(isPlainObject|setOwnProp|assertSafeKey|deepFreeze|sanitizeValueRecursive|parseFieldPath|getByPath|setByPath|deleteByPath)\b/;
-const R22_DUP_PROTO_SET_RE = /new\s+Set\s*\(\s*\[\s*["']__proto__["']/g;
-const R22_DUP_CURSOR_HELPER_RE =
-  /\bfunction\s+(normalizeCursorTimestamp|assertValidTimestampCursor)\b|\bSTRICT_ISO_UTC_RE\b/;
+const R22_OBJECT_HELPER_NAMES =
+  'isPlainObject|setOwnProp|assertSafeKey|deepFreeze|findForbiddenKeyOrDepth|assertNoForbiddenKeys|sanitizeValueRecursive|parseFieldPath|getByPath|setByPath|deleteByPath';
+const R22_CURSOR_HELPER_NAMES =
+  'normalizeCursorTimestamp|assertValidTimestampCursor';
+const R22_DUP_OBJECT_HELPER_RE = new RegExp(
+  `\\bfunction\\s+(?:${R22_OBJECT_HELPER_NAMES})\\b|\\b(?:const|let|var)\\s+(?:${R22_OBJECT_HELPER_NAMES})\\s*=\\s*(?:async\\s*)?(?:\\(|function\\b|[A-Za-z_$][\\w$]*\\s*=>)`,
+  'g'
+);
+const R22_DUP_PROTO_SET_RE = /new\s+Set\s*\(\s*\[[^\]]*["'`]__proto__["'`]/g;
+const R22_DUP_CURSOR_HELPER_RE = new RegExp(
+  `\\bfunction\\s+(?:${R22_CURSOR_HELPER_NAMES})\\b|\\b(?:const|let|var)\\s+(?:${R22_CURSOR_HELPER_NAMES})\\s*=\\s*(?:async\\s*)?(?:\\(|function\\b|[A-Za-z_$][\\w$]*\\s*=>)|\\bSTRICT_ISO_UTC_RE\\b`,
+  'g'
+);
+
+const R22_REGEX_PRECEDERS = new Set(['(', '[', '{', ',', ';', ':', '=', '!', '&', '|', '?', '+', '-', '*', '%', '^', '~', '<', '>', '\n']);
+const R22_REGEX_KEYWORDS = new Set(['return', 'throw', 'case', 'in', 'of', 'typeof', 'void', 'delete', 'new', 'yield', 'await']);
+
+function stripJsComments(src, { maskStrings = true } = {}) {
+  const len = src.length;
+  const out = new Array(len);
+  let i = 0;
+  let lastNonWs = '\n';
+  let lastIdent = '';
+
+  const canStartRegex = () => R22_REGEX_PRECEDERS.has(lastNonWs) || R22_REGEX_KEYWORDS.has(lastIdent);
+
+  while (i < len) {
+    const ch = src[i];
+    const next = i + 1 < len ? src[i + 1] : '';
+
+    if (ch === '/' && next === '/') {
+      while (i < len && src[i] !== '\n') {
+        out[i] = src[i] === '\r' ? '\r' : ' ';
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      out[i] = ' ';
+      out[i + 1] = ' ';
+      i += 2;
+      while (i < len) {
+        if (src[i] === '*' && i + 1 < len && src[i + 1] === '/') {
+          out[i] = ' ';
+          out[i + 1] = ' ';
+          i += 2;
+          break;
+        }
+        out[i] = src[i] === '\n' || src[i] === '\r' ? src[i] : ' ';
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const quote = ch;
+      out[i] = maskStrings ? ' ' : ch;
+      i += 1;
+      while (i < len) {
+        const c = src[i];
+        if (c === '\\' && i + 1 < len) {
+          out[i] = maskStrings ? ' ' : c;
+          out[i + 1] = maskStrings ? (src[i + 1] === '\n' || src[i + 1] === '\r' ? src[i + 1] : ' ') : src[i + 1];
+          i += 2;
+          continue;
+        }
+        if (quote !== '`' && (c === '\n' || c === '\r')) {
+          out[i] = c;
+          i += 1;
+          break;
+        }
+        out[i] = maskStrings ? (c === '\n' || c === '\r' ? c : ' ') : c;
+        i += 1;
+        if (c === quote) break;
+      }
+      lastNonWs = quote;
+      lastIdent = '';
+      continue;
+    }
+
+    if (ch === '/' && canStartRegex()) {
+      out[i] = ch;
+      i += 1;
+      let inClass = false;
+      while (i < len) {
+        const c = src[i];
+        if (c === '\n' || c === '\r') {
+          out[i] = c;
+          i += 1;
+          break;
+        }
+        if (c === '\\' && i + 1 < len) {
+          out[i] = c;
+          out[i + 1] = src[i + 1];
+          i += 2;
+          continue;
+        }
+        if (c === '[') inClass = true;
+        else if (c === ']') inClass = false;
+        out[i] = c;
+        i += 1;
+        if (c === '/' && !inClass) break;
+      }
+      lastNonWs = '/';
+      lastIdent = '';
+      continue;
+    }
+
+    out[i] = ch;
+    if (/[A-Za-z_$]/.test(ch)) {
+      let ident = ch;
+      let j = i + 1;
+      while (j < len && /[\w$]/.test(src[j])) {
+        out[j] = src[j];
+        ident += src[j];
+        j += 1;
+      }
+      lastNonWs = src[j - 1];
+      lastIdent = ident;
+      i = j;
+      continue;
+    }
+    if (ch !== ' ' && ch !== '\t' && ch !== '\r') {
+      lastNonWs = ch;
+      lastIdent = '';
+    }
+    i += 1;
+  }
+
+  return out.join('');
+}
 
 function checkRuleR22(f) {
   // R22: flow-engine anti-bloat canonical leaf guardrail (zero duplicate object/path/prototype/cursor helpers).
-  if (!f.rel.startsWith('src/systems/flow-engine/internal/') || !f.rel.endsWith('.js')) return [];
+  if (!f.rel.startsWith('src/systems/flow-engine/') || !/\.(c|m)?js$/.test(f.rel)) return [];
 
+  const rawText = typeof f.text === 'string' ? f.text : (f.lines || []).join('\n');
+  const codeOnly = stripJsComments(rawText, { maskStrings: true });
+  const noComments = stripJsComments(rawText, { maskStrings: false });
   const hits = [];
   const checkObjectHelpers = f.rel !== R22_OBJECT_UTILS_FILE;
   const checkCursorHelpers = f.rel !== R22_CURSOR_UTILS_FILE;
 
-  for (let i = 0; i < f.lines.length; i += 1) {
-    const line = f.lines[i];
-    if (isComment(line)) continue;
-    if (checkObjectHelpers && R22_DUP_OBJECT_HELPER_RE.test(line)) {
-      hits.push({
-        line: i + 1,
-        text: `duplicate object/path helper outside ${R22_OBJECT_UTILS_FILE}: ${line.trim()}`,
-      });
-    }
-    if (checkCursorHelpers && R22_DUP_CURSOR_HELPER_RE.test(line)) {
-      hits.push({
-        line: i + 1,
-        text: `duplicate cursor helper outside ${R22_CURSOR_UTILS_FILE}: ${line.trim()}`,
-      });
-    }
-  }
-
-  if (checkObjectHelpers && typeof f.text === 'string') {
-    R22_DUP_PROTO_SET_RE.lastIndex = 0;
+  const collectMatches = (re, source, label, filterFn = null) => {
+    re.lastIndex = 0;
     let m;
-    while ((m = R22_DUP_PROTO_SET_RE.exec(f.text)) !== null) {
-      const lineNum = f.text.slice(0, m.index).split('\n').length;
-      if (isComment(f.lines[lineNum - 1] || '')) continue;
+    while ((m = re.exec(source)) !== null) {
+      if (filterFn && !filterFn(m)) continue;
+      const lineNum = source.slice(0, m.index).split('\n').length;
       hits.push({
         line: lineNum,
-        text: `duplicate prototype-key Set outside ${R22_OBJECT_UTILS_FILE}: ${(f.lines[lineNum - 1] || '').trim()}`,
+        text: `${label}: ${(f.lines[lineNum - 1] || '').trim()}`,
       });
     }
+  };
+
+  if (checkObjectHelpers) {
+    collectMatches(
+      R22_DUP_OBJECT_HELPER_RE,
+      codeOnly,
+      `duplicate object/path helper outside ${R22_OBJECT_UTILS_FILE}`
+    );
+    collectMatches(
+      R22_DUP_PROTO_SET_RE,
+      noComments,
+      `duplicate prototype-key Set outside ${R22_OBJECT_UTILS_FILE}`,
+      (m) => codeOnly[m.index] === 'n'
+    );
+  }
+
+  if (checkCursorHelpers) {
+    collectMatches(
+      R22_DUP_CURSOR_HELPER_RE,
+      codeOnly,
+      `duplicate cursor helper outside ${R22_CURSOR_UTILS_FILE}`
+    );
   }
 
   return hits;

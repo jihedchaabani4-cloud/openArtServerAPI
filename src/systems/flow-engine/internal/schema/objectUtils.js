@@ -285,7 +285,8 @@ export function deleteByPath(target, segments, { allowNonPlain = false } = {}) {
     if (!ok(cursor) || !HAS_OWN.call(cursor, segments[i])) return;
     cursor = cursor[segments[i]];
   }
+  if (!ok(cursor)) return;
   const leaf = segments[segments.length - 1];
-  if (Array.isArray(cursor) && leaf === "length") return;
-  if (ok(cursor) && HAS_OWN.call(cursor, leaf)) delete cursor[leaf];
+  const desc = Object.getOwnPropertyDescriptor(cursor, leaf);
+  if (desc && desc.configurable) Reflect.deleteProperty(cursor, leaf);
 }

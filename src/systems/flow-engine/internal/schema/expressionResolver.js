@@ -3,12 +3,12 @@
  *
  * Security invariants (ADR-0021 / ADR-0022 / Spec #68):
  * - Zero `eval`, zero `Function`, zero `vm`, zero `RegExp` (zero ReDoS), zero arbitrary calls.
- * - Allowed roots:
- *     {{ $trigger.<path> }}
- *     {{ $json.<path> }}
- *     {{ $node["<nodeId>"].json.<path> }}
- *     {{ $input.item.json.<path> }} / {{ $input.first.json.<path> }} / {{ $input.last.json.<path> }}
- *     {{ $input.all[<idx>].json.<path> }} / {{ $input.length }}
+ * - Allowed roots (bare or with optional `.<path>` postfix chain):
+ *     {{ $trigger }} / {{ $trigger.<path> }}
+ *     {{ $json }} / {{ $json.<path> }}
+ *     {{ $node["<nodeId>"].json }} / {{ $node["<nodeId>"].json.<path> }}
+ *     {{ $input.item.json }} / {{ $input.first.json }} / {{ $input.last.json }} (with optional `.<path>`)
+ *     {{ $input.all[<idx>].json }} (with optional `.<path>`) / {{ $input.length }}
  *     {{ $itemIndex }} / {{ $now }} / {{ $today }}
  * - Exact ECMAScript / n8n operator precedence:
  *     1. Ternary (`cond ? a : b`, right-associative, short-circuit)
@@ -389,7 +389,7 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
     return args;
   };
 
-  const parsePostfixChain = (baseAst, { requireAccess = false, knownType = null } = {}) => {
+  const parsePostfixChain = (baseAst, { knownType = null } = {}) => {
     let curr = baseAst;
     let chainDepth = 0;
     let currentKnownType = knownType;
@@ -445,12 +445,6 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
           }
 
           if (pos < len && inner[pos] === "(") {
-            if (requireAccess && chainDepth === 0) {
-              throw syntaxError(
-                `Expression ${rawToken} must reference at least one field before calling ".${field}()"`,
-                { nodeId, expression: rawToken }
-              );
-            }
             if (!HAS_OWN.call(ALLOWED_METHODS, field)) {
               throw syntaxError(`Method ".${field}()" is not allowed in expression ${rawToken}`, {
                 nodeId,
@@ -511,13 +505,6 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
       chainDepth = nextChainDepth;
     }
 
-    if (requireAccess && chainDepth === 0) {
-      throw syntaxError(`Expression ${rawToken} must reference at least one field (.<field>)`, {
-        nodeId,
-        expression: rawToken,
-      });
-    }
-
     return curr;
   };
 
@@ -532,7 +519,6 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
     const selector = readIdent();
     if (selector === "length") {
       return parsePostfixChain(makeNode({ type: "InputLengthRoot" }), {
-        requireAccess: false,
         knownType: "number",
       });
     }
@@ -557,7 +543,7 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
           : selector === "first"
             ? "InputFirstJsonRoot"
             : "InputLastJsonRoot";
-      return parsePostfixChain(makeNode({ type: rootType }), { requireAccess: false });
+      return parsePostfixChain(makeNode({ type: rootType }));
     }
     if (selector === "all") {
       if (inner[pos] !== "[") {
@@ -591,7 +577,7 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
           { nodeId, expression: rawToken }
         );
       }
-      return parsePostfixChain(makeNode({ type: "InputAllItemJsonRoot", index: idx }), { requireAccess: false });
+      return parsePostfixChain(makeNode({ type: "InputAllItemJsonRoot", index: idx }));
     }
     throw syntaxError(
       `Unsupported $input selector ".${selector || ""}" in expression ${rawToken}; allowed: item, first, last, all[<idx>], length`,
@@ -630,7 +616,6 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
     const [minArgs, maxArgs] = ALLOWED_MATH_METHODS[methodName];
     const args = parseArgList(`Math.${methodName}()`, minArgs, maxArgs);
     return parsePostfixChain(makeNode({ type: "MathCall", method: methodName, args }), {
-      requireAccess: false,
       knownType: "number",
     });
   };
@@ -656,7 +641,7 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
         });
       }
       pos += 1;
-      return parsePostfixChain(grouped, { requireAccess: false });
+      return parsePostfixChain(grouped);
     }
 
     if (ch === '"' || ch === "'") {
@@ -666,14 +651,13 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
         label: "string literal",
       });
       return parsePostfixChain(makeNode({ type: "Literal", value }), {
-        requireAccess: false,
         knownType: "string",
       });
     }
 
     if (isDigit(ch)) {
       const numNode = readUnsignedNumberLiteral();
-      return parsePostfixChain(numNode, { requireAccess: false, knownType: "number" });
+      return parsePostfixChain(numNode, { knownType: "number" });
     }
 
     const rootIdent = readIdent();
@@ -690,19 +674,16 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
 
     if (rootIdent === "$itemIndex") {
       return parsePostfixChain(makeNode({ type: "ItemIndexRoot" }), {
-        requireAccess: false,
         knownType: "number",
       });
     }
     if (rootIdent === "$now") {
       return parsePostfixChain(makeNode({ type: "NowRoot" }), {
-        requireAccess: false,
         knownType: "string",
       });
     }
     if (rootIdent === "$today") {
       return parsePostfixChain(makeNode({ type: "TodayRoot" }), {
-        requireAccess: false,
         knownType: "string",
       });
     }
@@ -710,8 +691,7 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
     if (rootIdent === "$ifEmpty") {
       const args = parseArgList("$ifEmpty()", 2, 2);
       return parsePostfixChain(
-        makeNode({ type: "IfEmptyCall", value: args[0], fallback: args[1] }),
-        { requireAccess: false }
+        makeNode({ type: "IfEmptyCall", value: args[0], fallback: args[1] })
       );
     }
 
@@ -720,10 +700,10 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
     }
 
     if (rootIdent === "$trigger") {
-      return parsePostfixChain(makeNode({ type: "TriggerRoot" }), { requireAccess: false });
+      return parsePostfixChain(makeNode({ type: "TriggerRoot" }));
     }
     if (rootIdent === "$json") {
-      return parsePostfixChain(makeNode({ type: "JsonRoot" }), { requireAccess: false });
+      return parsePostfixChain(makeNode({ type: "JsonRoot" }));
     }
     if (rootIdent === "$input") {
       return parseInputRoot();
@@ -762,7 +742,7 @@ function parseExpressionAst(inner, rawToken, nodeId = null) {
           { nodeId, expression: rawToken }
         );
       }
-      return parsePostfixChain(makeNode({ type: "NodeJsonRoot", nodeId: targetNodeId }), { requireAccess: false });
+      return parsePostfixChain(makeNode({ type: "NodeJsonRoot", nodeId: targetNodeId }));
     }
 
     throw new FlowValidationError(

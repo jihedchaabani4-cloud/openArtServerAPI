@@ -602,18 +602,22 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
         {
           name: "HTTP 400 bad request",
           makeError: () => Object.assign(new Error("Invalid argument"), { statusCode: 400 }),
+          expectedCode: "FLOW_MODEL_PARAMS_INVALID",
         },
         {
           name: "HTTP 401 unauthorized",
           makeError: () => Object.assign(new Error("Invalid API key"), { statusCode: 401 }),
+          expectedCode: "FLOW_EXECUTION_ERROR",
         },
         {
           name: "HTTP 403 forbidden",
           makeError: () => Object.assign(new Error("Model access denied"), { statusCode: 403 }),
+          expectedCode: "FLOW_EXECUTION_ERROR",
         },
         {
           name: "HTTP 404 model not found",
           makeError: () => Object.assign(new Error("Model not found"), { statusCode: 404 }),
+          expectedCode: "FLOW_MODEL_NOT_FOUND",
         },
         {
           name: "HTTP 422 provider safety refusal",
@@ -623,10 +627,12 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
               statusCode: 422,
               retryable: false,
             }),
+          expectedCode: "FLOW_EXECUTION_ERROR",
         },
         {
           name: "plain safety refusal without statusCode",
           makeError: () => new Error("Safety refusal: response blocked"),
+          expectedCode: "FLOW_EXECUTION_ERROR",
         },
         {
           name: "explicit retryable: false on 503 quota exhaustion",
@@ -636,6 +642,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
               statusCode: 503,
               retryable: false,
             }),
+          expectedCode: "FLOW_EXECUTION_ERROR",
         },
       ];
 
@@ -682,7 +689,7 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
           assert.equal(view.status, "failed", `Expected failed run for ${tc.name}`);
           assert.equal(view.finalOutput, null);
           assert.equal(view.errorSummary.kind, "permanent", `Expected permanent kind for ${tc.name}`);
-          assert.equal(view.errorSummary.code, "FLOW_EXECUTION_ERROR");
+          assert.equal(view.errorSummary.code, tc.expectedCode);
           assert.equal(view.errorSummary.nodeId, "n_llm");
           assert.equal(view.nodeSummaries.n_llm.status, "failed");
           assert.equal(view.nodeSummaries.n_down.status, "skipped");
@@ -1118,6 +1125,102 @@ describe("System 7: Flow Engine — ai.llm@1 Public Node, Timeouts & Fail-Fast T
       assert.equal(protoRes.status, "failed");
       assert.equal(protoRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
       assert.equal(({}).polluted, undefined);
+    });
+
+    it("fails fast in linear time on pathological unclosed JSON braces and rejects scalar JSON primitives in jsonMode", async () => {
+      // 1. Pathological unclosed braces fail fast (< 250ms) with transient FLOW_LLM_INVALID_JSON
+      const { engine: dosEngine } = createTestFlowEngine({
+        models: { async runModel() { return { text: "{".repeat(25_000) }; } },
+      });
+      const startMs = Date.now();
+      const dosRes = await dosEngine.runFlow({
+        userId: "u-dos",
+        flow: {
+          schemaVersion: 1,
+          nodes: [{ id: "n_llm", type: "ai.llm", typeVersion: 1, params: { prompt: "go", jsonMode: true } }],
+          connections: {},
+        },
+      });
+      assert.equal(dosRes.status, "failed");
+      assert.equal(dosRes.errorSummary.code, "FLOW_LLM_INVALID_JSON");
+      assert.equal(dosRes.errorSummary.kind, "transient");
+      assert.ok(Date.now() - startMs < 250, `Expected linear-time failure, took ${Date.now() - startMs}ms`);
+
+      // 2. Scalar JSON primitives ("null", "true", "123", '"sorry"') reject as transient FLOW_LLM_INVALID_JSON
+      for (const scalar of ["null", "true", "123", '"sorry"']) {
+        let attempts = 0;
+        const { engine: primEngine } = createTestFlowEngine({
+          models: {
+            async runModel() {
+              attempts += 1;
+              return attempts === 1 ? { text: scalar } : { text: '{"safe":true}' };
+            },
+          },
+        });
+        const retryScalar = await primEngine.runFlow({
+          userId: "u-prim",
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              {
+                id: "n_llm",
+                type: "ai.llm",
+                typeVersion: 1,
+                retryOnFail: true,
+                maxTries: 2,
+                waitBetweenTries: 0,
+                params: { prompt: "classify", jsonMode: true },
+              },
+            ],
+            connections: {},
+          },
+        });
+        assert.equal(retryScalar.status, "completed", `Scalar ${scalar} should trigger retry and recover`);
+        assert.equal(attempts, 2);
+        assert.deepEqual(retryScalar.finalOutput.n_llm.json, { safe: true });
+      }
+    });
+
+    it("passes temperature into validateModelInputs and maps runModel validation errors via maybeMapModelValidationError", async () => {
+      const seenCandidateParams = [];
+      let runModelCalls = 0;
+      const { engine } = createTestFlowEngine({
+        models: {
+          validateModelInputs(_model, params) {
+            seenCandidateParams.push(params);
+          },
+          async runModel() {
+            runModelCalls += 1;
+            const err = new Error("Unsupported temperature parameter");
+            err.name = "UnknownParameterError";
+            throw err;
+          },
+        },
+      });
+
+      const res = await engine.runFlow({
+        userId: "u-temp",
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "n_llm",
+              type: "ai.llm",
+              typeVersion: 1,
+              retryOnFail: true,
+              maxTries: 3,
+              waitBetweenTries: 0,
+              params: { prompt: "hi", temperature: 0.7 },
+            },
+          ],
+          connections: {},
+        },
+      });
+      assert.equal(res.status, "failed");
+      assert.equal(res.errorSummary.code, "FLOW_MODEL_PARAMS_INVALID");
+      assert.equal(res.errorSummary.kind, "permanent");
+      assert.equal(runModelCalls, 1, "mapped validation error must not retry");
+      assert.equal(seenCandidateParams[0].temperature, 0.7);
     });
   });
 });

@@ -9,7 +9,7 @@
  * - Static pre-enqueue expression AST validation (syntax, roots, prototype safety, limits,
  *   unknown node refs `UNKNOWN_NODE_REFERENCE`, forward/self refs `FORWARD_REFERENCE_FORBIDDEN`)
  */
-import { parseFlowDocument } from "./flowSchema.js";
+import { MAX_NODE_INPUT_INDEX, parseFlowDocument } from "./flowSchema.js";
 import { collectParamExpressions } from "./expressionResolver.js";
 import { setOwnProp } from "./objectUtils.js";
 import { FlowValidationError } from "../errors.js";
@@ -29,6 +29,8 @@ export function computeTopologicalOrder(nodes, connections = {}, { registry = nu
   const adjacency = new Map();
   const incomingEdges = new Map();
 
+  const declaredDynamicInputs = new Map();
+
   for (let i = 0; i < nodes.length; i += 1) {
     const node = nodes[i];
     nodeById.set(node.id, node);
@@ -36,6 +38,36 @@ export function computeTopologicalOrder(nodes, connections = {}, { registry = nu
     inDegree.set(node.id, 0);
     adjacency.set(node.id, []);
     incomingEdges.set(node.id, []);
+
+    if (registry) {
+      const def = registry.get(node.type, node.typeVersion);
+      if (def?.description?.dynamicInputs === true) {
+        const rawNumInputs = node.params?.numberInputs;
+        const isExpr = typeof rawNumInputs === "string" && rawNumInputs.includes("{{");
+        if (!isExpr) {
+          const defaultNumInputs =
+            Array.isArray(def.description?.inputs) && def.description.inputs.length > 0
+              ? def.description.inputs.length
+              : 2;
+          const maxInputs =
+            Number.isInteger(def.description?.maxInputs) && def.description.maxInputs >= 1
+              ? def.description.maxInputs
+              : MAX_NODE_INPUT_INDEX + 1;
+          const declaredInputs = rawNumInputs === undefined ? defaultNumInputs : rawNumInputs;
+          if (!Number.isInteger(declaredInputs) || declaredInputs < 1 || declaredInputs > maxInputs) {
+            throw new FlowValidationError(
+              `Node "${node.id}" parameter "numberInputs" must be an integer between 1 and ${maxInputs}`,
+              {
+                code: "FLOW_NODE_PARAMS_INVALID",
+                nodeId: node.id,
+                context: { param: "numberInputs", numberInputs: rawNumInputs, maxInputs },
+              }
+            );
+          }
+          declaredDynamicInputs.set(node.id, declaredInputs);
+        }
+      }
+    }
   }
 
   const seenEdges = new Set();
@@ -112,18 +144,8 @@ export function computeTopologicalOrder(nodes, connections = {}, { registry = nu
           }
           if (targetDef && isMultiInputNode(targetDef)) {
             if (targetDef.description?.dynamicInputs === true) {
-              const rawNumInputs = targetNode.params?.numberInputs;
-              const defaultNumInputs =
-                Array.isArray(targetDef.description?.inputs) && targetDef.description.inputs.length > 0
-                  ? targetDef.description.inputs.length
-                  : 2;
-              const declaredInputs =
-                Number.isInteger(rawNumInputs) && rawNumInputs >= 1
-                  ? rawNumInputs
-                  : rawNumInputs === undefined
-                    ? defaultNumInputs
-                    : null;
-              if (declaredInputs !== null && inputPort >= declaredInputs) {
+              const declaredInputs = declaredDynamicInputs.get(targetId);
+              if (declaredInputs !== undefined && inputPort >= declaredInputs) {
                 throw new FlowValidationError(
                   `Connection to "${targetId}" uses invalid input port index ${inputPort} (node declares ${declaredInputs} input port(s))`,
                   {

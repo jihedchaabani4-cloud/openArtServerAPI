@@ -61,7 +61,7 @@
       "params": {
         "conditions": [
           {
-            "leftValue": "{{ $ifEmpty($trigger.prompt, $ifEmpty($trigger.config.prompt, \"\")) }}",
+            "leftValue": "{{ $ifEmpty(($trigger.prompt ?? \"\").trim(), $ifEmpty($trigger.config.prompt, \"\")) }}",
             "operator": "notEmpty"
           }
         ]
@@ -79,7 +79,7 @@
         "jsonMode": true,
         "temperature": 0,
         "systemPrompt": "You are a strict content safety classifier. Evaluate whether the user prompt is safe to generate. Placeholder tags like <character:...>, <element:...>, <media:...>, and <asset:...> are harmless entity references. Return ONLY a valid raw JSON object with no markdown or extra text: {\"safe\": true, \"reason\": \"\"} when safe, or {\"safe\": false, \"reason\": \"<short clear reason>\"} when unsafe.",
-        "prompt": "{{ $ifEmpty($trigger.prompt, $ifEmpty($trigger.config.prompt, \"\")) }}"
+        "prompt": "{{ $ifEmpty(($trigger.prompt ?? \"\").trim(), $ifEmpty($trigger.config.prompt, \"\")) }}"
       }
     },
     {
@@ -119,10 +119,19 @@
       "type": "core.prepare_prompt",
       "typeVersion": 1,
       "params": {
-        "prompt": "{{ $ifEmpty($trigger.prompt, $ifEmpty($trigger.config.prompt, \"\")) }}",
+        "prompt": "{{ $ifEmpty(($trigger.prompt ?? \"\").trim(), $ifEmpty($trigger.config.prompt, \"\")) }}",
         "characters": "{{ $json.references.characters }}",
         "elements": "{{ $json.references.elements }}",
         "media": "{{ $json.references.media }}"
+      }
+    },
+    {
+      "id": "cfg_user_raw",
+      "type": "core.set",
+      "typeVersion": 1,
+      "params": {
+        "mode": "raw",
+        "jsonOutput": "{{ $trigger.config }}"
       }
     },
     {
@@ -131,7 +140,10 @@
       "typeVersion": 1,
       "params": {
         "mode": "raw",
-        "jsonOutput": "{{ $trigger.config }}"
+        "jsonOutput": {},
+        "includeOtherFields": true,
+        "include": "except",
+        "excludeFields": ["prompt"]
       }
     },
     {
@@ -142,7 +154,7 @@
         "combinator": "and",
         "conditions": [
           {
-            "leftValue": "{{ $ifEmpty($trigger.prompt, $ifEmpty($trigger.config.prompt, \"\")) }}",
+            "leftValue": "{{ $ifEmpty(($trigger.prompt ?? \"\").trim(), $ifEmpty($trigger.config.prompt, \"\")) }}",
             "operator": "notEmpty"
           },
           {
@@ -407,10 +419,17 @@
     "prep_prompt": {
       "main": [
         [
-          { "node": "cfg_user", "type": "main", "index": 0 },
+          { "node": "cfg_user_raw", "type": "main", "index": 0 },
           { "node": "check_prompt", "type": "main", "index": 0 },
           { "node": "check_images", "type": "main", "index": 0 },
           { "node": "cfg_slots", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "cfg_user_raw": {
+      "main": [
+        [
+          { "node": "cfg_user", "type": "main", "index": 0 }
         ]
       ]
     },

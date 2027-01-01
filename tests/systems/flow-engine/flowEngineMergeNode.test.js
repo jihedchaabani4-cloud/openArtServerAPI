@@ -983,5 +983,54 @@ describe("System 7: Flow Engine — core.merge@1 Multi-Input Merge Base Node", (
       assert.equal(badCombineFields.status, "failed");
       assert.equal(badCombineFields.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
     });
+
+    it("rejects out-of-bounds wired ports at runtime when numberInputs is an expression and rejects invalid static numberInputs in validateFlow", async () => {
+      const { engine } = createTestFlowEngine({ extraNodes: [emitListNode] });
+
+      // 1. Runtime port-bounds check when numberInputs is an expression (port 2 wired, expr resolves to 2)
+      for (const mergeParams of [
+        { mode: "append", numberInputs: "{{ $trigger.n }}" },
+        { mode: "combine", combineBy: "combineByPosition", numberInputs: "{{ $trigger.n }}" },
+      ]) {
+        const res = await engine.runFlow({
+          input: { n: 2 },
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              { id: "n0", type: "test.emit_list", typeVersion: 1, params: { items: [{ a: 1 }] } },
+              { id: "n1", type: "test.emit_list", typeVersion: 1, params: { items: [{ b: 2 }] } },
+              { id: "n2", type: "test.emit_list", typeVersion: 1, params: { items: [{ c: 3 }] } },
+              { id: "m", type: "core.merge", typeVersion: 1, params: mergeParams },
+            ],
+            connections: {
+              n0: { main: [[{ node: "m", type: "main", index: 0 }]] },
+              n1: { main: [[{ node: "m", type: "main", index: 1 }]] },
+              n2: { main: [[{ node: "m", type: "main", index: 2 }]] },
+            },
+          },
+        });
+        assert.equal(res.status, "failed");
+        assert.equal(res.errorSummary.code, "FLOW_INVALID_INPUT_PORT");
+      }
+
+      // 2. Static invalid non-expression numberInputs (0, -1, 1.5, "bad", null, 25 > maxInputs) rejected by validateFlow
+      for (const badNum of [0, -1, 1.5, "bad", null, 25]) {
+        await assert.rejects(
+          () =>
+            engine.validateFlow({
+              flow: {
+                schemaVersion: 1,
+                nodes: [
+                  { id: "a", type: "core.text", typeVersion: 1, params: { text: "1" } },
+                  { id: "m", type: "core.merge", typeVersion: 1, params: { mode: "append", numberInputs: badNum } },
+                ],
+                connections: { a: { main: [[{ node: "m", type: "main", index: 0 }]] } },
+              },
+            }),
+          (err) => err instanceof FlowValidationError && err.code === "FLOW_NODE_PARAMS_INVALID",
+          `Expected FLOW_NODE_PARAMS_INVALID for static numberInputs=${JSON.stringify(badNum)}`
+        );
+      }
+    });
   });
 });

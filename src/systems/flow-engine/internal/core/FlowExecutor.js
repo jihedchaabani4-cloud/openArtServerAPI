@@ -40,7 +40,7 @@ import {
   classifyNodeError,
   scrubChildNodeId,
 } from "./errorClassifier.js";
-import { runSingleNode } from "./nodeRunner.js";
+import { resolveNodeExecutionMode, runSingleNode } from "./nodeRunner.js";
 
 const logger = createLogger("flow-engine");
 const MAX_RUN_TIMEOUT_SECONDS = 1800;
@@ -571,21 +571,6 @@ export class FlowExecutor {
           throw createRunTimeoutError(node.id);
         }
 
-        if (typeof this._onNodeStart === "function") {
-          try {
-            await this._onNodeStart(node.id);
-          } catch (hookErr) {
-            logger.warn({ runId, nodeId: node.id, err: hookErr }, "FLOW_ON_NODE_START_FAILED");
-          }
-          if (runController.signal.aborted || this._clock.now() >= effectiveDeadlineMs) {
-            const reason = runController.signal.reason;
-            if (reason instanceof FlowEngineError) {
-              throw reason.code === "FLOW_STOP_REQUESTED" ? reason : attachNodeIdToError(reason, node.id);
-            }
-            throw createRunTimeoutError(node.id);
-          }
-        }
-
         currentNodeId = node.id;
         currentNodeStartedAt = new Date(this._clock.now()).toISOString();
 
@@ -669,6 +654,38 @@ export class FlowExecutor {
           continue;
         }
 
+        const executionMode = resolveNodeExecutionMode(nodeDef, node);
+
+        if (task.isRoot && inputItems.length === 0 && node.alwaysOutputData !== true) {
+          if (!Object.prototype.hasOwnProperty.call(nodeSummaries, node.id)) {
+            setOwnProp(nodeSummaries, node.id, {
+              status: "skipped",
+              cost: 0,
+              error: null,
+              startedAt: null,
+              finishedAt: null,
+            });
+          }
+          currentNodeId = null;
+          currentNodeStartedAt = null;
+          continue;
+        }
+
+        if (typeof this._onNodeStart === "function") {
+          try {
+            await this._onNodeStart(node.id);
+          } catch (hookErr) {
+            logger.warn({ runId, nodeId: node.id, err: hookErr }, "FLOW_ON_NODE_START_FAILED");
+          }
+          if (runController.signal.aborted || this._clock.now() >= effectiveDeadlineMs) {
+            const reason = runController.signal.reason;
+            if (reason instanceof FlowEngineError) {
+              throw reason.code === "FLOW_STOP_REQUESTED" ? reason : attachNodeIdToError(reason, node.id);
+            }
+            throw createRunTimeoutError(node.id);
+          }
+        }
+
         stepBudget.count += 1;
         if (stepBudget.count > stepBudget.max) {
           throw new FlowExecutionError(
@@ -687,6 +704,7 @@ export class FlowExecutor {
         const stepOutcome = await runSingleNode({
           node,
           nodeDef,
+          executionMode,
           inputItems,
           inputPorts,
           inputOrigins,

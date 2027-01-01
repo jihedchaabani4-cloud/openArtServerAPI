@@ -2515,5 +2515,47 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         originalBytes: 65_537,
       });
     });
+
+    it("serializes Date (ISO / null for invalid Date) and BigInt cleanly in terminal final_output persistence", async () => {
+      const emitDateBigIntNode = {
+        description: { name: "test.emit_date_bigint", version: 1, displayName: "Emit Date BigInt" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute() {
+          return {
+            outputs: [[
+              {
+                json: {
+                  validDate: new Date("2027-01-01T00:00:00.000Z"),
+                  invalidDate: new Date("not-a-date"),
+                  bigId: 9007199254740993n,
+                  nested: [new Date("2027-06-15T12:30:00.000Z"), 42n],
+                },
+              },
+            ]],
+          };
+        },
+      };
+
+      const { engine, history } = createTestFlowEngine({ extraNodes: [emitDateBigIntNode] });
+      const res = await engine.runFlow({
+        userId: "u-date-bigint",
+        recordHistory: true,
+        flow: {
+          schemaVersion: 1,
+          nodes: [{ id: "n_db", type: "test.emit_date_bigint", typeVersion: 1, params: {} }],
+          connections: {},
+        },
+      });
+      assert.equal(res.status, "completed");
+      assert.equal(res.historyPersisted, true);
+      assert.deepEqual(history.getRawRow(res.runId).final_output, {
+        n_db: {
+          validDate: "2027-01-01T00:00:00.000Z",
+          invalidDate: null,
+          bigId: "9007199254740993",
+          nested: ["2027-06-15T12:30:00.000Z", "42"],
+        },
+      });
+    });
   });
 });

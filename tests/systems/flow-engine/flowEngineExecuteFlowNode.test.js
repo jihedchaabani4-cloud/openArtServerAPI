@@ -1077,7 +1077,7 @@ describe("System 7: Flow Engine — core.execute_flow@1 Public Base Node (ADR-00
       assert.equal(childCalls, 0);
       assert.equal(filtRes.nodeSummaries.after.status, "skipped");
 
-      // Upstream non-branch emitting 0 items -> skipOnEmptyItems skips child & expressions, downstream skipped
+      // Upstream non-branch emitting 0 items -> universal 0-item guard skips child & expressions, downstream skipped
       const directZeroFlow = {
         schemaVersion: 1,
         nodes: [
@@ -1324,7 +1324,7 @@ describe("System 7: Flow Engine — core.execute_flow@1 Public Base Node (ADR-00
       connections: {},
     };
 
-    // Enqueue with allowSystemNodes: false (untrusted parent calling user mid -> platform leaf with workspace.save_media!)
+    // Enqueue user parent calling user mid -> platform leaf with workspace.save_media!
     const jobRes = await engine.addJob({
       userId: "u-nest",
       input: { img: "https://cdn.example.com/render.png", proj: "proj-42" },

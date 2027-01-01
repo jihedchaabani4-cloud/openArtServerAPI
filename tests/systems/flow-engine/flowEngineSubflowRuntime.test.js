@@ -832,7 +832,7 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
     assert.equal(dynRun.errorSummary.message.includes("secret_bad_child_node"), false);
   });
 
-  it("supports multi-item initialItems forwarding, skipOnEmptyItems, maxOutputItems, and automatic n8n last-executed-terminal-node return", async () => {
+  it("supports multi-item initialItems forwarding, universal 0-item skip, maxOutputItems, and automatic n8n last-executed-terminal-node return", async () => {
     // 1. Multi-item initialItems forwarding: 3 items into child linear flow returns all 3 transformed items
     const linearChild = {
       schemaVersion: 1,
@@ -994,7 +994,7 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
     assert.equal(skippedRes.nodeSummaries.after_empty.status, "skipped");
     assert.deepEqual(skippedRes.finalOutput, {});
 
-    // skipOnEmptyItems: upstream core.filter drops all items -> subflow NOT executed, no expression errors
+    // Universal 0-item guard: upstream core.filter drops all items -> subflow NOT executed, no expression errors
     subflowExecCount = 0;
     const emptyUpstreamFlow = {
       schemaVersion: 1,
@@ -1446,5 +1446,88 @@ describe("Flow Engine Sub-Flow RAM Preloading & Isolated Child Runtime (ADR-0023
       (err) => err instanceof FlowValidationError && err.code === "FLOW_SCHEMA_INVALID"
     );
     assert.equal(loader.getTotalCalls(), 0);
+  });
+
+  it("short-circuits 0-item skipped subflow roots before stepBudget and FLOW_NODE_COMPLETED while preserving alwaysOutputData", async () => {
+    let executedCount = 0;
+    const probeNode = {
+      description: { name: "test.root_probe", version: 1, displayName: "Root Probe" },
+      paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+      async execute() {
+        executedCount += 1;
+        return { outputs: [[{ json: { ran: true } }]] };
+      },
+    };
+    const emptyCallerNode = {
+      description: { name: "test.call_empty_sub", version: 1, displayName: "Call Empty Sub" },
+      rawParamKeys: ["workflowJson"],
+      paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+      subflowRefExtractor: () => [],
+      async execute(ctx) {
+        const items = await ctx.subflow.run({
+          workflowJson: ctx.params.workflowJson,
+          items: [],
+        });
+        return { outputs: [[{ json: { outCount: items.length } }]] };
+      },
+    };
+
+    const child50Roots = {
+      schemaVersion: 1,
+      nodes: Array.from({ length: 50 }, (_, i) => ({
+        id: `r_${i}`,
+        type: "test.root_probe",
+        typeVersion: 1,
+        params: { x: "{{ $json.missing }}" },
+      })),
+      connections: {},
+    };
+    const childAlways = {
+      schemaVersion: 1,
+      nodes: [{ id: "r_always", type: "test.root_probe", typeVersion: 1, alwaysOutputData: true, params: {} }],
+      connections: {},
+    };
+
+    const { engine } = createTestFlowEngine({ extraNodes: [probeNode, emptyCallerNode] });
+    const completedLogs = [];
+    const origInfo = baseLogger.info;
+    baseLogger.info = function captureInfo(obj, msg, ...rest) {
+      if (typeof msg === "string" && msg.includes("FLOW_NODE_COMPLETED") && obj?.nodeId?.startsWith("r_")) {
+        completedLogs.push(obj.nodeId);
+      }
+      return origInfo.call(this, obj, msg, ...rest);
+    };
+
+    try {
+      // 5 calls x 50 skipped roots = 250 (> MAX_RUN_NODE_EXECUTIONS = 200): must NOT consume stepBudget or log
+      const parentNodes = Array.from({ length: 5 }, (_, i) => ({
+        id: `c_${i}`,
+        type: "test.call_empty_sub",
+        typeVersion: 1,
+        params: { workflowJson: child50Roots },
+      }));
+      const res = await engine.runFlow({
+        userId: "u-skip-root",
+        flow: { schemaVersion: 1, nodes: parentNodes, connections: {} },
+      });
+      assert.equal(res.status, "completed");
+      assert.equal(executedCount, 0);
+      assert.deepEqual(completedLogs, []);
+
+      // alwaysOutputData: true on a 0-item root still executes normally and emits {}
+      const alwaysRes = await engine.runFlow({
+        userId: "u-skip-root",
+        flow: {
+          schemaVersion: 1,
+          nodes: [{ id: "c_a", type: "test.call_empty_sub", typeVersion: 1, params: { workflowJson: childAlways } }],
+          connections: {},
+        },
+      });
+      assert.equal(alwaysRes.status, "completed");
+      assert.equal(alwaysRes.finalOutput.c_a.outCount, 1);
+      assert.deepEqual(completedLogs, ["r_always"]);
+    } finally {
+      baseLogger.info = origInfo;
+    }
   });
 });

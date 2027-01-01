@@ -79,9 +79,29 @@ function assertOutputCap(nodeId, maxOutputItems, actualCount) {
   }
 }
 
+export function resolveNodeExecutionMode(nodeDef, node) {
+  const rawExecutionMode =
+    typeof nodeDef.executionMode === "function"
+      ? nodeDef.executionMode(node)
+      : (nodeDef.executionMode ?? "perItem");
+  if (rawExecutionMode !== "perItem" && rawExecutionMode !== "batch") {
+    throw new FlowInfrastructureError(
+      `Node "${node.id}" executionMode must resolve to "perItem" or "batch"`,
+      {
+        code: "FLOW_INVALID_NODE_DEFINITION",
+        kind: "permanent",
+        statusCode: 500,
+        nodeId: node.id,
+      }
+    );
+  }
+  return rawExecutionMode;
+}
+
 export async function runSingleNode({
   node,
   nodeDef,
+  executionMode = undefined,
   inputItems,
   inputPorts,
   inputOrigins,
@@ -112,22 +132,8 @@ export async function runSingleNode({
   const effectiveInputItems =
     node.executeOnce === true ? inputItems.slice(0, 1) : inputItems;
 
-  const rawExecutionMode =
-    typeof nodeDef.executionMode === "function"
-      ? nodeDef.executionMode(node)
-      : (nodeDef.executionMode ?? "perItem");
-  if (rawExecutionMode !== "perItem" && rawExecutionMode !== "batch") {
-    throw new FlowInfrastructureError(
-      `Node "${node.id}" executionMode must resolve to "perItem" or "batch"`,
-      {
-        code: "FLOW_INVALID_NODE_DEFINITION",
-        kind: "permanent",
-        statusCode: 500,
-        nodeId: node.id,
-      }
-    );
-  }
-  const isPerItemExecution = rawExecutionMode === "perItem";
+  const resolvedExecutionMode = executionMode ?? resolveNodeExecutionMode(nodeDef, node);
+  const isPerItemExecution = resolvedExecutionMode === "perItem";
 
   const hasStaticOutputBounds =
     nodeDef.description?.dynamicOutputs !== true && Array.isArray(nodeDef.description?.outputs);
@@ -340,8 +346,7 @@ export async function runSingleNode({
       const outOfBounds =
         !Number.isInteger(evalItemIndex) ||
         evalItemIndex < 0 ||
-        (allInputItems.length > 0 && evalItemIndex >= allInputItems.length) ||
-        (allInputItems.length === 0 && evalItemIndex !== 0);
+        evalItemIndex >= allInputItems.length;
       if (outOfBounds) {
         throw new FlowValidationError(`evaluateParam itemIndex ${String(evalItemIndex)} is out of bounds`, {
           code: "FLOW_NODE_PARAMS_INVALID",

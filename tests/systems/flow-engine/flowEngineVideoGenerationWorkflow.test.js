@@ -783,4 +783,80 @@ describe("Platform Workflow: platform_generate_video (100% Base Nodes)", () => {
     assert.equal(permFail.status, "failed");
     assert.equal(permHarness.llmCalls.length, 1, "check_safety must NOT retry permanent error");
   });
+
+  it("blocks content-safety bypasses via whitespace prompt + config.prompt and unresolved tag-only prompt + config.prompt", async () => {
+    const { engine, modelCalls, llmCalls } = createVideoHarness({
+      safetyImpl: async (req) => ({
+        text: JSON.stringify(
+          /unsafe/i.test(req.prompt || "")
+            ? { safe: false, reason: "Blocked unsafe video prompt" }
+            : { safe: true, reason: "" }
+        ),
+        durationMs: 20,
+      }),
+    });
+    const saved = await engine.saveFlow({
+      trust: "platform",
+      name: "platform_generate_video_safety_bypass",
+      flow: generateVideoFlow,
+    });
+
+    // 1. Whitespace-only prompt + unsafe config.prompt MUST run check_safety and fail
+    const wsUnsafe = await engine.runFlow({
+      userId: "u-alice",
+      flowId: saved.flowId,
+      input: { model: "veo_3_1", prompt: "   ", config: { prompt: "An UNSAFE video prompt" } },
+    });
+    assert.equal(wsUnsafe.status, "failed");
+    assert.equal(wsUnsafe.nodeSummaries.check_safety.status, "completed");
+    assert.equal(wsUnsafe.errorSummary.code, "FLOW_STOPPED_WITH_ERROR");
+    assert.equal(modelCalls.length, 0);
+
+    // 2. Whitespace-only prompt + safe config.prompt flows through check_safety -> prep_prompt -> models.run
+    const wsSafe = await engine.runFlow({
+      userId: "u-alice",
+      flowId: saved.flowId,
+      input: {
+        model: "veo_3_1",
+        prompt: "   ",
+        config: { prompt: "Ocean waves rolling at sunset", duration: 6 },
+      },
+    });
+    assert.equal(wsSafe.status, "completed");
+    assert.equal(modelCalls[0].prompt, "Ocean waves rolling at sunset");
+    assert.equal(modelCalls[0].params.duration, 6);
+
+    // 3. Unresolved tag-only prompt + unsafe config.prompt must NOT leak raw config.prompt to models.run
+    const callsBeforeTag = modelCalls.length;
+    const tagRequired = await engine.runFlow({
+      userId: "u-alice",
+      flowId: saved.flowId,
+      input: {
+        model: "veo_3_1",
+        prompt: "<character:nonexistent>",
+        config: { prompt: "An UNSAFE leaked video prompt" },
+      },
+    });
+    assert.equal(tagRequired.status, "failed");
+    assert.equal(tagRequired.errorSummary.code, "FLOW_MODEL_PARAMS_INVALID");
+    assert.equal(modelCalls.length, callsBeforeTag, "raw config.prompt must never reach required-prompt video model");
+
+    // 4. Same tag-only vector on promptless model omits prompt cleanly (never leaks config.prompt)
+    const tagPromptless = await engine.runFlow({
+      userId: "u-alice",
+      flowId: saved.flowId,
+      input: {
+        model: "runway_act_two",
+        prompt: "<character:nonexistent>",
+        config: { prompt: "An UNSAFE leaked video prompt" },
+        slots: {
+          input_image: { assetId: "portrait-char" },
+          reference_video: { mediaId: "media-driver-vid" },
+        },
+      },
+    });
+    assert.equal(tagPromptless.status, "completed");
+    assert.equal(modelCalls[modelCalls.length - 1].prompt, undefined);
+    assert.ok(llmCalls.length >= 4);
+  });
 });

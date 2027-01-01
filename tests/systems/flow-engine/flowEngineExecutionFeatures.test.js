@@ -16,7 +16,11 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { FlowValidationError } from "#flow-engine/tools";
+import {
+  createFlowEngineSystem,
+  FlowInfrastructureError,
+  FlowValidationError,
+} from "#flow-engine/tools";
 import { createTestFlowEngine, createFakeClock } from "../../helpers/flowEngineFakes.js";
 
 const emitListNode = {
@@ -2063,6 +2067,233 @@ describe("System 7: Flow Engine — P0 n8n-Aligned Execution & Expression Upgrad
       assert.equal(res.status, "completed");
       assert.equal(res.nodeSummaries.n_set.status, "skipped");
       assert.deepEqual(res.finalOutput, {});
+    });
+  });
+
+  describe("6. Batch 5 & final review regression guards", () => {
+    it("prevents onError continue* from swallowing FLOW_RUN_TIMEOUT on perItem nodes without defaultTimeoutMs", async () => {
+      const clock = createFakeClock();
+      const advanceNode = {
+        description: { name: "test.adv_clock", version: 1, displayName: "Advance Clock" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute() {
+          clock.advanceBy(990);
+          return { outputs: [[{ json: { id: 1 } }, { json: { id: 2 } }]] };
+        },
+      };
+      const slowPerItem = {
+        description: { name: "test.slow_per_item_no_default", version: 1, displayName: "Slow PerItem" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute(ctx) {
+          await new Promise((resolve) => {
+            const t = setTimeout(resolve, 200);
+            ctx.signal.addEventListener("abort", () => { clearTimeout(t); resolve(); }, { once: true });
+          });
+          return { outputs: [[{ json: { ok: true } }]] };
+        },
+      };
+
+      const { engine } = createTestFlowEngine({ clock, extraNodes: [advanceNode, slowPerItem] });
+      for (const onError of ["continueRegularOutput", "continueErrorOutput"]) {
+        const res = await engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            settings: { timeoutSeconds: 1 },
+            nodes: [
+              { id: "n_adv", type: "test.adv_clock", typeVersion: 1, params: {} },
+              {
+                id: "n_slow",
+                type: "test.slow_per_item_no_default",
+                typeVersion: 1,
+                onError,
+                params: { timeoutMs: 5_000 },
+              },
+            ],
+            connections: { n_adv: { main: [[{ node: "n_slow", type: "main", index: 0 }]] } },
+          },
+        });
+        assert.equal(res.status, "failed", `onError=${onError} must not swallow FLOW_RUN_TIMEOUT`);
+        assert.equal(res.errorSummary.code, "FLOW_RUN_TIMEOUT");
+      }
+    });
+
+    it("guards ctx.evaluateParam against prototype keys, invalid/out-of-bounds itemIndex, and defaults to enclosing perItem itemIndex", async () => {
+      const seenDefault = [];
+      const evalNode = {
+        description: { name: "test.eval_param_probe", version: 1, displayName: "EvalParam Probe" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute(ctx) {
+          if (ctx.params.probeKey !== undefined) {
+            ctx.evaluateParam(ctx.params.probeKey, ctx.params.probeIndex);
+          } else {
+            seenDefault.push(ctx.evaluateParam("label"));
+          }
+          return { outputs: [[{ json: { label: ctx.params.label } }]] };
+        },
+      };
+      const { engine } = createTestFlowEngine({ extraNodes: [emitListNode, evalNode] });
+
+      // Default itemIndex matches enclosing perItem index across items 0 and 1
+      const okRes = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "src", type: "test.emit_list", typeVersion: 1, params: { items: [{ v: "a" }, { v: "b" }] } },
+            { id: "p", type: "test.eval_param_probe", typeVersion: 1, params: { label: "v={{ $json.v }}" } },
+          ],
+          connections: { src: { main: [[{ node: "p", type: "main", index: 0 }]] } },
+        },
+      });
+      assert.equal(okRes.status, "completed");
+      assert.deepEqual(seenDefault, ["v=a", "v=b"]);
+
+      // Rejects prototype keys and invalid/out-of-bounds itemIndex
+      const badCases = [
+        { probeKey: "__proto__" },
+        { probeKey: "constructor" },
+        { probeKey: "prototype" },
+        { probeKey: "label", probeIndex: -1 },
+        { probeKey: "label", probeIndex: 1.5 },
+        { probeKey: "label", probeIndex: Number.NaN },
+        { probeKey: "label", probeIndex: 5 },
+      ];
+      for (const bad of badCases) {
+        const failRes = await engine.runFlow({
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              { id: "src", type: "test.emit_list", typeVersion: 1, params: { items: [{ v: "a" }] } },
+              { id: "p", type: "test.eval_param_probe", typeVersion: 1, params: { label: "ok", ...bad } },
+            ],
+            connections: { src: { main: [[{ node: "p", type: "main", index: 0 }]] } },
+          },
+        });
+        assert.equal(failRes.status, "failed");
+        assert.equal(failRes.errorSummary.code, "FLOW_NODE_PARAMS_INVALID");
+      }
+    });
+
+    it("maps perItem local pairedItem { item: 0 } to the enclosing itemIndex lineage for itemIndex >= 1", async () => {
+      const localPairedNode = {
+        description: { name: "test.local_paired", version: 1, displayName: "Local Paired" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute(ctx) {
+          const item = ctx.getInputItems()[0].json;
+          return { outputs: [[{ json: { seen: item.v }, pairedItem: { item: 0 } }]] };
+        },
+      };
+      const { engine } = createTestFlowEngine({ extraNodes: [emitListNode, localPairedNode, collectAllNode] });
+
+      const res = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "src", type: "test.emit_list", typeVersion: 1, params: { items: [{ v: "first" }, { v: "second" }] } },
+            { id: "mid", type: "test.local_paired", typeVersion: 1, params: {} },
+            {
+              id: "tag",
+              type: "core.set",
+              typeVersion: 1,
+              params: { mode: "manual", assignments: [{ name: "fromSrc", value: '{{ $node["src"].json.v }}' }] },
+            },
+            { id: "col", type: "test.collect_all", typeVersion: 1, params: {} },
+          ],
+          connections: {
+            src: { main: [[{ node: "mid", type: "main", index: 0 }]] },
+            mid: { main: [[{ node: "tag", type: "main", index: 0 }]] },
+            tag: { main: [[{ node: "col", type: "main", index: 0 }]] },
+          },
+        },
+      });
+      assert.equal(res.status, "completed");
+      assert.deepEqual(res.finalOutput.col.items, [{ fromSrc: "first" }, { fromSrc: "second" }]);
+    });
+
+    it("rejects non-plain/non-enumerable node definitions and invalid dynamic executionMode values with FLOW_INVALID_NODE_DEFINITION", async () => {
+      class CustomNodeDef {
+        constructor() {
+          this.description = { name: "test.class_node", version: 1, displayName: "Class" };
+          this.paramsSchema = { safeParse: (v) => ({ success: true, data: v ?? {} }) };
+          this.execute = async () => ({ outputs: [[{ json: {} }]] });
+        }
+      }
+      assert.throws(
+        () => createFlowEngineSystem({ extraNodes: [new CustomNodeDef()] }),
+        (err) => err instanceof FlowInfrastructureError && err.code === "FLOW_INVALID_NODE_DEFINITION"
+      );
+
+      const nonEnumDef = {
+        description: { name: "test.non_enum", version: 1, displayName: "NonEnum" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+      };
+      Object.defineProperty(nonEnumDef, "execute", {
+        value: async () => ({ outputs: [[{ json: {} }]] }),
+        enumerable: false,
+      });
+      assert.throws(
+        () => createFlowEngineSystem({ extraNodes: [nonEnumDef] }),
+        (err) => err instanceof FlowInfrastructureError && err.code === "FLOW_INVALID_NODE_DEFINITION"
+      );
+
+      const badDynMode = {
+        description: { name: "test.bad_dyn_mode", version: 1, displayName: "BadDynMode" },
+        executionMode: () => "streaming",
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute() { return { outputs: [[{ json: {} }]] }; },
+      };
+      const { engine } = createTestFlowEngine({ extraNodes: [badDynMode] });
+      const res = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [{ id: "bad", type: "test.bad_dyn_mode", typeVersion: 1, onError: "continueRegularOutput", params: {} }],
+          connections: {},
+        },
+      });
+      assert.equal(res.status, "failed");
+      assert.equal(res.errorSummary.code, "FLOW_INVALID_NODE_DEFINITION");
+    });
+
+    it("handles non-configurable properties (arr.length, RegExp.lastIndex, Uint8Array, frozen props) in core.remove_duplicates allFieldsExcept without throwing TypeError", async () => {
+      const emitSpecialNode = {
+        description: { name: "test.emit_special", version: 1, displayName: "Emit Special" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute() {
+          const frozenBox = Object.freeze({ locked: 1 });
+          return {
+            outputs: [[
+              { json: { id: 1, arr: [1, 2], re: /abc/g, bytes: new Uint8Array([9, 8]), box: frozenBox } },
+              { json: { id: 1, arr: [1, 2], re: /abc/g, bytes: new Uint8Array([9, 8]), box: frozenBox } },
+            ]],
+          };
+        },
+      };
+      const { engine } = createTestFlowEngine({ extraNodes: [emitSpecialNode, collectAllNode] });
+
+      const res = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "src", type: "test.emit_special", typeVersion: 1, params: {} },
+            {
+              id: "dedup",
+              type: "core.remove_duplicates",
+              typeVersion: 1,
+              params: {
+                compare: "allFieldsExcept",
+                fieldsToExclude: ["arr.length", "re.lastIndex", "bytes.0", "box.locked"],
+              },
+            },
+            { id: "col", type: "test.collect_all", typeVersion: 1, params: {} },
+          ],
+          connections: {
+            src: { main: [[{ node: "dedup", type: "main", index: 0 }]] },
+            dedup: { main: [[{ node: "col", type: "main", index: 0 }]] },
+          },
+        },
+      });
+      assert.equal(res.status, "completed");
+      assert.equal(res.finalOutput.col.items.length, 1);
+      assert.equal(res.finalOutput.col.items[0].id, 1);
     });
   });
 });

@@ -141,8 +141,14 @@ function stripDisallowedKeys(
     budget.exceeded = true;
     return null;
   }
+  if (typeof value === "bigint") {
+    return value.toString();
+  }
   if (value === null || value === undefined || typeof value !== "object") {
     return value;
+  }
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
   }
   if (seen.has(value)) {
     return null;

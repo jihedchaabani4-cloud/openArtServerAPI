@@ -568,5 +568,49 @@ describe("Architecture Rules R10-R22 and Cycle Detector", () => {
       );
       assert.equal(checkRuleR22(okCursorUtils).length, 0);
     });
+
+    it("catches arrow/const helpers, reordered/backtick prototype Sets, public/tools.js, and .mjs/.cjs without string/comment false positives", () => {
+      const badArrowsAndSets = makeFile(
+        "src/systems/flow-engine/internal/nodes/sneakyNode.mjs",
+        [
+          `const isPlainObject = (v) => Boolean(v);`,
+          `let findForbiddenKeyOrDepth = v => null;`,
+          `var assertNoForbiddenKeys = function (v) {};`,
+          `/* ok */ function getByPath(o, p) { return o; }`,
+          `const S1 = new Set(["constructor", "__proto__"]);`,
+          "const S2 = new Set([/* comment */ `__proto__`]);",
+        ].join("\n")
+      );
+      assert.equal(checkRuleR22(badArrowsAndSets).length, 6);
+
+      const badPublicTools = makeFile(
+        "src/systems/flow-engine/public/tools.js",
+        `const normalizeCursorTimestamp = (r) => r;\n`
+      );
+      assert.equal(checkRuleR22(badPublicTools).length, 1);
+
+      const badCjs = makeFile(
+        "src/systems/flow-engine/internal/core/helper.cjs",
+        `const setOwnProp = (t, k, v) => { t[k] = v; };\n`
+      );
+      assert.equal(checkRuleR22(badCjs).length, 1);
+
+      const safeCommentsAndStrings = makeFile(
+        "src/systems/flow-engine/internal/nodes/safeNode.js",
+        [
+          `/*`,
+          `  function isPlainObject(v) {}`,
+          `  const normalizeCursorTimestamp = (r) => r;`,
+          `  new Set(["constructor", "__proto__"]);`,
+          `*/`,
+          `const doc1 = "function isPlainObject(v) {}";`,
+          `const doc2 = 'const setOwnProp = (t, k, v) => {};';`,
+          `const doc3 = 'new Set(["__proto__"])';`,
+          `const re = /['"\`]/;`,
+          `export const ok = 1;`,
+        ].join("\n")
+      );
+      assert.equal(checkRuleR22(safeCommentsAndStrings).length, 0);
+    });
   });
 });

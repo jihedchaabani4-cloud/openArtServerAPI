@@ -14,13 +14,19 @@ import { extractTextOutput, maybeMapModelValidationError } from "./modelNodeUtil
 
 export const DEFAULT_LLM_MODEL = "gemini-3.1-flash-lite";
 export const DEFAULT_LLM_TIMEOUT_MS = 60_000;
+const MAX_JSON_PARSE_ATTEMPTS = 32;
+const MAX_JSON_PARSE_TOTAL_CHARS = 262_144;
 
 function tryParseJson(candidate) {
   if (typeof candidate !== "string") return { ok: false, value: undefined };
   const trimmed = candidate.trim();
   if (!trimmed) return { ok: false, value: undefined };
   try {
-    return { ok: true, value: JSON.parse(trimmed) };
+    const value = JSON.parse(trimmed);
+    if (!isPlainObject(value) && !Array.isArray(value)) {
+      return { ok: false, value: undefined };
+    }
+    return { ok: true, value };
   } catch {
     return { ok: false, value: undefined };
   }
@@ -28,41 +34,76 @@ function tryParseJson(candidate) {
 
 function extractBalancedJson(text) {
   const len = text.length;
-  for (let start = 0; start < len; start += 1) {
-    const opener = text[start];
-    if (opener !== "{" && opener !== "[") continue;
-    const stack = [opener === "{" ? "}" : "]"];
-    let inString = false;
-    let escaped = false;
-    for (let i = start + 1; i < len; i += 1) {
-      const ch = text[i];
-      if (inString) {
-        if (escaped) {
-          escaped = false;
-        } else if (ch === "\\") {
-          escaped = true;
-        } else if (ch === '"') {
-          inString = false;
-        }
+  const stack = [];
+  const nestedCandidates = [];
+  let inString = false;
+  let escaped = false;
+  let parseAttempts = 0;
+  let parsedChars = 0;
+
+  const attemptSpan = (start, end) => {
+    const spanLen = end - start;
+    if (parseAttempts >= MAX_JSON_PARSE_ATTEMPTS || parsedChars + spanLen > MAX_JSON_PARSE_TOTAL_CHARS) {
+      return null;
+    }
+    parseAttempts += 1;
+    parsedChars += spanLen;
+    return tryParseJson(text.slice(start, end));
+  };
+
+  for (let i = 0; i < len; i += 1) {
+    const ch = text[i];
+    if (stack.length === 0) {
+      if (ch === "{") {
+        stack.push({ close: "}", start: i });
+      } else if (ch === "[") {
+        stack.push({ close: "]", start: i });
+      }
+      continue;
+    }
+
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      stack.push({ close: "}", start: i });
+    } else if (ch === "[") {
+      stack.push({ close: "]", start: i });
+    } else if (ch === "}" || ch === "]") {
+      const top = stack[stack.length - 1];
+      if (top.close !== ch) {
+        stack.length = 0;
+        inString = false;
+        escaped = false;
         continue;
       }
-      if (ch === '"') {
-        inString = true;
-      } else if (ch === "{") {
-        stack.push("}");
-      } else if (ch === "[") {
-        stack.push("]");
-      } else if (ch === "}" || ch === "]") {
-        if (stack[stack.length - 1] !== ch) break;
-        stack.pop();
-        if (stack.length === 0) {
-          const parsed = tryParseJson(text.slice(start, i + 1));
-          if (parsed.ok) return parsed;
-          break;
-        }
+      stack.pop();
+      if (stack.length === 0) {
+        const parsed = attemptSpan(top.start, i + 1);
+        if (parsed === null) break;
+        if (parsed.ok) return parsed;
+      } else if (nestedCandidates.length < MAX_JSON_PARSE_ATTEMPTS) {
+        nestedCandidates.push({ start: top.start, end: i + 1 });
       }
     }
   }
+
+  for (const span of nestedCandidates) {
+    const parsed = attemptSpan(span.start, span.end);
+    if (parsed === null) break;
+    if (parsed.ok) return parsed;
+  }
+
   return { ok: false, value: undefined };
 }
 
@@ -184,6 +225,7 @@ export const llmNode = {
       const candidateParams = {
         prompt,
         ...(systemPrompt !== undefined ? { system_prompt: systemPrompt } : {}),
+        ...(temperature !== undefined ? { temperature } : {}),
       };
       try {
         ctx.models.validateModelInputs(model, candidateParams, {
@@ -201,16 +243,26 @@ export const llmNode = {
       }
     }
 
-    const res = await ctx.models.runModel({
-      modelId: model,
-      prompt,
-      ...(systemPrompt !== undefined ? { systemPrompt } : {}),
-      ...(jsonMode !== undefined ? { jsonMode } : {}),
-      ...(temperature !== undefined ? { temperature } : {}),
-      userId: ctx.userId,
-      timeoutMs: ctx.timeoutMs,
-      abortSignal: ctx.signal,
-    });
+    let res;
+    try {
+      res = await ctx.models.runModel({
+        modelId: model,
+        prompt,
+        ...(systemPrompt !== undefined ? { systemPrompt } : {}),
+        ...(jsonMode !== undefined ? { jsonMode } : {}),
+        ...(temperature !== undefined ? { temperature } : {}),
+        userId: ctx.userId,
+        timeoutMs: ctx.timeoutMs,
+        abortSignal: ctx.signal,
+      });
+    } catch (err) {
+      const mapped = maybeMapModelValidationError(err, model, ctx.nodeId, {
+        nodeType: "ai.llm",
+        label: "LLM",
+      });
+      if (mapped) throw mapped;
+      throw err;
+    }
 
     const text = extractTextOutput(res);
     const providerDurationMs =

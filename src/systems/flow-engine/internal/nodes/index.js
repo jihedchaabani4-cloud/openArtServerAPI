@@ -13,6 +13,7 @@ import { removeDuplicatesNode } from "./removeDuplicatesNode.js";
 import { subflowTriggerNode } from "./subflowTriggerNode.js";
 import { executeFlowNode } from "./executeFlowNode.js";
 import { loopNode } from "./loopNode.js";
+import { modelSchemaNode } from "./modelSchemaNode.js";
 import { runModelNode } from "./runModelNode.js";
 import { llmNode } from "./llmNode.js";
 import { imageNode } from "./imageNode.js";
@@ -37,6 +38,7 @@ export const BUILTIN_NODES = Object.freeze([
   subflowTriggerNode,
   executeFlowNode,
   loopNode,
+  modelSchemaNode,
   runModelNode,
   llmNode,
   imageNode,

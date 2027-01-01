@@ -1,0 +1,693 @@
+{
+  "schemaVersion": 1,
+  "settings": {
+    "timeoutSeconds": 600
+  },
+  "nodes": [
+    {
+      "id": "in_trigger",
+      "type": "core.subflow_trigger",
+      "typeVersion": 1,
+      "params": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": [
+          {
+            "name": "model",
+            "type": "string",
+            "required": true,
+            "description": "Active video model ID from #models/tools catalog (e.g. veo_3_1, seedance_2, kling_3_0_pro, wan_3_0)"
+          },
+          {
+            "name": "prompt",
+            "type": "string",
+            "default": "",
+            "description": "Video prompt (optional for promptless motion-transfer models; supports <character:id>, <element:id>, <media:id>, <asset:id> tags)"
+          },
+          {
+            "name": "config",
+            "type": "object",
+            "default": {},
+            "description": "Model-specific generation config (duration, aspect_ratio, resolution, generate_audio, negative_prompt, seed, etc.)"
+          },
+          {
+            "name": "references",
+            "type": "object",
+            "default": {},
+            "description": "Workspace entity references ({ characterIds, elementIds, mediaIds, assetIds })"
+          },
+          {
+            "name": "slots",
+            "type": "object",
+            "default": {},
+            "description": "Named Workspace media slots matching model parameter names (e.g. { input_image: { assetId }, last_frame: { mediaId }, input_video: { mediaId } })"
+          }
+        ]
+      }
+    },
+    {
+      "id": "model_schema",
+      "type": "models.schema",
+      "typeVersion": 1,
+      "params": {
+        "model": "{{ $trigger.model }}",
+        "requireActive": true,
+        "allowedDomains": ["video"]
+      }
+    },
+    {
+      "id": "check_prompt_for_safety",
+      "type": "core.if",
+      "typeVersion": 1,
+      "params": {
+        "conditions": [
+          {
+            "leftValue": "{{ $ifEmpty($trigger.prompt, $trigger.config.prompt) }}",
+            "operator": "notEmpty"
+          }
+        ]
+      }
+    },
+    {
+      "id": "check_safety",
+      "type": "ai.llm",
+      "typeVersion": 1,
+      "params": {
+        "model": "gemini_3_1_flash_lite",
+        "systemPrompt": "You are a strict content safety classifier. Evaluate whether the user prompt is safe to generate. Placeholder tags like <character:...>, <element:...>, <media:...>, and <asset:...> are harmless entity references. Return ONLY a valid raw JSON object with no markdown or extra text: {\"safe\": true, \"reason\": \"\"} when safe, or {\"safe\": false, \"reason\": \"<short clear reason>\"} when unsafe.",
+        "prompt": "{{ $ifEmpty($trigger.prompt, $trigger.config.prompt) }}"
+      }
+    },
+    {
+      "id": "parse_safety",
+      "type": "core.set",
+      "typeVersion": 1,
+      "params": {
+        "mode": "raw",
+        "jsonOutput": "{{ $json.text.replaceAll(\"```json\", \"\").replaceAll(\"```JSON\", \"\").replaceAll(\"```\", \"\").trim() }}"
+      }
+    },
+    {
+      "id": "is_prompt_safe",
+      "type": "core.if",
+      "typeVersion": 1,
+      "params": {
+        "conditions": [
+          {
+            "leftValue": "{{ $json.safe }}",
+            "operator": "equals",
+            "rightValue": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "stop_unsafe_prompt",
+      "type": "core.stop_and_error",
+      "typeVersion": 1,
+      "params": {
+        "errorType": "errorMessage",
+        "errorMessage": "{{ $ifEmpty($json.reason, \"Prompt rejected by safety check\") }}"
+      }
+    },
+    {
+      "id": "rejoin_after_safety",
+      "type": "core.merge",
+      "typeVersion": 1,
+      "params": {
+        "mode": "append",
+        "numberInputs": 2
+      }
+    },
+    {
+      "id": "resolve_refs",
+      "type": "workspace.resolve_media",
+      "typeVersion": 1,
+      "params": {
+        "references": "{{ $trigger.references }}",
+        "slots": "{{ $trigger.slots }}"
+      }
+    },
+    {
+      "id": "prep_prompt",
+      "type": "core.prepare_prompt",
+      "typeVersion": 1,
+      "params": {
+        "prompt": "{{ $trigger.prompt }}",
+        "characters": "{{ $json.references.characters }}",
+        "elements": "{{ $json.references.elements }}",
+        "media": "{{ $json.references.media }}"
+      }
+    },
+    {
+      "id": "cfg_user",
+      "type": "core.set",
+      "typeVersion": 1,
+      "params": {
+        "mode": "raw",
+        "jsonOutput": "{{ $trigger.config }}"
+      }
+    },
+    {
+      "id": "check_prompt",
+      "type": "core.if",
+      "typeVersion": 1,
+      "params": {
+        "combinator": "and",
+        "conditions": [
+          {
+            "leftValue": "{{ $trigger.prompt }}",
+            "operator": "notEmpty"
+          },
+          {
+            "leftValue": "{{ $json.prompt }}",
+            "operator": "notEmpty"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cfg_prompt",
+      "type": "core.set",
+      "typeVersion": 1,
+      "params": {
+        "mode": "manual",
+        "assignments": [
+          {
+            "name": "prompt",
+            "value": "{{ $json.prompt }}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "check_images",
+      "type": "core.if",
+      "typeVersion": 1,
+      "params": {
+        "conditions": [
+          {
+            "leftValue": "{{ $json.images.length }}",
+            "operator": "gt",
+            "rightValue": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "cfg_images",
+      "type": "core.set",
+      "typeVersion": 1,
+      "params": {
+        "mode": "manual",
+        "assignments": [
+          {
+            "name": "images",
+            "value": "{{ $json.images }}"
+          },
+          {
+            "name": "reference_images",
+            "value": "{{ $json.images }}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "check_videos",
+      "type": "core.if",
+      "typeVersion": 1,
+      "params": {
+        "conditions": [
+          {
+            "leftValue": "{{ $json.videos.length }}",
+            "operator": "gt",
+            "rightValue": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "cfg_videos",
+      "type": "core.set",
+      "typeVersion": 1,
+      "params": {
+        "mode": "manual",
+        "assignments": [
+          {
+            "name": "reference_videos",
+            "value": "{{ $json.videos }}"
+          },
+          {
+            "name": "reference_video",
+            "value": "{{ $json.videos.first() }}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "check_audio",
+      "type": "core.if",
+      "typeVersion": 1,
+      "params": {
+        "conditions": [
+          {
+            "leftValue": "{{ $json.audio.length }}",
+            "operator": "gt",
+            "rightValue": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "cfg_audio",
+      "type": "core.set",
+      "typeVersion": 1,
+      "params": {
+        "mode": "manual",
+        "assignments": [
+          {
+            "name": "audio_urls",
+            "value": "{{ $json.audio }}"
+          },
+          {
+            "name": "audio_url",
+            "value": "{{ $json.audio.first() }}"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cfg_slots",
+      "type": "core.set",
+      "typeVersion": 1,
+      "params": {
+        "mode": "raw",
+        "jsonOutput": "{{ $node[\"resolve_refs\"].json.slots }}"
+      }
+    },
+    {
+      "id": "merge_config",
+      "type": "core.merge",
+      "typeVersion": 1,
+      "params": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "numberInputs": 6,
+        "options": {
+          "includeUnpaired": true,
+          "clashHandling": "preferLast"
+        }
+      }
+    },
+    {
+      "id": "validate_media_rules",
+      "type": "core.switch",
+      "typeVersion": 1,
+      "params": {
+        "rules": [
+          {
+            "outputKey": "last_frame_unsupported",
+            "combinator": "and",
+            "conditions": [
+              { "leftValue": "{{ $json.last_frame }}", "operator": "notEmpty" },
+              { "leftValue": "{{ $node[\"model_schema\"].json.supports.last_frame }}", "operator": "notEquals", "rightValue": true }
+            ]
+          },
+          {
+            "outputKey": "last_frame_needs_start",
+            "combinator": "and",
+            "conditions": [
+              { "leftValue": "{{ $json.last_frame }}", "operator": "notEmpty" },
+              { "leftValue": "{{ $json.input_image }}", "operator": "empty" }
+            ]
+          },
+          {
+            "outputKey": "input_image_unsupported",
+            "combinator": "and",
+            "conditions": [
+              { "leftValue": "{{ $json.input_image }}", "operator": "notEmpty" },
+              { "leftValue": "{{ $node[\"model_schema\"].json.supports.input_image }}", "operator": "notEquals", "rightValue": true }
+            ]
+          },
+          {
+            "outputKey": "input_video_unsupported",
+            "combinator": "and",
+            "conditions": [
+              { "leftValue": "{{ $json.input_video }}", "operator": "notEmpty" },
+              { "leftValue": "{{ $node[\"model_schema\"].json.supports.input_video }}", "operator": "notEquals", "rightValue": true }
+            ]
+          },
+          {
+            "outputKey": "ref_images_unsupported",
+            "combinator": "and",
+            "conditions": [
+              { "leftValue": "{{ $ifEmpty($json.images, $json.reference_images) }}", "operator": "notEmpty" },
+              { "leftValue": "{{ $node[\"model_schema\"].json.supports.referenceImages }}", "operator": "notEquals", "rightValue": true }
+            ]
+          },
+          {
+            "outputKey": "ref_videos_unsupported",
+            "combinator": "and",
+            "conditions": [
+              { "leftValue": "{{ $ifEmpty($json.reference_videos, $json.reference_video) }}", "operator": "notEmpty" },
+              { "leftValue": "{{ $node[\"model_schema\"].json.supports.referenceVideos }}", "operator": "notEquals", "rightValue": true }
+            ]
+          },
+          {
+            "outputKey": "ref_audio_unsupported",
+            "combinator": "and",
+            "conditions": [
+              { "leftValue": "{{ $ifEmpty($json.audio_urls, $json.audio_url) }}", "operator": "notEmpty" },
+              { "leftValue": "{{ $node[\"model_schema\"].json.supports.referenceAudio }}", "operator": "notEquals", "rightValue": true }
+            ]
+          },
+          {
+            "outputKey": "frames_conflict_refs",
+            "combinator": "and",
+            "conditions": [
+              { "leftValue": "{{ $json.input_image }}", "operator": "notEmpty" },
+              { "leftValue": "{{ $json.input_video }}", "operator": "empty" },
+              { "leftValue": "{{ $ifEmpty($json.images, $ifEmpty($json.reference_images, $json.reference_videos)) }}", "operator": "notEmpty" }
+            ]
+          }
+        ],
+        "options": {
+          "fallbackOutput": "extra",
+          "allMatchingOutputs": false
+        }
+      }
+    },
+    {
+      "id": "err_last_frame_unsupported",
+      "type": "core.stop_and_error",
+      "typeVersion": 1,
+      "params": {
+        "errorType": "errorMessage",
+        "errorMessage": "Model \"{{ $trigger.model }}\" does not support last_frame (end frame)."
+      }
+    },
+    {
+      "id": "err_last_frame_needs_start",
+      "type": "core.stop_and_error",
+      "typeVersion": 1,
+      "params": {
+        "errorType": "errorMessage",
+        "errorMessage": "Video generation requires input_image (start frame) whenever last_frame (end frame) is provided."
+      }
+    },
+    {
+      "id": "err_input_image_unsupported",
+      "type": "core.stop_and_error",
+      "typeVersion": 1,
+      "params": {
+        "errorType": "errorMessage",
+        "errorMessage": "Model \"{{ $trigger.model }}\" does not support input_image (start frame)."
+      }
+    },
+    {
+      "id": "err_input_video_unsupported",
+      "type": "core.stop_and_error",
+      "typeVersion": 1,
+      "params": {
+        "errorType": "errorMessage",
+        "errorMessage": "Model \"{{ $trigger.model }}\" does not support input_video."
+      }
+    },
+    {
+      "id": "err_ref_images_unsupported",
+      "type": "core.stop_and_error",
+      "typeVersion": 1,
+      "params": {
+        "errorType": "errorMessage",
+        "errorMessage": "Model \"{{ $trigger.model }}\" does not support multi-image references (images / reference_images). Pass a start frame via slots.input_image or choose a multi-reference video model."
+      }
+    },
+    {
+      "id": "err_ref_videos_unsupported",
+      "type": "core.stop_and_error",
+      "typeVersion": 1,
+      "params": {
+        "errorType": "errorMessage",
+        "errorMessage": "Model \"{{ $trigger.model }}\" does not support reference videos (reference_videos / reference_video)."
+      }
+    },
+    {
+      "id": "err_ref_audio_unsupported",
+      "type": "core.stop_and_error",
+      "typeVersion": 1,
+      "params": {
+        "errorType": "errorMessage",
+        "errorMessage": "Model \"{{ $trigger.model }}\" does not support reference audio (audio_urls / audio_url)."
+      }
+    },
+    {
+      "id": "err_frames_conflict_refs",
+      "type": "core.stop_and_error",
+      "typeVersion": 1,
+      "params": {
+        "errorType": "errorMessage",
+        "errorMessage": "Cannot combine start/end frame mode (input_image / last_frame) with visual references (references). Use either keyframe slots or visual references."
+      }
+    },
+    {
+      "id": "pack_config",
+      "type": "core.aggregate",
+      "typeVersion": 1,
+      "params": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "configs"
+      }
+    },
+    {
+      "id": "run_video",
+      "type": "models.run",
+      "typeVersion": 1,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1500,
+      "params": {
+        "model": "{{ $trigger.model }}",
+        "config": "{{ $json.configs[0] }}"
+      }
+    },
+    {
+      "id": "format_output",
+      "type": "core.set",
+      "typeVersion": 1,
+      "params": {
+        "mode": "manual",
+        "assignments": [
+          {
+            "name": "url",
+            "value": "{{ $json.result }}"
+          },
+          {
+            "name": "status",
+            "value": "{{ $json.status }}"
+          }
+        ]
+      }
+    }
+  ],
+  "connections": {
+    "in_trigger": {
+      "main": [
+        [
+          { "node": "model_schema", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "model_schema": {
+      "main": [
+        [
+          { "node": "check_prompt_for_safety", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "check_prompt_for_safety": {
+      "main": [
+        [
+          { "node": "check_safety", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "rejoin_after_safety", "type": "main", "index": 1 }
+        ]
+      ]
+    },
+    "check_safety": {
+      "main": [
+        [
+          { "node": "parse_safety", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "parse_safety": {
+      "main": [
+        [
+          { "node": "is_prompt_safe", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "is_prompt_safe": {
+      "main": [
+        [
+          { "node": "rejoin_after_safety", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "stop_unsafe_prompt", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "rejoin_after_safety": {
+      "main": [
+        [
+          { "node": "resolve_refs", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "resolve_refs": {
+      "main": [
+        [
+          { "node": "prep_prompt", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "prep_prompt": {
+      "main": [
+        [
+          { "node": "cfg_user", "type": "main", "index": 0 },
+          { "node": "check_prompt", "type": "main", "index": 0 },
+          { "node": "check_images", "type": "main", "index": 0 },
+          { "node": "check_videos", "type": "main", "index": 0 },
+          { "node": "check_audio", "type": "main", "index": 0 },
+          { "node": "cfg_slots", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "check_prompt": {
+      "main": [
+        [
+          { "node": "cfg_prompt", "type": "main", "index": 0 }
+        ],
+        []
+      ]
+    },
+    "check_images": {
+      "main": [
+        [
+          { "node": "cfg_images", "type": "main", "index": 0 }
+        ],
+        []
+      ]
+    },
+    "check_videos": {
+      "main": [
+        [
+          { "node": "cfg_videos", "type": "main", "index": 0 }
+        ],
+        []
+      ]
+    },
+    "check_audio": {
+      "main": [
+        [
+          { "node": "cfg_audio", "type": "main", "index": 0 }
+        ],
+        []
+      ]
+    },
+    "cfg_user": {
+      "main": [
+        [
+          { "node": "merge_config", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "cfg_prompt": {
+      "main": [
+        [
+          { "node": "merge_config", "type": "main", "index": 1 }
+        ]
+      ]
+    },
+    "cfg_images": {
+      "main": [
+        [
+          { "node": "merge_config", "type": "main", "index": 2 }
+        ]
+      ]
+    },
+    "cfg_videos": {
+      "main": [
+        [
+          { "node": "merge_config", "type": "main", "index": 3 }
+        ]
+      ]
+    },
+    "cfg_audio": {
+      "main": [
+        [
+          { "node": "merge_config", "type": "main", "index": 4 }
+        ]
+      ]
+    },
+    "cfg_slots": {
+      "main": [
+        [
+          { "node": "merge_config", "type": "main", "index": 5 }
+        ]
+      ]
+    },
+    "merge_config": {
+      "main": [
+        [
+          { "node": "validate_media_rules", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "validate_media_rules": {
+      "main": [
+        [
+          { "node": "err_last_frame_unsupported", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "err_last_frame_needs_start", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "err_input_image_unsupported", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "err_input_video_unsupported", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "err_ref_images_unsupported", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "err_ref_videos_unsupported", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "err_ref_audio_unsupported", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "err_frames_conflict_refs", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "pack_config", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "pack_config": {
+      "main": [
+        [
+          { "node": "run_video", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "run_video": {
+      "main": [
+        [
+          { "node": "format_output", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  }
+}

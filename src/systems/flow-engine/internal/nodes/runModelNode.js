@@ -27,6 +27,12 @@ import { z } from "#shared";
 import { FlowExecutionError, FlowInfrastructureError, FlowValidationError } from "../errors.js";
 import { isSafePublicHttpUrl } from "./urlUtils.js";
 import {
+  PlainObjectSchema,
+  isPlainObject,
+  sanitizeValueRecursive,
+  setOwnProp,
+} from "./objectUtils.js";
+import {
   BASE_RESERVED_CONFIG_KEYS,
   assertModelActive,
   extractFirstMediaUrl,
@@ -39,7 +45,6 @@ export const DEFAULT_RUN_MODEL_TIMEOUT_MS = 600_000;
 export const MAX_RUN_MODEL_PROMPT_BYTES = 16_384;
 export const MAX_RUN_MODEL_CONFIG_DEPTH = 20;
 
-const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const RESERVED_CONFIG_KEYS = new Set(BASE_RESERVED_CONFIG_KEYS);
 const EXEMPT_TEXT_KEYS = new Set(["prompt", "negative_prompt", "system_prompt"]);
 const URL_DESC_RE = /\burls?\b/i;
@@ -49,69 +54,6 @@ const NESTED_URL_KEY_RE =
 const AUTHORITY_URI_RE = /^(?:[a-z][a-z0-9+.-]*:)?\/\//i;
 const DANGEROUS_SCHEME_RE = /^(?:javascript|vbscript|data|file|blob):(?!\s)/i;
 const RUN_MODEL_ERROR_OPTS = Object.freeze({ nodeType: "models.run", label: "Model" });
-
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function setOwnProp(target, key, value) {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
-
-function assertSafeKey(key, nodeId) {
-  if (FORBIDDEN_KEYS.has(key)) {
-    throw new FlowValidationError(`Forbidden key "${key}" in models.run config`, {
-      code: "FLOW_NODE_PARAMS_INVALID",
-      nodeId,
-    });
-  }
-}
-
-function sanitizeConfigRecursive(value, nodeId, depth = 0) {
-  if (depth > MAX_RUN_MODEL_CONFIG_DEPTH) {
-    throw new FlowValidationError(
-      `models.run config exceeds maximum nesting depth (${MAX_RUN_MODEL_CONFIG_DEPTH})`,
-      { code: "FLOW_NODE_PARAMS_INVALID", nodeId }
-    );
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeConfigRecursive(item, nodeId, depth + 1));
-  }
-  if (isPlainObject(value)) {
-    for (const ownKey of Object.getOwnPropertyNames(value)) {
-      assertSafeKey(ownKey, nodeId);
-    }
-    const out = {};
-    for (const [k, v] of Object.entries(value)) {
-      assertSafeKey(k, nodeId);
-      setOwnProp(out, k, sanitizeConfigRecursive(v, nodeId, depth + 1));
-    }
-    return out;
-  }
-  if (value !== null && typeof value === "object") {
-    for (const ownKey of Object.getOwnPropertyNames(value)) {
-      assertSafeKey(ownKey, nodeId);
-    }
-    try {
-      return structuredClone(value);
-    } catch {
-      throw new FlowValidationError("models.run config value is not cloneable", {
-        code: "FLOW_NODE_PARAMS_INVALID",
-        nodeId,
-      });
-    }
-  }
-  return value;
-}
 
 function isUrlSchemaParam(key, def) {
   if (EXEMPT_TEXT_KEYS.has(key)) {
@@ -192,11 +134,6 @@ function extractTextOutput(res) {
   return "";
 }
 
-// Preserve raw plain objects (including own `__proto__` keys) rather than letting `z.record` strip them silently
-const PlainObjectSchema = z.custom((value) => isPlainObject(value), {
-  message: "config must be a plain JSON object",
-});
-
 export const runModelNode = {
   defaultTimeoutMs: DEFAULT_RUN_MODEL_TIMEOUT_MS,
 
@@ -260,7 +197,11 @@ export const runModelNode = {
     assertModelActive(modelSchema, modelId, ctx.nodeId, "Model");
 
     // 2. Deep-sanitize config (prototype-key blocking & nesting depth cap)
-    const sanitizedConfig = sanitizeConfigRecursive(config, ctx.nodeId, 0);
+    const sanitizedConfig = sanitizeValueRecursive(config, {
+      nodeId: ctx.nodeId,
+      label: "models.run config",
+      maxDepth: MAX_RUN_MODEL_CONFIG_DEPTH,
+    });
 
     // 3. Filter config strictly against model schema parameters (drop foreign/reserved keys)
     const modelParameters = modelSchema?.parameters || null;

@@ -2,9 +2,10 @@
  * @owns Ephemeral Redis live run-status Hash (flow:run:{runId}) and atomic SET NX EX idempotency keys for flow-engine.
  */
 import { createHash } from "node:crypto";
-import { sanitizeErrorSummary } from "./RunHistoryService.js";
+import { sanitizeErrorSummary, sanitizeNodeSummariesMap } from "./RunHistoryService.js";
 
 const DEFAULT_LIVE_TTL_SECONDS = 3600;
+const DEFAULT_CANCEL_TTL_SECONDS = 3600;
 const DEFAULT_IDEMPOTENCY_TTL_SECONDS = 86_400;
 const UPDATE_LIVE_STATUS_LUA = `
 if redis.call('EXISTS', KEYS[1]) == 0 then
@@ -22,6 +23,10 @@ return 1
 
 function buildRunKey(runId) {
   return `flow:run:${runId}`;
+}
+
+function buildCancelKey(runId) {
+  return `flow:cancel:${runId}`;
 }
 
 function buildIdempotencyKey(userId, key) {
@@ -47,6 +52,23 @@ function parseErrorField(raw) {
   }
 }
 
+function serializeNodeSummariesField(rawSummaries) {
+  if (!rawSummaries || typeof rawSummaries !== "object" || Array.isArray(rawSummaries)) {
+    return "";
+  }
+  const clean = sanitizeNodeSummariesMap(rawSummaries);
+  return Object.keys(clean).length > 0 ? JSON.stringify(clean) : "";
+}
+
+function parseNodeSummariesField(raw) {
+  if (typeof raw !== "string" || !raw) return {};
+  try {
+    return sanitizeNodeSummariesMap(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
+
 function serializeLiveRecord(runId, record = {}) {
   // Whitelist strictly lightweight status fields — never persist prompts, inputs, $trigger, or outputs in Redis.
   return {
@@ -59,6 +81,7 @@ function serializeLiveRecord(runId, record = {}) {
     finishedAt: toScalar(record.finishedAt),
     createdAt: toScalar(record.createdAt),
     error: serializeErrorField(record.errorSummary ?? record.error ?? null),
+    nodeSummaries: serializeNodeSummariesField(record.nodeSummaries ?? null),
   };
 }
 
@@ -108,6 +131,7 @@ function deserializeLiveHash(raw) {
     finishedAt: raw.finishedAt || null,
     createdAt: raw.createdAt || null,
     errorSummary: parseErrorField(raw.error),
+    nodeSummaries: parseNodeSummariesField(raw.nodeSummaries),
   };
 }
 
@@ -222,6 +246,23 @@ export class RedisActiveRunsAdapter {
   async releaseIdempotency(userId, key) {
     const redis = await this._getRedis();
     await redis.del(buildIdempotencyKey(userId, key));
+  }
+
+  async requestCancel(runId, ttlSeconds = DEFAULT_CANCEL_TTL_SECONDS) {
+    const redis = await this._getRedis();
+    const ttl = Number.isInteger(ttlSeconds) && ttlSeconds > 0 ? ttlSeconds : DEFAULT_CANCEL_TTL_SECONDS;
+    await redis.set(buildCancelKey(runId), "1", "EX", ttl);
+  }
+
+  async isCancelRequested(runId) {
+    const redis = await this._getRedis();
+    const val = await redis.get(buildCancelKey(runId));
+    return val === "1";
+  }
+
+  async clearCancel(runId) {
+    const redis = await this._getRedis();
+    await redis.del(buildCancelKey(runId));
   }
 }
 

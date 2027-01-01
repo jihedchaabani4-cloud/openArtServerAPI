@@ -9,6 +9,7 @@ import {
   runFlow,
   addJob,
   getStatus,
+  cancelRun,
   consumeJobs,
   getRun,
   listRuns,
@@ -39,6 +40,7 @@ const EXPECTED_EXPORTS = [
   "FlowTimeoutError",
   "FlowValidationError",
   "addJob",
+  "cancelRun",
   "consumeJobs",
   "createFlowEngineSystem",
   "deleteFlow",
@@ -130,6 +132,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       frozen: true,
       keys: [
         "addJob",
+        "cancelRun",
         "consumeJobs",
         "deleteFlow",
         "deleteOldRuns",
@@ -154,6 +157,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
       () => runFlow({ flow: makeTextFlow() }),
       () => addJob({ userId: "u-1", flow: makeTextFlow() }),
       () => getStatus({ userId: "u-1", runId: "r-1" }),
+      () => cancelRun({ userId: "u-1", runId: "r-1" }),
       () => consumeJobs(),
       () => getRun({ userId: "u-1", runId: "r-1" }),
       () => listRuns({ userId: "u-1" }),
@@ -853,6 +857,7 @@ describe("System 7: Flow Engine (#flow-engine/tools) V1 Tracer Bullet & Contract
     const { engine, queue } = createTestFlowEngine();
     assert.deepEqual(Object.keys(engine).sort(), [
       "addJob",
+      "cancelRun",
       "consumeJobs",
       "deleteFlow",
       "deleteOldRuns",

@@ -343,7 +343,8 @@ export const splitOutNode = {
     const incoming = ctx.getInputItems();
     const resultItems = [];
 
-    for (const item of incoming) {
+    for (let parentIdx = 0; parentIdx < incoming.length; parentIdx += 1) {
+      const item = incoming[parentIdx];
       const parentJson = item?.json;
       const target = getByPath(parentJson, splitSegments);
 
@@ -397,7 +398,7 @@ export const splitOutNode = {
           setByPath(out, destSegments, sanitizedEl);
         }
 
-        resultItems.push({ json: out });
+        resultItems.push({ json: out, pairedItem: { item: parentIdx } });
       }
     }
 

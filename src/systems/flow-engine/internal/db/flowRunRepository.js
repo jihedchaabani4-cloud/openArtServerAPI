@@ -198,6 +198,7 @@ export class SupabaseFlowRunRepository {
     runId,
     status,
     finalOutput = null,
+    nodeSummaries = undefined,
     totalCostCredits = 0,
     errorSummary = null,
     finishedAt,
@@ -207,6 +208,7 @@ export class SupabaseFlowRunRepository {
     const updatePayload = {
       status,
       final_output: finalOutput,
+      ...(nodeSummaries !== undefined ? { node_summaries: nodeSummaries } : {}),
       total_cost_credits: Number(totalCostCredits || 0),
       error_summary: errorSummary,
       finished_at: finishedAt,

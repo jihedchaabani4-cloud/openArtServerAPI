@@ -14,20 +14,11 @@
 import { z } from "#shared";
 import { FlowInfrastructureError, FlowValidationError } from "../errors.js";
 import { assertModelActive, resolveModelSchema } from "./modelNodeUtils.js";
+import { FORBIDDEN_KEYS, setOwnProp } from "./objectUtils.js";
 
 export const DEFAULT_MODEL_SCHEMA_TIMEOUT_MS = 5_000;
 
-const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const MODEL_SCHEMA_ERROR_OPTS = Object.freeze({ nodeType: "models.schema", label: "Model" });
-
-function setOwnProp(target, key, value) {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
 
 function cloneSafeParameters(rawParams) {
   if (!rawParams || typeof rawParams !== "object" || Array.isArray(rawParams)) {

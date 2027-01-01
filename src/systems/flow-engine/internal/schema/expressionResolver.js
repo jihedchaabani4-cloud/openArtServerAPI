@@ -1645,6 +1645,9 @@ function evaluateAst(ast, evalCtx) {
     return evalCtx.json;
   }
   if (ast.type === "NodeJsonRoot") {
+    if (typeof evalCtx.resolveNodeItemJson === "function") {
+      return evalCtx.resolveNodeItemJson(ast.nodeId);
+    }
     const items = evalCtx.runData?.get(ast.nodeId);
     if (!Array.isArray(items) || items.length === 0) {
       return undefined;
@@ -1774,6 +1777,7 @@ export function resolveTemplateString(
     runData,
     nodeId = null,
     allowMissingValues = false,
+    resolveNodeItemJson = null,
   }
 ) {
   if (!str.includes("{{") && !str.includes("}}")) {
@@ -1794,6 +1798,7 @@ export function resolveTemplateString(
       rawToken: seg.raw,
       nodeId,
       allowMissingValues,
+      resolveNodeItemJson,
     });
     return resolved !== null && typeof resolved === "object" ? structuredClone(resolved) : resolved;
   }
@@ -1813,6 +1818,7 @@ export function resolveTemplateString(
         rawToken: seg.raw,
         nodeId,
         allowMissingValues,
+        resolveNodeItemJson,
       });
       output += interpolateValue(val);
     }

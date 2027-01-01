@@ -70,6 +70,18 @@ export function sanitizeErrorSummary(error) {
   };
 }
 
+export function sanitizeNodeSummariesMap(rawSummaries) {
+  if (!rawSummaries || typeof rawSummaries !== "object" || Array.isArray(rawSummaries)) {
+    return {};
+  }
+  const clean = {};
+  for (const [nodeId, summary] of Object.entries(rawSummaries)) {
+    if (FORBIDDEN_PROTOTYPE_KEYS.has(nodeId)) continue;
+    setOwnProp(clean, nodeId, sanitizeNodeSummary(summary));
+  }
+  return clean;
+}
+
 function sanitizeNodeSummary(summary = {}) {
   return {
     status: summary.status === "failed" || summary.status === "skipped" ? summary.status : "completed",
@@ -237,6 +249,7 @@ export class RunHistoryService {
     runId,
     status,
     finalOutput = null,
+    nodeSummaries = undefined,
     totalCostCredits = 0,
     errorSummary = null,
     finishedAt,
@@ -247,6 +260,7 @@ export class RunHistoryService {
       runId,
       status,
       finalOutput: sanitizeAndCapFinalOutput(finalOutput),
+      ...(nodeSummaries !== undefined ? { nodeSummaries: sanitizeNodeSummariesMap(nodeSummaries) } : {}),
       totalCostCredits: Number(totalCostCredits || 0),
       errorSummary: sanitizeErrorSummary(errorSummary),
       finishedAt,

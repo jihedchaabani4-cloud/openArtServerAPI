@@ -6,8 +6,8 @@
  * exclusively to the single base `runFlow` tool (zero duplicate FlowExecutor paths).
  */
 import { createLogger, envConfig, runWithContext, wrapWorkerJob } from "#shared";
-import { FlowInfrastructureError, FlowValidationError } from "../errors.js";
-import { sanitizeErrorSummary } from "../services/RunHistoryService.js";
+import { FlowExecutionError, FlowInfrastructureError, FlowValidationError } from "../errors.js";
+import { sanitizeErrorSummary, sanitizeNodeSummariesMap } from "../services/RunHistoryService.js";
 import { StuckRunSweeperService } from "../services/StuckRunSweeperService.js";
 
 const logger = createLogger("flow-engine");
@@ -219,6 +219,19 @@ export function createFlowWorkerController({
   let activeStartCancel = null;
   let activeSignalCleanup = null;
   let stopPromise = null;
+  const activeRunControllers = new Map();
+
+  function abortRun(runId) {
+    const ctrl = activeRunControllers.get(runId);
+    if (!ctrl || ctrl.signal.aborted) return false;
+    ctrl.abort(
+      new FlowExecutionError("Flow run stop requested", {
+        code: "FLOW_STOP_REQUESTED",
+        kind: "permanent",
+      })
+    );
+    return true;
+  }
 
   function createLiveControls(job) {
     const { runId, userId, flowId = null, enqueuedAt = null } = job || {};
@@ -277,6 +290,7 @@ export function createFlowWorkerController({
                 finishedAt: outcome?.finishedAt ?? fallbackNow,
                 createdAt: enqueuedAt ?? outcome?.startedAt ?? fallbackNow,
                 errorSummary: sanitizeErrorSummary(outcome?.errorSummary ?? null),
+                nodeSummaries: sanitizeNodeSummariesMap(outcome?.nodeSummaries ?? {}),
               },
               TERMINAL_FALLBACK_TTL_SECONDS
             );
@@ -289,21 +303,68 @@ export function createFlowWorkerController({
   }
 
   async function defaultJobHandler(job, live) {
-    await live.markRunning();
-    const result = await executeFlow({
-      runId: job.runId,
-      userId: job.userId,
-      flowId: job.flowId ?? null,
-      flow: job.snapshot ?? job.flow,
-      preloadedSubflows: job.preloadedSubflows ?? null,
-      input: job.input ?? {},
-      allowSystemNodes: job.allowSystemNodes === true,
-      idempotencyKey: job.idempotencyKey ?? null,
-      recordHistory: true,
-      onNodeStart: (nodeId) => live.markNode(nodeId),
-    });
-    await live.complete(result);
-    return result;
+    const runAbortController = new AbortController();
+    const stopErr = () =>
+      new FlowExecutionError("Flow run stop requested", {
+        code: "FLOW_STOP_REQUESTED",
+        kind: "permanent",
+      });
+
+    if (job?.runId) {
+      activeRunControllers.set(job.runId, runAbortController);
+    }
+
+    const checkRemoteCancel = async () => {
+      if (!activeRuns || !job?.runId || typeof activeRuns.isCancelRequested !== "function") {
+        return false;
+      }
+      try {
+        const requested = await activeRuns.isCancelRequested(job.runId);
+        if (requested && !runAbortController.signal.aborted) {
+          runAbortController.abort(stopErr());
+        }
+        return requested;
+      } catch {
+        return false;
+      }
+    };
+
+    try {
+      await live.markRunning();
+      await checkRemoteCancel();
+
+      const result = await executeFlow({
+        runId: job.runId,
+        userId: job.userId,
+        flowId: job.flowId ?? null,
+        flow: job.snapshot ?? job.flow,
+        preloadedSubflows: job.preloadedSubflows ?? null,
+        input: job.input ?? {},
+        allowSystemNodes: job.allowSystemNodes === true,
+        idempotencyKey: job.idempotencyKey ?? null,
+        recordHistory: true,
+        signal: runAbortController.signal,
+        onNodeStart: async (nodeId) => {
+          await checkRemoteCancel();
+          if (!runAbortController.signal.aborted) {
+            await live.markNode(nodeId);
+          }
+        },
+      });
+      await live.complete(result);
+      return result;
+    } finally {
+      if (job?.runId) {
+        activeRunControllers.delete(job.runId);
+        if (typeof activeRuns?.clearCancel === "function") {
+          try {
+            await activeRuns.clearCancel(job.runId);
+          } catch {
+            // Best-effort cancel flag cleanup.
+          }
+        }
+      }
+    }
   }
 
   async function stop() {
@@ -549,5 +610,5 @@ export function createFlowWorkerController({
     return currentStart;
   }
 
-  return Object.freeze({ consumeJobs, stop });
+  return Object.freeze({ consumeJobs, stop, abortRun });
 }

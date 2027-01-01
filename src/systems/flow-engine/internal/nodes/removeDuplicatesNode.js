@@ -328,7 +328,8 @@ export const removeDuplicatesNode = Object.freeze({
     const seen = new Set();
     const out = [];
 
-    for (const item of incoming) {
+    for (let itemIdx = 0; itemIdx < incoming.length; itemIdx += 1) {
+      const item = incoming[itemIdx];
       const clonedJson = item?.json !== undefined ? structuredClone(item.json) : {};
       let compareTarget;
 
@@ -361,7 +362,7 @@ export const removeDuplicatesNode = Object.freeze({
       seen.add(key);
 
       const finalJson = removeOtherFields && compare !== "allFields" ? compareTarget : clonedJson;
-      out.push({ json: finalJson });
+      out.push({ json: finalJson, pairedItem: { item: itemIdx } });
     }
 
     return { kind: "output", outputs: [out] };

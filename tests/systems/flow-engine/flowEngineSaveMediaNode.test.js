@@ -216,7 +216,7 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
       assert.equal(noPort.errorSummary.kind, "permanent");
     });
 
-    it("chains media.image@1 -> workspace.save_media@1 via expressions and maps 404/400/503 workspace errors cleanly", async () => {
+    it("chains models.run@1 -> workspace.save_media@1 via expressions and maps 404/400/503 workspace errors cleanly", async () => {
       const workspace = createFakeWorkspacePort();
       const { engine } = createTestFlowEngine({
         workspace,
@@ -235,11 +235,11 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
         nodes: [
           {
             id: "n_img",
-            type: "media.image",
+            type: "models.run",
             typeVersion: 1,
             params: {
               model: "z_image_turbo",
-              prompt: "A futuristic lighthouse in Carthage",
+              config: { prompt: "A futuristic lighthouse in Carthage" },
             },
           },
           {
@@ -247,7 +247,7 @@ describe("System 7: Flow Engine — workspace.save_media@1 System Base Node", ()
             type: "workspace.save_media",
             typeVersion: 1,
             params: {
-              url: "{{ $json.url }}",
+              url: "{{ $json.result }}",
               projectId: "{{ $trigger.projectId }}",
               folderId: "{{ $trigger.folderId }}",
             },

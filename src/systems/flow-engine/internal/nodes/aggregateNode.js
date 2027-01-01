@@ -430,9 +430,10 @@ export const aggregateNode = {
         setByPath(output, targetSegments, collected);
       }
 
+      const pairedItem = incoming.map((_, idx) => ({ item: idx }));
       return {
         kind: "output",
-        outputs: [[{ json: output }]],
+        outputs: [[{ json: output, pairedItem }]],
       };
     }
 
@@ -483,10 +484,11 @@ export const aggregateNode = {
 
     const output = {};
     setByPath(output, destSegments, mapped);
+    const pairedItem = incoming.map((_, idx) => ({ item: idx }));
 
     return {
       kind: "output",
-      outputs: [[{ json: output }]],
+      outputs: [[{ json: output, pairedItem }]],
     };
   },
 };

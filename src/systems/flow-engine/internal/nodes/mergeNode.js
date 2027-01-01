@@ -331,60 +331,86 @@ export const mergeNode = {
   async execute(ctx) {
     const { mode, combineBy, mergeByFields, joinMode, useDataOfInput, options } = ctx.params;
     const ports = ctx.getInputPorts();
-    const wiredPorts = ports.filter((p) => Array.isArray(p));
+    const wiredEntries = [];
+    for (let portIdx = 0; portIdx < ports.length; portIdx += 1) {
+      if (Array.isArray(ports[portIdx])) {
+        wiredEntries.push({ portIdx, items: ports[portIdx] });
+      }
+    }
     let resultItems = [];
 
     if (mode === "append") {
-      for (const portItems of wiredPorts) {
-        for (const item of portItems) {
+      for (const { portIdx, items: portItems } of wiredEntries) {
+        for (let itemIdx = 0; itemIdx < portItems.length; itemIdx += 1) {
+          const item = portItems[itemIdx];
           assertOutputCap(resultItems.length + 1, ctx.nodeId);
-          resultItems.push({ json: cloneSafeJson(item?.json, ctx.nodeId) });
+          resultItems.push({
+            json: cloneSafeJson(item?.json, ctx.nodeId),
+            pairedItem: { item: itemIdx, input: portIdx },
+          });
         }
       }
     } else if (mode === "chooseBranch") {
       const chosen = Array.isArray(ports[useDataOfInput]) ? ports[useDataOfInput] : [];
       assertOutputCap(chosen.length, ctx.nodeId);
-      resultItems = chosen.map((item) => ({ json: cloneSafeJson(item?.json, ctx.nodeId) }));
+      resultItems = chosen.map((item, itemIdx) => ({
+        json: cloneSafeJson(item?.json, ctx.nodeId),
+        pairedItem: { item: itemIdx, input: useDataOfInput },
+      }));
     } else if (mode === "combine") {
       if (combineBy === "combineByPosition") {
-        if (wiredPorts.length > 0) {
-          const lengths = wiredPorts.map((p) => p.length);
+        if (wiredEntries.length > 0) {
+          const lengths = wiredEntries.map((e) => e.items.length);
           const count = options.includeUnpaired ? Math.max(...lengths) : Math.min(...lengths);
           assertOutputCap(count, ctx.nodeId);
           for (let i = 0; i < count; i += 1) {
             const objs = [];
-            for (const portItems of wiredPorts) {
-              if (i < portItems.length && isPlainObject(portItems[i]?.json)) {
-                objs.push(portItems[i].json);
+            const pairedRefs = [];
+            for (const { portIdx, items: portItems } of wiredEntries) {
+              if (i < portItems.length) {
+                pairedRefs.push({ item: i, input: portIdx });
+                if (isPlainObject(portItems[i]?.json)) {
+                  objs.push(portItems[i].json);
+                }
               }
             }
-            resultItems.push({ json: mergeJsonObjects(objs, options.clashHandling, ctx.nodeId) });
+            resultItems.push({
+              json: mergeJsonObjects(objs, options.clashHandling, ctx.nodeId),
+              pairedItem: pairedRefs,
+            });
           }
         }
       } else if (combineBy === "combineAll") {
-        if (wiredPorts.length > 0 && !wiredPorts.some((p) => p.length === 0)) {
+        if (wiredEntries.length > 0 && !wiredEntries.some((e) => e.items.length === 0)) {
           let totalCombinations = 1;
-          for (const portItems of wiredPorts) {
+          for (const { items: portItems } of wiredEntries) {
             totalCombinations *= portItems.length;
             assertOutputCap(totalCombinations, ctx.nodeId);
           }
 
-          const safePortJsons = wiredPorts.map((portItems) =>
-            portItems.map((item) => cloneSafeJson(item?.json, ctx.nodeId))
+          const safePortEntries = wiredEntries.map(({ portIdx, items: portItems }) =>
+            portItems.map((item, itemIdx) => ({
+              obj: cloneSafeJson(item?.json, ctx.nodeId),
+              ref: { item: itemIdx, input: portIdx },
+            }))
           );
-          let combos = [[]];
-          for (const portJsons of safePortJsons) {
+          let combos = [{ objs: [], refs: [] }];
+          for (const entries of safePortEntries) {
             const next = [];
             for (const prefix of combos) {
-              for (const obj of portJsons) {
-                next.push([...prefix, obj]);
+              for (const entry of entries) {
+                next.push({
+                  objs: [...prefix.objs, entry.obj],
+                  refs: [...prefix.refs, entry.ref],
+                });
               }
             }
             combos = next;
           }
-          for (const objs of combos) {
+          for (const combo of combos) {
             resultItems.push({
-              json: mergePreSanitizedObjects(objs, options.clashHandling),
+              json: mergePreSanitizedObjects(combo.objs, options.clashHandling),
+              pairedItem: combo.refs,
             });
           }
         }
@@ -422,24 +448,34 @@ export const mergeNode = {
           });
 
         if (joinMode === "enrichInput2") {
-          for (const json2 of input2) {
+          for (let j = 0; j < input2.length; j += 1) {
+            const json2 = input2[j];
             let found = false;
-            for (const json1 of input1) {
+            for (let i = 0; i < input1.length; i += 1) {
+              const json1 = input1[i];
               if (isPairMatch(json1, json2)) {
                 found = true;
                 assertOutputCap(resultItems.length + 1, ctx.nodeId);
                 resultItems.push({
                   json: mergePreSanitizedObjects([json1, json2], options.clashHandling),
+                  pairedItem: [
+                    { item: i, input: 0 },
+                    { item: j, input: 1 },
+                  ],
                 });
               }
             }
             if (!found) {
               assertOutputCap(resultItems.length + 1, ctx.nodeId);
-              resultItems.push({ json: structuredClone(json2) });
+              resultItems.push({
+                json: structuredClone(json2),
+                pairedItem: { item: j, input: 1 },
+              });
             }
           }
         } else {
-          for (const json1 of input1) {
+          for (let i = 0; i < input1.length; i += 1) {
+            const json1 = input1[i];
             let found = false;
             for (let j = 0; j < input2.length; j += 1) {
               const json2 = input2[j];
@@ -450,6 +486,10 @@ export const mergeNode = {
                   assertOutputCap(resultItems.length + 1, ctx.nodeId);
                   resultItems.push({
                     json: mergePreSanitizedObjects([json1, json2], options.clashHandling),
+                    pairedItem: [
+                      { item: i, input: 0 },
+                      { item: j, input: 1 },
+                    ],
                   });
                 }
               }
@@ -459,7 +499,10 @@ export const mergeNode = {
               (joinMode === "enrichInput1" || joinMode === "keepEverything" || joinMode === "keepNonMatches")
             ) {
               assertOutputCap(resultItems.length + 1, ctx.nodeId);
-              resultItems.push({ json: structuredClone(json1) });
+              resultItems.push({
+                json: structuredClone(json1),
+                pairedItem: { item: i, input: 0 },
+              });
             }
           }
 
@@ -467,7 +510,10 @@ export const mergeNode = {
             for (let j = 0; j < input2.length; j += 1) {
               if (!matchedInput2Indices.has(j)) {
                 assertOutputCap(resultItems.length + 1, ctx.nodeId);
-                resultItems.push({ json: structuredClone(input2[j]) });
+                resultItems.push({
+                  json: structuredClone(input2[j]),
+                  pairedItem: { item: j, input: 1 },
+                });
               }
             }
           }

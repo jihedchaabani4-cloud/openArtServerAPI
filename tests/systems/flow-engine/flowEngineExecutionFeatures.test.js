@@ -1454,4 +1454,274 @@ describe("System 7: Flow Engine — P0 n8n-Aligned Execution & Expression Upgrad
       ]);
     });
   });
+
+  describe("7. True n8n pairedItem lineage & dynamic branch reconvergence (ADR-0024)", () => {
+    it("traces exact ancestor items via $node['id'].json across core.filter, core.sort, core.limit (lastItems), core.remove_duplicates, and core.split_out", async () => {
+      const { engine } = createTestFlowEngine({
+        extraNodes: [emitListNode],
+      });
+
+      // 1. Filter drops index 0 -> Sort reverses remaining -> $node['src'].json MUST match exact ancestor (never raw index 0!)
+      const filterSortRes = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "src",
+              type: "test.emit_list",
+              typeVersion: 1,
+              params: {
+                items: [
+                  { id: 1, score: 10, secret: "alpha" },
+                  { id: 2, score: 50, secret: "beta" },
+                  { id: 3, score: 90, secret: "gamma" },
+                ],
+              },
+            },
+            {
+              id: "flt",
+              type: "core.filter",
+              typeVersion: 1,
+              params: {
+                conditions: [{ leftValue: "{{ $json.score }}", operator: "gt", rightValue: 20 }],
+              },
+            },
+            {
+              id: "srt",
+              type: "core.sort",
+              typeVersion: 1,
+              params: {
+                type: "simple",
+                sortFields: [{ fieldName: "score", order: "descending" }],
+              },
+            },
+            {
+              id: "strip",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                assignments: [{ name: "onlyId", value: "{{ $json.id }}" }],
+                includeOtherFields: false,
+              },
+            },
+            {
+              id: "lookup",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                assignments: [
+                  { name: "id", value: "{{ $json.onlyId }}" },
+                  { name: "originSecret", value: '{{ $node["src"].json.secret }}' },
+                ],
+                includeOtherFields: false,
+              },
+            },
+          ],
+          connections: {
+            src: { main: [[{ node: "flt", type: "main", index: 0 }]] },
+            flt: { main: [[{ node: "srt", type: "main", index: 0 }]] },
+            srt: { main: [[{ node: "strip", type: "main", index: 0 }]] },
+            strip: { main: [[{ node: "lookup", type: "main", index: 0 }]] },
+          },
+        },
+      });
+      assert.equal(filterSortRes.status, "completed");
+      assert.deepEqual(filterSortRes.finalOutput.lookup, [
+        { id: 3, originSecret: "gamma" },
+        { id: 2, originSecret: "beta" },
+      ]);
+
+      // 2. Split Out expands 2 parents into 3 child items -> $node['src'].json maps each child back to its exact parent
+      const splitRes = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "src",
+              type: "test.emit_list",
+              typeVersion: 1,
+              params: {
+                items: [
+                  { owner: "Ali", tags: ["t1", "t2"] },
+                  { owner: "Sara", tags: ["t3"] },
+                ],
+              },
+            },
+            {
+              id: "sp",
+              type: "core.split_out",
+              typeVersion: 1,
+              params: { fieldToSplitOut: "tags", include: "noOtherFields" },
+            },
+            {
+              id: "enrich",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                assignments: [
+                  { name: "tag", value: "{{ $json.tags }}" },
+                  { name: "owner", value: '{{ $node["src"].json.owner }}' },
+                ],
+                includeOtherFields: false,
+              },
+            },
+          ],
+          connections: {
+            src: { main: [[{ node: "sp", type: "main", index: 0 }]] },
+            sp: { main: [[{ node: "enrich", type: "main", index: 0 }]] },
+          },
+        },
+      });
+      assert.equal(splitRes.status, "completed");
+      assert.deepEqual(splitRes.finalOutput.enrich, [
+        { tag: "t1", owner: "Ali" },
+        { tag: "t2", owner: "Ali" },
+        { tag: "t3", owner: "Sara" },
+      ]);
+
+      // 3. Limit (lastItems) + Remove Duplicates preserve exact ancestor lineage
+      const limitDedupRes = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "src",
+              type: "test.emit_list",
+              typeVersion: 1,
+              params: {
+                items: [
+                  { key: "dup", tag: "first-dup" },
+                  { key: "dup", tag: "second-dup" },
+                  { key: "keep1", tag: "origin-k1" },
+                  { key: "keep2", tag: "origin-k2" },
+                ],
+              },
+            },
+            {
+              id: "dedup",
+              type: "core.remove_duplicates",
+              typeVersion: 1,
+              params: { compare: "selectedFields", fieldsToCompare: ["key"] },
+            },
+            {
+              id: "lim",
+              type: "core.limit",
+              typeVersion: 1,
+              params: { maxItems: 2, keep: "lastItems" },
+            },
+            {
+              id: "strip",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                assignments: [{ name: "k", value: "{{ $json.key }}" }],
+                includeOtherFields: false,
+              },
+            },
+            {
+              id: "out",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                assignments: [
+                  { name: "k", value: "{{ $json.k }}" },
+                  { name: "originTag", value: '{{ $node["src"].json.tag }}' },
+                ],
+                includeOtherFields: false,
+              },
+            },
+          ],
+          connections: {
+            src: { main: [[{ node: "dedup", type: "main", index: 0 }]] },
+            dedup: { main: [[{ node: "lim", type: "main", index: 0 }]] },
+            lim: { main: [[{ node: "strip", type: "main", index: 0 }]] },
+            strip: { main: [[{ node: "out", type: "main", index: 0 }]] },
+          },
+        },
+      });
+      assert.equal(limitDedupRes.status, "completed");
+      assert.deepEqual(limitDedupRes.finalOutput.out, [
+        { k: "keep1", originTag: "origin-k1" },
+        { k: "keep2", originTag: "origin-k2" },
+      ]);
+    });
+
+    it("traces pairedItem across core.merge combineByFields back to BOTH upstream branches", async () => {
+      const { engine } = createTestFlowEngine({
+        extraNodes: [emitListNode],
+      });
+
+      const res = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: "users",
+              type: "test.emit_list",
+              typeVersion: 1,
+              params: {
+                items: [
+                  { uid: 1, name: "Nadia", secretU: "u-secret-1" },
+                  { uid: 2, name: "Omar", secretU: "u-secret-2" },
+                ],
+              },
+            },
+            {
+              id: "orders",
+              type: "test.emit_list",
+              typeVersion: 1,
+              params: {
+                items: [
+                  { uid: 2, total: 99, secretO: "o-secret-2" },
+                  { uid: 1, total: 42, secretO: "o-secret-1" },
+                ],
+              },
+            },
+            {
+              id: "join",
+              type: "core.merge",
+              typeVersion: 1,
+              params: {
+                mode: "combine",
+                combineBy: "combineByFields",
+                mergeByFields: [{ field1: "uid", field2: "uid" }],
+                joinMode: "keepMatches",
+              },
+            },
+            {
+              id: "project",
+              type: "core.set",
+              typeVersion: 1,
+              params: {
+                mode: "manual",
+                assignments: [
+                  { name: "name", value: "{{ $json.name }}" },
+                  { name: "total", value: "{{ $json.total }}" },
+                  { name: "fromUsers", value: '{{ $node["users"].json.secretU }}' },
+                  { name: "fromOrders", value: '{{ $node["orders"].json.secretO }}' },
+                ],
+                includeOtherFields: false,
+              },
+            },
+          ],
+          connections: {
+            users: { main: [[{ node: "join", type: "main", index: 0 }]] },
+            orders: { main: [[{ node: "join", type: "main", index: 1 }]] },
+            join: { main: [[{ node: "project", type: "main", index: 0 }]] },
+          },
+        },
+      });
+
+      assert.equal(res.status, "completed");
+      assert.deepEqual(res.finalOutput.project, [
+        { name: "Nadia", total: 42, fromUsers: "u-secret-1", fromOrders: "o-secret-1" },
+        { name: "Omar", total: 99, fromUsers: "u-secret-2", fromOrders: "o-secret-2" },
+      ]);
+    });
+  });
 });

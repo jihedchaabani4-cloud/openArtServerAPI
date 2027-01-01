@@ -393,11 +393,29 @@ describe("System 7: Flow Engine — core.merge@1 Multi-Input Merge Base Node", (
     });
   });
 
-  describe("4. Security, validation, and V1 fan-in invariant preservation", () => {
-    it("still rejects fan-in on single-input nodes, detects cycles through core.merge, and blocks prototype paths", async () => {
+  describe("4. Security, validation, and n8n fan-in / cycle invariants", () => {
+    it("supports n8n-native fan-in on single-input nodes, rejects inputPort > 0 on single-input nodes, detects cycles through core.merge, and blocks prototype paths", async () => {
       const { engine } = createTestFlowEngine();
 
-      // Single-input node (core.text) MUST still reject fan-in
+      // Single-input node (core.text) now supports n8n-native fan-in on input port 0 (runs once per active incoming branch)
+      const fanInRes = await engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "a", type: "core.text", typeVersion: 1, params: { text: "1" } },
+            { id: "b", type: "core.text", typeVersion: 1, params: { text: "2" } },
+            { id: "c", type: "core.text", typeVersion: 1, params: { text: "from:{{ $json.text }}" } },
+          ],
+          connections: {
+            a: { main: [[{ node: "c", type: "main", index: 0 }]] },
+            b: { main: [[{ node: "c", type: "main", index: 0 }]] },
+          },
+        },
+      });
+      assert.equal(fanInRes.status, "completed");
+      assert.deepEqual(fanInRes.finalOutput.c, [{ text: "from:1" }, { text: "from:2" }]);
+
+      // Single-input node MUST still reject invalid inputPort > 0
       await assert.rejects(
         () =>
           engine.validateFlow({
@@ -405,16 +423,14 @@ describe("System 7: Flow Engine — core.merge@1 Multi-Input Merge Base Node", (
               schemaVersion: 1,
               nodes: [
                 { id: "a", type: "core.text", typeVersion: 1, params: { text: "1" } },
-                { id: "b", type: "core.text", typeVersion: 1, params: { text: "2" } },
                 { id: "c", type: "core.text", typeVersion: 1, params: { text: "3" } },
               ],
               connections: {
-                a: { main: [[{ node: "c", type: "main", index: 0 }]] },
-                b: { main: [[{ node: "c", type: "main", index: 0 }]] },
+                a: { main: [[{ node: "c", type: "main", index: 1 }]] },
               },
             },
           }),
-        (err) => err instanceof FlowValidationError && err.code === "FAN_IN_UNSUPPORTED"
+        (err) => err instanceof FlowValidationError && err.code === "FLOW_INVALID_INPUT_PORT"
       );
 
       // Cycle involving core.merge MUST still be rejected with CYCLE_DETECTED

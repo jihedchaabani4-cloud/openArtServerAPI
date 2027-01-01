@@ -127,10 +127,21 @@ export function createInMemoryFlowQueue() {
 export function createInMemoryActiveRunsStore({ clock = createFakeClock() } = {}) {
   const live = new Map();
   const idem = new Map();
+  const cancels = new Map();
   let failReads = false;
   let failWrites = false;
 
   const isExpired = (entry) => entry.expiresAtMs != null && clock.now() >= entry.expiresAtMs;
+
+  function pruneCancel(runId) {
+    const entry = cancels.get(runId);
+    if (!entry) return null;
+    if (isExpired(entry)) {
+      cancels.delete(runId);
+      return null;
+    }
+    return entry;
+  }
 
   function pruneLive(runId) {
     const entry = live.get(runId);
@@ -215,6 +226,23 @@ export function createInMemoryActiveRunsStore({ clock = createFakeClock() } = {}
       idem.delete(`${userId}:${key}`);
     },
 
+    async requestCancel(runId, ttlSeconds = 3600) {
+      if (failWrites) throw new Error("Simulated Redis cancel write failure");
+      cancels.set(runId, {
+        expiresAtMs: ttlSeconds > 0 ? clock.now() + ttlSeconds * 1000 : null,
+      });
+    },
+
+    async isCancelRequested(runId) {
+      if (failReads) throw new Error("Simulated Redis cancel read failure");
+      return Boolean(pruneCancel(runId));
+    },
+
+    async clearCancel(runId) {
+      if (failWrites) throw new Error("Simulated Redis cancel delete failure");
+      cancels.delete(runId);
+    },
+
     hasLiveStatus(runId) {
       return Boolean(pruneLive(runId));
     },
@@ -267,6 +295,12 @@ export function createInMemoryFlowRunRepository({ clock = createFakeClock() } = 
   let failAllWrites = false;
   let failReads = false;
   let readCount = 0;
+  const opCounts = {
+    insertRun: 0,
+    markRunning: 0,
+    updateNodeSummary: 0,
+    finalizeRun: 0,
+  };
   const opFaults = new Map();
 
   function checkOpFault(op) {
@@ -319,6 +353,7 @@ export function createInMemoryFlowRunRepository({ clock = createFakeClock() } = 
       startedAt = null,
       createdAt,
     }) {
+      opCounts.insertRun += 1;
       checkWriteFault("insertRun");
       if (clientIdempotencyKey != null) {
         for (const existing of rows.values()) {
@@ -351,6 +386,7 @@ export function createInMemoryFlowRunRepository({ clock = createFakeClock() } = 
     },
 
     async markRunning({ runId, userId, flowId = null, startedAt, clientIdempotencyKey = null }) {
+      opCounts.markRunning += 1;
       checkWriteFault("markRunning");
       const ts = startedAt || new Date(clock.now()).toISOString();
       const existing = rows.get(runId);
@@ -380,6 +416,7 @@ export function createInMemoryFlowRunRepository({ clock = createFakeClock() } = 
     },
 
     async updateNodeSummary({ runId, nodeId, summary }) {
+      opCounts.updateNodeSummary += 1;
       checkWriteFault("updateNodeSummary");
       const existing = rows.get(runId);
       if (!existing) return;
@@ -394,17 +431,22 @@ export function createInMemoryFlowRunRepository({ clock = createFakeClock() } = 
       runId,
       status,
       finalOutput = null,
+      nodeSummaries = undefined,
       totalCostCredits = 0,
       errorSummary = null,
       finishedAt,
       clearIdempotencyKey = false,
     }) {
+      opCounts.finalizeRun += 1;
       checkWriteFault("finalizeRun");
       const existing = rows.get(runId);
       if (!existing || (existing.status !== "pending" && existing.status !== "running")) return null;
       const ts = finishedAt || new Date(clock.now()).toISOString();
       existing.status = status;
       existing.final_output = clone(finalOutput);
+      if (nodeSummaries !== undefined) {
+        existing.node_summaries = clone(nodeSummaries);
+      }
       existing.total_cost_credits = Number(totalCostCredits || 0);
       existing.error_summary = clone(errorSummary);
       existing.finished_at = ts;
@@ -521,6 +563,17 @@ export function createInMemoryFlowRunRepository({ clock = createFakeClock() } = 
 
     resetReadCount() {
       readCount = 0;
+    },
+
+    getOpCounts() {
+      return { ...opCounts };
+    },
+
+    resetOpCounts() {
+      opCounts.insertRun = 0;
+      opCounts.markRunning = 0;
+      opCounts.updateNodeSummary = 0;
+      opCounts.finalizeRun = 0;
     },
 
     setFailNextWrite(err) {

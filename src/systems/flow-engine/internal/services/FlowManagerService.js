@@ -56,7 +56,7 @@ function normalizeLiveToView(live) {
     currentNode: live.currentNode ?? null,
     totalCostCredits: 0,
     finalOutput: null,
-    nodeSummaries: {},
+    nodeSummaries: live.nodeSummaries && typeof live.nodeSummaries === "object" ? live.nodeSummaries : {},
     errorSummary: live.errorSummary ?? null,
     startedAt: live.startedAt ?? null,
     finishedAt: live.finishedAt ?? null,
@@ -79,6 +79,7 @@ export class FlowManagerService {
     models = null,
     workspace = null,
     flowLoader = null,
+    onCancelRun = null,
     clock = { now: () => Date.now() },
   }) {
     this._registry = registry;
@@ -88,6 +89,7 @@ export class FlowManagerService {
     this._models = models;
     this._workspace = workspace;
     this._flowLoader = flowLoader ?? null;
+    this._onCancelRun = typeof onCancelRun === "function" ? onCancelRun : null;
     this._clock = clock;
   }
 
@@ -800,10 +802,13 @@ export class FlowManagerService {
             return historical;
           }
           // DB row is still non-terminal because finishRun failed; degrade to Redis terminal status
-          // while preserving any persisted nodeSummaries from earlier nodes.
+          // while preserving any sanitized nodeSummaries from DB or Redis fallback.
+          const liveView = normalizeLiveToView(live);
+          const dbSummaries = historical.nodeSummaries ?? {};
           return {
-            ...normalizeLiveToView(live),
-            nodeSummaries: historical.nodeSummaries ?? {},
+            ...liveView,
+            nodeSummaries:
+              Object.keys(dbSummaries).length > 0 ? dbSummaries : liveView.nodeSummaries,
           };
         } catch (err) {
           if (err instanceof FlowNotFoundError) {
@@ -817,6 +822,94 @@ export class FlowManagerService {
     }
 
     return this._history.getRun({ userId, runId });
+  }
+
+  async cancelRun({ userId, runId } = {}) {
+    if (typeof userId !== "string" || !userId.trim()) {
+      throw new FlowValidationError("userId must be a non-empty string", { code: "FLOW_INVALID_USER_ID" });
+    }
+    if (typeof runId !== "string" || !runId.trim()) {
+      throw new FlowValidationError("runId must be a non-empty string", { code: "FLOW_INVALID_RUN_ID" });
+    }
+    if (!this._activeRuns) {
+      throw new FlowInfrastructureError("Flow activeRuns store port is not configured", {
+        code: "FLOW_ACTIVE_RUNS_PORT_UNAVAILABLE",
+        kind: "permanent",
+        statusCode: 500,
+      });
+    }
+
+    const normalizedUserId = userId.trim();
+    const normalizedRunId = runId.trim();
+    let currentStatus = null;
+    let live = null;
+
+    try {
+      live = await this._activeRuns.getLiveStatus(normalizedRunId);
+    } catch (err) {
+      logger.warn({ runId: normalizedRunId, userId: normalizedUserId, err }, "FLOW_CANCEL_LIVE_READ_FAILED");
+    }
+
+    if (live) {
+      if (live.userId !== normalizedUserId) {
+        throw new FlowNotFoundError(`Flow run "${normalizedRunId}" not found`, {
+          context: { runId: normalizedRunId },
+        });
+      }
+      if (live.status === "completed" || live.status === "failed") {
+        return {
+          runId: normalizedRunId,
+          status: live.status,
+          cancelled: false,
+          alreadyTerminal: true,
+        };
+      }
+      currentStatus = live.status;
+    } else {
+      const historical = await this._history.getRun({
+        userId: normalizedUserId,
+        runId: normalizedRunId,
+      });
+      if (historical.isTerminal === true) {
+        return {
+          runId: normalizedRunId,
+          status: historical.status,
+          cancelled: false,
+          alreadyTerminal: true,
+        };
+      }
+      currentStatus = historical.status;
+    }
+
+    if (typeof this._activeRuns.requestCancel === "function") {
+      try {
+        await this._activeRuns.requestCancel(normalizedRunId, LIVE_STATUS_TTL_SECONDS);
+      } catch (err) {
+        logger.error({ runId: normalizedRunId, userId: normalizedUserId, err }, "FLOW_CANCEL_WRITE_FAILED");
+        throw new FlowInfrastructureError("Failed to record flow run cancellation request", {
+          code: "FLOW_CANCEL_WRITE_FAILED",
+          kind: "transient",
+          statusCode: 503,
+          cause: err,
+        });
+      }
+    }
+
+    if (this._onCancelRun) {
+      try {
+        this._onCancelRun(normalizedRunId);
+      } catch (err) {
+        logger.warn({ runId: normalizedRunId, userId: normalizedUserId, err }, "FLOW_LOCAL_ABORT_FAILED");
+      }
+    }
+
+    logger.info({ runId: normalizedRunId, userId: normalizedUserId, status: currentStatus }, "FLOW_RUN_CANCEL_REQUESTED");
+    return {
+      runId: normalizedRunId,
+      status: currentStatus,
+      cancelled: true,
+      alreadyTerminal: false,
+    };
   }
 
   async getRun(args = {}) {

@@ -87,8 +87,8 @@ _Avoid_: Deleted billing, active credit hold
 ## Flow Engine Domain Language
 
 **Flow Engine**:
-The isolated, transport-agnostic Business System (`flow-engine`) that executes declarative node graphs through pure tool contracts, independently of HTTP layers, frontends, user quotas, or legacy `workflow-engine`.
-_Avoid_: Legacy workflow-engine, job runner, HTTP workflow service
+The isolated, transport-agnostic Business System (`flow-engine`) built as a full general-purpose `n8n`-grade workflow automation engine at its core, extended with composable AI generation and Workspace Base Nodes and declarative Platform Flows on top — executing independently of HTTP layers, frontends, user quotas, or legacy `workflow-engine`.
+_Avoid_: Legacy workflow-engine, AI-only pipeline runner, job runner, HTTP workflow service
 
 **Flow**:
 A user- or system-authored declarative execution graph of typed nodes, directional connections, and run settings without workflow versioning.

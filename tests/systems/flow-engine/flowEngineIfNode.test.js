@@ -55,7 +55,7 @@ describe("System 7: Flow Engine — core.if@1 Conditional Branching Base Node", 
   });
 
   describe("2. Real multi-step branch routing, pass-through $json, and cascading skip", () => {
-    it("routes media.image -> core.if -> (true: upscale -> save_hd | false: save_direct), passing $json unchanged and skipping inactive branch completely", async () => {
+    it("routes models.run -> core.if -> (true: upscale -> save_hd | false: save_direct), passing $json unchanged and skipping inactive branch completely", async () => {
       const makeHarness = () => {
         const modelCalls = [];
         const workspace = createFakeWorkspacePort();
@@ -85,9 +85,9 @@ describe("System 7: Flow Engine — core.if@1 Conditional Branching Base Node", 
         nodes: [
           {
             id: "n_img",
-            type: "media.image",
+            type: "models.run",
             typeVersion: 1,
-            params: { model: "z_image_turbo", prompt: "Carthage harbor at sunrise" },
+            params: { model: "z_image_turbo", config: { prompt: "Carthage harbor at sunrise" } },
           },
           {
             id: "n_if",
@@ -97,34 +97,33 @@ describe("System 7: Flow Engine — core.if@1 Conditional Branching Base Node", 
               combinator: "and",
               conditions: [
                 { leftValue: "{{ $trigger.hdUpscale }}", operator: "equals", rightValue: true },
-                { leftValue: "{{ $json.url }}", operator: "exists" },
+                { leftValue: "{{ $json.result }}", operator: "exists" },
               ],
             },
           },
           {
             id: "n_upscale",
-            type: "media.upscale",
+            type: "models.run",
             typeVersion: 1,
             params: {
               model: "magnific_precision_upscaler_v2",
-              // Reads $json.url passed through core.if unchanged!
-              media: "{{ $json.url }}",
-              config: { scale_factor: 4 },
+              // Reads $json.result passed through core.if unchanged!
+              config: { input_image: "{{ $json.result }}", scale_factor: 4 },
             },
           },
           {
             id: "n_save_hd",
             type: "workspace.save_media",
             typeVersion: 1,
-            params: { url: "{{ $json.url }}", projectId: "{{ $trigger.projectId }}" },
+            params: { url: "{{ $json.result }}", projectId: "{{ $trigger.projectId }}" },
           },
           {
             id: "n_save_direct",
             type: "workspace.save_media",
             typeVersion: 1,
             params: {
-              // Also reads $json.url passed through core.if unchanged!
-              url: "{{ $json.url }}",
+              // Also reads $json.result passed through core.if unchanged!
+              url: "{{ $json.result }}",
               projectId: "{{ $trigger.projectId }}",
             },
           },

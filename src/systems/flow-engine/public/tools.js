@@ -91,6 +91,7 @@ export function createFlowEngineSystem(config = {}) {
       : resolvedFlowStore
         ? (args) => flowStoreService.loadFlowForExecution(args)
         : null;
+  let worker = null;
   const manager = new FlowManagerService({
     registry,
     queue: resolvedQueue,
@@ -99,6 +100,7 @@ export function createFlowEngineSystem(config = {}) {
     models,
     workspace,
     flowLoader: resolvedFlowLoader,
+    onCancelRun: (runId) => worker?.abortRun?.(runId),
     clock,
   });
   const sweeper = new StuckRunSweeperService({
@@ -106,7 +108,7 @@ export function createFlowEngineSystem(config = {}) {
     activeRuns: resolvedActiveRuns,
     clock,
   });
-  const worker = createFlowWorkerController({
+  worker = createFlowWorkerController({
     queue: resolvedQueue,
     activeRuns: resolvedActiveRuns,
     runHistoryService,
@@ -122,6 +124,7 @@ export function createFlowEngineSystem(config = {}) {
     addJob: (args) => manager.addJob(args),
     consumeJobs: (handlerOrOpts, maybeOpts) => worker.consumeJobs(handlerOrOpts, maybeOpts),
     getStatus: (args) => manager.getStatus(args),
+    cancelRun: (args) => manager.cancelRun(args),
     getRun: (args) => manager.getRun(args),
     listRuns: (args) => manager.listRuns(args),
     deleteOldRuns: (args) => manager.deleteOldRuns(args),
@@ -161,6 +164,10 @@ export async function consumeJobs(handlerOrOpts, maybeOpts) {
 
 export async function getStatus(args) {
   return requireDefaultSystem().getStatus(args);
+}
+
+export async function cancelRun(args) {
+  return requireDefaultSystem().cancelRun(args);
 }
 
 export async function getRun(args) {

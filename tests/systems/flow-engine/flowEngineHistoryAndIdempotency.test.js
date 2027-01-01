@@ -1400,6 +1400,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
       // Part B: Verify production RedisActiveRunsAdapter uses a single atomic Lua EVAL (no separate exists/hset)
       // and is a strict no-op when the key is missing/expired (zero TTL-less zombie resurrection).
       const hashes = new Map();
+      const strings = new Map();
       const ttls = new Map();
       const evalCalls = [];
       let nonAtomicExistsCalls = 0;
@@ -1412,6 +1413,8 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
       const origHgetall = redisConnection.hgetall;
       const origDel = redisConnection.del;
       const origEval = redisConnection.eval;
+      const origGet = redisConnection.get;
+      const origSet = redisConnection.set;
 
       redisConnection.multi = () => {
         const ops = [];
@@ -1449,8 +1452,14 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         return 1;
       };
       redisConnection.hgetall = async (key) => (hashes.has(key) ? { ...hashes.get(key) } : {});
+      redisConnection.get = async (key) => (strings.has(key) ? strings.get(key) : null);
+      redisConnection.set = async (key, value) => {
+        strings.set(key, String(value));
+        return "OK";
+      };
       redisConnection.del = async (key) => {
         hashes.delete(key);
+        strings.delete(key);
         ttls.delete(key);
         return 1;
       };
@@ -1550,6 +1559,215 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         redisConnection.hgetall = origHgetall;
         redisConnection.del = origDel;
         redisConnection.eval = origEval;
+        redisConnection.get = origGet;
+        redisConnection.set = origSet;
+      }
+    });
+  });
+
+  describe("Slice 6 — Single-flush DB persistence & cooperative cancelRun (ADR-0024)", () => {
+    it("flushes all nodeSummaries in ONE atomic finalizeRun DB write (zero per-node updateNodeSummary round-trips) for both completed and failed runs", async () => {
+      const { engine, queue, history } = createTestFlowEngine();
+      const worker = await engine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: false });
+
+      try {
+        const chainFlow = {
+          schemaVersion: 1,
+          nodes: [
+            { id: "n1", type: "core.text", typeVersion: 1, params: { text: "a" } },
+            { id: "n2", type: "core.text", typeVersion: 1, params: { text: "{{ $json.text }}-b" } },
+            { id: "n3", type: "core.text", typeVersion: 1, params: { text: "{{ $json.text }}-c" } },
+            {
+              id: "n4",
+              type: "core.if",
+              typeVersion: 1,
+              params: { conditions: [{ leftValue: "{{ $json.text }}", operator: "equals", rightValue: "a-b-c" }] },
+            },
+            { id: "n_true", type: "core.text", typeVersion: 1, params: { text: "done" } },
+            { id: "n_false", type: "core.text", typeVersion: 1, params: { text: "never" } },
+          ],
+          connections: {
+            n1: { main: [[{ node: "n2", type: "main", index: 0 }]] },
+            n2: { main: [[{ node: "n3", type: "main", index: 0 }]] },
+            n3: { main: [[{ node: "n4", type: "main", index: 0 }]] },
+            n4: {
+              main: [
+                [{ node: "n_true", type: "main", index: 0 }],
+                [{ node: "n_false", type: "main", index: 0 }],
+              ],
+            },
+          },
+        };
+
+        history.resetOpCounts();
+        const okAccepted = await engine.addJob({ userId: "u-flush", flow: chainFlow });
+        await queue.drain();
+
+        const okOps = history.getOpCounts();
+        assert.equal(okOps.insertRun, 1);
+        assert.equal(okOps.markRunning, 1);
+        assert.equal(okOps.updateNodeSummary, 0, "Zero per-node DB writes during execution");
+        assert.equal(okOps.finalizeRun, 1, "Single atomic finalizeRun write flushes all nodeSummaries");
+
+        const okRun = await engine.getRun({ userId: "u-flush", runId: okAccepted.runId });
+        assert.equal(okRun.status, "completed");
+        assert.equal(okRun.nodeSummaries.n1.status, "completed");
+        assert.equal(okRun.nodeSummaries.n_true.status, "completed");
+        assert.equal(okRun.nodeSummaries.n_false.status, "skipped");
+
+        // Also verify failed run with remaining skipped nodes performs 0 per-node DB writes
+        history.resetOpCounts();
+        const failAccepted = await engine.addJob({
+          userId: "u-flush",
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              { id: "n1", type: "core.text", typeVersion: 1, params: { text: "{{ $trigger.missingRequired }}" } },
+              { id: "n2", type: "core.text", typeVersion: 1, params: { text: "after" } },
+              { id: "n3", type: "core.text", typeVersion: 1, params: { text: "after2" } },
+            ],
+            connections: {
+              n1: { main: [[{ node: "n2", type: "main", index: 0 }]] },
+              n2: { main: [[{ node: "n3", type: "main", index: 0 }]] },
+            },
+          },
+        });
+        await queue.drain();
+
+        const failOps = history.getOpCounts();
+        assert.equal(failOps.updateNodeSummary, 0, "Zero per-node DB writes on failed/skipped nodes");
+        assert.equal(failOps.finalizeRun, 1);
+        const failRun = await engine.getRun({ userId: "u-flush", runId: failAccepted.runId });
+        assert.equal(failRun.status, "failed");
+        assert.equal(failRun.nodeSummaries.n1.status, "failed");
+        assert.equal(failRun.nodeSummaries.n2.status, "skipped");
+        assert.equal(failRun.nodeSummaries.n3.status, "skipped");
+      } finally {
+        await worker.stop();
+      }
+    });
+
+    it("supports cancelRun for pending queued jobs, in-flight running jobs, terminal idempotency, and cross-user isolation", async () => {
+      let releaseBlocked;
+      let markBlockedEntered;
+      let signalWasAborted = false;
+      const blockedEntered = new Promise((r) => {
+        markBlockedEntered = r;
+      });
+      const executedNodes = [];
+
+      const { engine, queue } = createTestFlowEngine({
+        extraNodes: [
+          {
+            description: {
+              name: "test.cancellable_wait",
+              version: 1,
+              visibility: "public",
+              layer: "base",
+              displayName: "Cancellable Wait",
+              category: "core",
+              summary: "Waits until aborted or released.",
+              capabilities: [],
+              inputs: [],
+              outputs: [{ key: "main", type: "main", displayName: "Out" }],
+              properties: [],
+            },
+            paramsSchema: { safeParse: (v) => ({ success: true, data: v || {} }) },
+            async execute(ctx) {
+              executedNodes.push(ctx.nodeId);
+              markBlockedEntered();
+              return new Promise((resolve, reject) => {
+                if (ctx.signal?.aborted) {
+                  signalWasAborted = true;
+                  reject(ctx.signal.reason);
+                  return;
+                }
+                const onAbort = () => {
+                  signalWasAborted = true;
+                  reject(ctx.signal.reason);
+                };
+                ctx.signal?.addEventListener("abort", onAbort, { once: true });
+                releaseBlocked = () => {
+                  ctx.signal?.removeEventListener("abort", onAbort);
+                  resolve({ kind: "output", outputs: [[{ json: { done: true } }]] });
+                };
+              });
+            },
+          },
+        ],
+      });
+
+      const worker = await engine.consumeJobs({ sweepIntervalMs: 0, runInitialSweep: false });
+      try {
+        // 1. Cancel a PENDING queued job before worker drains it -> zero nodes execute
+        const pendingJob = await engine.addJob({
+          userId: "u-cancel",
+          flow: makeTextFlow("should-never-run", "n_pending"),
+        });
+
+        // Cross-user cancel MUST fail closed with FlowNotFoundError
+        await assert.rejects(
+          () => engine.cancelRun({ userId: "u-attacker", runId: pendingJob.runId }),
+          (err) => err instanceof FlowNotFoundError
+        );
+
+        const cancelPendingRes = await engine.cancelRun({ userId: "u-cancel", runId: pendingJob.runId });
+        assert.deepEqual(cancelPendingRes, {
+          runId: pendingJob.runId,
+          status: "pending",
+          cancelled: true,
+          alreadyTerminal: false,
+        });
+
+        await queue.drain();
+        const pendingView = await engine.getRun({ userId: "u-cancel", runId: pendingJob.runId });
+        assert.equal(pendingView.status, "failed");
+        assert.equal(pendingView.errorSummary.code, "FLOW_STOP_REQUESTED");
+        assert.equal(pendingView.nodeSummaries.n_pending.status, "failed");
+
+        // Re-cancelling a terminal run is idempotent
+        const repeatCancel = await engine.cancelRun({ userId: "u-cancel", runId: pendingJob.runId });
+        assert.deepEqual(repeatCancel, {
+          runId: pendingJob.runId,
+          status: "failed",
+          cancelled: false,
+          alreadyTerminal: true,
+        });
+
+        // 2. Cancel an IN-FLIGHT RUNNING job -> instant AbortSignal abort & skips downstream node
+        const runningJob = await engine.addJob({
+          userId: "u-cancel",
+          flow: {
+            schemaVersion: 1,
+            nodes: [
+              { id: "n_wait", type: "test.cancellable_wait", typeVersion: 1, params: {} },
+              { id: "n_after", type: "core.text", typeVersion: 1, params: { text: "after" } },
+            ],
+            connections: {
+              n_wait: { main: [[{ node: "n_after", type: "main", index: 0 }]] },
+            },
+          },
+        });
+
+        const drainPromise = queue.drain();
+        await blockedEntered;
+
+        const cancelRunningRes = await engine.cancelRun({ userId: "u-cancel", runId: runningJob.runId });
+        assert.equal(cancelRunningRes.cancelled, true);
+        assert.equal(cancelRunningRes.status, "running");
+
+        await drainPromise;
+        assert.equal(signalWasAborted, true, "In-process cancelRun must abort node AbortSignal immediately");
+        assert.deepEqual(executedNodes, ["n_wait"]);
+
+        const cancelledRun = await engine.getRun({ userId: "u-cancel", runId: runningJob.runId });
+        assert.equal(cancelledRun.status, "failed");
+        assert.equal(cancelledRun.errorSummary.code, "FLOW_STOP_REQUESTED");
+        assert.equal(cancelledRun.nodeSummaries.n_wait.status, "failed");
+        assert.equal(cancelledRun.nodeSummaries.n_after.status, "skipped");
+        if (releaseBlocked) releaseBlocked();
+      } finally {
+        await worker.stop();
       }
     });
   });

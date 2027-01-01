@@ -191,64 +191,93 @@ describe("System 7: Flow Engine — V1 DAG Validation, System Node Gate & Zero-E
       }
     });
 
-    it("rejects multi-input fan-in graphs (> 1 incoming main edge) with FAN_IN_UNSUPPORTED before touching ports", async () => {
-      const fanInFlows = [
-        {
-          name: "diamond fan-in",
-          flow: {
-            schemaVersion: 1,
-            nodes: [
-              { id: "root", type: "core.text", typeVersion: 1, params: { text: "r" } },
-              { id: "left", type: "core.text", typeVersion: 1, params: { text: "l" } },
-              { id: "right", type: "core.text", typeVersion: 1, params: { text: "ri" } },
-              { id: "merge", type: "core.text", typeVersion: 1, params: { text: "m" } },
-            ],
-            connections: {
-              root: { main: [[{ node: "left", type: "main", index: 0 }, { node: "right", type: "main", index: 0 }]] },
-              left: { main: [[{ node: "merge", type: "main", index: 0 }]] },
-              right: { main: [[{ node: "merge", type: "main", index: 0 }]] },
-            },
-          },
-        },
-        {
-          name: "two independent roots into one target",
-          flow: {
-            schemaVersion: 1,
-            nodes: [
-              { id: "r1", type: "core.text", typeVersion: 1, params: { text: "1" } },
-              { id: "r2", type: "core.text", typeVersion: 1, params: { text: "2" } },
-              { id: "sink", type: "core.text", typeVersion: 1, params: { text: "s" } },
-            ],
-            connections: {
-              r1: { main: [[{ node: "sink", type: "main", index: 0 }]] },
-              r2: { main: [[{ node: "sink", type: "main", index: 0 }]] },
-            },
-          },
-        },
-        {
-          name: "duplicate edge from same source to same target",
-          flow: {
-            schemaVersion: 1,
-            nodes: [
-              { id: "a", type: "core.text", typeVersion: 1, params: { text: "a" } },
-              { id: "b", type: "core.text", typeVersion: 1, params: { text: "b" } },
-            ],
-            connections: {
-              a: { main: [[{ node: "b", type: "main", index: 0 }, { node: "b", type: "main", index: 0 }]] },
-            },
-          },
-        },
-      ];
+    it("supports n8n-native fan-in (branch reconvergence & multi-branch runs) while still rejecting duplicate identical edges with FLOW_DUPLICATE_CONNECTION", async () => {
+      const harness = createTestFlowEngine();
 
-      for (const tc of fanInFlows) {
-        const harness = createTestFlowEngine();
-        await assert.rejects(
-          () => harness.engine.addJob({ userId: "u-fanin", flow: tc.flow }),
-          (err) => err instanceof FlowValidationError && err.code === "FAN_IN_UNSUPPORTED" && err.kind === "permanent",
-          `Expected FAN_IN_UNSUPPORTED for ${tc.name}`
-        );
-        assertPortsUntouched(harness);
-      }
+      // 1. Mutually exclusive core.if branches reconverging into a single-input node (zero Merge needed!)
+      const reconvergeFlow = {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: "check",
+            type: "core.if",
+            typeVersion: 1,
+            params: {
+              conditions: [{ leftValue: "{{ $trigger.mode }}", operator: "equals", rightValue: "fast" }],
+            },
+          },
+          { id: "fast_branch", type: "core.text", typeVersion: 1, params: { text: "FAST" } },
+          { id: "slow_branch", type: "core.text", typeVersion: 1, params: { text: "SLOW" } },
+          { id: "finish", type: "core.text", typeVersion: 1, params: { text: "DONE:{{ $json.text }}" } },
+        ],
+        connections: {
+          check: {
+            main: [
+              [{ node: "fast_branch", type: "main", index: 0 }],
+              [{ node: "slow_branch", type: "main", index: 0 }],
+            ],
+          },
+          fast_branch: { main: [[{ node: "finish", type: "main", index: 0 }]] },
+          slow_branch: { main: [[{ node: "finish", type: "main", index: 0 }]] },
+        },
+      };
+
+      const fastRun = await harness.engine.runFlow({ flow: reconvergeFlow, input: { mode: "fast" } });
+      assert.equal(fastRun.status, "completed");
+      assert.deepEqual(fastRun.finalOutput, { finish: { text: "DONE:FAST" } });
+      assert.equal(fastRun.nodeSummaries.fast_branch.status, "completed");
+      assert.equal(fastRun.nodeSummaries.slow_branch.status, "skipped");
+      assert.equal(fastRun.nodeSummaries.finish.status, "completed");
+
+      const slowRun = await harness.engine.runFlow({ flow: reconvergeFlow, input: { mode: "slow" } });
+      assert.equal(slowRun.status, "completed");
+      assert.deepEqual(slowRun.finalOutput, { finish: { text: "DONE:SLOW" } });
+      assert.equal(slowRun.nodeSummaries.fast_branch.status, "skipped");
+      assert.equal(slowRun.nodeSummaries.slow_branch.status, "completed");
+      assert.equal(slowRun.nodeSummaries.finish.status, "completed");
+
+      // 2. Diamond fan-in executes target once per active incoming branch (n8n multi-run semantics)
+      const diamondRes = await harness.engine.runFlow({
+        flow: {
+          schemaVersion: 1,
+          nodes: [
+            { id: "root", type: "core.text", typeVersion: 1, params: { text: "r" } },
+            { id: "left", type: "core.text", typeVersion: 1, params: { text: "L" } },
+            { id: "right", type: "core.text", typeVersion: 1, params: { text: "R" } },
+            { id: "join", type: "core.text", typeVersion: 1, params: { text: "got:{{ $json.text }}" } },
+          ],
+          connections: {
+            root: {
+              main: [[{ node: "left", type: "main", index: 0 }, { node: "right", type: "main", index: 0 }]],
+            },
+            left: { main: [[{ node: "join", type: "main", index: 0 }]] },
+            right: { main: [[{ node: "join", type: "main", index: 0 }]] },
+          },
+        },
+      });
+      assert.equal(diamondRes.status, "completed");
+      assert.deepEqual(diamondRes.finalOutput.join, [{ text: "got:L" }, { text: "got:R" }]);
+
+      // 3. Duplicate identical edge from same source/port to same target/port MUST still be rejected
+      const dupHarness = createTestFlowEngine();
+      await assert.rejects(
+        () =>
+          dupHarness.engine.addJob({
+            userId: "u-dup-edge",
+            flow: {
+              schemaVersion: 1,
+              nodes: [
+                { id: "a", type: "core.text", typeVersion: 1, params: { text: "a" } },
+                { id: "b", type: "core.text", typeVersion: 1, params: { text: "b" } },
+              ],
+              connections: {
+                a: { main: [[{ node: "b", type: "main", index: 0 }, { node: "b", type: "main", index: 0 }]] },
+              },
+            },
+          }),
+        (err) => err instanceof FlowValidationError && err.code === "FLOW_DUPLICATE_CONNECTION" && err.kind === "permanent"
+      );
+      assertPortsUntouched(dupHarness);
     });
 
     it("executes linear chains (even when declared out of topological order) and fan-out DAGs sequentially and collects all terminal leaves in finalOutput", async () => {

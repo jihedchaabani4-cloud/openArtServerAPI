@@ -521,13 +521,16 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
           },
           {
             id: "n_img",
-            type: "media.image",
+            type: "models.run",
             typeVersion: 1,
             params: {
               model: "seedream_5_5",
-              prompt: "{{ $json.prompt }}",
-              media: "{{ $json.images }}",
-              config: { aspect_ratio: "16:9", resolution: "2k" },
+              config: {
+                prompt: "{{ $json.prompt }}",
+                images: "{{ $json.images }}",
+                aspect_ratio: "16:9",
+                resolution: "2k",
+              },
             },
           },
           {
@@ -535,7 +538,7 @@ describe("System 7: Flow Engine — workspace.resolve_media@1 & core.prepare_pro
             type: "workspace.save_media",
             typeVersion: 1,
             params: {
-              url: "{{ $json.url }}",
+              url: "{{ $json.result }}",
               projectId: "{{ $trigger.projectId }}",
               folderId: "{{ $trigger.folderId }}",
               displayName: "Alice Scene",

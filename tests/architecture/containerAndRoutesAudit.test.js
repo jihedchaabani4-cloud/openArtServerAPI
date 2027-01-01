@@ -549,6 +549,7 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
     assert.equal(Object.isFrozen(container.flowEngine), true);
     assert.deepEqual(Object.keys(container.flowEngine).sort(), [
       "addJob",
+      "cancelRun",
       "consumeJobs",
       "deleteFlow",
       "deleteOldRuns",
@@ -576,28 +577,17 @@ describe("RC1.1-R4 — Route Table Completeness & Service Ownership Boundary Tes
       "ai.llm model property must dynamically hydrate LLM options from #models/tools"
     );
 
-    const imageNode = nodeTypes.find((n) => n.name === "media.image");
-    assert.ok(imageNode, "container.flowEngine must expose media.image via listNodeTypes()");
+    const modelSchemaNode = nodeTypes.find((n) => n.name === "models.schema");
+    assert.ok(modelSchemaNode, "container.flowEngine must expose models.schema via listNodeTypes()");
+    assert.equal(modelSchemaNode.visibility, "public");
+    assert.equal(modelSchemaNode.layer, "base");
     assert.deepEqual(
-      imageNode.properties.map((p) => p.key),
-      ["model", "prompt", "config", "media"]
+      modelSchemaNode.properties.map((p) => p.key),
+      ["model", "requireActive", "allowedDomains"]
     );
     assert.ok(
-      Array.isArray(imageNode.properties[0].options) && imageNode.properties[0].options.length >= 20,
-      "media.image model property must dynamically hydrate image model options from #models/tools"
-    );
-
-    const upscaleNode = nodeTypes.find((n) => n.name === "media.upscale");
-    assert.ok(upscaleNode, "container.flowEngine must expose media.upscale via listNodeTypes()");
-    assert.equal(upscaleNode.visibility, "public");
-    assert.equal(upscaleNode.layer, "base");
-    assert.deepEqual(
-      upscaleNode.properties.map((p) => p.key),
-      ["model", "media", "config"]
-    );
-    assert.ok(
-      Array.isArray(upscaleNode.properties[0].options) && upscaleNode.properties[0].options.length >= 9,
-      "media.upscale model property must dynamically hydrate active image & video upscale options from #models/tools"
+      Array.isArray(modelSchemaNode.properties[0].options) && modelSchemaNode.properties[0].options.length >= 100,
+      "models.schema model property must dynamically hydrate >= 100 active models from #models/tools"
     );
 
     const preparePromptNode = nodeTypes.find((n) => n.name === "core.prepare_prompt");

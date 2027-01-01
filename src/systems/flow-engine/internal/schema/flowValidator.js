@@ -5,7 +5,7 @@
  * - Zod v4 Flow Document v1 schema (`schemaVersion: 1`, `1..50` nodes, `timeoutSeconds` `1..1800`)
  * - Registered `(type, typeVersion)` lookup & fail-closed `System Node` gate (`allowSystemNodes === true`)
  * - Deterministic Kahn topological ordering (rejects cycles with `CYCLE_DETECTED`)
- * - Max 1 incoming `main` edge per node (rejects fan-in with `FAN_IN_UNSUPPORTED`)
+ * - n8n-native fan-in across all nodes (rejects duplicate identical edges with `FLOW_DUPLICATE_CONNECTION`)
  * - Static pre-enqueue expression AST validation (syntax, roots, prototype safety, limits,
  *   unknown node refs `UNKNOWN_NODE_REFERENCE`, forward/self refs `FORWARD_REFERENCE_FORBIDDEN`)
  */
@@ -180,23 +180,6 @@ export function computeTopologicalOrder(nodes, connections = {}, { registry = nu
         context: { cycleNodes },
       }
     );
-  }
-
-  for (const node of nodes) {
-    const incoming = originalInDegree.get(node.id);
-    if (incoming > 1) {
-      const def = registry?.get(node.type, node.typeVersion);
-      if (def?.allowMultipleInputs !== true) {
-        throw new FlowValidationError(
-          `Node "${node.id}" has ${incoming} incoming main edges; V1 supports at most 1 incoming main edge per node`,
-          {
-            code: "FAN_IN_UNSUPPORTED",
-            nodeId: node.id,
-            context: { incomingEdges: incoming },
-          }
-        );
-      }
-    }
   }
 
   if (duplicateEdges.length > 0) {

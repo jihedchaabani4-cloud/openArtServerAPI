@@ -219,6 +219,7 @@ export const sortNode = Object.freeze({
       idx,
       item: {
         json: item?.json !== undefined ? structuredClone(item.json) : {},
+        pairedItem: { item: idx },
       },
     }));
 

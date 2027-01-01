@@ -71,6 +71,12 @@ export const limitNode = Object.freeze({
     }
 
     const { maxItems, keep } = ctx.params;
+    const startOffset =
+      incoming.length <= maxItems
+        ? 0
+        : keep === "lastItems"
+          ? incoming.length - maxItems
+          : 0;
     const sliced =
       incoming.length <= maxItems
         ? incoming
@@ -78,8 +84,9 @@ export const limitNode = Object.freeze({
           ? incoming.slice(-maxItems)
           : incoming.slice(0, maxItems);
 
-    const out = sliced.map((item) => ({
+    const out = sliced.map((item, idx) => ({
       json: item?.json !== undefined ? structuredClone(item.json) : {},
+      pairedItem: { item: startOffset + idx },
     }));
 
     return { kind: "output", outputs: [out] };

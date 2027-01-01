@@ -276,9 +276,14 @@ export function createInMemoryActiveRunsStore({ clock = createFakeClock() } = {}
       return { claimed: true, existingRunId: null };
     },
 
-    async releaseIdempotency(userId, key) {
+    async releaseIdempotency(userId, key, expectedRunId = null) {
       if (failWrites) throw new Error("Simulated Redis idempotency release failure");
-      idem.delete(`${userId}:${key}`);
+      const composite = `${userId}:${key}`;
+      if (typeof expectedRunId === "string" && expectedRunId.length > 0) {
+        const existing = pruneIdem(composite);
+        if (!existing || existing.runId !== expectedRunId) return;
+      }
+      idem.delete(composite);
     },
 
     async requestCancel(runId, ttlSeconds = 86_400) {

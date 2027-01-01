@@ -26,7 +26,7 @@ import {
 const logger = createLogger("flow-engine");
 const LIVE_STATUS_TTL_SECONDS = 3600;
 const CANCEL_TTL_SECONDS = 86_400;
-const TERMINAL_FALLBACK_TTL_SECONDS = 3600;
+const TERMINAL_FALLBACK_TTL_SECONDS = 7200;
 const IDEMPOTENCY_TTL_SECONDS = 86_400;
 const MAX_IDEMPOTENCY_KEY_LENGTH = 255;
 
@@ -448,9 +448,9 @@ export class FlowManagerService {
     }
   }
 
-  async _releaseIdempotencyBestEffort(userId, idempotencyKey) {
+  async _releaseIdempotencyBestEffort(userId, idempotencyKey, expectedRunId = null) {
     try {
-      await this._activeRuns.releaseIdempotency(userId, idempotencyKey);
+      await this._activeRuns.releaseIdempotency(userId, idempotencyKey, expectedRunId);
     } catch (cleanupErr) {
       logger.warn({ userId, err: cleanupErr }, "FLOW_IDEMPOTENCY_COMPENSATION_RELEASE_FAILED");
     }
@@ -643,7 +643,7 @@ export class FlowManagerService {
       );
     } catch (err) {
       if (claimedIdempotency) {
-        await this._releaseIdempotencyBestEffort(normalizedUserId, normalizedIdempotencyKey);
+        await this._releaseIdempotencyBestEffort(normalizedUserId, normalizedIdempotencyKey, runId);
       }
       logger.error({ runId, userId: normalizedUserId, err }, "FLOW_LIVE_STATUS_WRITE_FAILED");
       throw new FlowInfrastructureError("Failed to write live flow run status", {
@@ -681,7 +681,7 @@ export class FlowManagerService {
       }
 
       if (claimedIdempotency) {
-        await this._releaseIdempotencyBestEffort(normalizedUserId, normalizedIdempotencyKey);
+        await this._releaseIdempotencyBestEffort(normalizedUserId, normalizedIdempotencyKey, runId);
       }
 
       throw new FlowInfrastructureError("Idempotency race conflict could not be resolved", {
@@ -706,7 +706,7 @@ export class FlowManagerService {
     } catch (err) {
       // Compensate immediately so retrying with the same idempotencyKey succeeds cleanly.
       if (claimedIdempotency) {
-        await this._releaseIdempotencyBestEffort(normalizedUserId, normalizedIdempotencyKey);
+        await this._releaseIdempotencyBestEffort(normalizedUserId, normalizedIdempotencyKey, runId);
       }
       await this._deleteLiveStatusBestEffort(runId, normalizedUserId);
 

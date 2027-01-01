@@ -44,6 +44,26 @@ export class StuckRunSweeperService {
     }
   }
 
+  async _reconcileFromLive(runId, live, finishedAt) {
+    try {
+      const reconcileRes = await this._runHistoryService.finishRun({
+        runId,
+        status: live.status,
+        finalOutput: null,
+        nodeSummaries: live.nodeSummaries ?? {},
+        totalCostCredits: 0,
+        errorSummary: live.errorSummary ?? null,
+        finishedAt: live.finishedAt ?? finishedAt,
+      });
+      await this._cleanupRedisRunKeys(runId);
+      if (reconcileRes?.persisted === true) {
+        logger.info({ runId, status: live.status }, "FLOW_STUCK_RUN_RECONCILED_FROM_LIVE");
+      }
+    } catch (err) {
+      logger.warn({ runId, err }, "FLOW_STUCK_RUN_RECONCILE_FAILED");
+    }
+  }
+
   async _sweepStuckRunning(nowMs, finishedAt) {
     const cutoffIso = new Date(nowMs - this._thresholdMs).toISOString();
     const baseErrorSummary = new FlowTimeoutError(
@@ -52,7 +72,6 @@ export class StuckRunSweeperService {
     ).toSummary();
 
     const sweptRunIds = [];
-    const reconciledRunIds = [];
 
     if (
       typeof this._runHistoryService.supportsPerRunStuckSweep === "function" &&
@@ -74,27 +93,7 @@ export class StuckRunSweeperService {
         }
 
         if (live && (live.status === "completed" || live.status === "failed")) {
-          try {
-            const reconcileRes = await this._runHistoryService.finishRun({
-              runId,
-              status: live.status,
-              finalOutput: null,
-              nodeSummaries: live.nodeSummaries ?? {},
-              totalCostCredits: 0,
-              errorSummary: live.errorSummary ?? null,
-              finishedAt: live.finishedAt ?? finishedAt,
-            });
-            if (reconcileRes?.persisted === true) {
-              reconciledRunIds.push(runId);
-              await this._cleanupRedisRunKeys(runId);
-              logger.info(
-                { runId, status: live.status },
-                "FLOW_STUCK_RUN_RECONCILED_FROM_LIVE"
-              );
-            }
-          } catch (err) {
-            logger.warn({ runId, err }, "FLOW_STUCK_RUN_RECONCILE_FAILED");
-          }
+          await this._reconcileFromLive(runId, live, finishedAt);
           continue;
         }
 
@@ -132,7 +131,7 @@ export class StuckRunSweeperService {
       );
     }
 
-    return { sweptRunIds, reconciledRunIds };
+    return sweptRunIds;
   }
 
   async _sweepStuckPending(nowMs, finishedAt) {
@@ -173,6 +172,24 @@ export class StuckRunSweeperService {
 
       if (hasJob) continue;
 
+      let live = null;
+      if (this._activeRuns && typeof this._activeRuns.getLiveStatus === "function") {
+        try {
+          live = await this._activeRuns.getLiveStatus(runId);
+        } catch (err) {
+          // Fail safe during Redis outage: skip candidate on this tick.
+          logger.warn({ runId, err }, "FLOW_PENDING_SWEEP_LIVE_READ_FAILED");
+          continue;
+        }
+      }
+
+      if (live?.status === "running") continue;
+
+      if (live && (live.status === "completed" || live.status === "failed")) {
+        await this._reconcileFromLive(runId, live, finishedAt);
+        continue;
+      }
+
       const marked = await this._runHistoryService.markStuckPendingById({
         runId,
         cutoffIso: pendingCutoffIso,
@@ -190,7 +207,7 @@ export class StuckRunSweeperService {
         typeof this._activeRuns?.releaseIdempotency === "function"
       ) {
         try {
-          await this._activeRuns.releaseIdempotency(row.user_id, row.client_idempotency_key);
+          await this._activeRuns.releaseIdempotency(row.user_id, row.client_idempotency_key, runId);
         } catch (err) {
           logger.warn(
             { runId, userId: row.user_id, err },
@@ -214,7 +231,7 @@ export class StuckRunSweeperService {
     const nowMs = this._clock.now();
     const finishedAt = new Date(nowMs).toISOString();
 
-    const { sweptRunIds } = await this._sweepStuckRunning(nowMs, finishedAt);
+    const sweptRunIds = await this._sweepStuckRunning(nowMs, finishedAt);
     const sweptPendingIds = await this._sweepStuckPending(nowMs, finishedAt);
     const runIds = [...sweptRunIds, ...sweptPendingIds];
 

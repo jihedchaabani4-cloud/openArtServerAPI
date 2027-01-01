@@ -719,9 +719,9 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
         assert.equal(history.getRawRow(accepted.runId).status, "running");
         assert.equal(activeRuns.hasLiveStatus(accepted.runId), true);
         assert.ok(
-          activeRuns.getLiveTtlMs(accepted.runId) <= 3_600_000 &&
-          activeRuns.getLiveTtlMs(accepted.runId) > 300_000,
-          "Terminal fallback TTL must be 3600s (longer than 30m stuck threshold)"
+          activeRuns.getLiveTtlMs(accepted.runId) <= 7_200_000 &&
+          activeRuns.getLiveTtlMs(accepted.runId) > 3_600_000,
+          "Terminal fallback TTL must be 7200s (longer than 60m pending threshold)"
         );
 
         // Redis terminal record must contain ZERO prompts, inputs, or outputs
@@ -763,7 +763,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
 
         assert.equal(history.getRawRow(accepted.runId).status, "running");
         assert.equal(activeRuns.hasLiveStatus(accepted.runId), true);
-        assert.ok(activeRuns.getLiveTtlMs(accepted.runId) <= 3_600_000, "Terminal fallback TTL must be <= 3600s");
+        assert.ok(activeRuns.getLiveTtlMs(accepted.runId) <= 7_200_000, "Terminal fallback TTL must be <= 7200s");
 
         // Redis terminal record must contain ZERO prompts, inputs, or outputs
         const rawRedis = activeRuns.getLiveRaw(accepted.runId);
@@ -814,7 +814,7 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
           true,
           "Redis terminal fallback must be preserved when finalizeRun updates 0 rows"
         );
-        assert.ok(activeRuns.getLiveTtlMs(accepted.runId) <= 3_600_000, "Terminal fallback TTL must be <= 3600s");
+        assert.ok(activeRuns.getLiveTtlMs(accepted.runId) <= 7_200_000, "Terminal fallback TTL must be <= 7200s");
 
         const statusView = await engine.getStatus({ userId: "u-zero-row", runId: accepted.runId });
         assert.equal(statusView.status, "completed");
@@ -1158,9 +1158,9 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
             return h2.activeRuns.setIdempotency(userId, key, runId, ttl);
           }
         },
-        async releaseIdempotency(userId, key) {
+        async releaseIdempotency(userId, key, expectedRunId) {
           releaseIdemCalls += 1;
-          return h2.activeRuns.releaseIdempotency(userId, key);
+          return h2.activeRuns.releaseIdempotency(userId, key, expectedRunId);
         },
       };
       const engineWithHistory = createFlowEngineSystem({
@@ -2470,6 +2470,56 @@ describe("System 7: Flow Engine — RunHistoryService CRUD, 64 KB Cap, Idempoten
       assert.equal(abortRes.status, "failed");
       assert.equal(abortRes.errorSummary.code, "FLOW_RUN_TIMEOUT");
       assert.equal(abortRes.errorSummary.nodeId, "n_sync");
+    });
+
+    it("reconciles completed live pending runs, preserves newer idempotency locks on zombie sweep, and bounds DAG final_output sanitization", async () => {
+      const { engine, clock, activeRuns, history } = createTestFlowEngine();
+      const worker = await engine.consumeJobs({ runInitialSweep: false });
+      try {
+        // 1. Pending row past 60m with completed Redis live fallback reconciles to completed & keeps idempotency key
+        const t0 = new Date(clock.now()).toISOString();
+        await history.insertRun({ id: "run-pend-done", userId: "u-b4", status: "pending", clientIdempotencyKey: "k-done", createdAt: t0 });
+        await activeRuns.setLiveStatus("run-pend-done", { runId: "run-pend-done", userId: "u-b4", status: "completed", finishedAt: t0 }, 7200);
+
+        // 2. Old zombie pending row must NOT delete a newer run's live Redis idempotency lock
+        await history.insertRun({ id: "run-old-zombie", userId: "u-b4", status: "pending", clientIdempotencyKey: "k-shared", createdAt: t0 });
+        await activeRuns.setIdempotency("u-b4", "k-shared", "run-newer-active", 86_400);
+
+        clock.advanceBy(61 * 60 * 1000);
+        const swept = await worker.sweepNow();
+        assert.equal(swept.runIds.includes("run-pend-done"), false);
+        assert.equal(history.getRawRow("run-pend-done").status, "completed");
+        assert.equal(history.getRawRow("run-pend-done").client_idempotency_key, "k-done");
+        assert.equal(swept.runIds.includes("run-old-zombie"), true);
+        assert.equal(await activeRuns.getIdempotency("u-b4", "k-shared"), "run-newer-active");
+      } finally {
+        await worker.stop();
+      }
+
+      // 3. 20-level shared-reference DAG in final_output short-circuits fast to _truncated: true
+      const emitDagNode = {
+        description: { name: "test.emit_dag", version: 1, displayName: "Emit DAG" },
+        paramsSchema: { safeParse: (v) => ({ success: true, data: v ?? {} }) },
+        async execute() {
+          let dag = { v: 1 };
+          for (let i = 0; i < 20; i += 1) dag = { a: dag, b: dag, c: dag };
+          return { outputs: [[{ json: dag }]] };
+        },
+      };
+      const hDag = createTestFlowEngine({ extraNodes: [emitDagNode] });
+      const startMs = Date.now();
+      const dagRun = await hDag.engine.runFlow({
+        userId: "u-b4-dag",
+        recordHistory: true,
+        flow: { schemaVersion: 1, nodes: [{ id: "d", type: "test.emit_dag", typeVersion: 1, params: {} }], connections: {} },
+      });
+      assert.equal(dagRun.status, "completed");
+      assert.ok(Date.now() - startMs < 2_000, "DAG final_output sanitization must short-circuit quickly");
+      assert.deepEqual(hDag.history.getRawRow(dagRun.runId).final_output, {
+        _truncated: true,
+        maxBytes: 65_536,
+        originalBytes: 65_537,
+      });
     });
   });
 });

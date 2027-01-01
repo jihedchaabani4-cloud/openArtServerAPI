@@ -6,7 +6,12 @@
  * exclusively to the single base `runFlow` tool (zero duplicate FlowExecutor paths).
  */
 import { createLogger, envConfig, runWithContext, wrapWorkerJob } from "#shared";
-import { FlowExecutionError, FlowInfrastructureError, FlowValidationError } from "../errors.js";
+import {
+  FlowExecutionError,
+  FlowInfrastructureError,
+  FlowNotFoundError,
+  FlowValidationError,
+} from "../errors.js";
 import {
   buildAllSkippedNodeSummaries,
   sanitizeErrorSummary,
@@ -22,7 +27,7 @@ const MIN_CONCURRENCY = 3;
 const MAX_CONCURRENCY = 6;
 const DEFAULT_SWEEP_INTERVAL_MS = 60_000;
 const LIVE_STATUS_TTL_SECONDS = 3600;
-const TERMINAL_FALLBACK_TTL_SECONDS = 3600;
+const TERMINAL_FALLBACK_TTL_SECONDS = 7200;
 const WORKER_LOCK_DURATION_MS = 300_000;
 const WORKER_LOCK_RENEW_MS = 60_000;
 const WORKER_STALLED_INTERVAL_MS = 60_000;
@@ -122,12 +127,7 @@ export class BullMQFlowQueueAdapter {
     const job = await queue.getJob(runId);
     if (!job) return false;
     const state = await job.getState();
-    return (
-      state === "waiting" ||
-      state === "active" ||
-      state === "delayed" ||
-      state === "prioritized"
-    );
+    return state !== "completed" && state !== "failed" && state !== "unknown";
   }
 
   async startConsumer(processor, { concurrency = DEFAULT_FLOW_WORKER_CONCURRENCY } = {}) {
@@ -437,7 +437,9 @@ export function createFlowWorkerController({
           return terminalOutcome;
         }
       } catch (err) {
-        logger.warn({ runId: job?.runId, userId: job?.userId, err }, "FLOW_PRE_START_CANCEL_RECHECK_FAILED");
+        if (!(err instanceof FlowNotFoundError)) {
+          logger.warn({ runId: job?.runId, userId: job?.userId, err }, "FLOW_PRE_START_CANCEL_RECHECK_FAILED");
+        }
       }
     }
 

@@ -21,6 +21,13 @@ end
 return 1
 `.trim();
 
+const RELEASE_IDEMPOTENCY_IF_MATCH_LUA = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+`.trim();
+
 function buildRunKey(runId) {
   return `flow:run:${runId}`;
 }
@@ -243,9 +250,14 @@ export class RedisActiveRunsAdapter {
     return { claimed: false, existingRunId: existingRunId || null };
   }
 
-  async releaseIdempotency(userId, key) {
+  async releaseIdempotency(userId, key, expectedRunId = null) {
     const redis = await this._getRedis();
-    await redis.del(buildIdempotencyKey(userId, key));
+    const redisKey = buildIdempotencyKey(userId, key);
+    if (typeof expectedRunId === "string" && expectedRunId.length > 0) {
+      await redis.eval(RELEASE_IDEMPOTENCY_IF_MATCH_LUA, 1, redisKey, expectedRunId);
+      return;
+    }
+    await redis.del(redisKey);
   }
 
   async requestCancel(runId, ttlSeconds = DEFAULT_CANCEL_TTL_SECONDS) {

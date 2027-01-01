@@ -582,10 +582,15 @@ describe("System 7: Flow Engine — workspace.save_media@1 Base Node", () => {
         "http://[2002:7f00:1::1]/a.png",
         "http://[2001::1]/a.png",
         "http://[2001:0:4136:e378::1]/a.png",
+        "http://[2001:2::1]/a.png",
+        "http://[2001:10::1]/a.png",
         "http://[2001:db8::1]/a.png",
         "http://[fec0::1]/a.png",
+        "http://[fe00::1]/a.png",
         "http://[100:0:0:1::1]/a.png",
         "http://[0:0:0:0:0:ffff:7f00:1]/a.png",
+        "http://[::ffff:0:0:127.0.0.1]/a.png",
+        "http://[::1:2:3]/a.png",
       ];
 
       for (const badUrl of blockedUrls) {

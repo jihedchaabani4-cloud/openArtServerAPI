@@ -10,12 +10,17 @@ export const MAX_FINAL_OUTPUT_BYTES = 65_536;
 const TERMINAL_STATUSES = new Set(["completed", "failed"]);
 const STRIPPED_INTERNAL_OUTPUT_KEYS = new Set(["$trigger", "$json", "$node", "$input"]);
 const DEFAULT_FINISH_RETRY_DELAYS_MS = Object.freeze([200, 600]);
+const MAX_OUTPUT_SANITIZE_VISITS = 32_768;
+const MAX_OUTPUT_SANITIZE_DEPTH = 64;
+const TRANSIENT_PGRST_CODES = new Set(["PGRST000", "PGRST001", "PGRST002", "PGRST003"]);
 
 function isTransientFinishError(err) {
   if (!err || typeof err !== "object") return true;
+  if (err instanceof TypeError) return false;
   if (err.retryable === false) return false;
-  const pgCode = typeof err.code === "string" ? err.code : "";
-  if (/^(22|23|42)/.test(pgCode)) return false;
+  const code = typeof err.code === "string" ? err.code : "";
+  if (/^(22|23|42)/.test(code)) return false;
+  if (code.startsWith("PGRST") && !TRANSIENT_PGRST_CODES.has(code)) return false;
   const status = err.statusCode ?? err.status ?? err.response?.status ?? null;
   if (typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 429) {
     return false;
@@ -124,7 +129,18 @@ function sanitizeNodeSummary(summary = {}) {
   };
 }
 
-function stripDisallowedKeys(value, seen = new WeakSet()) {
+function stripDisallowedKeys(
+  value,
+  seen = new WeakSet(),
+  budget = { visits: 0, exceeded: false },
+  depth = 0
+) {
+  if (budget.exceeded) return null;
+  budget.visits += 1;
+  if (budget.visits > MAX_OUTPUT_SANITIZE_VISITS || depth > MAX_OUTPUT_SANITIZE_DEPTH) {
+    budget.exceeded = true;
+    return null;
+  }
   if (value === null || value === undefined || typeof value !== "object") {
     return value;
   }
@@ -134,13 +150,19 @@ function stripDisallowedKeys(value, seen = new WeakSet()) {
   seen.add(value);
   try {
     if (Array.isArray(value)) {
-      return value.map((item) => stripDisallowedKeys(item, seen));
+      const arr = [];
+      for (let i = 0; i < value.length; i += 1) {
+        arr.push(stripDisallowedKeys(value[i], seen, budget, depth + 1));
+        if (budget.exceeded) return null;
+      }
+      return arr;
     }
 
     const out = {};
     for (const [key, child] of Object.entries(value)) {
       if (STRIPPED_INTERNAL_OUTPUT_KEYS.has(key) || FORBIDDEN_PROTOTYPE_KEYS.has(key)) continue;
-      setOwnProp(out, key, stripDisallowedKeys(child, seen));
+      setOwnProp(out, key, stripDisallowedKeys(child, seen, budget, depth + 1));
+      if (budget.exceeded) return null;
     }
     return out;
   } finally {
@@ -150,7 +172,15 @@ function stripDisallowedKeys(value, seen = new WeakSet()) {
 
 function sanitizeAndCapFinalOutput(finalOutput) {
   if (finalOutput == null) return null;
-  const cleaned = stripDisallowedKeys(finalOutput);
+  const budget = { visits: 0, exceeded: false };
+  const cleaned = stripDisallowedKeys(finalOutput, new WeakSet(), budget, 0);
+  if (budget.exceeded) {
+    return {
+      _truncated: true,
+      maxBytes: MAX_FINAL_OUTPUT_BYTES,
+      originalBytes: MAX_FINAL_OUTPUT_BYTES + 1,
+    };
+  }
   const serialized = JSON.stringify(cleaned);
   if (serialized === undefined) return null;
   const bytes = Buffer.byteLength(serialized, "utf8");
